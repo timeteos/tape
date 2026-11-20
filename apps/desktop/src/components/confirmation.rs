@@ -3,11 +3,13 @@
 //! Escape and Cancel close it.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, Context, Window, div, px, rems};
+use gpui::{AnyElement, ClickEvent, Context, Window, div};
 use tape_app::{AppCommand, CatalogCommand, DownloadScope, TagCommand};
 use tape_core::TagId;
 
-use crate::components::ui::{OnClick, h_flex, link_button, modal_card, modal_layer};
+use crate::components::ui::{
+    OnClick, card, danger_button, dialog_footer, dialog_header, modal_layer, secondary_button,
+};
 use crate::helpers::tracks_text;
 use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
@@ -83,54 +85,27 @@ pub(crate) fn render_confirmation(
     on_confirm: Option<OnClick>,
     cx: &mut Context<TapeRoot>,
 ) -> AnyElement {
-    let t = theme();
-    let confirm = h_flex()
-        .id((id, 3usize))
-        .flex_none()
-        .h(px(26.))
-        .px(px(10.))
-        .rounded_sm()
-        .text_xs()
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .bg(t.danger)
-        .text_color(t.danger_on_fill)
-        .child(label)
-        .map(|this| match on_confirm {
-            None => this.opacity(0.4),
-            Some(on_confirm) => this
-                .cursor_pointer()
-                .hover(|style| style.bg(theme().danger_fill_hover))
-                .on_click(on_confirm),
-        });
-
-    let card = modal_card(420.)
-        .px(px(16.))
-        .py(px(16.))
-        .gap_3()
-        .text_size(rems(13. / 16.))
-        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
-        .child(body)
+    let close =
+        || Box::new(cx.listener(|this, _, window, cx| this.close_overlay(window, cx))) as OnClick;
+    let card = card(420.)
+        .child(dialog_header(title, None::<&str>, None))
         .child(
-            h_flex()
-                .justify_end()
-                .gap_2()
-                .child(link_button(
-                    (id, 2usize),
-                    "Cancel",
-                    Some(Box::new(cx.listener(|this, _, window, cx| {
-                        this.close_overlay(window, cx)
-                    }))),
-                ))
-                .child(confirm),
-        );
+            div()
+                .id((id, 1usize))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(body),
+        )
+        .child(dialog_footer(
+            None,
+            [
+                secondary_button((id, 2usize), "Cancel", Some(close())),
+                danger_button((id, 3usize), label, on_confirm),
+            ],
+        ));
 
-    modal_layer(
-        id,
-        card,
-        Some(Box::new(cx.listener(|this, _, window, cx| {
-            this.close_overlay(window, cx)
-        }))),
-    )
+    modal_layer(id, card, Some(close()))
 }
 
 impl TapeRoot {

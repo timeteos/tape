@@ -90,7 +90,7 @@ Rules:
 - elle consomme des subscriptions séparées par surface (`player`, `catalog`, `tracklist`, `search_palette`, `tags`, `track_tags`, `status`, `library_info`, `listening_stats`, `downloads`) au lieu d'un snapshot applicatif unique ;
 
 Le nom de bibliothèque ouvre une fenêtre avec les sections Listening (par défaut),
-Devices, Downloads et Leave library. Listening affiche les statistiques de toute
+Devices, Files et Leave library (en bas, en rouge). Les onglets ont l'aspect des lignes du panneau de gauche (`sidebar_row`). Listening affiche les statistiques de toute
 la bibliothèque par semaine, mois, année ou depuis le début. La période choisie
 reste en mémoire pendant l'exécution ; les données sont relues à l'ouverture et
 au changement de période, sans rafraîchissement continu.
@@ -103,7 +103,9 @@ au changement de période, sans rafraîchissement continu.
 - le modal de recherche, dont le haut reste là où serait celui d'une carte pleine hauteur (500 px) centrée, de sorte que le champ ne bouge pas en tapant, liste artistes, albums et pistes (« Show N more... ») ; un artiste ou un album ouvre sa page, une piste ouvre son album, et le clic du milieu sur une piste la met en `Play next` ;
 - le header de fenêtre expose le bouton settings, le bouton d'import (si l'appareil sait importer), le nom de la bibliothèque avec un chevron et, pendant un téléchargement, un bouton `Downloads` ; ils sont à gauche, et à droite sous macOS ;
 - le modal Settings, accessible depuis le bouton du header, Ctrl-, / ⌘-, ou le menu Tape sur macOS, regroupe l'apparence, l'affichage et les notifications de cet appareil ;
-- le clic sur le nom de bibliothèque ouvre un modal d'information : appareils de la bibliothèque (état de sync, `Remove`), `Add a device` qui génère un code d'invitation, chemin des fichiers avec téléchargement ou suppression de toute la bibliothèque, et `Leave library` (deux clics) ;
+- le clic sur le nom de bibliothèque ouvre un modal d'information : appareils de la bibliothèque (une ligne par appareil : icône du système, nom, « Computer · Linux · Synced 5 min ago », ou « Unknown device » tant que l'appareil ne s'est pas décrit ; `Remove` sur les autres), `Add a device` qui génère un code d'invitation, chemin des fichiers avec téléchargement ou suppression de toute la bibliothèque, et `Leave library` (deux clics) ;
+- tous les modals ont la même carte : bornée à la fenêtre (marge de 16 px), en-tête (`dialog_header`) et pied (`dialog_footer`, boutons `secondary_button` / `primary_button` à droite) fixes, seul le milieu défile ;
+- l'import (`Import music`) n'a qu'un pied : `Cancel` avant le choix, `Pick another…` et `Import` sur l'aperçu, `Stop importing` pendant, `Done` à la fin ;
 - le modal `Downloads` liste les téléchargements en cours, avec `Cancel`, `Cancel all` et `Retry` ; un modal `Not enough space` apparaît quand un téléchargement ne tient pas sur le disque ;
 - elle affiche un écran de démarrage dédié quand il n'y a pas de bibliothèque, avec `Create library` et `Join a library`, et un écran « Your library is empty » avec `Import music` quand elle est vide ;
 - le code d'invitation tapé reste local à la UI ; sa soumission passe par `OnboardingCommand::JoinLibrary { code }`, et une erreur revient par le statut de l'écran de démarrage ;

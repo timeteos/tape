@@ -2,7 +2,8 @@ use gpui::prelude::*;
 use gpui::{MouseButton, ObjectFit, Pixels, Window, div, img, px, rems};
 
 use crate::components::ui::{
-    h_flex, header_button, icon, modal_card, modal_layer, modal_layer_at, v_flex,
+    card, dialog_footer, dialog_header, h_flex, icon, modal_card, modal_layer, modal_layer_at,
+    primary_button, secondary_button, v_flex,
 };
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -34,6 +35,8 @@ impl TapeRoot {
         let rows = search.rows();
         let list = v_flex()
             .id("search-palette-list")
+            .flex_1()
+            .min_h_0()
             .max_h(px(440.))
             .overflow_y_scroll()
             .track_scroll(&search.scroll)
@@ -44,19 +47,19 @@ impl TapeRoot {
             );
 
         let card = modal_card(550.)
-            .max_h(px(500.))
-            .overflow_hidden()
             .child(
                 h_flex()
                     .w_full()
                     .min_h(px(44.))
+                    .flex_none()
                     .px(px(12.))
                     .gap_2()
                     .child(icon(Icon::MagnifyingGlass, 14., t.icon_muted))
-                    .child(div().flex_1().child(search.input.clone())),
+                    .child(div().flex_1().min_w_0().child(search.input.clone())),
             )
             .when(!rows.is_empty(), |card| {
-                card.child(div().h(px(1.)).bg(t.divider)).child(list)
+                card.child(div().flex_none().h(px(1.)).bg(t.divider))
+                    .child(list)
             });
 
         modal_layer_at(
@@ -210,37 +213,36 @@ impl TapeRoot {
         new_tag: &NewTag,
         cx: &mut gpui::Context<Self>,
     ) -> gpui::AnyElement {
-        let card = modal_card(420.)
-            .px(px(16.))
-            .py(px(16.))
-            .gap_3()
+        let card = card(420.)
+            .child(dialog_header("New tag", None::<&str>, None))
             .child(
                 div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("New tag"),
+                    .id("new-tag-input")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(new_tag.input.clone()),
             )
-            .child(new_tag.input.clone())
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(header_button(
+            .child(dialog_footer(
+                None,
+                [
+                    secondary_button(
                         "cancel-new-tag",
                         "Cancel",
-                        false,
-                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-                    ))
-                    .child(header_button(
+                        Some(Box::new(cx.listener(|this, _, window, cx| {
+                            this.close_overlay(window, cx)
+                        }))),
+                    ),
+                    primary_button(
                         "create-new-tag",
                         "Create",
-                        false,
-                        cx.listener(|this, _, window, cx| {
+                        Some(Box::new(cx.listener(|this, _, window, cx| {
                             this.apply_new_tag(window, cx);
                             cx.notify();
-                        }),
-                    )),
-            );
+                        }))),
+                    ),
+                ],
+            ));
 
         modal_layer(
             "new-tag-modal-backdrop",

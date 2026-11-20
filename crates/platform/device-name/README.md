@@ -24,7 +24,7 @@ membership IDs never derive from the name.
 The app accepts a `DeviceNameProvider` service for native readers and tests.
 The default desktop reader fetches on library creation/join, library opening,
 and when the desktop library info modal opens. A changed name emits the
-existing replicated `RenameDevice` operation for the current membership.
+existing replicated `DescribeDevice` operation for the current membership.
 The local detail row and member list share that catalog name. This does not
 install background OS watchers. Mobile currently refreshes its native name
 on bridge startup, not while the bridge remains open.

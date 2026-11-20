@@ -503,13 +503,51 @@ fn a_membership_added_on_two_devices_is_one_member_named_by_the_latest() {
 }
 
 #[test]
+fn a_description_sets_name_and_platform_and_an_add_never_overrides_it() {
+    use tape_core::ops::DevicePlatform;
+    // The phone joins and describes itself; the laptop paired it under
+    // another name, with an earlier or a later version, delivered before or
+    // after the description.
+    for add_at in [1_000, 3_000] {
+        for add_first in [true, false] {
+            let mut phone = Replica::new(PHONE);
+            let mut laptop = Replica::new(LAPTOP);
+            add_device(&mut phone, 1_000, PHONE, key(9), "Joined name");
+            add_device(&mut laptop, add_at, PHONE, key(9), "Paired name");
+            write(
+                &mut phone,
+                2_000,
+                OperationKind::DescribeDevice {
+                    device: PHONE,
+                    name: "Pixel".into(),
+                    platform: DevicePlatform::Android,
+                },
+            );
+            if add_first {
+                sync(&laptop, &mut phone);
+                sync(&phone, &mut laptop);
+            } else {
+                sync(&phone, &mut laptop);
+                sync(&laptop, &mut phone);
+            }
+            for replica in [&phone, &laptop] {
+                let device = &replica.snapshot().devices[&PHONE];
+                assert_eq!(device.name, "Pixel");
+                assert_eq!(device.platform, Some(DevicePlatform::Android));
+            }
+            assert_eq!(phone.snapshot(), laptop.snapshot());
+        }
+    }
+}
+
+#[test]
 fn removing_a_device_wins_over_its_concurrent_rename_and_is_permanent() {
     // ADR 0001, RemoveDevice.
     let mut phone = Replica::new(PHONE);
     let mut laptop = Replica::new(LAPTOP);
-    add_device(&mut phone, 1_000, TABLET, key(9), "Tablet");
+    add_device(&mut phone, 1_000, PHONE, key(9), "Tablet");
     sync(&phone, &mut laptop);
-    let tablet = TABLET;
+    let tablet = PHONE;
 
     write(
         &mut laptop,
@@ -519,9 +557,10 @@ fn removing_a_device_wins_over_its_concurrent_rename_and_is_permanent() {
     write(
         &mut phone,
         2_001,
-        OperationKind::RenameDevice {
+        OperationKind::DescribeDevice {
             device: tablet,
             name: "Old tablet".into(),
+            platform: tape_core::ops::DevicePlatform::Android,
         },
     );
     sync_both(&mut phone, &mut laptop);

@@ -142,17 +142,14 @@ pub(crate) async fn apply(
             remove_tag(connection, operation, *track, *tag).await
         }
         OperationKind::AddDevice { device, key, name } => {
-            // The same membership may be added by several devices (the one
-            // that joined and the one that paired it): the name with the
-            // higher version stays, also on a removed membership (where it
-            // is not shown), so that every device ends with the same row
-            // whatever the order. A removed membership stays removed.
+            // Pairing may supply two initial names. Once the member describes
+            // itself, its description takes precedence in every delivery order.
             connection
                 .execute(
                     r#"INSERT INTO devices (id, key, name, name_v, local, removed)
                        VALUES (?1, ?2, ?3, ?4, ?5, 0)
                        ON CONFLICT (id) DO UPDATE SET name = excluded.name, name_v = excluded.name_v
-                       WHERE excluded.name_v > devices.name_v"#,
+                       WHERE devices.platform IS NULL AND excluded.name_v > devices.name_v"#,
                     params![
                         device_to_sql(*device),
                         key.0.to_vec(),
@@ -164,11 +161,21 @@ pub(crate) async fn apply(
                 .await?;
             Ok(())
         }
-        OperationKind::RenameDevice { device, name } => {
+        OperationKind::DescribeDevice {
+            device,
+            name,
+            platform,
+        } => {
             connection
                 .execute(
-                    "UPDATE devices SET name = ?1, name_v = ?2 WHERE id = ?3 AND name_v < ?2",
-                    params![name.as_str(), version, device_to_sql(*device)],
+                    "UPDATE devices SET name = ?1, platform = ?2, name_v = ?3 \
+                     WHERE id = ?4 AND (platform IS NULL OR name_v < ?3)",
+                    params![
+                        name.as_str(),
+                        *platform as u8 as i64,
+                        version,
+                        device_to_sql(*device)
+                    ],
                 )
                 .await?;
             Ok(())

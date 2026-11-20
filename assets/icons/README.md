@@ -18,5 +18,6 @@ are in `apps/desktop/src/icons.rs`; mobile renders the same files through
   replaces black with its theme tint when rendering.
 - **Sources**: Zed's icon set first, then Lucide redrawn on the 16 grid
   (licenses in `LICENSES`).
+- OS brand marks may be filled. Linux, Apple and Android come from Simple Icons 13.21.0.
 - A file not declared in `src/icons.rs` fails the tests. Delete icons the
   app no longer draws, and their variant.

@@ -138,6 +138,7 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
             (
                 device.id,
                 DeviceView {
+                    platform: device.platform,
                     key: device.key,
                     name: device.name,
                 },

@@ -121,15 +121,17 @@ fn import(state: &AppState, root: PathBuf) -> AppResult<()> {
         waiting.paths.len()
     };
     state.imports.wake.notify_one();
-    state.update_status(|status| {
-        if let Some(import) = status.import.as_mut()
-            && matches!(
+    state.update_status(|status| match status.import.as_mut() {
+        Some(import)
+            if matches!(
                 import.phase,
                 ImportProgressPhase::Listing | ImportProgressPhase::Importing
-            )
+            ) =>
         {
             import.waiting = waiting;
         }
+        // The previous import's outcome is not this one's.
+        _ => status.import = None,
     });
     Ok(())
 }

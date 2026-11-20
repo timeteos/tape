@@ -5,6 +5,47 @@ use super::clock::{Clock, Timestamp, Version};
 use super::ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
 use crate::{AlbumId, ArtistId};
 
+/// A device's operating system. These codes are shared by the log and catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DevicePlatform {
+    Linux = 1,
+    MacOs,
+    Windows,
+    Android,
+    Ios,
+}
+
+impl DevicePlatform {
+    /// Unsupported targets do not publish a description.
+    pub fn current() -> Option<Self> {
+        if cfg!(target_os = "linux") {
+            Some(Self::Linux)
+        } else if cfg!(target_os = "macos") {
+            Some(Self::MacOs)
+        } else if cfg!(target_os = "windows") {
+            Some(Self::Windows)
+        } else if cfg!(target_os = "android") {
+            Some(Self::Android)
+        } else if cfg!(target_os = "ios") {
+            Some(Self::Ios)
+        } else {
+            None
+        }
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::Linux),
+            2 => Some(Self::MacOs),
+            3 => Some(Self::Windows),
+            4 => Some(Self::Android),
+            5 => Some(Self::Ios),
+            _ => None,
+        }
+    }
+}
+
 /// One change to a library. See ADR 0001 for what each kind does
 /// to the tables.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +124,10 @@ impl Operation {
                     return Err(InvalidOperation::TagNameTooLong(chars));
                 }
             }
-            OperationKind::RenameDevice { name, .. } => {
+            OperationKind::DescribeDevice { device, name, .. } => {
+                if *device != self.author() {
+                    return Err(InvalidOperation::DescribeOtherDevice);
+                }
                 if name.is_empty() {
                     return Err(InvalidOperation::EmptyRequiredText);
                 }
@@ -150,7 +194,7 @@ impl Operation {
             OperationKind::RegisterTag { name }
             | OperationKind::RenameTag { name, .. }
             | OperationKind::AddDevice { name, .. }
-            | OperationKind::RenameDevice { name, .. } => vec![name.as_str()],
+            | OperationKind::DescribeDevice { name, .. } => vec![name.as_str()],
             OperationKind::RecordPlayIntent {
                 source: PlaySource::Album(AlbumId(id)) | PlaySource::Artist(ArtistId(id)),
             } => vec![id.as_str()],
@@ -249,9 +293,10 @@ pub enum OperationKind {
         key: DeviceKey,
         name: String,
     },
-    RenameDevice {
+    DescribeDevice {
         device: DeviceId,
         name: String,
+        platform: DevicePlatform,
     },
     /// This membership ends, for good: the device id is never a member
     /// again. The device itself may be paired again, under a new id.
@@ -398,6 +443,7 @@ pub enum InvalidOperation {
     EmptyRequiredText,
     /// A device key that is not a compressed P-256 point.
     BadDeviceKey,
+    DescribeOtherDevice,
     NotClearable(TrackField),
     TextTooLong(usize),
     /// A tag name longer than [`MAX_TAG_NAME_CHARS`], with its length.
@@ -416,6 +462,7 @@ impl fmt::Display for InvalidOperation {
             Self::EmptyRequiredText => {
                 f.write_str("title, artist, sort, tag and device names cannot be empty")
             }
+            Self::DescribeOtherDevice => f.write_str("a device can only describe itself"),
             Self::BadDeviceKey => f.write_str("not a compressed P-256 public key"),
             Self::NotClearable(field) => write!(f, "{field:?} cannot be cleared"),
             Self::TextTooLong(len) => write!(f, "text of {len} bytes exceeds {MAX_TEXT_BYTES}"),

@@ -19,6 +19,7 @@ frame-overlay = ["gpui/profiler"]
 
 [dependencies]
 blake3.workspace = true
+chrono.workspace = true
 clap.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true

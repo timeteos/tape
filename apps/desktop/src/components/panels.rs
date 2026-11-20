@@ -11,7 +11,7 @@ use crate::components::progress_ring::progress_ring;
 use crate::components::rail::HIT_WIDTH;
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
-    WindowCorners, ghost_icon_button, h_flex, icon, link_button, mono, v_flex,
+    WindowCorners, ghost_icon_button, h_flex, icon, link_button, mono, sidebar_row, v_flex,
 };
 use crate::helpers::{format_bytes, format_total_duration};
 use crate::icons::Icon;
@@ -147,7 +147,7 @@ impl TapeRoot {
                         .px(px(4.))
                         .children(library_rows.into_iter().enumerate().map(
                             |(index, (label, row_icon, is_selected, show))| {
-                                Self::sidebar_row(
+                                sidebar_row(
                                     ("library-row", index),
                                     is_selected,
                                     icon(
@@ -219,7 +219,7 @@ impl TapeRoot {
                                         let is_selected = selected.contains(&tag.id);
                                         let open_menu = Self::tag_context_menu_opener(&tag, cx);
                                         let files = tag.files;
-                                        Self::sidebar_row(
+                                        sidebar_row(
                                             ("tag-panel-row", index),
                                             is_selected,
                                             icon(Icon::Hash, 14., t.icon_muted),
@@ -477,46 +477,6 @@ impl TapeRoot {
             .h(px(1.))
             .bg(theme().divider)
             .into_any_element()
-    }
-
-    /// Zed `ListItem`-style sidebar row: 24px tall, 14px icon, single-line label.
-    fn sidebar_row(
-        id: impl Into<gpui::ElementId>,
-        selected: bool,
-        icon: gpui::AnyElement,
-    ) -> gpui::Stateful<gpui::Div> {
-        let t = theme();
-        h_flex()
-            .id(id)
-            .w_full()
-            .h(px(24.))
-            .px(px(6.))
-            .gap(px(6.))
-            .flex_none()
-            .rounded_sm()
-            .cursor_pointer()
-            .text_sm()
-            .text_color(if selected {
-                t.text_primary
-            } else {
-                t.text_muted
-            })
-            .relative()
-            .when(selected, |this| {
-                this.bg(t.bg_active).child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left_0()
-                        .w(px(2.))
-                        .bg(t.text_primary),
-                )
-            })
-            .when(!selected, |this| {
-                this.hover(|style| style.bg(theme().ghost_hover))
-            })
-            .child(icon)
     }
 }
 

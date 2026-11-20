@@ -9,7 +9,8 @@ use crate::components::file_status::fraction;
 use crate::components::progress_ring::{half_disc, progress_ring};
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
-    ghost_icon_button, h_flex, icon, link_button, modal_card, modal_layer, v_flex,
+    card, dialog_footer, dialog_header, ghost_icon_button, h_flex, icon, link_button, modal_card,
+    modal_layer, primary_button, secondary_button, v_flex,
 };
 use crate::helpers::{format_bytes, tracks_text};
 use crate::icons::Icon;
@@ -202,33 +203,25 @@ impl TapeRoot {
                 format_bytes(downloads.remaining_bytes)
             )
         };
-        let header = h_flex()
-            .w_full()
-            .h(px(40.))
-            .px(px(10.))
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Downloads"),
+        let header = dialog_header(
+            "Downloads",
+            None::<&str>,
+            Some(Box::new(cx.listener(|this, _, window, cx| {
+                this.close_overlay(window, cx)
+            }))),
+        )
+        .h(px(40.))
+        .px(px(10.));
+        let cancel_all = (downloads.remaining > 0).then(|| {
+            secondary_button(
+                "cancel-all-downloads",
+                "Cancel all",
+                Some(Box::new(cx.listener(|this, _, _, cx| {
+                    this.dispatch(AppCommand::Files(FileCommand::CancelAllDownloads));
+                    cx.notify();
+                }))),
             )
-            .when(downloads.remaining > 0, |this| {
-                this.child(link_button(
-                    "cancel-all-downloads",
-                    "Cancel all",
-                    Some(Box::new(cx.listener(|this, _, _, cx| {
-                        this.dispatch(AppCommand::Files(FileCommand::CancelAllDownloads));
-                        cx.notify();
-                    }))),
-                ))
-            })
-            .child(ghost_icon_button(
-                "close-downloads",
-                Icon::Close,
-                cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-            ));
+        });
 
         let running =
             downloads.running.iter().enumerate().map(|(index, file)| {
@@ -307,13 +300,14 @@ impl TapeRoot {
         });
 
         let card = modal_card(480.)
-            .max_w_full()
             .pb(px(8.))
             .text_size(rems(13. / 16.))
             .child(header)
             .child(
                 v_flex()
                     .id("downloads-list")
+                    .flex_1()
+                    .min_h_0()
                     .max_h(px(420.))
                     .overflow_y_scroll()
                     .px(px(10.))
@@ -341,7 +335,8 @@ impl TapeRoot {
                             )
                             .children(failures)
                     }),
-            );
+            )
+            .children(cancel_all.map(|button| dialog_footer(None, [button]).px(px(10.)).pt_2()));
 
         modal_layer(
             "downloads-modal",
@@ -364,27 +359,30 @@ impl TapeRoot {
                 this.close_overlay(window, cx)
             })
         };
-        let card = modal_card(380.)
-            .px(px(16.))
-            .py(px(16.))
-            .gap_3()
-            .text_size(rems(13. / 16.))
+        let card = card(380.)
+            .child(dialog_header("Not enough space", None::<&str>, None))
             .child(
                 div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Not enough space"),
+                    .id("no-space-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .text_color(t.text_muted)
+                    .child(format!(
+                        "{} to download ({}), {} free on this device.",
+                        format_bytes(plan.bytes),
+                        tracks_text(plan.tracks as usize),
+                        format_bytes(plan.free_bytes.unwrap_or_default())
+                    )),
             )
-            .child(div().text_color(t.text_muted).child(format!(
-                "{} to download ({}), {} free on this device.",
-                format_bytes(plan.bytes),
-                tracks_text(plan.tracks as usize),
-                format_bytes(plan.free_bytes.unwrap_or_default())
-            )))
-            .child(div().flex().justify_end().child(link_button(
-                "close-no-space",
-                "OK",
-                Some(Box::new(close())),
-            )));
+            .child(dialog_footer(
+                None,
+                [primary_button(
+                    "close-no-space",
+                    "OK",
+                    Some(Box::new(close())),
+                )],
+            ));
         modal_layer("no-space-modal", card, Some(Box::new(close())))
     }
 }

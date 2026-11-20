@@ -83,7 +83,7 @@ fn every_device_converges_on_random_histories() {
         "MoveTrackInTag",
         "RemoveTagFromTrack",
         "AddDevice",
-        "RenameDevice",
+        "DescribeDevice",
         "RemoveDevice",
         "InitializeDiscoverySecret",
         "AcquiredFile",

@@ -643,7 +643,7 @@ impl Catalog {
         for chunk in blobs.chunks(400) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let sql = format!(
-                "SELECT devices.id, devices.key, devices.name, remote_storage.blob_id \
+                "SELECT devices.id, devices.key, devices.name, devices.platform, remote_storage.blob_id \
                  FROM remote_storage JOIN devices ON devices.id = remote_storage.device \
                  WHERE remote_storage.blob_id IN ({placeholders}) AND devices.removed = 0 \
                  ORDER BY devices.name COLLATE NOCASE, devices.id"
@@ -655,7 +655,7 @@ impl Catalog {
                 .query(&sql, params_from_iter(ids))
                 .await?;
             while let Some(row) = rows.next().await? {
-                let blob: String = row.get(3)?;
+                let blob: String = row.get(4)?;
                 let blob = BlobId::parse_text(&blob).map_err(invalid_id)?;
                 holders
                     .entry(blob)
@@ -1577,14 +1577,16 @@ impl Catalog {
             .map(drop)
     }
 
-    pub async fn rename_device(
+    pub async fn describe_device(
         &self,
         device: DeviceId,
         name: impl Into<String>,
+        platform: ops::DevicePlatform,
     ) -> Result<(), CatalogError> {
-        self.write(vec![OperationKind::RenameDevice {
+        self.write(vec![OperationKind::DescribeDevice {
             device,
             name: name.into(),
+            platform,
         }])
         .await
         .map(drop)
@@ -1660,7 +1662,7 @@ impl Catalog {
             .inner
             .readers
             .query(
-                "SELECT id, key, name FROM devices WHERE removed = 0 ORDER BY name COLLATE NOCASE, id",
+                "SELECT id, key, name, platform FROM devices WHERE removed = 0 ORDER BY name COLLATE NOCASE, id",
                 (),
             )
             .await?;
@@ -1765,12 +1767,22 @@ impl Catalog {
     }
 }
 
-/// A device from the columns `id, key, name`.
+/// A device from the columns `id, key, name, platform`.
 fn device_from_row(row: &turso::Row) -> Result<Device, CatalogError> {
     let key: Vec<u8> = row.get(1)?;
     let key = <[u8; 33]>::try_from(key.as_slice())
         .map_err(|_| CatalogError::Database("device key of the wrong size".to_owned()))?;
+    let platform = row
+        .get::<Option<i64>>(3)?
+        .map(|code| {
+            u8::try_from(code)
+                .ok()
+                .and_then(ops::DevicePlatform::from_code)
+                .ok_or_else(|| CatalogError::Database(format!("invalid device platform: {code}")))
+        })
+        .transpose()?;
     Ok(Device {
+        platform,
         id: log::device_from_sql(row.get(0)?),
         key: DeviceKey(key),
         name: row.get(2)?,
@@ -1813,7 +1825,7 @@ async fn check_live_targets(
     connection: &Connection,
     operation: &Operation,
 ) -> Result<(), CatalogError> {
-    if let OperationKind::RenameDevice { device, .. } | OperationKind::RemoveDevice { device } =
+    if let OperationKind::DescribeDevice { device, .. } | OperationKind::RemoveDevice { device } =
         &operation.kind
     {
         let mut rows = connection
@@ -1847,7 +1859,7 @@ async fn check_live_targets(
         | OperationKind::RegisterTrack(_)
         | OperationKind::RegisterTag { .. }
         | OperationKind::AddDevice { .. }
-        | OperationKind::RenameDevice { .. }
+        | OperationKind::DescribeDevice { .. }
         | OperationKind::RemoveDevice { .. }
         | OperationKind::InitializeDiscoverySecret { .. }
         | OperationKind::AcquiredFile { .. }

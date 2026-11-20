@@ -21,8 +21,8 @@ use crate::components::cover_search::{CoverSearch, OnUse, SearchOwner, render_co
 use crate::components::text_input::{Edited, TextInput};
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
-    OnClick, card, checkbox, field_label, ghost_icon_button, h_flex, link_button, modal_layer,
-    primary_button, secondary_button, v_flex, warning_note,
+    OnClick, card, checkbox, dialog_footer, dialog_header, field_label, ghost_icon_button, h_flex,
+    link_button, modal_layer, primary_button, secondary_button, v_flex, warning_note,
 };
 use crate::helpers::{format_bytes, format_seconds, tracks_text};
 use crate::icons::Icon;
@@ -843,22 +843,6 @@ impl TapeRoot {
                 },
             });
 
-        let header = v_flex()
-            .gap(px(2.))
-            .child(
-                div()
-                    .text_size(rems(15. / 16.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .children(subtitle.map(|subtitle| {
-                div()
-                    .text_xs()
-                    .text_color(t.text_muted)
-                    .truncate()
-                    .child(subtitle)
-            }));
-
         let evaluation = editor.evaluate(cx);
         let body = match (&editor.phase, &editor.covers) {
             (Phase::Unloadable(error), _) => div()
@@ -876,8 +860,15 @@ impl TapeRoot {
             .on_action(cx.listener(Self::save_edit_action))
             .on_action(cx.listener(|_, _: &FocusNextField, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPreviousField, window, cx| window.focus_prev(cx)))
-            .child(header)
-            .child(body)
+            .child(dialog_header(title, subtitle, None))
+            .child(
+                div()
+                    .id("editor-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
             .child(self.render_editor_footer(editor, &evaluation, cx));
 
         modal_layer(
@@ -939,9 +930,12 @@ impl TapeRoot {
             .gap_3()
             .child(
                 h_flex()
+                    .gap_2()
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(format!(
                                 "Find artwork · {} · {}{}",
@@ -962,13 +956,7 @@ impl TapeRoot {
                         }))),
                     )),
             )
-            .child(
-                div()
-                    .id("editor-covers-scroll")
-                    .max_h(px(420.))
-                    .overflow_y_scroll()
-                    .child(render_cover_search(search, on_search, on_use)),
-            )
+            .child(render_cover_search(search, on_search, on_use))
             .into_any_element()
     }
 
@@ -1022,7 +1010,7 @@ impl TapeRoot {
                                     }))
                                 }),
                             ))
-                            .child(div().min_w_0().text_sm().child(caption))
+                            .child(div().flex_1().min_w_0().truncate().text_sm().child(caption))
                     }))
                     .into_any_element();
             }
@@ -1067,7 +1055,9 @@ impl TapeRoot {
                 .into_any_element();
         }
         let fields = v_flex()
-            .flex_1()
+            .flex_auto()
+            .w(px(270.))
+            .max_w_full()
             .min_w_0()
             .gap_2()
             .when(!matches!(editor.origin, EditorOrigin::Album(_)), |this| {
@@ -1143,6 +1133,7 @@ impl TapeRoot {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_4()
                     .child(self.render_cover_column(editor, cx))
                     .child(fields),
@@ -1205,6 +1196,7 @@ impl TapeRoot {
 
         let mut label_row = h_flex()
             .id(("editor-field-label", field as usize))
+            .flex_wrap()
             .gap_1()
             .child(field_label(label(field)));
         if mixed {
@@ -1324,6 +1316,7 @@ impl TapeRoot {
 
         v_flex()
             .w(px(160.))
+            .max_w_full()
             .flex_none()
             .gap_1()
             .children(self.render_cover_tile(editor, None, 160., caption, cx))
@@ -1446,6 +1439,7 @@ impl TapeRoot {
         });
         let tile = div()
             .size(px(size))
+            .max_w_full()
             .relative()
             .rounded_md()
             .overflow_hidden()
@@ -1472,6 +1466,8 @@ impl TapeRoot {
         let mut elements = vec![tile.into_any_element()];
         elements.extend(caption.map(|caption| {
             div()
+                .min_w_0()
+                .line_clamp(3)
                 .text_size(rems(11. / 16.))
                 .text_color(t.text_muted)
                 .child(caption)
@@ -1570,7 +1566,15 @@ impl TapeRoot {
             });
         let regroup = (!moved.is_empty() && !matches!(editor.origin, EditorOrigin::Artist { .. })).then(|| {
             let album = match evaluation.change(TrackField::Album) {
-                Some(Ok(Change::Set(value))) => Some(draft::display(value)),
+                Some(Ok(Change::Set(value))) => {
+                    let value = draft::display(value);
+                    let mut chars = value.chars();
+                    let mut label: String = chars.by_ref().take(64).collect();
+                    if chars.next().is_some() {
+                        label.push('…');
+                    }
+                    Some(label)
+                },
                 _ => None,
             };
             match album {
@@ -1590,6 +1594,7 @@ impl TapeRoot {
             .is_some_and(|at| at.elapsed() < DISCARD_WINDOW);
         let message: gpui::AnyElement = match &editor.phase {
             Phase::Failed(error) => div()
+                .line_clamp(3)
                 .text_color(t.text_error)
                 .child(error.clone())
                 .into_any_element(),
@@ -1625,32 +1630,32 @@ impl TapeRoot {
             Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
         });
 
-        h_flex()
-            .pt(px(12.))
-            .border_t_1()
-            .border_color(t.divider)
-            .gap_3()
-            .child(div().flex_1().min_w_0().text_xs().child(message))
-            .child(secondary_button("editor-cancel", "Cancel", cancel))
-            .when(
-                matches!(
-                    editor.origin,
-                    EditorOrigin::Care(_) | EditorOrigin::CareYear(_)
-                ) && !editor.is_busy()
-                    && !has_changes,
-                |this| {
-                    this.child(secondary_button(
-                        "editor-care-skip",
-                        "Skip",
-                        Some(Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.close_overlay(window, cx);
-                            this.care_skip(window, cx);
-                        }))),
-                    ))
-                },
-            )
-            .child(primary_button("editor-save", save_label, save))
-            .into_any_element()
+        let skip = (matches!(
+            editor.origin,
+            EditorOrigin::Care(_) | EditorOrigin::CareYear(_)
+        ) && !editor.is_busy()
+            && !has_changes)
+            .then(|| {
+                secondary_button(
+                    "editor-care-skip",
+                    "Skip",
+                    Some(Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_overlay(window, cx);
+                        this.care_skip(window, cx);
+                    }))),
+                )
+            });
+        dialog_footer(
+            Some(message),
+            [secondary_button("editor-cancel", "Cancel", cancel)]
+                .into_iter()
+                .chain(skip)
+                .chain([primary_button("editor-save", save_label, save)]),
+        )
+        .pt(px(12.))
+        .border_t_1()
+        .border_color(t.divider)
+        .into_any_element()
     }
 }
 

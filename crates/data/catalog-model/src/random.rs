@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 
 use tape_core::ops::{
-    BlobId, DeviceId, DeviceKey, DiscoverySecret, NewTrack, Operation, OperationKind, PlaySource,
-    Readiness, TagField, TagValue, Timestamp, TrackField, TrackValue, readiness,
+    BlobId, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret, NewTrack, Operation,
+    OperationKind, PlaySource, Readiness, TagField, TagValue, Timestamp, TrackField, TrackValue,
+    readiness,
 };
 
 use crate::{Library, Replica};
@@ -88,7 +89,7 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::MoveTrackInTag { .. } => "MoveTrackInTag",
         OperationKind::RemoveTagFromTrack { .. } => "RemoveTagFromTrack",
         OperationKind::AddDevice { .. } => "AddDevice",
-        OperationKind::RenameDevice { .. } => "RenameDevice",
+        OperationKind::DescribeDevice { .. } => "DescribeDevice",
         OperationKind::RemoveDevice { .. } => "RemoveDevice",
         OperationKind::InitializeDiscoverySecret { .. } => "InitializeDiscoverySecret",
         OperationKind::AcquiredFile { .. } => "AcquiredFile",
@@ -119,6 +120,7 @@ impl Sim {
         let snapshot = self.replicas[device].snapshot();
         let tracks: Vec<_> = snapshot.tracks.keys().copied().collect();
         let tags: Vec<_> = snapshot.tags.keys().copied().collect();
+        let own = self.replicas[device].device();
         let devices: Vec<_> = snapshot.devices.keys().copied().collect();
         let tagged: Vec<_> = snapshot
             .tracks
@@ -230,18 +232,41 @@ impl Sim {
             // it), a key sometimes comes back under a new id.
             80..=81 => {
                 let n = rng.below(6) as u8;
+                let device = if n < 3 {
+                    own
+                } else if n == 3 {
+                    // Another replica's own id: it collides with that
+                    // replica's `DescribeDevice`.
+                    DeviceId(0x100 + rng.below(DEVICES) as u64)
+                } else {
+                    DeviceId(0x900 + n as u64)
+                };
                 OperationKind::AddDevice {
-                    device: DeviceId(0x900 + n as u64),
-                    key: device_key(n / 2),
+                    device,
+                    // One id, one key.
+                    key: device_key(if device.0 < 0x900 {
+                        device.0 as u8
+                    } else {
+                        n / 2
+                    }),
                     name: rng.pick(&DEVICE_NAMES)?.to_string(),
                 }
             }
-            82 => OperationKind::RenameDevice {
-                device: *rng.pick(&devices)?,
+            82 | 91 if snapshot.devices.contains_key(&own) => OperationKind::DescribeDevice {
+                device: own,
                 name: rng.pick(&DEVICE_NAMES)?.to_string(),
+                platform: *rng.pick(&[
+                    DevicePlatform::Linux,
+                    DevicePlatform::Ios,
+                    DevicePlatform::Android,
+                ])?,
             },
+            82 | 91 => return None,
             83 => OperationKind::RemoveDevice {
-                device: *rng.pick(&devices)?,
+                // Not its own: a device that left no longer describes itself.
+                device: *rng
+                    .pick(&devices.iter().filter(|&&d| d != own).collect::<Vec<_>>())?
+                    .to_owned(),
             },
             84 => OperationKind::InitializeDiscoverySecret {
                 secret: DiscoverySecret([rng.below(4) as u8; 32]),

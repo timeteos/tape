@@ -6,8 +6,8 @@ use tape_app::{
 };
 
 use crate::components::ui::{
-    OnClick, card, checkbox, chip, field_label, h_flex, header_button, modal_layer, v_flex,
-    warning_note,
+    OnClick, card, checkbox, chip, dialog_footer, dialog_header, field_label, h_flex, modal_layer,
+    secondary_button, v_flex, warning_note,
 };
 use crate::helpers::format_bytes;
 use crate::root::{Overlay, TapeRoot};
@@ -28,11 +28,7 @@ impl TapeRoot {
         }
     }
 
-    pub(crate) fn render_settings_modal(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    pub(crate) fn render_settings_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let appearance = section("Appearance").child(self.setting_choices(
             "Theme",
             self.settings.theme,
@@ -81,18 +77,12 @@ impl TapeRoot {
                 DeviceSettingsChange::SetRailSide,
                 cx,
             ));
-        let viewport = window.viewport_size();
-        let body = card((viewport.width * 0.9).as_f32().min(520.))
-            .max_h(viewport.height * 0.9)
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Settings"),
-            )
+        let body = card(520.)
+            .child(dialog_header("Settings", None::<&str>, None))
             .child(
                 v_flex()
                     .id("settings-sections")
+                    .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .gap_3()
@@ -101,12 +91,16 @@ impl TapeRoot {
                     .child(self.download_settings(cx))
                     .child(self.notification_settings(cx)),
             )
-            .child(h_flex().justify_end().child(header_button(
-                "close-settings",
-                "Close",
-                false,
-                cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-            )));
+            .child(dialog_footer(
+                None,
+                [secondary_button(
+                    "close-settings",
+                    "Close",
+                    Some(Box::new(cx.listener(|this, _, window, cx| {
+                        this.close_overlay(window, cx)
+                    }))),
+                )],
+            ));
         modal_layer(
             "settings-modal",
             body,
@@ -260,19 +254,18 @@ impl TapeRoot {
                 section.child(h_flex().flex_wrap().gap_2().child(field_label(label)).when(
                     permission == Permission::NotDetermined,
                     |row| {
-                        row.child(header_button(
+                        row.child(secondary_button(
                             "notification-permission",
                             if self.status_view.notification_permission_pending {
                                 "Waiting for permission…"
                             } else {
                                 "Allow notifications"
                             },
-                            false,
-                            cx.listener(|this, _, _, _| {
+                            Some(Box::new(cx.listener(|this, _, _, _| {
                                 this.dispatch(AppCommand::Notifications(
                                     NotificationCommand::RequestNotificationPermission,
                                 ));
-                            }),
+                            }))),
                         ))
                     },
                 ))

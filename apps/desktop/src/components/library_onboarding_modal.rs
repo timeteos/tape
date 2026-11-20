@@ -1,12 +1,15 @@
 use gpui::prelude::*;
-use gpui::{Context, Entity, PathPromptOptions, Window, div, px};
+use gpui::{AnyElement, Context, Entity, PathPromptOptions, Window, div, px};
 
 use tape_app::{
     AppCommand, ImportCommand, ImportProgressPhase, JoiningViewModel, OnboardingCommand,
 };
 
 use crate::components::text_input::{Edited, TextInput};
-use crate::components::ui::{h_flex, header_button, icon, modal_card, modal_layer, v_flex};
+use crate::components::ui::{
+    OnClick, card, dialog_footer, dialog_header, h_flex, icon, modal_layer, primary_button,
+    secondary_button, v_flex,
+};
 use crate::icons::Icon;
 use crate::root::overlays::{LibraryOnboarding, Overlay};
 use crate::root::{ImportState, LibraryOnboardingModal, TapeRoot};
@@ -83,130 +86,103 @@ impl TapeRoot {
         onboarding: &LibraryOnboarding,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let card = modal_card(460.)
-            .px(px(16.))
-            .py(px(16.))
-            .gap_3()
-            .children(match onboarding {
+        let cancel = || {
+            secondary_button(
+                "cancel-library-onboarding",
+                "Cancel",
+                Some(Box::new(cx.listener(|this, _, window, cx| {
+                    this.close_overlay(window, cx)
+                }))),
+            )
+        };
+        let t = theme();
+        let (title, body, buttons) =
+            match onboarding {
                 LibraryOnboarding::Create(input) => {
-                    self.render_create_library_modal_body(input.clone(), cx)
+                    let input = input.clone();
+                    (
+                        "Create library",
+                        v_flex()
+                            .gap_3()
+                            .child(
+                                div().text_color(t.text_muted).child(
+                                    "Choose the name shown for this library on your devices.",
+                                ),
+                            )
+                            .child(input.clone())
+                            .into_any_element(),
+                        vec![
+                            cancel(),
+                            primary_button(
+                                "confirm-create-library",
+                                "Create",
+                                Some(Box::new(cx.listener(move |this, _, _, cx| {
+                                    let name = input.read(cx).text().to_owned();
+                                    this.submit_create_library(&name);
+                                    cx.notify();
+                                }))),
+                            ),
+                        ],
+                    )
                 }
                 LibraryOnboarding::Join { input, .. } => {
-                    self.render_join_library_modal_body(input.clone(), cx)
+                    let input = input.clone();
+                    let submit: Option<OnClick> =
+                        (self.joining == JoiningViewModel::Idle).then(|| -> OnClick {
+                            Box::new(cx.listener({
+                                let input = input.clone();
+                                move |this, _, _, cx| {
+                                    let code = input.read(cx).text().to_owned();
+                                    this.submit_join_library(&code);
+                                    cx.notify();
+                                }
+                            }))
+                        });
+                    (
+                    "Join a library",
+                    v_flex().gap_3().child(div().text_color(t.text_muted).child(
+                        "On a device that has the library, open the library info and choose \
+                         \"Add a device\", then type the code it shows. Both devices must be on \
+                         the same network.",
+                    )).child(input).into_any_element(),
+                    vec![cancel(), primary_button(
+                        "confirm-join-library",
+                        if submit.is_some() { "Join" } else { "Joining…" },
+                        submit,
+                    )],
+                )
                 }
-                LibraryOnboarding::Import => self.render_import_music_modal_body(cx),
-            })
-            .child(div().flex().justify_between().child(header_button(
-                "close-library-onboarding-modal",
-                "Close",
-                false,
-                cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-            )));
+                LibraryOnboarding::Import => {
+                    let (body, buttons) = self.render_import_music_modal_body(cx, cancel);
+                    (
+                        "Import music",
+                        v_flex().gap_3().children(body).into_any_element(),
+                        buttons,
+                    )
+                }
+            };
+        let card = card(460.)
+            .child(dialog_header(title, None::<&str>, None))
+            .child(
+                div()
+                    .id("onboarding-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .child(dialog_footer(None, buttons));
         modal_layer("library-onboarding-modal-backdrop", card, None)
     }
 
-    fn render_create_library_modal_body(
+    fn render_import_music_modal_body(
         &self,
-        input: Entity<TextInput>,
-        cx: &mut Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
+        cx: &Context<Self>,
+        cancel: impl Fn() -> AnyElement,
+    ) -> (Vec<AnyElement>, Vec<AnyElement>) {
         let t = theme();
-        vec![
-            div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("Create library")
-                .into_any_element(),
-            div()
-                .text_color(t.text_muted)
-                .child("Choose the name shown for this library on your devices.")
-                .into_any_element(),
-            input.clone().into_any_element(),
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(header_button(
-                    "cancel-create-library",
-                    "Cancel",
-                    false,
-                    cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-                ))
-                .child(header_button(
-                    "confirm-create-library",
-                    "Create",
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        let name = input.read(cx).text().to_owned();
-                        this.submit_create_library(&name);
-                        cx.notify();
-                    }),
-                ))
-                .into_any_element(),
-        ]
-    }
-
-    fn render_join_library_modal_body(
-        &self,
-        input: Entity<TextInput>,
-        cx: &mut Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
-        let t = theme();
-        vec![
-            div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("Join a library")
-                .into_any_element(),
-            div()
-                .text_color(t.text_muted)
-                .child(
-                    "On a device that has the library, open the library info and choose \
-                     \"Add a device\", then type the code it shows. Both devices must be on \
-                     the same network.",
-                )
-                .into_any_element(),
-            input.clone().into_any_element(),
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(header_button(
-                    "cancel-join-library",
-                    "Cancel",
-                    false,
-                    cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-                ))
-                .child(if self.joining == JoiningViewModel::Pairing {
-                    // Pairing takes a moment; not a second time meanwhile.
-                    div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .text_color(t.text_muted)
-                        .child("Joining…")
-                        .into_any_element()
-                } else {
-                    header_button(
-                        "confirm-join-library",
-                        "Join",
-                        false,
-                        cx.listener(move |this, _, _, cx| {
-                            let code = input.read(cx).text().to_owned();
-                            this.submit_join_library(&code);
-                            cx.notify();
-                        }),
-                    )
-                })
-                .into_any_element(),
-        ]
-    }
-
-    fn render_import_music_modal_body(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let t = theme();
-        let mut children = vec![
-            div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("Import music")
-                .into_any_element(),
-        ];
+        let mut children = Vec::new();
+        let mut buttons = Vec::new();
 
         match &self.import_state {
             ImportState::Idle => {
@@ -221,9 +197,16 @@ impl TapeRoot {
                         .hover(|style| style.bg(theme().bg_muted))
                         .text_color(t.text_muted)
                         .child(icon(Icon::FolderOpen, 20., t.text_muted))
-                        .child("Browse for music or playlists…")
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child("Browse for music or playlists…"),
+                        )
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.import_state = ImportState::PickingPath;
+                            this.ui_generation += 1;
+                            let generation = this.ui_generation;
                             cx.notify();
 
                             let receiver = cx.prompt_for_paths(PathPromptOptions {
@@ -239,8 +222,10 @@ impl TapeRoot {
                                     Ok(Ok(Some(paths))) => paths,
                                     _ => {
                                         let _ = this.update(cx, |this, cx| {
-                                            this.import_state = ImportState::Idle;
-                                            cx.notify();
+                                            if this.ui_generation == generation {
+                                                this.import_state = ImportState::Idle;
+                                                cx.notify();
+                                            }
                                         });
                                         return;
                                     }
@@ -248,13 +233,18 @@ impl TapeRoot {
 
                                 let Some(path) = paths.into_iter().next() else {
                                     let _ = this.update(cx, |this, cx| {
-                                        this.import_state = ImportState::Idle;
-                                        cx.notify();
+                                        if this.ui_generation == generation {
+                                            this.import_state = ImportState::Idle;
+                                            cx.notify();
+                                        }
                                     });
                                     return;
                                 };
 
                                 let _ = this.update(cx, |this, cx| {
+                                    if this.ui_generation != generation {
+                                        return;
+                                    }
                                     this.import_state =
                                         ImportState::Scanning { path: path.clone() };
                                     cx.notify();
@@ -276,6 +266,9 @@ impl TapeRoot {
                                     cx.spawn(async move |this, cx| {
                                         let (audio_files, playlists, problems) = scan_task.await;
                                         let _ = this.update(cx, |this, cx| {
+                                            if this.ui_generation != generation {
+                                                return;
+                                            }
                                             this.import_state = ImportState::Preview {
                                                 path,
                                                 audio_files,
@@ -305,6 +298,7 @@ impl TapeRoot {
                 children.push(
                     div()
                         .text_color(t.text_muted)
+                        .truncate()
                         .child(format!("Scanning {}...", path.display()))
                         .into_any_element(),
                 );
@@ -326,6 +320,7 @@ impl TapeRoot {
                             div()
                                 .text_sm()
                                 .text_color(t.text_secondary)
+                                .truncate()
                                 .child(path_display),
                         )
                         .child(div().text_sm().child(format!(
@@ -343,39 +338,32 @@ impl TapeRoot {
                         .into_any_element(),
                 );
 
-                if audio_files > 0 || *playlists > 0 || *problems > 0 {
-                    children.push(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(header_button(
-                                "confirm-import",
-                                "Import",
-                                false,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.import_state = ImportState::Importing {
-                                        path: import_path.clone(),
-                                    };
-                                    cx.notify();
-                                    let path = import_path.clone();
-                                    // The import runs in the background; the
-                                    // modal follows it until it is closed.
-                                    this.dispatch(AppCommand::Imports(ImportCommand::ImportPath(
-                                        path,
-                                    )));
-                                }),
-                            ))
-                            .child(header_button(
-                                "cancel-import-preview",
-                                "Pick another file or folder",
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    this.import_state = ImportState::Idle;
-                                    cx.notify();
-                                }),
-                            ))
-                            .into_any_element(),
-                    );
+                let found = audio_files > 0 || *playlists > 0;
+                if found {
+                    buttons.push(cancel());
+                }
+                buttons.push(secondary_button(
+                    "pick-another-import",
+                    "Pick another…",
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.import_state = ImportState::Idle;
+                        cx.notify();
+                    }))),
+                ));
+                if found {
+                    buttons.push(primary_button(
+                        "confirm-import",
+                        "Import",
+                        Some(Box::new(cx.listener(move |this, _, _, cx| {
+                            this.import_state = ImportState::Importing {
+                                path: import_path.clone(),
+                            };
+                            this.dispatch(AppCommand::Imports(ImportCommand::ImportPath(
+                                import_path.clone(),
+                            )));
+                            cx.notify();
+                        }))),
+                    ));
                 } else {
                     children.push(
                         div()
@@ -383,15 +371,7 @@ impl TapeRoot {
                             .child("No audio files or playlists found.")
                             .into_any_element(),
                     );
-                    children.push(header_button(
-                        "pick-another-folder",
-                        "Pick another file or folder",
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.import_state = ImportState::Idle;
-                            cx.notify();
-                        }),
-                    ));
+                    buttons.push(cancel());
                 }
             }
             ImportState::Importing { path } => {
@@ -467,6 +447,7 @@ impl TapeRoot {
                         .child(
                             div()
                                 .text_color(t.text_muted)
+                                .truncate()
                                 .child(format!("Importing from {}...", path.display())),
                         )
                         .child(
@@ -495,37 +476,38 @@ impl TapeRoot {
                 if !problems.is_empty() {
                     children.push(
                         v_flex()
-                            .id("import-problems")
                             .gap_1()
-                            .max_h(px(160.))
-                            .overflow_y_scroll()
                             .text_xs()
                             .text_color(t.text_muted)
-                            .children(problems.into_iter().map(|problem| div().child(problem)))
+                            .children(
+                                problems
+                                    .into_iter()
+                                    .map(|problem| div().truncate().child(problem)),
+                            )
                             .into_any_element(),
                     );
                 }
-                children.push(if running {
-                    header_button(
+                let close: OnClick =
+                    Box::new(cx.listener(|this, _, window, cx| this.close_overlay(window, cx)));
+                if running {
+                    // Closing the modal leaves the import running.
+                    buttons.push(secondary_button(
                         "cancel-import",
                         "Stop importing",
-                        false,
-                        cx.listener(|this, _, _, cx| {
+                        Some(Box::new(cx.listener(|this, _, _, cx| {
                             this.dispatch(AppCommand::Imports(ImportCommand::CancelImports));
                             cx.notify();
-                        }),
-                    )
+                        }))),
+                    ));
+                    buttons.push(secondary_button("close-import", "Close", Some(close)));
                 } else {
-                    header_button(
-                        "close-import",
-                        "Close",
-                        false,
-                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-                    )
-                });
+                    buttons.push(primary_button("close-import", "Done", Some(close)));
+                }
             }
         }
-
-        children
+        if buttons.is_empty() {
+            buttons.push(cancel());
+        }
+        (children, buttons)
     }
 }

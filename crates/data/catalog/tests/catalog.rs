@@ -414,15 +414,18 @@ async fn members_are_added_renamed_and_removed_for_good() {
     let phone = empty_catalog(PHONE).await;
     let key = device_key;
 
-    let laptop_id = ops::DeviceId(0x11);
-    let phone_id = ops::DeviceId(0x22);
+    let laptop_id = LAPTOP;
+    let phone_id = PHONE;
     laptop
         .add_device(laptop_id, key(1), "Laptop")
         .await
         .unwrap();
     laptop.add_device(phone_id, key(2), "Phone").await.unwrap();
     sync(&laptop, &phone).await;
-    phone.rename_device(phone_id, "My phone").await.unwrap();
+    phone
+        .describe_device(phone_id, "My phone", ops::DevicePlatform::Android)
+        .await
+        .unwrap();
     sync(&phone, &laptop).await;
 
     let names: Vec<_> = laptop
@@ -466,10 +469,74 @@ async fn members_are_added_renamed_and_removed_for_good() {
         );
     }
     assert!(matches!(
-        phone.rename_device(phone_id, "Lost").await,
+        phone
+            .describe_device(phone_id, "Lost", ops::DevicePlatform::Android)
+            .await,
         Err(CatalogError::NotFound(_))
     ));
     assert_eq!(snapshot(&laptop).await, snapshot(&phone).await);
+}
+
+#[tokio::test]
+async fn a_device_description_wins_over_pairing_names_in_any_order() {
+    // ADR 0001, DescribeDevice: the pairing names never replace it.
+    let tablet = DeviceId(0x3c);
+    let at = |author, timestamp, kind| Operation {
+        id: OpId::new(author, 1),
+        timestamp: Timestamp(timestamp),
+        kind,
+    };
+    let add = |author, timestamp, name: &str| {
+        at(
+            author,
+            timestamp,
+            OperationKind::AddDevice {
+                device: PHONE,
+                key: device_key(2),
+                name: name.into(),
+            },
+        )
+    };
+    let first = add(LAPTOP, 10, "Phone");
+    let describe = at(
+        PHONE,
+        20,
+        OperationKind::DescribeDevice {
+            device: PHONE,
+            name: "My phone".into(),
+            platform: ops::DevicePlatform::Android,
+        },
+    );
+    let later = add(tablet, 30, "Paired by tablet");
+
+    let mut results = Vec::new();
+    for order in [[&first, &describe, &later], [&first, &later, &describe]] {
+        let catalog = empty_catalog(DeviceId(0x4d)).await;
+        for operation in order {
+            catalog.append(vec![operation.clone()]).await.unwrap();
+        }
+        results.push(catalog.devices().await.unwrap());
+    }
+    assert_eq!(results[0], results[1]);
+    assert_eq!(results[0].len(), 1);
+    assert_eq!(results[0][0].name, "My phone");
+    assert_eq!(results[0][0].platform, Some(ops::DevicePlatform::Android));
+
+    // A device cannot describe another one.
+    let catalog = empty_catalog(DeviceId(0x4d)).await;
+    let other = at(
+        tablet,
+        40,
+        OperationKind::DescribeDevice {
+            device: PHONE,
+            name: "Mine".into(),
+            platform: ops::DevicePlatform::Linux,
+        },
+    );
+    assert!(matches!(
+        catalog.append(vec![other]).await,
+        Err(CatalogError::InvalidOperation(..))
+    ));
 }
 
 #[tokio::test]
@@ -839,7 +906,7 @@ async fn device_rows(catalog: &Catalog) -> Vec<String> {
     let mut rows = catalog
         .connection_for_tests()
         .query(
-            "SELECT id, key, name, name_v, removed FROM devices ORDER BY id",
+            "SELECT id, key, name, name_v, removed, platform FROM devices ORDER BY id",
             (),
         )
         .await
@@ -847,7 +914,7 @@ async fn device_rows(catalog: &Catalog) -> Vec<String> {
     let mut lines = Vec::new();
     while let Some(row) = rows.next().await.unwrap() {
         lines.push(
-            (0..5)
+            (0..6)
                 .map(|i| format!("{:?}", row.get_value(i).unwrap()))
                 .collect::<Vec<_>>()
                 .join(" | "),
@@ -860,14 +927,17 @@ async fn device_rows(catalog: &Catalog) -> Vec<String> {
 async fn a_member_renamed_while_removed_ends_the_same_everywhere() {
     let laptop = empty_catalog(LAPTOP).await;
     let phone = empty_catalog(PHONE).await;
-    let member = ops::DeviceId(0x33);
+    let member = PHONE;
     laptop
         .add_device(member, device_key(3), "Old")
         .await
         .unwrap();
     sync(&laptop, &phone).await;
     // Concurrently: the phone renames it, the laptop removes it.
-    phone.rename_device(member, "New").await.unwrap();
+    phone
+        .describe_device(member, "New", ops::DevicePlatform::Ios)
+        .await
+        .unwrap();
     laptop.remove_device(member).await.unwrap();
     // Each applies the other's in the opposite order.
     sync(&phone, &laptop).await;
@@ -3150,7 +3220,7 @@ async fn previous_schema_is_rejected_without_legacy_support() {
         .unwrap();
     drop(catalog);
     match Catalog::open(path).await {
-        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 24")),
+        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 25")),
         _ => panic!("schema 23 must require recreating the library"),
     }
 }

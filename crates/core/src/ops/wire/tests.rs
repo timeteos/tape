@@ -141,9 +141,10 @@ fn every_kind() -> Vec<OperationKind> {
             key: DeviceKey([3; 33]),
             name: "Phone".into(),
         },
-        OperationKind::RenameDevice {
+        OperationKind::DescribeDevice {
             device: DeviceId(77),
             name: "Old phone".into(),
+            platform: DevicePlatform::Android,
         },
         OperationKind::RemoveDevice {
             device: DeviceId(77),
@@ -244,6 +245,60 @@ fn tag_names_have_at_most_64_characters() {
     assert_eq!(
         rename("x".repeat(65)),
         Err(super::super::InvalidOperation::TagNameTooLong(65))
+    );
+}
+
+#[test]
+fn device_platforms_round_trip_and_unknown_codes_are_rejected() {
+    let describe = |platform| {
+        op(OperationKind::DescribeDevice {
+            device: LAPTOP,
+            name: "Laptop".into(),
+            platform,
+        })
+    };
+    for platform in [
+        DevicePlatform::Linux,
+        DevicePlatform::MacOs,
+        DevicePlatform::Windows,
+        DevicePlatform::Android,
+        DevicePlatform::Ios,
+    ] {
+        let operation = describe(platform);
+        let mut bytes = encode(&operation).unwrap();
+        assert_eq!(*bytes.last().unwrap(), platform as u8);
+        assert_eq!(decode(&bytes).unwrap(), operation);
+        for tag in [0, 6] {
+            *bytes.last_mut().unwrap() = tag;
+            assert!(matches!(
+                decode(&bytes),
+                Err(DecodeError::UnknownTag {
+                    what: "device platform",
+                    tag: t
+                }) if t == tag
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_device_only_describes_itself_with_a_name() {
+    let describe = |device, name: &str| {
+        op(OperationKind::DescribeDevice {
+            device,
+            name: name.into(),
+            platform: DevicePlatform::Linux,
+        })
+        .validate()
+    };
+    assert!(describe(LAPTOP, "Laptop").is_ok());
+    assert_eq!(
+        describe(DeviceId(5), "Laptop"),
+        Err(super::super::InvalidOperation::DescribeOtherDevice)
+    );
+    assert_eq!(
+        describe(LAPTOP, ""),
+        Err(super::super::InvalidOperation::EmptyRequiredText)
     );
 }
 

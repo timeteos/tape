@@ -1,13 +1,14 @@
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Local};
 use gpui::prelude::*;
 use gpui::{Context, SharedString, Window, div, px, rems};
 
-use tape_app::{AppCommand, DeviceCommand};
+use tape_app::{AppCommand, DeviceCommand, DevicePlatform};
 
 use crate::components::library_export::Export;
 use crate::components::ui::{
-    ghost_icon_button, h_flex, link_button, modal_card, modal_layer, v_flex,
+    dialog_header, h_flex, icon, link_button, modal_card, modal_layer, sidebar_row, v_flex,
 };
 use crate::icons::Icon;
 use crate::root::{Overlay, TapeRoot};
@@ -51,54 +52,66 @@ impl TapeRoot {
     pub(crate) fn render_library_info_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let mut navigation = v_flex()
+            .id("library-navigation")
             .w(px(138.))
+            .max_w(gpui::relative(0.4))
+            .min_h_0()
+            .overflow_y_scroll()
             .border_r_1()
             .border_color(t.border_modal)
             .flex_none()
             .p(px(8.))
             .gap_1();
-        for (section, label) in ["Listening", "Devices", "Downloads", "Leave library"]
-            .into_iter()
-            .enumerate()
+        for (section, (label, glyph)) in [
+            ("Listening", Icon::ChartBar),
+            ("Devices", Icon::MonitorSmartphone),
+            ("Files", Icon::FolderOpen),
+            ("Leave library", Icon::LogOut),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            if section == 3 {
+            let leave = section == 3;
+            if leave {
                 navigation = navigation.child(div().flex_1());
             }
             navigation = navigation.child(
-                div()
-                    .id(("library-section", section))
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded_sm()
-                    .when(self.library_section == section, |d| d.bg(t.bg_input))
-                    .text_color(if section == 3 {
-                        t.danger_text
-                    } else {
-                        t.text_primary
-                    })
-                    .cursor_pointer()
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.library_section = section;
-                        if section == 0 {
-                            this.request_listening_stats(this.stats_period, 0);
-                        }
-                        cx.notify();
-                    })),
+                sidebar_row(
+                    ("library-section", section),
+                    self.library_section == section,
+                    icon(glyph, 14., if leave { t.danger_text } else { t.icon_muted }),
+                )
+                .when(leave, |row| row.text_color(t.danger_text))
+                .child(div().min_w_0().truncate().child(label))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.library_section = section;
+                    if section == 0 {
+                        this.request_listening_stats(this.stats_period, 0);
+                    }
+                    cx.notify();
+                })),
             );
         }
         let pane = match self.library_section {
             0 => self.render_listening_stats(cx),
             1 => self.render_devices_section(cx),
-            2 => self.render_downloads_section(cx),
+            2 => self.render_files_section(cx),
             _ => self.render_leave_section(cx),
         };
         let card = modal_card(690.)
             .h(px(760.))
-            .max_h(gpui::relative(0.9))
-            .max_w_full()
             .py(px(4.))
-            .child(self.render_library_info_header(cx))
+            .child(
+                dialog_header(
+                    self.library_info_view.library_name.clone(),
+                    None::<&str>,
+                    Some(Box::new(cx.listener(|this, _, window, cx| {
+                        this.close_overlay(window, cx)
+                    }))),
+                )
+                .px(px(10.))
+                .h(px(40.)),
+            )
             .child(Self::sidebar_divider())
             .child(
                 div().flex().flex_1().min_h_0().child(navigation).child(
@@ -119,34 +132,6 @@ impl TapeRoot {
                 this.close_overlay(window, cx)
             }))),
         )
-    }
-
-    /// The library's name, and closing.
-    fn render_library_info_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = theme();
-        h_flex()
-            .w_full()
-            .h(px(40.))
-            .flex_none()
-            .px(px(10.))
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(t.text_primary)
-                    .child(self.library_info_view.library_name.clone()),
-            )
-            .child(ghost_icon_button(
-                "close-library-info",
-                Icon::Close,
-                cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-            ))
-            .into_any_element()
     }
 
     /// A section's title line: the title, and what acts on the section at
@@ -188,34 +173,42 @@ impl TapeRoot {
             .pb(px(4.))
             .child(Self::modal_section_title("Devices", add));
         for device in &info.devices {
-            let status = if device.this_device {
-                "this device".to_owned()
+            let (glyph, platform) = match device.platform {
+                Some(DevicePlatform::Linux) => (Icon::OsLinux, "Computer · Linux"),
+                Some(DevicePlatform::MacOs) => (Icon::OsApple, "Computer · macOS"),
+                Some(DevicePlatform::Windows) => (Icon::OsWindows, "Computer · Windows"),
+                Some(DevicePlatform::Android) => (Icon::OsAndroid, "Phone · Android"),
+                Some(DevicePlatform::Ios) => (Icon::OsApple, "Phone · iOS"),
+                None => (Icon::MonitorSmartphone, "Unknown device"),
+            };
+            let (status, problem) = if device.this_device {
+                ("This device".to_owned(), false)
             } else {
                 sync_status(&device.sync)
             };
             let mut row = h_flex()
-                .id(SharedString::from(format!("device-{}", device.id)))
                 .w_full()
-                .h(px(28.))
-                .flex_none()
+                .py(px(5.))
                 .gap_2()
-                .text_size(rems(13. / 16.))
+                .child(icon(glyph, 20., t.icon_muted))
                 .child(
-                    div()
+                    v_flex()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_color(t.text_primary)
-                        .child(device.name.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(px(200.))
-                        .truncate()
-                        .text_xs()
-                        .text_color(t.text_muted)
-                        .child(status),
+                        .child(
+                            div()
+                                .truncate()
+                                .text_sm()
+                                .text_color(t.text_primary)
+                                .child(device.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_xs()
+                                .text_color(if problem { t.text_error } else { t.text_muted })
+                                .child(format!("{platform} · {status}")),
+                        ),
                 );
             if !device.this_device {
                 let device_id = device.id.clone();
@@ -285,7 +278,7 @@ impl TapeRoot {
 
     /// The library's files on this device: downloading, cancelling or
     /// removing them all, and what came of the last request.
-    fn render_downloads_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_files_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let muted = |text: String| {
             div()
@@ -406,24 +399,48 @@ impl TapeRoot {
 }
 
 /// One line about syncing with a device.
-fn sync_status(sync: &tape_app::DeviceSyncViewModel) -> String {
+fn sync_status(sync: &tape_app::DeviceSyncViewModel) -> (String, bool) {
     use tape_app::SyncProblem;
     if let Some(progress) = sync.progress {
-        return if progress.to_send > 0 {
+        let label = if progress.to_send > 0 {
             format!("sending {}/{}", progress.sent, progress.to_send)
         } else if progress.to_receive > 0 {
             format!("receiving {}/{}", progress.received, progress.to_receive)
         } else {
             "syncing".to_owned()
         };
+        return (label, false);
     }
-    match &sync.problem {
+    let label = match &sync.problem {
         Some(SyncProblem::Unreachable) => "not reachable".to_owned(),
         Some(SyncProblem::Interrupted) => "sync interrupted".to_owned(),
         Some(SyncProblem::LibraryNotOpen) => "library not open there".to_owned(),
         Some(SyncProblem::ClockAhead) => "a clock is ahead: check the dates".to_owned(),
         Some(SyncProblem::Failed(message)) => format!("sync failed: {message}"),
-        None if sync.last_synced_at_ms.is_some() => "up to date".to_owned(),
-        None => "not synced yet".to_owned(),
-    }
+        None => sync
+            .last_synced_at_ms
+            .and_then(|ms| DateTime::from_timestamp_millis(i64::try_from(ms).ok()?))
+            .map_or_else(
+                || "Never synced".to_owned(),
+                |when| {
+                    let now = Local::now();
+                    let elapsed = now.signed_duration_since(when);
+                    let relative = match elapsed.num_minutes() {
+                        ..=0 => "just now".to_owned(),
+                        minutes @ 1..=59 => format!("{minutes} min ago"),
+                        _ if elapsed.num_hours() < 24 => format!("{} h ago", elapsed.num_hours()),
+                        _ if elapsed.num_days() == 1 => "1 day ago".to_owned(),
+                        _ if elapsed.num_days() < 7 => format!("{} days ago", elapsed.num_days()),
+                        _ => {
+                            return format!(
+                                "Synced on {}",
+                                when.with_timezone(&Local).format("%Y-%m-%d")
+                            );
+                        }
+                    };
+                    format!("Synced {relative}")
+                },
+            ),
+    };
+    (label, sync.problem.is_some())
 }

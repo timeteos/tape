@@ -31,7 +31,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 24;
+pub const CATALOG_SCHEMA_VERSION: i64 = 25;
 
 #[derive(toasty::Model)]
 #[table = "schema_meta"]
@@ -156,6 +156,7 @@ pub(crate) struct Tag {
 #[derive(toasty::Model)]
 #[table = "devices"]
 pub(crate) struct Device {
+    pub(crate) platform: Option<i64>,
     #[key]
     pub(crate) id: i64,
     pub(crate) key: Vec<u8>,

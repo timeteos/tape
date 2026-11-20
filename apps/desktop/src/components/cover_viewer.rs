@@ -12,11 +12,6 @@ use crate::helpers::format_bytes;
 use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
 
-/// The space left around the image, in pixels.
-const MARGIN: f32 = 48.;
-/// The caption pill under the image and the gap above it, in pixels.
-const CAPTION_HEIGHT: f32 = 40.;
-
 pub(crate) struct CoverViewer {
     /// The album's thumbnail, shown until the original is known.
     thumbnail: Option<PathBuf>,
@@ -60,7 +55,6 @@ impl TapeRoot {
     pub(crate) fn render_cover_viewer(
         &self,
         viewer: &CoverViewer,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
@@ -77,26 +71,30 @@ impl TapeRoot {
             Some(Ok(None)) => "Original not on this device".to_owned(),
             Some(Err(error)) => error.clone(),
         };
-        // The image's box in pixels: a box sized by flex or percentages lets
-        // the image take its own size, and it is cropped.
-        let viewport = window.viewport_size();
-        let width = (viewport.width - px(2. * MARGIN)).max(px(0.));
-        let height = (viewport.height - px(2. * MARGIN + CAPTION_HEIGHT)).max(px(0.));
         let body = v_flex()
+            .size_full()
+            .max_w_full()
+            .max_h_full()
+            .p(px(32.))
             .id("cover-viewer")
             .items_center()
             .gap_2()
             .children(path.map(|path| {
-                img(path)
-                    .w(width)
-                    .h(height)
-                    .flex_none()
-                    .object_fit(ObjectFit::Contain)
+                div().w_full().flex_1().min_h_0().relative().child(
+                    img(path)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
             }))
             .child(
                 // On a pill: the backdrop is light in the light theme.
                 div()
                     .flex_none()
+                    .max_w_full()
+                    .truncate()
                     .px_2()
                     .py_1()
                     .rounded_md()

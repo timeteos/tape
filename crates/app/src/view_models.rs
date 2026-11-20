@@ -551,6 +551,7 @@ pub struct StorageViewModel {
 /// A member of the library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceViewModel {
+    pub platform: Option<tape_core::ops::DevicePlatform>,
     /// Its device id in this library (to remove it).
     pub id: String,
     /// The device on the network: what syncing is reported by.

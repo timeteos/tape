@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/6`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/7`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -280,7 +280,8 @@ track_tag_positions
                 tag_id, track_id,                     where the track sits in the tag,
                 position, position_v                  one row per (tag, track)
 observed        author, device, sequence              each author's latest Observed clock
-devices         id, key, name, name_v, removed        every membership ever added
+devices         id, key, name, name_v,                every membership ever added;
+                platform, removed                     platform is null until described
 discovery_secret secret, secret_v                     one row at most
 remote_storage  blob_id, device                       one row per device that reports
                                                       having the file
@@ -678,9 +679,10 @@ Applying it:
 - Inserts the `devices` row `(id, key, name)` with `name_v` = this
   operation's version. If the row exists (the same membership written by
   the joiner and by the member that paired it), only the name is updated,
-  if the version is higher.
+  if the version is higher and the device has not described itself yet
+  (`platform IS NULL`, see `DescribeDevice`).
 - A removed membership stays removed: the row keeps saying `removed`. Its
-  name still follows the versions, though nobody sees it, so that every
+  name still follows the same rule, though nobody sees it, so that every
   device ends with the same row whatever order the operations came in.
 - A key may have several rows: a device removed and paired again has its
   old id `removed` and a new one. The member that
@@ -696,13 +698,21 @@ Unknown keys are accepted: an offline device may have missed their additions.
 An active row permits a key paired again. The network proofs and per-request
 checks are specified in [0004](0004-network-and-pairing.md).
 
-#### `RenameDevice`: the user renamed a device
+#### `DescribeDevice`: what a device says about itself
 
-Fields: device id, new name.
+Fields: device id, name, platform (1 Linux, 2 macOS, 3 Windows, 4 Android,
+5 iOS). Only the device itself writes it: `device` must be the author, or
+the operation is invalid. It is written at start and when the user renames
+the device.
 
-- `UPDATE devices SET name = ?, name_v = ? WHERE id = ? AND ? > name_v`,
-  also on a removed membership, where it changes nothing visible (see
-  `AddDevice`).
+- `UPDATE devices SET name = ?, platform = ?, name_v = ? WHERE id = ? AND
+  (platform IS NULL OR name_v < ?)`, also on a removed membership, where it
+  changes nothing visible (see `AddDevice`).
+- Why: the names written at pairing (by the joiner and by the member that
+  paired it) are guesses. The device's own description wins over them in
+  any delivery order: a described row ignores later `AddDevice` names, and
+  the first description replaces whatever name pairing left, whatever its
+  version.
 
 #### `RemoveDevice`: a device was removed from the library
 
@@ -713,7 +723,7 @@ again (see `AddDevice`).
 - Marks the `devices` row `removed`; the row stays. It exists: whoever
   removed the device had applied its `AddDevice`, so the receiver has too
   (causal delivery). The removal wins over everything concurrent: a later
-  `AddDevice` or `RenameDevice` for that id does not make it a member
+  `AddDevice` or `DescribeDevice` for that id does not make it a member
   again (only its hidden name still follows the versions, see `AddDevice`).
   It removes a membership, not
   a key: the device may be paired again, and becomes a member under a new
@@ -1045,7 +1055,7 @@ failure: the whole request is answered with `BadRequest`.
 
 #### Messages
 
-Protocol identifier: **`tape.replication/6`**. The version changes with any
+Protocol identifier: **`tape.replication/7`**. The version changes with any
 incompatible change to the messages; a device that does not serve this
 identifier answers `NoHandler` (section 7).
 
@@ -1114,7 +1124,7 @@ the kind's fields:
 | `AddTagToTrack` | 10 | `track: op_id`, `tag: op_id`, `position` |
 | `RemoveTagFromTrack` | 11 | `track: op_id`, `tag: op_id` |
 | `AddDevice` | 12 | `device: u64`, `key`: 33 bytes, `name: text` |
-| `RenameDevice` | 13 | `device: u64`, `name: text` |
+| `DescribeDevice` | 13 | `device: u64`, `name: text`, `platform: u8` |
 | `RemoveDevice` | 14 | `device: u64` |
 | `InitializeDiscoverySecret` | 15 | `secret`: 32 bytes |
 | `AcquiredFile` | 16 | `blob` |

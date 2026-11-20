@@ -534,6 +534,7 @@ pub(crate) async fn refresh_members(state: &AppState) {
             id: device.id.to_string(),
             peer: peer_id_of(&device.key).0,
             name: device.name,
+            platform: device.platform,
             this_device: device.key == own,
             sync: DeviceSyncViewModel::default(),
         })

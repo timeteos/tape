@@ -174,7 +174,10 @@ impl TapeRoot {
                 self.dispatch(AppCommand::Files(FileCommand::ClearDownloadFailures));
             }
             Overlay::LibraryInfo => self.leave_armed_at = None,
-            Overlay::LibraryOnboarding(_) => self.import_state = ImportState::Idle,
+            Overlay::LibraryOnboarding(LibraryOnboarding::Import) => {
+                self.ui_generation += 1;
+                self.import_state = ImportState::Idle;
+            }
             _ => {}
         }
     }
@@ -226,7 +229,7 @@ impl TapeRoot {
         match overlay {
             Overlay::Search(search) => self.render_search_modal(search, window, cx),
             Overlay::NewTag(tag) => self.render_new_tag_modal(tag, cx),
-            Overlay::Settings => self.render_settings_modal(window, cx),
+            Overlay::Settings => self.render_settings_modal(cx),
             Overlay::LibraryInfo => self.render_library_info_modal(cx),
             Overlay::Downloads => self.render_downloads_modal(cx),
             Overlay::LibraryOnboarding(onboarding) => {
@@ -241,7 +244,7 @@ impl TapeRoot {
             Overlay::TrackMenu(menu) => self.render_track_context_menu_overlay(menu, cx),
             Overlay::AlbumMenu(menu) => self.render_album_context_menu_overlay(menu, cx),
             Overlay::TagMenu(menu) => self.render_tag_context_menu_overlay(menu, cx),
-            Overlay::Cover(viewer) => self.render_cover_viewer(viewer, window, cx),
+            Overlay::Cover(viewer) => self.render_cover_viewer(viewer, cx),
         }
     }
 }

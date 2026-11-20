@@ -7367,6 +7367,7 @@ name = "tape"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "chrono",
  "clap",
  "gpui",
  "gpui_platform",

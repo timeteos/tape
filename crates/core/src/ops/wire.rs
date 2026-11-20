@@ -13,7 +13,7 @@
 //! [`Encoder`] and [`Decoder`] are public so that protocol crates can frame
 //! their messages the same way.
 
-use super::{Position, TagField, TagValue};
+use super::{DevicePlatform, Position, TagField, TagValue};
 use std::fmt;
 
 use super::clock::{Clock, Timestamp};
@@ -102,7 +102,7 @@ mod kind {
     pub const ADD_TAG_TO_TRACK: u8 = 10;
     pub const REMOVE_TAG_FROM_TRACK: u8 = 11;
     pub const ADD_DEVICE: u8 = 12;
-    pub const RENAME_DEVICE: u8 = 13;
+    pub const DESCRIBE_DEVICE: u8 = 13;
     pub const REMOVE_DEVICE: u8 = 14;
     pub const INITIALIZE_DISCOVERY_SECRET: u8 = 15;
     pub const ACQUIRED_FILE: u8 = 16;
@@ -134,7 +134,7 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
         OperationKind::AddTagToTrack { .. } => kind::ADD_TAG_TO_TRACK,
         OperationKind::RemoveTagFromTrack { .. } => kind::REMOVE_TAG_FROM_TRACK,
         OperationKind::AddDevice { .. } => kind::ADD_DEVICE,
-        OperationKind::RenameDevice { .. } => kind::RENAME_DEVICE,
+        OperationKind::DescribeDevice { .. } => kind::DESCRIBE_DEVICE,
         OperationKind::RemoveDevice { .. } => kind::REMOVE_DEVICE,
         OperationKind::InitializeDiscoverySecret { .. } => kind::INITIALIZE_DISCOVERY_SECRET,
         OperationKind::AcquiredFile { .. } => kind::ACQUIRED_FILE,
@@ -404,10 +404,15 @@ impl Encoder {
                 self.bytes.extend_from_slice(&key.0);
                 self.text(name)?;
             }
-            OperationKind::RenameDevice { device, name } => {
-                self.u8(kind::RENAME_DEVICE);
+            OperationKind::DescribeDevice {
+                device,
+                name,
+                platform,
+            } => {
+                self.u8(kind::DESCRIBE_DEVICE);
                 self.u64(device.0);
                 self.text(name)?;
+                self.u8(*platform as u8);
             }
             OperationKind::RemoveDevice { device } => {
                 self.u8(kind::REMOVE_DEVICE);
@@ -672,9 +677,16 @@ impl<'a> Decoder<'a> {
                 key: DeviceKey(self.take()?),
                 name: self.text()?,
             },
-            kind::RENAME_DEVICE => OperationKind::RenameDevice {
+            kind::DESCRIBE_DEVICE => OperationKind::DescribeDevice {
                 device: DeviceId(self.u64()?),
                 name: self.text()?,
+                platform: {
+                    let tag = self.u8()?;
+                    DevicePlatform::from_code(tag).ok_or(DecodeError::UnknownTag {
+                        what: "device platform",
+                        tag,
+                    })?
+                },
             },
             kind::REMOVE_DEVICE => OperationKind::RemoveDevice {
                 device: DeviceId(self.u64()?),

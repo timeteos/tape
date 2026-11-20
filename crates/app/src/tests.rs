@@ -414,8 +414,8 @@ fn system_rename_updates_library_info_and_membership_once() {
         let operations = state.library.catalog.operations().await.unwrap();
         assert_eq!(operations.len(), before + 1);
         assert!(matches!(&operations.last().unwrap().kind,
-            OperationKind::RenameDevice { device, name }
-            if *device == state.library.device_id() && name == "Nouveau nom éè"));
+            OperationKind::DescribeDevice { device, name, platform }
+            if *device == state.library.device_id() && name == "Nouveau nom éè" && Some(*platform) == crate::DevicePlatform::current()));
         // Opening the modal again, or a temporarily unavailable native API,
         // must not announce another name or produce duplicate operations.
         crate::devices::refresh_name(&state).await.unwrap();

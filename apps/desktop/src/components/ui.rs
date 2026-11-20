@@ -149,6 +149,41 @@ pub(crate) fn primary_button(
     on_click: Option<OnClick>,
 ) -> AnyElement {
     let t = theme();
+    filled_button(
+        id,
+        label,
+        on_click,
+        t.accent,
+        t.accent_on_fill,
+        t.accent_hover,
+    )
+}
+
+/// The red-filled button of a destructive dialog. Disabled: dimmed, no handler.
+pub(crate) fn danger_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on_click: Option<OnClick>,
+) -> AnyElement {
+    let t = theme();
+    filled_button(
+        id,
+        label,
+        on_click,
+        t.danger,
+        t.danger_on_fill,
+        t.danger_fill_hover,
+    )
+}
+
+fn filled_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on_click: Option<OnClick>,
+    fill: Rgba,
+    text: Rgba,
+    hover: Rgba,
+) -> AnyElement {
     let this = h_flex()
         .id(id)
         .flex_none()
@@ -157,11 +192,11 @@ pub(crate) fn primary_button(
         .rounded_sm()
         .text_xs()
         .font_weight(gpui::FontWeight::MEDIUM)
-        .bg(t.accent)
-        .text_color(t.accent_on_fill)
+        .bg(fill)
+        .text_color(text)
         .when(on_click.is_none(), |this| this.opacity(0.4))
         .child(label.into());
-    clickable(this, on_click, t.accent_hover, None).into_any_element()
+    clickable(this, on_click, hover, None).into_any_element()
 }
 
 /// A bordered neutral button.
@@ -538,10 +573,101 @@ pub(crate) fn checkbox(checked: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// The bare chrome of a dialog: width, surface, border, shadow, a column.
+/// Zed `ListItem`-style sidebar row: 24px tall, 14px icon, single-line label.
+pub(crate) fn sidebar_row(
+    id: impl Into<gpui::ElementId>,
+    selected: bool,
+    icon: gpui::AnyElement,
+) -> gpui::Stateful<gpui::Div> {
+    let t = theme();
+    h_flex()
+        .id(id)
+        .w_full()
+        .h(px(24.))
+        .px(px(6.))
+        .gap(px(6.))
+        .flex_none()
+        .rounded_sm()
+        .cursor_pointer()
+        .text_sm()
+        .text_color(if selected {
+            t.text_primary
+        } else {
+            t.text_muted
+        })
+        .relative()
+        .when(selected, |this| {
+            this.bg(t.bg_active).child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(2.))
+                    .bg(t.text_primary),
+            )
+        })
+        .when(!selected, |this| {
+            this.hover(|style| style.bg(theme().ghost_hover))
+        })
+        .child(icon)
+}
+
+/// The title and optional context of a dialog.
+pub(crate) fn dialog_header(
+    title: impl Into<SharedString>,
+    subtitle: Option<impl Into<SharedString>>,
+    close: Option<OnClick>,
+) -> Div {
+    let t = theme();
+    h_flex()
+        .flex_none()
+        .gap_2()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .truncate()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child(title.into()),
+                )
+                .children(subtitle.map(|subtitle| {
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .text_color(t.text_muted)
+                        .child(subtitle.into())
+                })),
+        )
+        .children(close.map(|on_click| ghost_icon_button("close-dialog", Icon::Close, on_click)))
+}
+
+/// Dialog buttons stay together at the trailing edge, beside a wrapping message.
+pub(crate) fn dialog_footer(
+    message: Option<AnyElement>,
+    buttons: impl IntoIterator<Item = AnyElement>,
+) -> Div {
+    h_flex()
+        .flex_none()
+        .gap_2()
+        .justify_end()
+        .children(message.map(|message| div().flex_1().min_w_0().text_xs().child(message)))
+        .child(h_flex().justify_end().flex_wrap().gap_2().children(buttons))
+}
+
+/// The bare chrome of a dialog: width, surface, border, shadow, a column,
+/// capped to the modal layer's size.
 pub(crate) fn modal_card(width: f32) -> Div {
     v_flex()
         .w(px(width))
+        .max_w_full()
+        .max_h_full()
+        .overflow_hidden()
         .bg(theme().bg_surface)
         .border_1()
         .border_color(theme().border_modal)
@@ -596,7 +722,7 @@ pub(crate) fn anchored_menu(
 /// the backdrop still swallows clicks but does nothing with them.
 pub(crate) fn modal_layer(
     backdrop_id: &'static str,
-    card: impl IntoElement,
+    card: impl InteractiveElement + IntoElement,
     on_backdrop_click: Option<OnClick>,
 ) -> AnyElement {
     modal_layer_at(backdrop_id, card, on_backdrop_click, None)
@@ -606,7 +732,7 @@ pub(crate) fn modal_layer(
 /// that a card that grows does not move; centered when `None`.
 pub(crate) fn modal_layer_at(
     backdrop_id: &'static str,
-    card: impl IntoElement,
+    card: impl InteractiveElement + IntoElement,
     on_backdrop_click: Option<OnClick>,
     top: Option<Pixels>,
 ) -> AnyElement {
@@ -634,14 +760,12 @@ pub(crate) fn modal_layer_at(
                 .size_full()
                 .flex()
                 .justify_center()
+                .p(px(16.))
                 .map(|this| match top {
-                    Some(top) => this.items_start().pt(top),
+                    Some(top) => this.items_start().pt(top.max(px(16.))),
                     None => this.items_center(),
                 })
-                .child(
-                    // The card gets its own hitbox so clicks on it never reach the backdrop.
-                    div().id((backdrop_id, 1usize)).occlude().child(card),
-                ),
+                .child(card.occlude()),
         )
         .into_any_element()
 }

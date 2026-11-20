@@ -53,6 +53,7 @@ pub use tape::{
 };
 pub use view_models::*;
 
+pub use tape_core::ops::DevicePlatform;
 pub use tape_device_name::{DeviceNameProvider, SystemDeviceName};
 
 pub use tape_notifications::{Notifications, Permission as NotificationPermission};

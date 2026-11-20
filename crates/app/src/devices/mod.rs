@@ -7,7 +7,7 @@ pub(crate) mod leave;
 pub(crate) mod replication;
 pub(crate) mod sync;
 
-use tape_core::ops::DeviceId;
+use tape_core::ops::{DeviceId, DevicePlatform};
 use tape_network::pairing::{INVITATION_LIFETIME, InvitedLibrary, private_addresses};
 
 use crate::devices::sync::refresh_members;
@@ -26,18 +26,22 @@ pub(crate) async fn handle(state: &AppState, command: DeviceCommand) -> AppResul
     }
 }
 
-/// Only this device publishes its system name; repeat reads do not append
-/// redundant operations. RenameDevice already travels with normal replication.
+/// Publish the system name and platform when this device's description changes.
 pub(crate) async fn refresh_name(state: &AppState) -> AppResult<()> {
     let name = state.device.name.current();
     state.device.store.device_name(&name).await?;
     let device = state.library.device_id();
     let devices = state.library.catalog.devices().await?;
-    if devices
-        .iter()
-        .any(|member| member.id == device && member.name != name)
+    if let Some(platform) = DevicePlatform::current()
+        && devices.iter().any(|member| {
+            member.id == device && (member.name != name || member.platform != Some(platform))
+        })
     {
-        state.library.catalog.rename_device(device, name).await?;
+        state
+            .library
+            .catalog
+            .describe_device(device, name, platform)
+            .await?;
     }
     refresh_members(state).await;
     Ok(())

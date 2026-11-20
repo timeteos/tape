@@ -19,8 +19,8 @@ use crate::components::cover_search::{CoverSearch, OnUse, SearchOwner, render_co
 use crate::components::metadata_editor::draft::{Change, display, field_edits, label};
 use crate::components::metadata_editor::{ArtistRenameOrigin, EditorOrigin};
 use crate::components::ui::{
-    OnClick, badge, card, checkbox, chip, h_flex, icon, link_button, modal_layer, primary_button,
-    secondary_button, v_flex, warning_note,
+    OnClick, badge, card, checkbox, chip, dialog_footer, dialog_header, h_flex, icon, modal_layer,
+    primary_button, secondary_button, v_flex, warning_note,
 };
 use crate::helpers::{format_bytes, format_seconds, tracks_text};
 use crate::icons::Icon;
@@ -547,47 +547,24 @@ impl TapeRoot {
             )
         });
 
-        let header = div()
-            .flex()
-            .items_start()
-            .gap_3()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(rems(15. / 16.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Library care"),
-                    )
-                    .child(div().text_xs().text_color(t.text_muted).child(
-                        status.unwrap_or_else(|| "A little care for your collection".to_owned()),
-                    )),
+        let header = dialog_header(
+            "Library care",
+            Some(status.unwrap_or_else(|| "A little care for your collection".to_owned())),
+            Some(Box::new(cx.listener(|this, _, window, cx| {
+                this.close_overlay(window, cx)
+            }))),
+        );
+        let review = (care.count(care.filter) > 0).then(|| {
+            primary_button(
+                "care-review",
+                "Review findings",
+                (!care.scanning).then(|| -> OnClick {
+                    Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.care_open_selected(&CareOpen, window, cx);
+                    }))
+                }),
             )
-            .when(care.count(care.filter) > 0, |this| {
-                this.child(primary_button(
-                    "care-review",
-                    "Review findings",
-                    (!care.scanning).then(|| -> OnClick {
-                        Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.care_open_selected(&CareOpen, window, cx);
-                        }))
-                    }),
-                ))
-            })
-            .child(if care.report.is_some() {
-                secondary_button("care-scan", scan_label, scan(cx))
-            } else {
-                div().into_any_element()
-            })
-            .child(link_button(
-                "care-close",
-                "Close",
-                Some(Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.close_overlay(window, cx)
-                }))),
-            ));
+        });
 
         let Some(_) = care.report.as_ref() else {
             return v_flex()
@@ -596,9 +573,11 @@ impl TapeRoot {
                 .child(header)
                 .child(
                     v_flex()
+                        .id("care-intro")
                         .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
                         .items_center()
-                        .justify_center()
                         .gap_3()
                         .child(
                             div()
@@ -611,13 +590,16 @@ impl TapeRoot {
                                 .text_color(t.text_muted)
                                 .child("The scan reads your library on this device only."),
                         )
-                        .child(primary_button("care-scan-first", scan_label, scan(cx)))
                         .children(
                             care.error
                                 .clone()
                                 .map(|error| div().text_color(t.text_error).child(error)),
                         ),
                 )
+                .child(dialog_footer(
+                    None,
+                    [primary_button("care-scan-first", scan_label, scan(cx))],
+                ))
                 .into_any_element();
         };
 
@@ -739,11 +721,10 @@ impl TapeRoot {
             .size_full()
             .gap_3()
             .child(header)
-            .child(chips)
+            .child(chips.flex_none())
             .children(
-                care.error
-                    .clone()
-                    .map(|error| div().text_color(t.text_error).child(error)),
+                care.error.clone()
+                    .map(|error| div().flex_none().line_clamp(2).text_color(t.text_error).child(error)),
             )
             .child(
                 v_flex()
@@ -755,8 +736,11 @@ impl TapeRoot {
                     .py(px(4.))
                     .child(list),
             )
-            .child(div().text_xs().text_color(t.text_faint).child(
-                "Apply or keep a finding to clear it from this review. Skipped findings stay in the list.",
+            .child(dialog_footer(
+                Some(div().line_clamp(3).text_color(t.text_faint).child(
+                    "Apply or keep a finding to clear it from this review. Skipped findings stay in the list.",
+                ).into_any_element()),
+                [secondary_button("care-scan", scan_label, scan(cx))].into_iter().chain(review),
             ))
             .into_any_element()
     }
@@ -787,8 +771,9 @@ impl TapeRoot {
         });
         let header = div()
             .flex()
+            .flex_none()
             .items_start()
-            .gap_3()
+            .gap_2()
             .child(
                 v_flex()
                     .flex_1()
@@ -798,6 +783,7 @@ impl TapeRoot {
                         div()
                             .text_size(rems(15. / 16.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .truncate()
                             .child(title),
                     )
                     .child(div().truncate().child(finding.subject.clone()))
@@ -805,6 +791,7 @@ impl TapeRoot {
                         div()
                             .text_xs()
                             .text_color(t.text_muted)
+                            .truncate()
                             .child(finding.reason.clone()),
                     ),
             )
@@ -829,7 +816,7 @@ impl TapeRoot {
                     }),
                 ))
             })
-            .child(link_button("care-back", "Back", back));
+            .child(secondary_button("care-back", "Back", back));
 
         let content = match (&screen.details, finding.kind) {
             (_, _) if !finding.changes.is_empty() => suggestion_table(finding),
@@ -852,7 +839,7 @@ impl TapeRoot {
             | FindingKind::ArtistNames => {
                 let key = finding.key.clone();
                 vec![
-                    link_button(
+                    secondary_button(
                         "care-keep-current",
                         "Keep current",
                         (!screen.busy).then(|| -> OnClick {
@@ -929,7 +916,7 @@ impl TapeRoot {
                             .into_any_element(),
                     );
                 }
-                actions.push(link_button(
+                actions.push(secondary_button(
                     "care-choose-cover",
                     "Choose local image…",
                     (!screen.busy && screen.details.is_some()).then(|| -> OnClick {
@@ -970,18 +957,27 @@ impl TapeRoot {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(content),
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .child(content)
+                            .children(screen.message.clone().map(warning_note)),
+                    ),
             )
-            .children(screen.message.clone().map(warning_note))
-            .children(note.map(|note| div().text_xs().text_color(t.text_faint).child(note)))
             .child(
-                h_flex()
-                    .pt(px(12.))
-                    .border_t_1()
-                    .border_color(t.divider)
-                    .justify_end()
-                    .gap_2()
-                    .children(actions),
+                dialog_footer(
+                    note.map(|note| {
+                        div()
+                            .line_clamp(3)
+                            .text_color(t.text_faint)
+                            .child(note)
+                            .into_any_element()
+                    }),
+                    actions,
+                )
+                .pt(px(12.))
+                .border_t_1()
+                .border_color(t.divider),
             )
             .into_any_element()
     }

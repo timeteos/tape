@@ -144,7 +144,7 @@ async fn check_seed(seed: u64) {
 async fn replicated_rows(connection: &Connection) -> Vec<String> {
     let mut lines = Vec::new();
     for query in [
-        "SELECT id, key, name, name_v, removed FROM devices ORDER BY id",
+        "SELECT id, key, name, name_v, removed, platform FROM devices ORDER BY id",
         "SELECT blob_id, device FROM remote_storage ORDER BY blob_id, device",
     ] {
         let mut rows = connection.query(query, ()).await.unwrap();

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use tape_core::ops::{DeviceId, DeviceKey};
+use tape_core::ops::{DeviceId, DeviceKey, DevicePlatform};
 use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
 
 /// What a new catalog is created with ([`crate::Catalog::create`]).
@@ -37,6 +37,7 @@ pub enum SortValue {
 /// A member of the library: a device that may sync it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
+    pub platform: Option<DevicePlatform>,
     pub id: DeviceId,
     pub key: DeviceKey,
     pub name: String,

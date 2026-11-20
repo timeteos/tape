@@ -27,6 +27,7 @@ fn track(file: TrackFile, holders: &[(&str, &str)]) -> TrackRowViewModel {
 
 fn device(id: &str, name: &str, sync: DeviceSyncViewModel) -> DeviceViewModel {
     DeviceViewModel {
+        platform: None,
         id: id.to_owned(),
         peer: format!("peer-{id}"),
         name: name.to_owned(),

@@ -52,6 +52,7 @@ fn a_device_listed_twice_is_trusted_until_its_last_row_goes() {
     let tablet = Identity::generate().unwrap().key();
     let peers = AppPeers::new(own, HashMap::new(), store, runtime.handle());
     let row = |id: u64| Device {
+        platform: None,
         id: DeviceId(id),
         key: tablet,
         name: "Tablet".to_owned(),

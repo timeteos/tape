@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use tape_core::ops::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
+use tape_core::ops::{
+    BlobId, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret, OpId, TagId, TrackId,
+};
 
 use crate::library::{Library, Play};
 
@@ -24,6 +26,7 @@ pub struct Snapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceView {
+    pub platform: Option<DevicePlatform>,
     pub key: DeviceKey,
     pub name: String,
 }
@@ -179,7 +182,8 @@ pub(crate) fn build(library: &Library) -> Snapshot {
         .map(|(id, device)| {
             let view = DeviceView {
                 key: device.key,
-                name: device.name.value.clone(),
+                name: device.description.value.0.clone(),
+                platform: device.description.value.1,
             };
             (*id, view)
         })

@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use tape_core::ops::{
-    Bases, BlobId, Clock, DeviceId, DeviceKey, DiscoverySecret, InvalidOperation, OpId, Operation,
-    OperationKind, PlaySource, Position, Readiness, TagField, TagId, TagValue, TrackField, TrackId,
-    TrackValue, Version, readiness,
+    Bases, BlobId, Clock, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret, InvalidOperation,
+    OpId, Operation, OperationKind, PlaySource, Position, Readiness, TagField, TagId, TagValue,
+    TrackField, TrackId, TrackValue, Version, readiness,
 };
 
 use crate::snapshot::{self, Snapshot};
@@ -66,7 +66,7 @@ pub(crate) struct TagState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DeviceState {
     pub(crate) key: DeviceKey,
-    pub(crate) name: Lww<String>,
+    pub(crate) description: Lww<(String, Option<DevicePlatform>)>,
 }
 
 /// The outcome of a successful [`Library::apply`].
@@ -239,7 +239,8 @@ impl Library {
             } => {
                 self.tag(id, *tag)?;
             }
-            OperationKind::RenameDevice { device, .. } | OperationKind::RemoveDevice { device } => {
+            OperationKind::DescribeDevice { device, .. }
+            | OperationKind::RemoveDevice { device } => {
                 self.device(id, *device)?;
             }
             OperationKind::SetTrackField { track, .. }
@@ -391,20 +392,30 @@ impl Library {
             OperationKind::AddDevice { device, key, name } => {
                 if !self.removed_devices.contains(device) {
                     match self.devices.get_mut(device) {
-                        Some(existing) => existing.name.set(name.clone(), version),
+                        Some(existing) if existing.description.value.1.is_none() => {
+                            existing.description.set((name.clone(), None), version);
+                        }
+                        Some(_) => {}
                         None => {
                             let state = DeviceState {
                                 key: *key,
-                                name: Lww::new(name.clone(), version),
+                                description: Lww::new((name.clone(), None), version),
                             };
                             self.devices.insert(*device, state);
                         }
                     }
                 }
             }
-            OperationKind::RenameDevice { device, name } => {
-                if let Some(device) = self.devices.get_mut(device) {
-                    device.name.set(name.clone(), version);
+            OperationKind::DescribeDevice {
+                device,
+                name,
+                platform,
+            } => {
+                if let Some(device) = self.devices.get_mut(device)
+                    && (device.description.value.1.is_none()
+                        || device.description.version < version)
+                {
+                    device.description = Lww::new((name.clone(), Some(*platform)), version);
                 }
             }
             OperationKind::RemoveDevice { device } => {
