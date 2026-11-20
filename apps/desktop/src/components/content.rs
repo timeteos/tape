@@ -47,15 +47,14 @@ impl TapeRoot {
         let tag = selected
             .filter(|selected| selected.len() == 1)
             .and_then(|selected| self.tags_view.tags.iter().find(|tag| tag.id == selected[0]));
-        // Inside the gutters, padded as the sort row under it.
+        // Inside the gutters, padded as the sort row under it, with no line
+        // between them.
         let row = h_flex()
             .w_full()
             .h(px(40.))
             .px(px(12.))
             .flex_none()
             .gap_3()
-            .border_b_1()
-            .border_color(t.border)
             .when(selected.is_some(), |row| {
                 row.child(ghost_icon_button(
                     "tag-header-back",

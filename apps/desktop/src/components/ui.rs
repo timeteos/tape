@@ -63,6 +63,11 @@ impl WindowCorners {
         Self(self.0 & (Self::TOP_LEFT | Self::TOP_RIGHT))
     }
 
+    /// Only its bottom left corner.
+    pub(crate) fn bottom_left(self) -> Self {
+        Self(self.0 & Self::BOTTOM_LEFT)
+    }
+
     /// Rounds `element`'s corners that are rounded corners of the window.
     pub(crate) fn round<E: Styled>(self, element: E) -> E {
         let radius = |corner: u8| {
