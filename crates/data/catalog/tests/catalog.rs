@@ -1011,6 +1011,125 @@ async fn plays_and_play_intents_follow_the_log() {
     assert_eq!(snapshot(&a).await, expected);
 }
 
+#[tokio::test]
+async fn recent_play_intents_are_the_live_ones_newest_first() {
+    use ops::PlaySource;
+    let catalog = memory_catalog(LAPTOP).await;
+    catalog
+        .register_tracks(vec![new_track("Da Funk", "Homework", 3)])
+        .await
+        .unwrap();
+    let album = catalog.albums(tape_core::AlbumQuery::new()).await.unwrap()[0]
+        .id
+        .clone();
+    let artist = catalog
+        .artists(tape_core::ArtistQuery::new())
+        .await
+        .unwrap()[0]
+        .id
+        .clone();
+    let tag = catalog.create_tag("Evening").await.unwrap();
+    let gone = catalog.create_tag("Gone").await.unwrap();
+    let renamed = tape_core::AlbumId("Daft Punk\0Old title".into());
+    let intent = |source| OperationKind::RecordPlayIntent { source };
+    // Far ahead of the wall clock, in the order of the writes.
+    const BASE: u64 = u64::MAX / 4;
+    let at = |time, kind| catalog.write_at(Timestamp(BASE + time), vec![kind]);
+    let tag_op = ops::TagId::try_from(&tag).unwrap();
+    let gone_op = ops::TagId::try_from(&gone).unwrap();
+    at(100, intent(PlaySource::Album(album.clone())))
+        .await
+        .unwrap();
+    at(200, intent(PlaySource::Artist(artist.clone())))
+        .await
+        .unwrap();
+    at(300, intent(PlaySource::Album(renamed))).await.unwrap();
+    at(400, intent(PlaySource::Tag(tag_op))).await.unwrap();
+    at(500, intent(PlaySource::Tag(gone_op))).await.unwrap();
+    at(600, OperationKind::DeleteTag { tag: gone_op })
+        .await
+        .unwrap();
+
+    let recent = catalog.recent_play_intents(10).await.unwrap();
+    let time = |time| (BASE + time) as i64;
+    assert_eq!(
+        recent,
+        [
+            (PlaySource::Tag(tag_op), time(400)),
+            (PlaySource::Artist(artist), time(200)),
+            (PlaySource::Album(album), time(100)),
+        ]
+    );
+    assert_eq!(catalog.recent_play_intents(2).await.unwrap(), recent[..2]);
+}
+
+#[tokio::test]
+async fn recent_albums_are_the_last_imported_first() {
+    let catalog = memory_catalog(LAPTOP).await;
+    // Far ahead of the wall clock, one album a second.
+    for (second, album) in ["First", "Second", "Third"].into_iter().enumerate() {
+        let track = OperationKind::RegisterTrack(new_track("Song", album, second as u8));
+        let time = Timestamp(u64::MAX / 4 + 1_000 * second as u64);
+        catalog.write_at(time, vec![track]).await.unwrap();
+    }
+    let titles = |albums: Vec<(tape_core::AlbumGroup, i64)>| -> Vec<(String, i64)> {
+        albums
+            .into_iter()
+            .map(|(album, added)| (album.title, added))
+            .collect()
+    };
+    let recent = titles(catalog.recent_albums(10).await.unwrap());
+    let order: Vec<_> = recent.iter().map(|(title, _)| title.as_str()).collect();
+    assert_eq!(order, ["Third", "Second", "First"]);
+    assert!(recent[0].1 > recent[1].1 && recent[1].1 > recent[2].1);
+    assert_eq!(titles(catalog.recent_albums(1).await.unwrap()), recent[..1]);
+}
+
+#[tokio::test]
+async fn forgotten_albums_are_the_much_listened_and_not_lately_ones() {
+    let catalog = memory_catalog(LAPTOP).await;
+    // Far ahead of the wall clock. (album, listens, when), in the order of
+    // the writes; the cut is at 1_000_000.
+    const BASE: u64 = u64::MAX / 4;
+    let plays = [
+        ("Loved", 12, BASE + 100),
+        ("Favourite", 20, BASE + 200),
+        ("Seldom", 3, BASE + 300),
+        ("Long", 15, BASE + 400),
+        ("Recent", 30, BASE + 2_000_000),
+    ];
+    let tracks = plays
+        .iter()
+        .enumerate()
+        .map(|(blob, (album, ..))| new_track("Song", album, blob as u8))
+        .collect();
+    let ids = catalog.register_tracks(tracks).await.unwrap();
+    // A second track: the 15 listens of "Long" are less than ten plays of
+    // the album.
+    catalog
+        .register_tracks(vec![new_track("Other song", "Long", 10)])
+        .await
+        .unwrap();
+    for (id, (_, count, time)) in ids.iter().zip(plays) {
+        let track = ops::TrackId::try_from(id).unwrap();
+        let listen = OperationKind::RecordListen { track, count };
+        catalog
+            .write_at(Timestamp(time), vec![listen])
+            .await
+            .unwrap();
+    }
+    let cut = (BASE + 1_000_000) as i64;
+    let forgotten = catalog.forgotten_albums(cut, 10, 10).await.unwrap();
+    let found: Vec<_> = forgotten
+        .iter()
+        .map(|(album, last)| (album.title.as_str(), *last))
+        .collect();
+    let last = |offset| (BASE + offset) as i64;
+    assert_eq!(found, [("Favourite", last(200)), ("Loved", last(100))]);
+    let limited = catalog.forgotten_albums(cut, 10, 1).await.unwrap();
+    assert_eq!(limited.len(), 1);
+}
+
 /// ADR 0006: an imported track and its cover are written together, the
 /// cover pointing at the track written just before it.
 #[tokio::test]

@@ -111,6 +111,7 @@ App mode publishes granular nodes:
 - status
 - library info
 - listening statistics (`listening_stats`)
+- home (`home`): `None` while the home page is not shown
 - downloads
 
 There is no root app view node.
@@ -123,6 +124,20 @@ top five artists/albums/tracks, Monday-first hourly cells and named devices.
 It ignores listing filters and does not refresh on data changes. Calendar and SQL
 grouping use the current local UTC offset for the entire range, so historical
 hours and days across DST are approximate.
+
+Home is its own state and view beside the catalog (`src/home.rs`), not a listing: `AppState::home_shown`
+says whether it is shown and `home` is its view (`HomeViewModel`), `None` while it is not. `AppCommand::ShowHome`
+shows it; `ShowTracks`, `ShowAlbums`, `ShowArtists` and `SetTagFilter` hide it (flag down and view
+`None` at once, in the command); pages, ranges, sorts and `SetLocalOnly` do not. It touches neither the
+`CatalogState` nor the tag selection, so the listing under it stays live and comes back as it was. It
+covers the whole library whatever the tag selection and `local_only`. Its view holds at most `HOME_ITEMS`
+of each section: what was played (`play_intents`, newest first), the albums last imported, the albums
+listened to as much as two whole plays but not for 30 days (`forgotten`, the most listened first, from
+`plays`) and the tags last added to. One task per session computes it, only while it is shown, when the
+data changed (`data_changed`) or a play intent or a listen was recorded (`AppState::plays_changed`, which
+wakes nothing else); the view is published only if the flag is still up, checked under the flag's lock.
+`TapeAppConfig::opens_on_home` makes the library open on it, computed before the first view (desktop;
+mobile has none).
 
 The catalog, tags and search views are projections (`src/projection.rs`): a command never computes
 them. It changes what to show (`CatalogState`, the text searched) or the library's data, says so
@@ -175,7 +190,7 @@ sorted tag selection, `local_only`), so a frontend knows which view arrived. The
   none twice. After them, the track listing
   always ends by the track number, so an album's tracks come in their order. Default sorts are
   `default_track_sort()` (artist, year, album), `tag_track_sort()` and `default_album_sort()`
-  (artist, year, title). Dropped when that listing is not shown, or a page is open.
+  (artist, year, title). Dropped when that listing is not shown, or a page or home is.
 - `TrackSort::TagOrder` is the order of a tag's tracks
   ([ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md), "Positions in a tag"),
   for a selection of exactly one tag. It has no direction: a reversed playlist means nothing to

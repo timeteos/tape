@@ -158,6 +158,11 @@ pub fn album_group_count_query(filter: &TrackFilter) -> Result<SqlQuery, Catalog
     })
 }
 
+/// The columns `Catalog::album_group_from_row` reads, of the `albums` view
+/// when every track counts.
+pub const ALBUM_GROUP_COLUMNS: &str = "SELECT albums.id, albums.title, albums.artist_id, \
+     albums.artist, albums.year, albums.tracks, albums.duration, albums.artist_sort";
+
 /// The album groups, without their covers (`Catalog::album_covers`).
 pub fn album_groups_query(
     filter: &TrackFilter,
@@ -169,13 +174,7 @@ pub fn album_groups_query(
     let where_sql = builder.track_filter(filter, "tracks")?;
     let mut sql = match where_sql {
         // Every track counts: the view has the totals.
-        None => String::from(
-            r#"
-            SELECT albums.id, albums.title, albums.artist_id, albums.artist, albums.year,
-                   albums.tracks, albums.duration, albums.artist_sort
-            FROM albums
-            "#,
-        ),
+        None => format!("{ALBUM_GROUP_COLUMNS} FROM albums"),
         Some(where_sql) => format!(
             r#"
             SELECT albums.id, albums.title, albums.artist_id, albums.artist, albums.year,

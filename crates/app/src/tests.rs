@@ -575,6 +575,77 @@ fn opening_shows_the_library_with_its_content() {
     assert_eq!(view.views.tags.view.library_files.tracks, 2);
 }
 
+/// An app with a home page opens its library on it.
+#[test]
+fn a_library_opens_on_the_home_page_when_the_app_has_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    drop(app_with_library(&app));
+    app.shutdown();
+    drop(app);
+
+    let mut config = TapeAppConfig::new("test-device", dir.path().join("tape.db"));
+    config.opens_on_home = true;
+    let app = TapeApp::open_with_services(config, storage_services(dir.path(), None)).unwrap();
+    wait_for(app.watch_session(), |session| session.mode == TapeMode::App);
+    let StateView::App(view) = app.view_state() else {
+        panic!("expected the library");
+    };
+    // Home is shown from the first view, over the listing.
+    assert!(view.views.home.view.is_some());
+    assert!(view.views.catalog.view.listing().is_some());
+}
+
+/// Home is a view of its own: a page opened over it and closed leaves it, a
+/// listing replaces it, and it never changes the tag selection.
+#[test]
+fn home_is_shown_beside_the_catalog_until_a_listing_is_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let (album, _) = two_albums(&app, &view);
+    dispatch(
+        &view,
+        crate::AppCommand::Tags(crate::TagCommand::CreateTag {
+            name: "mix".to_owned(),
+            track_id: None,
+        }),
+    );
+    let tag = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1).tags[0]
+        .id
+        .clone();
+    let selected = Some(vec![tag.clone()]);
+    catalog_command(
+        &view,
+        crate::CatalogCommand::SetTagFilter {
+            tag_ids: selected.clone(),
+        },
+    );
+    let tags = view.views.tags.updates.clone();
+    wait_for(tags.clone(), |tags| tags.selected_tags == selected);
+
+    let home = view.views.home.updates.clone();
+    assert!(home.borrow().is_none());
+    dispatch(&view, crate::AppCommand::ShowHome);
+    let shown = wait_for(home.clone(), |home| home.is_some());
+    assert!(!shown.unwrap().library_is_empty);
+    assert_eq!(tags.borrow().selected_tags, selected);
+
+    let catalog = view.views.catalog.updates.clone();
+    catalog_command(&view, crate::CatalogCommand::OpenAlbum(album));
+    wait_for(catalog.clone(), |shown| {
+        matches!(shown, crate::CatalogViewModel::Album(_))
+    });
+    catalog_command(&view, crate::CatalogCommand::ClosePage);
+    wait_for(catalog, |shown| {
+        !matches!(shown, crate::CatalogViewModel::Album(_))
+    });
+    assert!(home.borrow().is_some());
+
+    catalog_command(&view, crate::CatalogCommand::ShowAlbums);
+    wait_for(home, |home| home.is_none());
+}
+
 #[test]
 fn a_device_database_that_cannot_be_opened_is_an_error() {
     let dir = tempfile::tempdir().unwrap();

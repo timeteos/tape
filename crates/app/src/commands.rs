@@ -16,6 +16,10 @@ pub enum AppCommand {
     Devices(DeviceCommand),
     Notifications(NotificationCommand),
     UpdateDeviceSettings(crate::DeviceSettingsChange),
+    /// Show the home page. Choosing a listing (`ShowTracks`, `ShowAlbums`,
+    /// `ShowArtists`, `SetTagFilter`) leaves it; the listing under it is not
+    /// touched.
+    ShowHome,
     /// This device leaves the library: it writes its own `RemoveDevice`,
     /// tries to hand it (and what is pending) to reachable members for a few
     /// seconds, forgets the library and goes back to onboarding, then deletes the

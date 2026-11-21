@@ -16,6 +16,8 @@ pub(crate) struct ListingScroll {
     pub artists: UniformListScrollHandle,
     /// The album or artist page open over a listing.
     pub page: ScrollHandle,
+    /// The home page: it keeps its place while a page is open over it.
+    pub home: ScrollHandle,
     shown: Option<View>,
     /// Where each view was when it was left, in the order it had.
     left: HashMap<Place, (Order, Point<Pixels>)>,

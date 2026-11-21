@@ -9,6 +9,7 @@ mod device;
 mod devices;
 mod error;
 mod files;
+mod home;
 mod metadata;
 mod notifications;
 #[cfg(feature = "online-lookup")]

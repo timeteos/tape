@@ -107,6 +107,58 @@ pub enum CatalogViewModel {
     Artist(ArtistViewModel),
 }
 
+/// The most items each section of the home page has: enough to fill two
+/// lines of the widest window.
+pub const HOME_ITEMS: u32 = 40;
+
+/// The home page: what was played, imported and tagged lately, over the
+/// whole library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomeViewModel {
+    /// Newest first, at most [`HOME_ITEMS`].
+    pub played: Vec<PlayedViewModel>,
+    /// Albums whose first track was imported last, newest first.
+    pub added: Vec<DatedAlbumViewModel>,
+    /// The albums listened to a lot but not lately, the most listened first;
+    /// `at_ms` is their last play.
+    pub forgotten: Vec<DatedAlbumViewModel>,
+    /// Tags most recently added to, first.
+    pub tags: Vec<TagViewModel>,
+    /// Nothing in the library at all (the UI then shows its empty screen).
+    pub library_is_empty: bool,
+}
+
+/// An album, artist or tag played (`RecordPlayIntent`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayedViewModel {
+    /// Milliseconds since the epoch.
+    pub at_ms: i64,
+    pub item: PlayedItem,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlayedItem {
+    Album(AlbumRowViewModel),
+    Artist(PlayedArtistViewModel),
+    Tag(TagViewModel),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayedArtistViewModel {
+    pub id: ArtistId,
+    pub name: String,
+    /// The cover of the artist's most recent album.
+    pub artwork_path: Option<PathBuf>,
+}
+
+/// An album and the time that put it on the home page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatedAlbumViewModel {
+    /// Milliseconds since the epoch.
+    pub at_ms: i64,
+    pub album: AlbumRowViewModel,
+}
+
 impl Default for CatalogViewModel {
     fn default() -> Self {
         Self::Tracks(TracksViewModel::default())

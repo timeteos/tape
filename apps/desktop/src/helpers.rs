@@ -1,9 +1,28 @@
+use chrono::{DateTime, Local};
+
 /// "1 track", "3 tracks".
 pub(crate) fn tracks_text(count: usize) -> String {
     if count == 1 {
         "1 track".to_owned()
     } else {
         format!("{count} tracks")
+    }
+}
+
+/// How long ago `at_ms` (milliseconds since the epoch) was, compactly: "now",
+/// "12 min ago", "3 h ago", "2 d ago", "3 w ago", then the date.
+pub(crate) fn time_ago(at_ms: i64, now: DateTime<Local>) -> String {
+    let Some(at) = DateTime::from_timestamp_millis(at_ms) else {
+        return String::new();
+    };
+    let elapsed = now.signed_duration_since(at);
+    match elapsed.num_minutes() {
+        ..=0 => "now".to_owned(),
+        minutes @ 1..=59 => format!("{minutes} min ago"),
+        _ if elapsed.num_hours() < 24 => format!("{} h ago", elapsed.num_hours()),
+        _ if elapsed.num_days() < 7 => format!("{} d ago", elapsed.num_days()),
+        _ if elapsed.num_days() < 28 => format!("{} w ago", elapsed.num_days() / 7),
+        _ => at.with_timezone(&Local).format("%Y-%m-%d").to_string(),
     }
 }
 
@@ -119,6 +138,18 @@ mod tests {
         assert_eq!(format_total_duration(3 * 3600 + 12 * 60), "3 h 12 min");
         assert_eq!(format_total_duration(81 * 3600 + 5 * 60), "81 h 5 min");
         assert_eq!(format_total_duration(120 * 3600 + 5 * 60), "120 h");
+    }
+
+    #[test]
+    fn a_time_ago_is_compact() {
+        let now = Local::now();
+        let ago = |seconds: i64| time_ago(now.timestamp_millis() - seconds * 1_000, now);
+        assert_eq!(ago(30), "now");
+        assert_eq!(ago(12 * 60), "12 min ago");
+        assert_eq!(ago(3 * 3_600), "3 h ago");
+        assert_eq!(ago(2 * 86_400), "2 d ago");
+        assert_eq!(ago(22 * 86_400), "3 w ago");
+        assert_eq!(ago(60 * 86_400).len(), "2026-01-01".len());
     }
 
     #[test]

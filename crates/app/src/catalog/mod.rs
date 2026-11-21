@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use tape_catalog::CatalogTrackRow;
 use tape_core::{
-    AlbumGroupQuery, AlbumId, ArtistId, ArtistQuery, ArtistSort, BlobId, TagId, TrackFilter,
-    TrackQuery, TrackSort, TrackSortOrder,
+    AlbumGroup, AlbumGroupQuery, AlbumId, ArtistId, ArtistQuery, ArtistSort, BlobId, TagId,
+    TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
 };
 
 use crate::files::downloads::Failures;
@@ -175,7 +175,7 @@ pub(crate) fn shown(
 }
 
 pub(crate) const TRACK_ARTWORK_EDGE_PX: u32 = 64;
-const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
+pub(crate) const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
 
 /// The same tracks, whatever their order and the loaded page.
 pub(crate) fn same_listing(before: &CatalogState, after: &CatalogState) -> bool {
@@ -421,13 +421,27 @@ async fn album_list_view(
                 .offset(range_offset(range)),
         )
         .await?;
-    // The originals of the page's covers, for those without thumbnails.
+    let rows = album_rows(library, groups).await?.into();
+
+    Ok(CatalogViewModel::Albums(AlbumsViewModel {
+        window: listing_window(metadata, rows),
+        library_is_empty,
+        sort: *sort,
+    }))
+}
+
+/// `groups` as album rows, in their order, with covers and file counts.
+pub(crate) async fn album_rows(
+    library: &Library,
+    groups: Vec<AlbumGroup>,
+) -> AppResult<Vec<AlbumRowViewModel>> {
+    // The originals of the covers, for those without thumbnails.
     let local = library
         .local_files(groups.iter().filter_map(|album| album.cover_art.as_ref()))
         .await?;
     let ids: Vec<AlbumId> = groups.iter().map(|a| a.album_id.clone()).collect();
     let files = library.catalog.album_files(&ids).await?;
-    let rows = groups
+    Ok(groups
         .into_iter()
         .map(|album| {
             let id = album.album_id;
@@ -444,13 +458,7 @@ async fn album_list_view(
                 ),
             }
         })
-        .collect();
-
-    Ok(CatalogViewModel::Albums(AlbumsViewModel {
-        window: listing_window(metadata, rows),
-        library_is_empty,
-        sort: *sort,
-    }))
+        .collect())
 }
 
 async fn artist_list_view(

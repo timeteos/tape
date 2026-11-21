@@ -291,11 +291,13 @@ async fn play_from_view(
         .await;
     // Off the playback worker: commands that follow must not wait for it.
     if let Some(intent) = intent {
-        let catalog = state.library.catalog.clone();
+        let written = state.clone();
         let runtime = tokio::runtime::Handle::current();
         state.spawn_session_task(&runtime, async move {
-            if let Err(error) = catalog.record_play_intent(intent).await {
-                log::error!("play intent: {error}");
+            match written.library.catalog.record_play_intent(intent).await {
+                // The home page lists what was played.
+                Ok(()) => written.plays_changed(),
+                Err(error) => log::error!("play intent: {error}"),
             }
         });
     }

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use tape_catalog::Tag;
 use tape_core::ops::{MAX_TAG_NAME_CHARS, TagField, TagValue};
 use tape_core::{TagId, TrackId};
 
@@ -189,7 +190,19 @@ pub(crate) async fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) ->
 
 /// The tags, and the files of each and of the library.
 pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
-    let tags = library.catalog.list_tags().await?;
+    let tags = tag_views(library, library.catalog.list_tags().await?).await?;
+    let all = tape_core::TrackFilter::All;
+    let library_files = library.catalog.collection_files(&all).await?;
+    Ok(TagsViewModel {
+        tags,
+        selected_tags: None,
+        local_only: false,
+        library_files,
+    })
+}
+
+/// `tags` as view models, in their order, with the files of each.
+pub(crate) async fn tag_views(library: &Library, tags: Vec<Tag>) -> AppResult<Vec<TagViewModel>> {
     let local = library
         .local_files(
             tags.iter()
@@ -198,26 +211,19 @@ pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
         .await?;
     let ids: Vec<TagId> = tags.iter().map(|tag| tag.id.clone()).collect();
     let files = library.catalog.tag_files(&ids).await?;
-    let all = tape_core::TrackFilter::All;
-    let library_files = library.catalog.collection_files(&all).await?;
-    Ok(TagsViewModel {
-        tags: tags
-            .into_iter()
-            .map(|tag| TagViewModel {
-                has_image: tag.image.is_some(),
-                description: tag.description,
-                image_path: tag.image.as_ref().and_then(|(blob, _)| {
-                    library.artwork_path_for_view(Some(blob), local.path(Some(blob)), 192)
-                }),
-                files: files.get(&tag.id).copied().unwrap_or_default(),
-                id: tag.id,
-                name: tag.display_name,
-            })
-            .collect(),
-        selected_tags: None,
-        local_only: false,
-        library_files,
-    })
+    Ok(tags
+        .into_iter()
+        .map(|tag| TagViewModel {
+            has_image: tag.image.is_some(),
+            description: tag.description,
+            image_path: tag.image.as_ref().and_then(|(blob, _)| {
+                library.artwork_path_for_view(Some(blob), local.path(Some(blob)), 192)
+            }),
+            files: files.get(&tag.id).copied().unwrap_or_default(),
+            id: tag.id,
+            name: tag.display_name,
+        })
+        .collect())
 }
 
 /// Read the tags again, and those of the track shown, after the library's

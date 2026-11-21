@@ -1451,22 +1451,87 @@ impl Catalog {
             .await?;
         let mut groups = Vec::new();
         while let Some(row) = rows.next().await? {
-            let duration: Option<i64> = row.get(6)?;
-            groups.push(AlbumGroup {
-                album_id: AlbumId(row.get(0)?),
-                title: row.get(1)?,
-                artist_id: option_id(row.get::<Option<String>>(2)?),
-                artist_name: row.get(3)?,
-                year: row.get::<Option<i64>>(4)?.map(|year| year as i32),
-                cover_art: None,
-                track_count: i64_to_u32(row.get(5)?, "track_count")?,
-                total_duration_seconds: duration
-                    .map(|value| i64_to_u32(value, "duration"))
-                    .transpose()?,
-                artist_sort: row.get::<Option<String>>(7)?.unwrap_or_default(),
-            });
+            groups.push(album_group_from_row(&row)?);
         }
         drop(rows);
+        self.with_covers(groups).await
+    }
+
+    /// The `limit` albums whose first track was imported last, the newest
+    /// first, with when that was (milliseconds since the epoch).
+    pub async fn recent_albums(&self, limit: u32) -> Result<Vec<(AlbumGroup, i64)>, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                &format!(
+                    "{}, albums.created_at_ms FROM albums \
+                     ORDER BY albums.created_at_ms DESC, albums.id LIMIT ?",
+                    query_sql::ALBUM_GROUP_COLUMNS
+                ),
+                [i64::from(limit)],
+            )
+            .await?;
+        let mut albums = Vec::<(AlbumGroup, i64)>::new();
+        while let Some(row) = rows.next().await? {
+            albums.push((album_group_from_row(&row)?, row.get(8)?));
+        }
+        drop(rows);
+        let (groups, added): (Vec<_>, Vec<_>) = albums.into_iter().unzip();
+        Ok(self
+            .with_covers(groups)
+            .await?
+            .into_iter()
+            .zip(added)
+            .collect())
+    }
+
+    /// Albums listened to as much as `min_plays` plays of the whole album
+    /// (listens of all its tracks, at least `min_plays` per track on
+    /// average), none of their tracks played since `before_ms`: the most
+    /// listened first, each with its last play (milliseconds since the
+    /// epoch).
+    pub async fn forgotten_albums(
+        &self,
+        before_ms: i64,
+        min_plays: i64,
+        limit: u32,
+    ) -> Result<Vec<(AlbumGroup, i64)>, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                &format!(
+                    "{}, listened.last_ms FROM ( \
+                       SELECT t.album_id, SUM(p.listens) AS listens, MAX(p.at_ms) AS last_ms \
+                       FROM plays p JOIN tracks t ON t.id = p.track_id \
+                       GROUP BY t.album_id HAVING MAX(p.at_ms) < ?1 \
+                     ) listened JOIN albums ON albums.id = listened.album_id \
+                     WHERE listened.listens >= ?2 * albums.tracks \
+                     ORDER BY listened.listens DESC, albums.id LIMIT ?3",
+                    query_sql::ALBUM_GROUP_COLUMNS
+                ),
+                [before_ms, min_plays, i64::from(limit)],
+            )
+            .await?;
+        let mut albums = Vec::<(AlbumGroup, i64)>::new();
+        while let Some(row) = rows.next().await? {
+            albums.push((album_group_from_row(&row)?, row.get(8)?));
+        }
+        drop(rows);
+        let (groups, last_played): (Vec<_>, Vec<_>) = albums.into_iter().unzip();
+        Ok(self
+            .with_covers(groups)
+            .await?
+            .into_iter()
+            .zip(last_played)
+            .collect())
+    }
+
+    async fn with_covers(
+        &self,
+        mut groups: Vec<AlbumGroup>,
+    ) -> Result<Vec<AlbumGroup>, CatalogError> {
         let ids: Vec<String> = groups
             .iter()
             .map(|group| group.album_id.0.clone())
@@ -1476,6 +1541,69 @@ impl Catalog {
             group.cover_art = covers.remove(&group.album_id.0).map(|(blob, _)| blob);
         }
         Ok(groups)
+    }
+
+    /// The cover of the artist's most recent album (the latest year, then the
+    /// first by id), as artist or album artist of its tracks. Two lookups,
+    /// one per index, rather than an `OR` that would scan the tracks.
+    pub async fn artist_cover(&self, id: &ArtistId) -> Result<Option<BlobId>, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                r#"SELECT cover_blob_id FROM (
+                       SELECT cover_blob_id, year, album_id, disc_number, track_number, id
+                       FROM tracks WHERE artist_id = ?1 AND cover_blob_id IS NOT NULL
+                       UNION ALL
+                       SELECT cover_blob_id, year, album_id, disc_number, track_number, id
+                       FROM tracks WHERE album_artist_id = ?1 AND cover_blob_id IS NOT NULL
+                   )
+                   ORDER BY year DESC, album_id, disc_number, track_number, id LIMIT 1"#,
+                [id.0.clone()],
+            )
+            .await?;
+        match rows.next().await? {
+            Some(row) => BlobId::parse_text(&row.get::<String>(0)?)
+                .map(Some)
+                .map_err(invalid_id),
+            None => Ok(None),
+        }
+    }
+
+    /// The play intents (`RecordPlayIntent`) whose album, artist or tag
+    /// still exists, the most recent first, with when each was played.
+    /// A renamed album leaves its old intent behind, with no album to show.
+    pub async fn recent_play_intents(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<(PlaySource, i64)>, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                r#"SELECT kind, id, last_played_ms FROM play_intents
+                   WHERE CASE kind
+                       WHEN 'album' THEN EXISTS (SELECT 1 FROM tracks WHERE tracks.album_id = play_intents.id)
+                       WHEN 'artist' THEN EXISTS (SELECT 1 FROM tracks WHERE tracks.artist_id = play_intents.id)
+                           OR EXISTS (SELECT 1 FROM tracks WHERE tracks.album_artist_id = play_intents.id)
+                       ELSE EXISTS (SELECT 1 FROM tags WHERE tags.id = play_intents.id)
+                   END
+                   ORDER BY last_played_ms DESC, kind, id LIMIT ?"#,
+                [i64::from(limit)],
+            )
+            .await?;
+        let mut intents = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let kind: String = row.get(0)?;
+            let id: String = row.get(1)?;
+            let source = match kind.as_str() {
+                "album" => PlaySource::Album(AlbumId(id)),
+                "artist" => PlaySource::Artist(ArtistId(id)),
+                _ => PlaySource::Tag(tag_op_id(&TagId(id))?),
+            };
+            intents.push((source, row.get(2)?));
+        }
+        Ok(intents)
     }
 
     /// Artists named, as track or album artist, on a track matching the
@@ -1765,6 +1893,24 @@ impl Catalog {
         }
         Ok(tags)
     }
+}
+
+/// An album group, without its cover, from `query_sql::ALBUM_GROUP_COLUMNS`.
+fn album_group_from_row(row: &turso::Row) -> Result<AlbumGroup, CatalogError> {
+    let duration: Option<i64> = row.get(6)?;
+    Ok(AlbumGroup {
+        album_id: AlbumId(row.get(0)?),
+        title: row.get(1)?,
+        artist_id: option_id(row.get::<Option<String>>(2)?),
+        artist_name: row.get(3)?,
+        year: row.get::<Option<i64>>(4)?.map(|year| year as i32),
+        cover_art: None,
+        track_count: i64_to_u32(row.get(5)?, "track_count")?,
+        total_duration_seconds: duration
+            .map(|value| i64_to_u32(value, "duration"))
+            .transpose()?,
+        artist_sort: row.get::<Option<String>>(7)?.unwrap_or_default(),
+    })
 }
 
 /// A device from the columns `id, key, name, platform`.

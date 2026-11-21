@@ -89,6 +89,8 @@ pub(crate) struct TapeRoot {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) player_view: Option<PlayerViewModel>,
     pub(crate) catalog_view: CatalogViewModel,
+    /// The home page, drawn over the listing; `None` while it is not shown.
+    pub(crate) home_view: Option<tape_app::HomeViewModel>,
     pub(crate) tracklist_view: TracklistViewModel,
     pub(crate) tags_view: TagsViewModel,
     /// The tags of the track a tag menu shows: valid for it only when the
@@ -252,6 +254,7 @@ impl TapeRoot {
             focus_handle: cx.focus_handle(),
             player_view: None,
             catalog_view: Default::default(),
+            home_view: None,
             tracklist_view: Default::default(),
             tags_view: Default::default(),
             track_tags: TrackTagsViewModel::default(),
@@ -547,14 +550,18 @@ impl Render for TapeRoot {
                                                     CatalogViewModel::Album(_) => {
                                                         self.render_album_detail(cx)
                                                     }
+                                                    CatalogViewModel::Artist(_) => {
+                                                        self.render_artist_detail(cx)
+                                                    }
+                                                    // Under a page, home is not drawn.
+                                                    _ if self.home_view.is_some() => {
+                                                        self.render_home(cx)
+                                                    }
                                                     CatalogViewModel::Albums(_) => {
                                                         self.render_album_grid(cx)
                                                     }
                                                     CatalogViewModel::Tracks(_) => {
                                                         self.render_track_list(cx)
-                                                    }
-                                                    CatalogViewModel::Artist(_) => {
-                                                        self.render_artist_detail(cx)
                                                     }
                                                     CatalogViewModel::Artists(_) => {
                                                         self.render_artist_list(cx)

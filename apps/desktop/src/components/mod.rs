@@ -11,6 +11,7 @@ mod downloads;
 pub(crate) mod drag;
 mod empty_library;
 mod file_status;
+mod home;
 pub(crate) mod library_care;
 pub(crate) mod library_export;
 pub(crate) mod library_info_modal;

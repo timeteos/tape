@@ -48,6 +48,9 @@ pub struct TapeAppConfig {
     /// Find members on the local network when their address changed
     /// (ADR 0004); `None` disables it. The apps use the default.
     pub discovery: Option<tape_network::discovery::DiscoveryConfig>,
+    /// The library opens on the home page rather than on its listing; mobile
+    /// has none.
+    pub opens_on_home: bool,
 }
 
 #[derive(Clone)]
@@ -101,6 +104,7 @@ impl TapeAppConfig {
             db_path,
             sync: false,
             discovery: None,
+            opens_on_home: false,
         }
     }
 }
@@ -411,12 +415,19 @@ impl TapeApp {
         ));
         let state = AppState::new(library, playback, device, notifications);
         // The library is shown with its content from the start, in the
-        // listing and order all the music last had on this device.
+        // listing and order all the music last had on this device; the home
+        // page is shown over it where the app has one.
         let shown = crate::catalog::first_listing(&state).await;
         state.catalog_state.update(|catalog| catalog.show(shown));
         crate::projection::compute_library(&state)
             .await
             .map_err(|error| AppError::Failed(format!("failed to load the library: {error}")))?;
+        if self.inner.config.opens_on_home {
+            state.home_shown.publish(true);
+            crate::home::refresh(&state)
+                .await
+                .map_err(|error| AppError::Failed(format!("failed to load home: {error}")))?;
+        }
         // Reconcile this membership before publishing the first view.
         if let Err(error) = crate::devices::refresh_name(&state).await {
             log::warn!("cannot refresh device name: {error}");

@@ -47,6 +47,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     log::info!("using device database {}", db_path.display());
     let mut config = TapeAppConfig::new(args.machine_id.unwrap_or_else(machine_id), db_path);
     config.sync = !args.offline;
+    config.opens_on_home = true;
     config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
     let files_path = config.files_path.clone();
     let app = TapeApp::open_with_services(

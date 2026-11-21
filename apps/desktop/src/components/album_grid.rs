@@ -1,7 +1,8 @@
 use gpui::prelude::*;
-use gpui::{Context, div, px, relative, rems};
+use gpui::{Context, div, px, relative};
 use tape_app::{
-    AlbumsViewModel, AppCommand, CatalogCommand, CatalogViewModel, clicked_sort, default_album_sort,
+    AlbumRowViewModel, AlbumsViewModel, AppCommand, CatalogCommand, CatalogViewModel, clicked_sort,
+    default_album_sort,
 };
 use tape_core::AlbumSort;
 
@@ -10,7 +11,7 @@ use crate::components::drag::{DragPreview, DraggedAlbum};
 use crate::components::rail::{HIT_WIDTH, Rail, catalog_gutters};
 use crate::components::sort_header::{sort_header_cell, sort_mark, sort_row};
 use crate::components::track_list::artwork;
-use crate::components::ui::{h_flex, mono, v_flex};
+use crate::components::ui::{CARD_CAPTION_HEIGHT, card_caption, h_flex, picture_card, v_flex};
 use crate::components::uniform_grid::uniform_grid;
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -18,12 +19,10 @@ use crate::theme::theme;
 /// Card widths, in logical pixels (GPUI `px` already includes the display
 /// scale factor, so these are points, not device pixels). Cards grow from
 /// the min to fill a row, stop at the max, and the grid is then centered.
-const MIN_CARD_SIZE: f32 = 180.0;
+pub(crate) const MIN_CARD_SIZE: f32 = 180.0;
 const MAX_CARD_SIZE: f32 = 220.0;
 const CARD_GAP: f32 = 12.0;
 const GRID_PADDING_Y: f32 = 12.0;
-/// Under a cover: 7 gap, the 18px title, the 16px artist line, 6 below.
-const TEXT_HEIGHT: f32 = 7. + 18. + 16. + 6.;
 
 impl TapeRoot {
     fn album_data(&self) -> Option<&AlbumsViewModel> {
@@ -98,86 +97,15 @@ impl TapeRoot {
                         .rounded_sm()
                         .into_any_element();
                 };
-                let album_id = album.id.clone();
-                let title = album.title.clone();
-                let artist = album.artist.clone();
-                let year = album.year;
-                let artwork_path = album.artwork_path.clone();
-                let entity = entity.clone();
-                let dragged = DraggedAlbum {
-                    id: album.id.clone(),
-                    label: album.title.clone().into(),
-                };
-                let open_menu = TapeRoot::album_context_menu_opener(album, entity.clone());
-
-                let artwork = artwork(artwork_path, gpui::ObjectFit::Cover, || {
-                    div().w_full().flex_1().rounded_sm().text_xl()
-                });
-
-                v_flex()
-                    .id(("album-card", index))
-                    .size_full()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme().ghost_hover))
-                    .child(artwork)
-                    .child(
-                        v_flex()
-                            .h(px(TEXT_HEIGHT))
-                            .flex_none()
-                            .pt(px(7.))
-                            .child(
-                                h_flex()
-                                    .h(px(18.))
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(rems(13. / 16.))
-                                            .line_height(px(18.))
-                                            .text_color(t.text_primary)
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .truncate()
-                                            .child(title),
-                                    )
-                                    .children(collection_badge(&album.files)),
-                            )
-                            .child(
-                                h_flex()
-                                    .h(px(16.))
-                                    .gap_2()
-                                    .text_xs()
-                                    .line_height(px(16.))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_color(t.text_muted)
-                                            .truncate()
-                                            .child(artist),
-                                    )
-                                    .children(year.map(|year| {
-                                        mono(div())
-                                            .flex_none()
-                                            .text_color(t.text_faint)
-                                            .child(year.to_string())
-                                    })),
-                            ),
-                    )
-                    .on_mouse_down(gpui::MouseButton::Right, open_menu)
-                    .on_drag(dragged, |dragged, _, _, cx| {
-                        DragPreview::new(&dragged.label, cx)
-                    })
-                    .on_click(move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            this.dispatch(AppCommand::Catalog(CatalogCommand::OpenAlbum(
-                                album_id.clone(),
-                            )));
-                            cx.notify();
-                        });
-                    })
-                    .into_any_element()
+                album_card(
+                    ("album-card", index),
+                    album,
+                    album.year.map(|year| year.to_string()),
+                    || div().w_full().flex_1().rounded_sm().text_xl(),
+                    &entity,
+                )
+                .size_full()
+                .into_any_element()
             },
         )
         .on_visible_range(move |visible, _window, cx| {
@@ -185,7 +113,7 @@ impl TapeRoot {
         })
         .min_item_width(px(MIN_CARD_SIZE))
         .max_item_width(px(MAX_CARD_SIZE))
-        .item_extra_height(px(TEXT_HEIGHT))
+        .item_extra_height(px(CARD_CAPTION_HEIGHT))
         .gap(px(CARD_GAP))
         .inset(HIT_WIDTH)
         .py(px(GRID_PADDING_Y));
@@ -225,6 +153,50 @@ impl TapeRoot {
             )
             .into_any_element()
     }
+}
+
+/// An album's card: its cover in `frame`, its title and artist, and `label`
+/// at the right of the artist. A click opens the album, a right click opens
+/// its menu, and it can be dragged onto a tag. The caller sizes it; it is
+/// built outside the root's context, so it takes the `root`.
+pub(crate) fn album_card(
+    id: impl Into<gpui::ElementId>,
+    album: &AlbumRowViewModel,
+    label: Option<String>,
+    frame: impl Fn() -> gpui::Div + Clone + 'static,
+    root: &gpui::Entity<TapeRoot>,
+) -> gpui::Stateful<gpui::Div> {
+    let album_id = album.id.clone();
+    let dragged = DraggedAlbum {
+        id: album.id.clone(),
+        label: album.title.clone().into(),
+    };
+    let open_menu = TapeRoot::album_context_menu_opener(album, root.clone());
+    let root = root.clone();
+    picture_card(id)
+        .child(artwork(
+            album.artwork_path.clone(),
+            gpui::ObjectFit::Cover,
+            frame,
+        ))
+        .child(card_caption(
+            album.title.clone(),
+            collection_badge(&album.files),
+            album.artist.clone(),
+            label,
+        ))
+        .on_mouse_down(gpui::MouseButton::Right, open_menu)
+        .on_drag(dragged, |dragged, _, _, cx| {
+            DragPreview::new(&dragged.label, cx)
+        })
+        .on_click(move |_, _, cx| {
+            root.update(cx, |this, cx| {
+                this.dispatch(AppCommand::Catalog(CatalogCommand::OpenAlbum(
+                    album_id.clone(),
+                )));
+                cx.notify();
+            });
+        })
 }
 
 fn album_sort_label(key: AlbumSort) -> &'static str {

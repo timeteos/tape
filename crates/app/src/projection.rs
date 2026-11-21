@@ -7,6 +7,7 @@
 //! next command while the queries run. A task computes for the latest
 //! request only, and a change made while it computes makes it compute
 //! again, so the view published last is never older than the last change.
+//! The home page's view is another projection, in `crate::home`.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,6 +22,8 @@ use crate::state::catalog_state::CatalogState;
 #[derive(Default)]
 pub(crate) struct Projections {
     library: Notify,
+    /// Wakes the home page's task (`crate::home`).
+    pub(crate) home: Notify,
     /// How many times the library's data changed.
     data: AtomicU64,
     /// What the tags and catalog views show; `None` until first computed.
@@ -41,6 +44,12 @@ impl Projections {
     pub(crate) fn data_changed(&self) {
         self.data.fetch_add(1, Ordering::Release);
         self.library.notify_one();
+        self.home_changed();
+    }
+
+    /// What the home page shows changed: a play was recorded, or the data.
+    pub(crate) fn home_changed(&self) {
+        self.home.notify_one();
     }
 
     /// Search this text; a text not searched yet is replaced.

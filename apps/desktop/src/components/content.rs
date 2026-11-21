@@ -29,6 +29,11 @@ impl TapeRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
+        // Home has no header: the listing under it, with its title and Play
+        // buttons, is not shown.
+        if self.home_view.is_some() {
+            return None;
+        }
         let totals = self.catalog_view.listing()?.totals;
         let selected = self.listed_tags();
         let title = match selected {

@@ -32,46 +32,61 @@ impl TapeRoot {
     pub(crate) fn render_filter_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let tags = self.tags_view.tags.clone();
+        // Home is not a listing: no row of the sidebar but its own is lit.
+        let home = self.home_view.is_some();
         let selected: HashSet<_> = self
             .tags_view
             .selected_tags
             .clone()
+            .filter(|_| !home)
             .unwrap_or_default()
             .into_iter()
             .collect();
-        let has_active_filter = self.tags_view.selected_tags.is_some();
+        let has_active_filter = self.tags_view.selected_tags.is_some() && !home;
         let show_points = !selected.is_empty();
 
         let library_collapsed = self.is_library_section_collapsed;
         let tags_collapsed = self.is_tags_section_collapsed;
-        // A page counts as the listing of its kind.
+        // A page counts as the listing of its kind, unless it is over home.
         let view = &self.catalog_view;
         let library_rows: [LibraryRow; 3] = [
             (
                 "Tracks",
                 Icon::AudioOn,
-                matches!(view, CatalogViewModel::Tracks(_)),
+                !home && matches!(view, CatalogViewModel::Tracks(_)),
                 || AppCommand::Catalog(CatalogCommand::ShowTracks),
             ),
             (
                 "Albums",
                 Icon::BookCopy,
-                matches!(
-                    view,
-                    CatalogViewModel::Albums(_) | CatalogViewModel::Album(_)
-                ),
+                !home
+                    && matches!(
+                        view,
+                        CatalogViewModel::Albums(_) | CatalogViewModel::Album(_)
+                    ),
                 || AppCommand::Catalog(CatalogCommand::ShowAlbums),
             ),
             (
                 "Artists",
                 Icon::Person,
-                matches!(
-                    view,
-                    CatalogViewModel::Artists(_) | CatalogViewModel::Artist(_)
-                ),
+                !home
+                    && matches!(
+                        view,
+                        CatalogViewModel::Artists(_) | CatalogViewModel::Artist(_)
+                    ),
                 || AppCommand::Catalog(CatalogCommand::ShowArtists),
             ),
         ];
+        let home_row = sidebar_row(
+            "home-row",
+            home,
+            icon(Icon::Home, 14., if home { t.icon } else { t.icon_muted }),
+        )
+        .child(div().flex_1().min_w_0().truncate().child("Home"))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.dispatch(AppCommand::ShowHome);
+            cx.notify();
+        }));
 
         let search_header = Self::sidebar_section_header(
             "search-section-header",
@@ -129,6 +144,7 @@ impl TapeRoot {
             .border_r_1()
             .border_color(t.border)
             .child(search_header)
+            .child(v_flex().px(px(4.)).child(home_row))
             .child(Self::sidebar_divider())
             .child(Self::sidebar_section_header(
                 "library-section-header",

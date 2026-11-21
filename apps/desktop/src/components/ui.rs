@@ -613,6 +613,73 @@ pub(crate) fn sidebar_row(
         .child(icon)
 }
 
+/// What a card's caption takes under its picture: 7 above, the 18px title,
+/// the 16px second line, 6 below.
+pub(crate) const CARD_CAPTION_HEIGHT: f32 = 7. + 18. + 16. + 6.;
+
+/// A card of a grid or a page: a picture over a [`card_caption`], lit on
+/// hover. The caller sizes it.
+pub(crate) fn picture_card(id: impl Into<ElementId>) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .rounded_sm()
+        .cursor_pointer()
+        .hover(|style| style.bg(theme().ghost_hover))
+}
+
+/// The two lines under a card's picture: the `title`, then the `subtitle`
+/// with the mono `label` (a year, a time) at its right.
+pub(crate) fn card_caption(
+    title: impl IntoElement,
+    badge: Option<AnyElement>,
+    subtitle: impl IntoElement,
+    label: Option<String>,
+) -> Div {
+    let t = theme();
+    v_flex()
+        .h(px(CARD_CAPTION_HEIGHT))
+        .flex_none()
+        .pt(px(7.))
+        .child(
+            h_flex()
+                .h(px(18.))
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(rems(13. / 16.))
+                        .line_height(px(18.))
+                        .text_color(t.text_primary)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(title),
+                )
+                .children(badge),
+        )
+        .child(
+            h_flex()
+                .h(px(16.))
+                .gap_2()
+                .text_xs()
+                .line_height(px(16.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(t.text_muted)
+                        .truncate()
+                        .child(subtitle),
+                )
+                .children(label.map(|label| {
+                    mono(div())
+                        .flex_none()
+                        .text_color(t.text_faint)
+                        .child(label)
+                })),
+        )
+}
+
 /// The title and optional context of a dialog.
 pub(crate) fn dialog_header(
     title: impl Into<SharedString>,

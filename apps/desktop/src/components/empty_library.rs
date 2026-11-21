@@ -11,6 +11,10 @@ impl TapeRoot {
     /// Whether the library has nothing in it, whatever it is grouped by; not
     /// a tag selection or "On this device" that found nothing.
     pub(crate) fn is_library_empty(&self) -> bool {
+        // Home shows the whole library, whatever the filters.
+        if let Some(home) = &self.home_view {
+            return home.library_is_empty;
+        }
         let empty = match &self.catalog_view {
             CatalogViewModel::Albums(data) => data.library_is_empty,
             view => view

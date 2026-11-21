@@ -17,6 +17,8 @@ use tokio::sync::{mpsc, watch};
 pub struct AppView {
     pub settings: ViewNode<crate::DeviceSettings>,
     pub listening_stats: ViewNode<crate::ListeningStatsViewModel>,
+    /// `None` while the home page is not shown.
+    pub home: ViewNode<Option<crate::HomeViewModel>>,
     pub player: ViewNode<Option<PlayerViewModel>>,
     pub catalog: ViewNode<CatalogViewModel>,
     pub tracklist: ViewNode<TracklistViewModel>,
@@ -31,6 +33,10 @@ pub struct AppView {
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) listening_stats: RuntimeNode<crate::ListeningStatsViewModel>,
+    /// Whether the home page is shown: the source of truth, beside the
+    /// catalog state. `crate::home` publishes its view only while it is true.
+    pub(crate) home_shown: RuntimeNode<bool>,
+    pub(crate) home: RuntimeNode<Option<crate::HomeViewModel>>,
     pub(crate) library: Library,
     pub(crate) playback: tape_player::Playback,
     pub(crate) tracklist_page: Arc<Mutex<(Option<usize>, usize)>>,
@@ -116,6 +122,8 @@ impl AppState {
                 "app.listening_stats",
                 crate::ListeningStatsViewModel::default(),
             ),
+            home_shown: RuntimeNode::named("app.home_shown", false),
+            home: RuntimeNode::named("app.home", None),
             downloads: RuntimeNode::named("app.downloads", DownloadsViewModel::default()),
             session_tasks: Arc::new(SessionTasks::default()),
             accounting_done: watch::channel(true).0,
@@ -258,6 +266,7 @@ impl AppState {
             status: self.status.view_node(),
             library_info: self.library_info.view_node(),
             listening_stats: self.listening_stats.view_node(),
+            home: self.home.view_node(),
             downloads: self.downloads.view_node(),
         }
     }
@@ -363,6 +372,11 @@ impl AppState {
         self.projections.data_changed();
     }
 
+    /// A play intent or a listen was recorded: only the home page shows it.
+    pub(crate) fn plays_changed(&self) {
+        self.projections.home_changed();
+    }
+
     /// Ask for a run of the automatic downloads (`files::auto_download`):
     /// asks made while one waits or runs share one more run.
     pub(crate) fn auto_download_wanted(&self) {
@@ -376,6 +390,7 @@ impl AppState {
     /// Start the tasks that keep the catalog, tags and search views current.
     pub(crate) fn start_projections(&self, runtime: &Handle) {
         self.spawn_session_task(runtime, crate::projection::library(self.clone()));
+        self.spawn_session_task(runtime, crate::home::run(self.clone()));
         self.spawn_session_task(runtime, crate::projection::search(self.clone()));
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         self.spawn_session_task(runtime, crate::files::watch::watch_files(self.clone()));

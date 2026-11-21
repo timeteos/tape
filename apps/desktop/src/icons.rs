@@ -40,6 +40,7 @@ icons! {
     GenericMinimize => "generic_minimize",
     GenericRestore => "generic_restore",
     Hash => "hash",
+    Home => "home",
     Import => "import",
     ListMusic => "list_music",
     LogOut => "log_out",
