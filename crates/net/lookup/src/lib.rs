@@ -1,5 +1,5 @@
-//! MusicBrainz album dates and artwork lookup. MusicBrainz traffic is serialized process-wide,
-//! paced below one request/second, identified, cached and backed off on overload.
+//! MusicBrainz album dates, tracklists and artwork lookup. MusicBrainz traffic is serialized
+//! process-wide, paced below one request/second, identified, cached and backed off on overload.
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -44,6 +44,30 @@ pub struct AlbumYearCandidate {
     pub artist: String,
     pub year: u32,
     pub disambiguation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseTrack {
+    pub disc_number: u32,
+    pub track_number: u32,
+    pub title: String,
+    pub duration_seconds: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseTracklist {
+    pub release_mbid: String,
+    pub release_title: String,
+    pub artist_credit: String,
+    pub date: Option<String>,
+    pub country: Option<String>,
+    pub status: Option<String>,
+    pub disambiguation: String,
+    pub format: Option<String>,
+    pub disc_count: u32,
+    pub track_count: u32,
+    pub score: u8,
+    pub tracks: Vec<ReleaseTrack>,
 }
 
 pub struct Lookup {
@@ -155,6 +179,68 @@ impl Lookup {
             .search_musicbrainz("release-group", "releasegroup", artist, album)
             .await?;
         album_years(&data)
+    }
+
+    /// Searches up to four MusicBrainz releases for an album, then fetches each
+    /// release's tracklist (`inc=recordings`) and publishes it as soon as it is
+    /// ready. Only call after an explicit user request. Never called by library scans.
+    ///
+    /// `expected_track_count` is only used locally to order fetches; it is never
+    /// sent to MusicBrainz.
+    pub async fn find_album_tracklists_with_progress(
+        &self,
+        artist: &str,
+        album: &str,
+        expected_track_count: Option<u32>,
+        mut on_candidate: impl FnMut(ReleaseTracklist) + Send,
+    ) -> Result<(), String> {
+        let _search = SEARCH.get_or_init(|| Mutex::new(())).lock().await;
+        let data = self
+            .search_musicbrainz("release", "release", artist, album)
+            .await?;
+        let mut summaries = Vec::new();
+        for release in data["releases"].as_array().into_iter().flatten().take(4) {
+            let Some(id) = release["id"].as_str().filter(|id| valid_mbid(id)) else {
+                continue;
+            };
+            if summaries
+                .iter()
+                .any(|existing: &ReleaseSummary| existing.id == id)
+            {
+                continue;
+            }
+            summaries.push(ReleaseSummary::from_search(release, id, album));
+        }
+        summaries.sort_by_key(|summary| {
+            let official = summary.status.as_deref() == Some("Official");
+            let exact_count =
+                expected_track_count.is_some_and(|expected| summary.track_count == Some(expected));
+            let count_diff = expected_track_count
+                .and_then(|expected| summary.track_count.map(|count| count.abs_diff(expected)))
+                .unwrap_or(u32::MAX);
+            (
+                std::cmp::Reverse(official),
+                std::cmp::Reverse(exact_count),
+                count_diff,
+                std::cmp::Reverse(summary.score),
+            )
+        });
+        for summary in summaries {
+            let url = Url::parse(&format!(
+                "https://musicbrainz.org/ws/2/release/{}?inc=recordings&fmt=json",
+                summary.id
+            ))
+            .unwrap();
+            let Some(bytes) = self.cached(url, 4 * 1024 * 1024).await? else {
+                continue;
+            };
+            let detail: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            if let Some(tracklist) = parse_release_tracklist(&detail, &summary) {
+                on_candidate(tracklist);
+            }
+        }
+        Ok(())
     }
 
     async fn search_musicbrainz(
@@ -369,6 +455,198 @@ fn album_years(data: &serde_json::Value) -> Result<Vec<AlbumYearCandidate>, Stri
             })
         })
         .collect())
+}
+
+#[derive(Debug, Clone)]
+struct ReleaseSummary {
+    id: String,
+    title: String,
+    artist_credit: String,
+    date: Option<String>,
+    country: Option<String>,
+    status: Option<String>,
+    disambiguation: String,
+    track_count: Option<u32>,
+    score: u8,
+}
+
+impl ReleaseSummary {
+    fn from_search(release: &serde_json::Value, id: &str, fallback_album: &str) -> Self {
+        Self {
+            id: id.into(),
+            title: release["title"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(fallback_album)
+                .into(),
+            artist_credit: artist_credit(release),
+            date: release["date"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned),
+            country: release["country"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned),
+            status: release["status"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned),
+            disambiguation: release["disambiguation"].as_str().unwrap_or("").into(),
+            track_count: release["track-count"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok()),
+            score: release["score"]
+                .as_u64()
+                .or_else(|| release["score"].as_str().and_then(|s| s.parse().ok()))
+                .unwrap_or(0)
+                .min(100) as u8,
+        }
+    }
+}
+
+fn parse_release_tracklist(
+    detail: &serde_json::Value,
+    summary: &ReleaseSummary,
+) -> Option<ReleaseTracklist> {
+    let media = detail["media"].as_array()?;
+    let mut tracks = Vec::new();
+    let mut non_empty_media = 0u32;
+    let mut formats = Vec::new();
+    for (medium_index, medium) in media.iter().enumerate() {
+        let disc_number = medium["position"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(medium_index as u32 + 1);
+        let Some(medium_tracks) = medium["tracks"].as_array() else {
+            continue;
+        };
+        let mut medium_count = 0usize;
+        for track in medium_tracks {
+            let Some(track_number) = track["position"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|&n| n > 0)
+                .or_else(|| {
+                    track["number"]
+                        .as_str()
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                        .filter(|&n| n > 0)
+                })
+            else {
+                continue;
+            };
+            let Some(title) = track["title"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    track["recording"]["title"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                })
+            else {
+                continue;
+            };
+            let duration_seconds = track["length"]
+                .as_u64()
+                .or_else(|| track["recording"]["length"].as_u64())
+                .and_then(|ms| u32::try_from((ms + 500) / 1000).ok())
+                .filter(|&s| s > 0);
+            tracks.push(ReleaseTrack {
+                disc_number,
+                track_number,
+                title: title.trim().to_owned(),
+                duration_seconds,
+            });
+            medium_count += 1;
+        }
+        if medium_count > 0 {
+            non_empty_media += 1;
+            if let Some(format) = medium["format"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                formats.push(format.to_owned());
+            }
+        }
+    }
+    if tracks.is_empty() {
+        return None;
+    }
+    let credit = artist_credit(detail);
+    let artist_credit = if credit.is_empty() {
+        summary.artist_credit.clone()
+    } else {
+        credit
+    };
+    let release_title = detail["title"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| summary.title.clone());
+    let date = detail["date"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| summary.date.clone());
+    let country = detail["country"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| summary.country.clone());
+    let status = detail["status"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| summary.status.clone());
+    let disambiguation = detail["disambiguation"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| summary.disambiguation.clone());
+    Some(ReleaseTracklist {
+        release_mbid: summary.id.clone(),
+        release_title,
+        artist_credit,
+        date,
+        country,
+        status,
+        disambiguation,
+        format: summarize_formats(&formats),
+        disc_count: non_empty_media.max(1),
+        track_count: tracks.len() as u32,
+        score: summary.score,
+        tracks,
+    })
+}
+
+fn summarize_formats(formats: &[String]) -> Option<String> {
+    if formats.is_empty() {
+        return None;
+    }
+    let mut grouped: Vec<(&str, usize)> = Vec::new();
+    for format in formats {
+        if let Some((_, count)) = grouped.iter_mut().find(|(name, _)| *name == format) {
+            *count += 1;
+        } else {
+            grouped.push((format.as_str(), 1));
+        }
+    }
+    Some(
+        grouped
+            .into_iter()
+            .map(|(name, count)| {
+                if count > 1 {
+                    format!("{count}×{name}")
+                } else {
+                    name.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" + "),
+    )
 }
 
 fn valid_mbid(id: &str) -> bool {

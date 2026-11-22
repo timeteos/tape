@@ -18,6 +18,7 @@ use tape_app::{
 use crate::components::cover_search::{CoverSearch, OnUse, SearchOwner, render_cover_search};
 use crate::components::metadata_editor::draft::{Change, display, field_edits, label};
 use crate::components::metadata_editor::{ArtistRenameOrigin, EditorOrigin};
+use crate::components::track_order::TrackOrderScreen;
 use crate::components::ui::{
     OnClick, badge, card, checkbox, chip, dialog_footer, dialog_header, h_flex, icon, modal_layer,
     primary_button, secondary_button, v_flex, warning_note,
@@ -26,11 +27,11 @@ use crate::helpers::{format_bytes, format_seconds, tracks_text};
 use crate::icons::Icon;
 use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
-use crate::{CareNext, CareOpen, CarePrevious};
+use crate::{CareNext, CareOpen, CarePrevious, FocusNextField, FocusPreviousField, SaveEdit};
 
 pub(crate) struct LibraryCare {
     /// Guards late answers: they count only for this opening.
-    id: u64,
+    pub(crate) id: u64,
     report: Option<CareReport>,
     scanning: bool,
     error: Option<String>,
@@ -41,19 +42,20 @@ pub(crate) struct LibraryCare {
     /// Findings kept, applied or saved this session (by key); they come
     /// back at the next scan if still true.
     done: HashSet<String>,
-    screen: CareScreen,
+    pub(crate) screen: CareScreen,
     /// The missing cover finding's search.
     pub(crate) covers: Option<CoverSearch>,
     pub(crate) focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
 }
 
-enum CareScreen {
+pub(crate) enum CareScreen {
     List,
     Finding(FindingScreen),
+    TrackOrder(Box<TrackOrderScreen>),
 }
 
-struct FindingScreen {
+pub(crate) struct FindingScreen {
     key: String,
     /// The finding's tracks, read when the screen opens.
     details: Option<Vec<TrackDetails>>,
@@ -103,18 +105,25 @@ impl LibraryCare {
     fn screen_mut(&mut self) -> Option<&mut FindingScreen> {
         match &mut self.screen {
             CareScreen::Finding(screen) => Some(screen),
-            CareScreen::List => None,
+            CareScreen::List | CareScreen::TrackOrder(_) => None,
         }
     }
 }
 
 fn matches_filter(filter: FindingKind, kind: FindingKind) -> bool {
-    filter == kind || (filter == FindingKind::MissingInfo && kind == FindingKind::MissingYear)
+    filter == kind
+        || (filter == FindingKind::MissingInfo
+            && matches!(
+                kind,
+                FindingKind::MissingYear | FindingKind::MissingTrackNumber
+            ))
 }
 
 fn finding_icon(kind: FindingKind) -> Icon {
     match kind {
-        FindingKind::MissingInfo | FindingKind::MissingYear => Icon::Warning,
+        FindingKind::MissingInfo | FindingKind::MissingYear | FindingKind::MissingTrackNumber => {
+            Icon::Warning
+        }
         FindingKind::CheckInfo | FindingKind::ArtistNames => Icon::CircleAlert,
         FindingKind::MissingCover => Icon::FolderOpen,
         FindingKind::Duplicates => Icon::BookCopy,
@@ -219,6 +228,10 @@ impl TapeRoot {
             self.open_metadata_editor(finding.tracks, EditorOrigin::CareYear(key), window, cx);
             return;
         }
+        if finding.kind == FindingKind::MissingTrackNumber {
+            self.open_care_track_order(key, finding.tracks, window, cx);
+            return;
+        }
         if matches!(
             finding.kind,
             FindingKind::MissingInfo | FindingKind::CheckInfo
@@ -280,11 +293,25 @@ impl TapeRoot {
         let Some(care) = self.care_mut() else {
             return;
         };
-        match &care.screen {
+        match &mut care.screen {
             CareScreen::Finding(screen) if screen.busy => {}
             CareScreen::Finding(_) => {
                 care.screen = CareScreen::List;
                 care.covers = None;
+                care.focus_handle.focus(window, cx);
+                cx.notify();
+            }
+            CareScreen::TrackOrder(screen) => {
+                if screen.is_composing(cx) || screen.is_saving() {
+                    return;
+                }
+                if !screen.has_changes(cx) || screen.discard_armed() {
+                    care.screen = CareScreen::List;
+                    care.covers = None;
+                    care.focus_handle.focus(window, cx);
+                } else {
+                    screen.arm_discard();
+                }
                 cx.notify();
             }
             CareScreen::List => self.close_overlay(window, cx),
@@ -397,9 +424,7 @@ impl TapeRoot {
                         && let Some(report) = &mut care.report
                     {
                         for finding in &mut report.findings {
-                            if finding.kind == FindingKind::MissingInfo
-                                && finding.key.ends_with(":Track number")
-                            {
+                            if finding.kind == FindingKind::MissingTrackNumber {
                                 finding.tracks.retain(|track| !filled.contains(track));
                                 finding.reason = format!(
                                     "{} track(s) without track number",
@@ -478,7 +503,7 @@ impl TapeRoot {
     fn choose_care_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, key)) = self.care().and_then(|care| match &care.screen {
             CareScreen::Finding(screen) => Some((care.id, screen.key.clone())),
-            CareScreen::List => None,
+            CareScreen::List | CareScreen::TrackOrder(_) => None,
         }) else {
             return;
         };
@@ -503,24 +528,59 @@ impl TapeRoot {
                 Some(finding) => self.render_care_finding(care, finding, screen, cx),
                 None => div().into_any_element(),
             },
+            CareScreen::TrackOrder(screen) => match care.finding(&screen.key) {
+                Some(finding) => self.render_care_track_order(finding, screen, cx),
+                None => div().into_any_element(),
+            },
         };
+        let is_track_order = matches!(care.screen, CareScreen::TrackOrder(_));
         let card = card(760.)
             .id("library-care")
             .h(px(560.))
-            .key_context("TapeCare")
+            .key_context(if is_track_order {
+                "TapeEditor"
+            } else {
+                "TapeCare"
+            })
             .track_focus(&care.focus_handle)
-            .on_action(cx.listener(Self::care_open_selected))
-            .on_action(cx.listener(|this, _: &CareNext, _, cx| this.care_move(true, cx)))
-            .on_action(cx.listener(|this, _: &CarePrevious, _, cx| this.care_move(false, cx)))
+            .when(is_track_order, |this| {
+                this.on_action(cx.listener(|this, _: &SaveEdit, window, cx| {
+                    cx.stop_propagation();
+                    this.save_care_track_order(window, cx);
+                }))
+                .on_action(cx.listener(|_, _: &FocusNextField, window, cx| window.focus_next(cx)))
+                .on_action(
+                    cx.listener(|_, _: &FocusPreviousField, window, cx| window.focus_prev(cx)),
+                )
+            })
+            .when(!is_track_order, |this| {
+                this.on_action(cx.listener(Self::care_open_selected))
+                    .on_action(cx.listener(|this, _: &CareNext, _, cx| this.care_move(true, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &CarePrevious, _, cx| this.care_move(false, cx)),
+                    )
+            })
             .child(body);
         modal_layer(
             "library-care-backdrop",
             card,
             Some(Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
-                let busy = this.care().is_some_and(
-                    |care| matches!(&care.screen, CareScreen::Finding(screen) if screen.busy),
-                );
-                if !busy {
+                let can_close = match this.care_mut().map(|care| &mut care.screen) {
+                    Some(CareScreen::Finding(screen)) => !screen.busy,
+                    Some(CareScreen::TrackOrder(screen)) => {
+                        if screen.is_saving() {
+                            false
+                        } else if screen.has_changes(cx) && !screen.discard_armed() {
+                            screen.arm_discard();
+                            cx.notify();
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                    _ => true,
+                };
+                if can_close {
                     this.close_overlay(window, cx);
                 }
             }))),
@@ -835,6 +895,7 @@ impl TapeRoot {
         let actions: Vec<gpui::AnyElement> = match finding.kind {
             FindingKind::MissingInfo
             | FindingKind::MissingYear
+            | FindingKind::MissingTrackNumber
             | FindingKind::CheckInfo
             | FindingKind::ArtistNames => {
                 let key = finding.key.clone();

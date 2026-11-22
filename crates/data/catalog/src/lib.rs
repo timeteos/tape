@@ -18,6 +18,7 @@ mod util;
 
 pub use catalog::{Catalog, CatalogOperationEvent, TrackIdRows};
 pub use error::CatalogError;
+pub use search::words as normalize_words;
 pub use types::{
     CatalogConfig, CatalogTrackRow, CollectionFiles, CollectionKind, Device, EditResult, FileRole,
     FoundAlbum, FoundArtist, FoundTrack, LibraryInfo, ListingTotals, NeededFile, RemovalCounts,

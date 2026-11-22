@@ -13,7 +13,11 @@ mod home;
 mod metadata;
 mod notifications;
 #[cfg(feature = "online-lookup")]
-pub use metadata::{AlbumYearCandidate, CoverCandidate};
+pub use metadata::{
+    AlbumYearCandidate, CoverCandidate, ReleaseTrack, ReleaseTracklist, TrackOrderAssignment,
+    TrackOrderCandidate, TrackOrderResolution, match_release_tracklist,
+    resolve_tracklist_candidates,
+};
 pub use metadata::{
     CareReport, CoverDetails, EditResult, Finding, FindingKind, TrackDetails, TrackEdit,
     TrackField, TrackValue,

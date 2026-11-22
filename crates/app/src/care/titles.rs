@@ -237,7 +237,7 @@ fn is_version_label(title: &str) -> bool {
     )
 }
 
-fn number_affix(title: &str, expected: Option<u32>) -> Option<(String, u32)> {
+pub(super) fn number_affix(title: &str, expected: Option<u32>) -> Option<(String, u32)> {
     let title = title.trim();
     let (prefix, closing) = match title.as_bytes().first() {
         Some(b'[') => (&title[1..], Some(']')),

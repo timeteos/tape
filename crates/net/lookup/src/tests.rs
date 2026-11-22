@@ -251,3 +251,124 @@ fn album_years_uses_the_first_release_date_and_preserves_candidate_context() {
     assert_eq!(candidates[0].disambiguation, "original");
     assert_eq!(candidates[1].year, 2001);
 }
+
+#[tokio::test]
+async fn album_tracklists_fetch_recordings_order_by_expected_count_and_parse_multi_disc() {
+    let dir = tempfile::tempdir().unwrap();
+    let lookup = Lookup::new(dir.path().into()).unwrap();
+    let deluxe_id = "11111111-1111-1111-1111-111111111111";
+    let standard_id = "22222222-2222-2222-2222-222222222222";
+    let mut search_url = Url::parse("https://musicbrainz.org/ws/2/release/").unwrap();
+    search_url
+        .query_pairs_mut()
+        .append_pair(
+            "query",
+            "artist:\"Massive Attack\" AND release:\"Mezzanine\"",
+        )
+        .append_pair("fmt", "json")
+        .append_pair("limit", "4");
+    cache_response(
+        &lookup,
+        search_url.as_str(),
+        serde_json::json!({"releases": [
+            {
+                "id": deluxe_id,
+                "title": "Mezzanine",
+                "status": "Official",
+                "disambiguation": "2-CD Deluxe",
+                "date": "2019",
+                "country": "XW",
+                "track-count": 3,
+                "score": 100,
+                "artist-credit": [{"name": "Massive Attack"}]
+            },
+            {
+                "id": standard_id,
+                "title": "Mezzanine",
+                "status": "Official",
+                "date": "1998-04-20",
+                "country": "GB",
+                "track-count": 2,
+                "score": 95,
+                "artist-credit": [{"name": "Massive Attack"}]
+            }
+        ]})
+        .to_string()
+        .as_bytes(),
+    )
+    .await;
+    cache_response(
+        &lookup,
+        &format!("https://musicbrainz.org/ws/2/release/{standard_id}?inc=recordings&fmt=json"),
+        serde_json::json!({
+            "id": standard_id,
+            "title": "Mezzanine",
+            "media": [{
+                "position": 1,
+                "format": "12\" Vinyl",
+                "tracks": [
+                    {"number": "A1", "position": 1, "title": "Angel", "length": 379400},
+                    {"number": "A2", "position": 2, "recording": {"title": "Risingson", "length": 298000}}
+                ]
+            }]
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .await;
+    cache_response(
+        &lookup,
+        &format!("https://musicbrainz.org/ws/2/release/{deluxe_id}?inc=recordings&fmt=json"),
+        serde_json::json!({
+            "id": deluxe_id,
+            "title": "Mezzanine",
+            "media": [
+                {
+                    "position": 1,
+                    "format": "CD",
+                    "tracks": [
+                        {"position": 1, "title": "Angel", "length": 379000},
+                        {"position": 2, "title": "Risingson", "length": 298000}
+                    ]
+                },
+                {
+                    "position": 2,
+                    "format": "CD",
+                    "tracks": [
+                        {"position": 1, "title": "Angel (Dub)", "length": 400000}
+                    ]
+                }
+            ]
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .await;
+
+    let mut found = Vec::new();
+    lookup
+        .find_album_tracklists_with_progress("Massive Attack", "Mezzanine", Some(2), |release| {
+            found.push(release);
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(found.len(), 2);
+    // Exact local track count (2) is fetched first.
+    assert_eq!(found[0].release_mbid, standard_id);
+    assert_eq!(found[0].artist_credit, "Massive Attack");
+    assert_eq!(found[0].disc_count, 1);
+    assert_eq!(found[0].format.as_deref(), Some("12\" Vinyl"));
+    assert_eq!(found[0].tracks.len(), 2);
+    assert_eq!(found[0].tracks[0].track_number, 1);
+    assert_eq!(found[0].tracks[0].duration_seconds, Some(379));
+    assert_eq!(found[0].tracks[1].title, "Risingson");
+    assert_eq!(found[0].tracks[1].duration_seconds, Some(298));
+
+    assert_eq!(found[1].release_mbid, deluxe_id);
+    assert_eq!(found[1].disc_count, 2);
+    assert_eq!(found[1].format.as_deref(), Some("2×CD"));
+    assert_eq!(found[1].disambiguation, "2-CD Deluxe");
+    assert_eq!(found[1].tracks[2].disc_number, 2);
+    assert_eq!(found[1].tracks[2].track_number, 1);
+}

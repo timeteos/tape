@@ -263,6 +263,23 @@ fn missing_album_year_finding_targets_only_undated_tracks() {
 }
 
 #[test]
+fn missing_track_number_finding_targets_only_unnumbered_tracks() {
+    let mut first = track(1, "Angel", "Massive Attack", None, 1);
+    let mut second = track(2, "Teardrop", "Massive Attack", None, 2);
+    first.album = Some("Mezzanine".into());
+    second.album = first.album.clone();
+    second.track_number = Some(3);
+    let missing_id = first.id.clone();
+    let report = scan(&[first, second]);
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.kind == FindingKind::MissingTrackNumber)
+        .unwrap();
+    assert_eq!(finding.tracks, [missing_id]);
+}
+
+#[test]
 fn leaves_title_tracks_versions_and_composition_names_intact() {
     for (album, titles) in [
         (

@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use tape_catalog::Track;
 
 mod titles;
+#[cfg(feature = "online-lookup")]
+pub(crate) mod track_order;
 
 pub(crate) fn scan(tracks: &[Track]) -> CareReport {
     let mut report = CareReport {
@@ -102,6 +104,7 @@ pub(crate) fn scan(tracks: &[Track]) -> CareReport {
             kind: match field.as_str() {
                 "Cover" => FindingKind::MissingCover,
                 "Year" => FindingKind::MissingYear,
+                "Track number" => FindingKind::MissingTrackNumber,
                 _ => FindingKind::MissingInfo,
             },
             tracks: ts.iter().map(|t| t.id.clone()).collect(),

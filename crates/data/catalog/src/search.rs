@@ -42,7 +42,7 @@ fn fold(text: &str) -> String {
 
 /// The words of a text, folded, split on anything that is not a letter or
 /// a digit.
-pub(crate) fn words(text: &str) -> Vec<String> {
+pub fn words(text: &str) -> Vec<String> {
     fold(text)
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())

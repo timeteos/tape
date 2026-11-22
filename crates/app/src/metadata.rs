@@ -27,6 +27,7 @@ pub struct CoverDetails {
 pub enum FindingKind {
     MissingInfo,
     MissingYear,
+    MissingTrackNumber,
     CheckInfo,
     ArtistNames,
     MissingCover,
@@ -93,6 +94,76 @@ impl TapeApp {
             .await
             .map_err(|e| crate::AppError::Failed(e.to_string()))?
     }
+    /// Loads the tracks for the track-order editor: all tracks of the album when
+    /// every finding track belongs to the same named album, otherwise only the
+    /// finding's tracks. Sorted in album display order (numbered first, then title).
+    pub async fn album_track_order_details(
+        &self,
+        ids: Vec<TrackId>,
+    ) -> AppResult<Vec<TrackDetails>> {
+        if ids.is_empty() {
+            return Err(crate::AppError::Invalid("No tracks to edit".into()));
+        }
+        let state = self.app_state()?;
+        self.inner
+            .runtime
+            .spawn(async move {
+                let mut found = Vec::with_capacity(ids.len());
+                for id in ids {
+                    let track =
+                        state.library.catalog.track(&id).await?.ok_or_else(|| {
+                            crate::AppError::Invalid("Track no longer exists".into())
+                        })?;
+                    found.push(track);
+                }
+                let album_id = found
+                    .first()
+                    .filter(|first| {
+                        first.album.is_some()
+                            && found.iter().all(|track| track.album_id == first.album_id)
+                    })
+                    .map(|first| first.album_id.clone());
+                let mut tracks = match album_id {
+                    Some(album_id) => {
+                        state
+                            .library
+                            .catalog
+                            .tracks(
+                                tape_core::TrackQuery::new()
+                                    .filter(tape_core::TrackFilter::Album(album_id)),
+                            )
+                            .await?
+                    }
+                    None => found,
+                };
+                tracks.sort_by(|a, b| {
+                    (
+                        a.disc_number.unwrap_or(u32::MAX),
+                        a.track_number.unwrap_or(u32::MAX),
+                        a.title.to_lowercase(),
+                        a.id.0.as_str(),
+                    )
+                        .cmp(&(
+                            b.disc_number.unwrap_or(u32::MAX),
+                            b.track_number.unwrap_or(u32::MAX),
+                            b.title.to_lowercase(),
+                            b.id.0.as_str(),
+                        ))
+                });
+                Ok(tracks
+                    .into_iter()
+                    .map(|track| TrackDetails {
+                        track,
+                        artwork_path: None,
+                        local: false,
+                        audio_properties: None,
+                    })
+                    .collect())
+            })
+            .await
+            .map_err(|e| crate::AppError::Failed(e.to_string()))?
+    }
+
     /// Snapshot all occurrences of a credit, including album-only credits.
     pub async fn artist_credit_details(&self, name: String) -> AppResult<Vec<TrackDetails>> {
         let state = self.app_state()?;
@@ -231,10 +302,15 @@ impl TapeApp {
     }
 }
 
-/// Online artwork lookup: desktop only (ADR 0011). Builds without the
-/// feature, mobile's, have neither the type nor the methods.
+/// Online metadata and artwork lookup: desktop only (ADR 0011). Builds without
+/// the feature, mobile's, have neither the types nor the methods.
 #[cfg(feature = "online-lookup")]
-pub use tape_lookup::{AlbumYearCandidate, CoverCandidate};
+pub use crate::care::track_order::{
+    TrackOrderAssignment, TrackOrderCandidate, TrackOrderResolution, match_release_tracklist,
+    resolve_tracklist_candidates,
+};
+#[cfg(feature = "online-lookup")]
+pub use tape_lookup::{AlbumYearCandidate, CoverCandidate, ReleaseTrack, ReleaseTracklist};
 #[cfg(feature = "online-lookup")]
 impl TapeApp {
     pub fn search_album_years(
@@ -258,6 +334,41 @@ impl TapeApp {
                 result = search => result,
             };
             let _ = tx.send(result);
+        });
+        Ok(rx)
+    }
+
+    /// A cancel-on-drop stream of release tracklist candidates, on the app runtime.
+    pub fn search_album_tracklists(
+        &self,
+        artist: String,
+        album: String,
+        expected_track_count: Option<u32>,
+    ) -> AppResult<tokio::sync::mpsc::UnboundedReceiver<AppResult<ReleaseTracklist>>> {
+        self.app_state()?;
+        let cache = self.inner.config.files_path.join("lookup-cache");
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.inner.runtime.spawn(async move {
+            let search = async {
+                tape_lookup::Lookup::new(cache)
+                    .map_err(crate::AppError::Failed)?
+                    .find_album_tracklists_with_progress(
+                        &artist,
+                        &album,
+                        expected_track_count,
+                        |candidate| {
+                            let _ = tx.send(Ok(candidate));
+                        },
+                    )
+                    .await
+                    .map_err(crate::AppError::Failed)
+            };
+            tokio::select! {
+                _ = tx.closed() => {},
+                result = search => {
+                    if let Err(error) = result { let _ = tx.send(Err(error)); }
+                }
+            }
         });
         Ok(rx)
     }

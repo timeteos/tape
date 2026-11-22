@@ -484,7 +484,8 @@ write no operation. Tag images participate in the same downloads and thumbnails
 as track covers; mobile displays them without editing.
 
 `TapeApp::track_details` reads all editable fields and local artwork for the desktop
-editor. `edit_tracks` applies an optimistic, atomic patch through the catalog; any
+editor. `album_track_order_details` loads an album's tracks for the track-order screen.
+`edit_tracks` applies an optimistic, atomic patch through the catalog; any
 conflict rejects the entire patch. `prepare_cover` validates and places artwork
 before a patch refers to its blob. These methods run on the application runtime.
 `scan_library` performs local read-only checks; findings carry reasons and optional
@@ -492,10 +493,12 @@ optimistic title-cleanup or artist sort-name patches. `artist_credit_details`
 loads both track and album credits for library-wide renames. Duplicate
 detection never removes anything.
 
-The desktop enables the `online-lookup` feature for `search_cover_previews` and
-`download_cover`: explicit album searches through `tape-lookup`, cached and
-throttled independently of peer sync. Mobile builds omit it, and with it these
-methods and `CoverCandidate`. See ADR 0011 for provider policy and current limits.
+The desktop enables the `online-lookup` feature for `search_cover_previews`,
+`download_cover`, `search_album_years`, and `search_album_tracklists` (with local
+tracklist matching and edition disambiguation in `care::track_order`): explicit album
+searches through `tape-lookup`, cached and throttled independently of peer sync. Mobile
+builds omit it, and with it these methods and lookup types. See ADR 0011 for provider
+policy and current limits.
 
 Local M3U/M3U8 imports arrive through the optional importer's `scan` plan.
 Audio is imported first, then playlists create/reuse tags and resolve both new

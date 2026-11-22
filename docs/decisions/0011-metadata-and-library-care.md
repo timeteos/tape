@@ -1,6 +1,6 @@
 # 0011. Metadata editing and library care
 
-- Status: Accepted; desktop editor, local checks, album-year suggestions and explicit artwork search.
+- Status: Accepted; desktop editor, local checks, album-year suggestions, track-order editor with MusicBrainz suggestions and explicit artwork search.
   Acoustic fingerprinting and duplicate merging are deferred.
 - Date: 2026-11-13
 
@@ -41,7 +41,9 @@ missing fields, proposes title cleanup for repeated album phrases, credits and
 track numbers, flags an album name
 split across album credits (distinct track positions and at most one year, so
 two artists' "Greatest Hits" are not flagged), and reports duplicate candidates.
-Findings without a proposed change open the metadata editor. Applying, keeping
+Findings without a proposed change open the metadata editor, except missing track numbers
+which open a dedicated per-track order screen (editable track and disc number per row,
+saved atomically via `edit_tracks`). Applying, keeping
 or skipping a finding advances the review. Analysis lives in `tape-app::care`
 and uses `tape-person-name` for personal-name suggestions. Exact matches use the normalized blob across
 all metadata. Likely matches use normalized title/artist and known durations no
@@ -55,12 +57,16 @@ requests are a separate transport from trusted peer protocols in `tape-network`.
 
 ### Public-service citizenship
 
-Artwork search starts on request. Opening a missing-year finding automatically
-searches MusicBrainz release groups for the original year, which the user can
-choose or enter manually before saving. Only album and artist search text is
+Artwork search and tracklist lookup start on request. Opening a missing-year finding
+automatically searches MusicBrainz release groups for the original year, which the user can
+choose or enter manually before saving. Tracklist lookup queries MusicBrainz releases
+(`release` search, up to four results, followed by `release/{mbid}?inc=recordings`),
+matches local titles locally against remote tracks (preserving multi-disc numbers and
+asking the user to disambiguate when equally matched editions disagree), and pre-fills
+the track-order screen for review before any write. Only album and artist search text is
 sent, one album at a time, with up to four results. Scans and imports never make
 these requests. Release data is credited to MusicBrainz and artwork to the
-Cover Art Archive; each artwork candidate retains its release MBID while choosing.
+Cover Art Archive; each artwork or release candidate retains its release MBID while choosing.
 
 - HTTPS and a meaningful `Tape/<version> (https://gitlab.com/timete_OS/track)`
   User-Agent identifying the project, without personal library/device data.
