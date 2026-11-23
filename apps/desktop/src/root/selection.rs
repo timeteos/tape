@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use gpui::{Context, Modifiers};
-use tape_app::{CatalogViewModel, Order, Page};
+use tape_app::{AppCommand, CatalogViewModel, Page, PlaybackCommand};
 use tape_core::TrackId;
 
 use super::TapeRoot;
@@ -136,7 +136,9 @@ impl TapeRoot {
         } else {
             self.clear_selection();
             if playable {
-                self.play(Order::StartingAt(track_id.clone()), panel_page);
+                self.dispatch(AppCommand::Playback(PlaybackCommand::PlayTrackNow(
+                    track_id.clone(),
+                )));
             }
         }
         cx.notify();

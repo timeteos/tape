@@ -49,6 +49,7 @@ pub(crate) enum PlaybackRequest {
         intent: Option<ops::PlaySource>,
     },
     PlayNext(QueueSource),
+    PlayTrackNow(TrackId),
     AddToQueue(QueueSource),
     ReadPage {
         tape_start: Option<usize>,
@@ -85,6 +86,7 @@ impl PlaybackRequest {
                 };
             }
             PlaybackCommand::PlayNext(source) => return Self::PlayNext(source),
+            PlaybackCommand::PlayTrackNow(id) => return Self::PlayTrackNow(id),
             PlaybackCommand::AddToQueue(source) => return Self::AddToQueue(source),
             PlaybackCommand::RestartCurrentTrack => return Self::RestartCurrentTrack,
             PlaybackCommand::ConfirmTracklistReplacement {
@@ -206,6 +208,12 @@ pub(crate) async fn handle(state: &AppState, request: PlaybackRequest) -> Result
             }
         }
         PlaybackRequest::PlayNext(source) => queue_source(state, source, true).await?,
+        PlaybackRequest::PlayTrackNow(id) => {
+            let track = op_id(&id)?;
+            ensure_here(state, track).await?;
+            cancel_confirmation(state);
+            state.playback.command(Command::PlayTrack(track)).await;
+        }
         PlaybackRequest::AddToQueue(source) => queue_source(state, source, false).await?,
         PlaybackRequest::RestartCurrentTrack => restart_current(state).await,
         PlaybackRequest::Transport(command) => {

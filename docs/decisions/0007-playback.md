@@ -102,14 +102,19 @@ The UI sends intent, without reconstructing view state:
 
 ```rust
 Play(Order) // Canonic | Random | StartingAt(track_id)
+PlayTrackNow(track_id)
 PlayNext(QueueSource) // Track | Album | Tag
 AddToQueue(QueueSource)
 ```
 
 The app captures its current view's complete ordered query when it handles
 `Play`, before queueing work. Navigating to another view afterward does not
-change that request. Visible row ranges do not restrict playback. Clicking
-a catalog track sends `StartingAt(track_id)`, always in canonical order.
+change that request. Visible row ranges do not restrict playback.
+A plain click on a local desktop catalog or side-panel track sends
+`PlayTrackNow(track_id)`. This inserts it immediately after the tape head
+(or at the start of an empty tape) and plays it. The added queue is preserved
+and no replacement prompt opens. The desktop track menu’s Play action and
+mobile catalog taps use `StartingAt(track_id)`, always in canonical order.
 Play and Random buttons send `Canonic` and `Random`, respectively. Queue
 sources are independent of the current view; artists are not queue sources.
 
@@ -399,9 +404,9 @@ sets up the decoder), from the local disk only.
 
 Only the track the tracklist ends up on counts as played (`Started` sent
 to the app, for listens): tracks skipped through did not play. A click on
-the current entry inside the tracklist starts it over; a catalog click is
-a new `Play(StartingAt(...))` request and follows the replacement rules in
-section 2. "Next" and "previous" do not restart it merely by landing on it.
+the current entry inside the tracklist starts it over. Desktop catalog row
+clicks use `PlayTrackNow` as described in section 2. "Next" and "previous"
+do not restart the current entry merely by landing on it.
 Neither the player nor the app's `Tracks` may call into `Playback` from inside
 a call it makes to them (it holds its lock).
 
