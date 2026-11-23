@@ -1,9 +1,12 @@
+//! Album detail with selectable header metadata.
+
 use gpui::prelude::*;
 use gpui::{Context, div, px};
 use tape_app::{AppCommand, CatalogViewModel, DownloadScope, PlaybackCommand, QueueSource};
 
 use crate::components::metadata_editor::EditorOrigin;
 use crate::components::rail::catalog_gutters;
+use crate::components::selectable_text::selectable_text;
 use crate::components::tooltip::Tooltip;
 use crate::components::track_list::artwork;
 use crate::components::ui::{link_button, v_flex};
@@ -55,19 +58,25 @@ impl TapeRoot {
                         .text_2xl()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(t.text_primary)
-                        .child(album.name.clone()),
+                        .child(selectable_text("album-title", album.name.clone())),
                 )
                 .child(
                     div()
                         .text_base()
                         .text_color(t.text_secondary)
-                        .child(with_year(album.artist_name.clone(), album.year)),
+                        .child(selectable_text(
+                            "album-artist-year",
+                            with_year(album.artist_name.clone(), album.year),
+                        )),
                 )
                 .child(
                     div()
                         .text_sm()
                         .text_color(t.text_muted)
-                        .child(format!("{} tracks", album.tracks.len())),
+                        .child(selectable_text(
+                            "album-track-count",
+                            format!("{} tracks", album.tracks.len()),
+                        )),
                 )
                 .child(self.render_play_buttons("album-play", album.files.local > 0, cx))
                 .when(

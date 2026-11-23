@@ -32,6 +32,7 @@ tape-import-export.workspace = true
 tape-network.workspace = true
 tape-player = { workspace = true, features = ["desktop"] }
 tokio.workspace = true
+unicode-normalization.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 url = "2"

@@ -1,3 +1,5 @@
+//! Library setup and import dialogs with selectable instructions and progress.
+
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, PathPromptOptions, Window, div, px};
 
@@ -5,6 +7,7 @@ use tape_app::{
     AppCommand, ImportCommand, ImportProgressPhase, JoiningViewModel, OnboardingCommand,
 };
 
+use crate::components::selectable_text::selectable_text;
 use crate::components::text_input::{Edited, TextInput};
 use crate::components::ui::{
     OnClick, card, dialog_footer, dialog_header, h_flex, icon, modal_layer, primary_button,
@@ -104,11 +107,10 @@ impl TapeRoot {
                         "Create library",
                         v_flex()
                             .gap_3()
-                            .child(
-                                div().text_color(t.text_muted).child(
-                                    "Choose the name shown for this library on your devices.",
-                                ),
-                            )
+                            .child(div().text_color(t.text_muted).child(selectable_text(
+                                "create-library-help",
+                                "Choose the name shown for this library on your devices.",
+                            )))
                             .child(input.clone())
                             .into_any_element(),
                         vec![
@@ -140,11 +142,12 @@ impl TapeRoot {
                         });
                     (
                     "Join a library",
-                    v_flex().gap_3().child(div().text_color(t.text_muted).child(
+                    v_flex().gap_3().child(div().text_color(t.text_muted).child(selectable_text(
+                        "join-library-help",
                         "On a device that has the library, open the library info and choose \
                          \"Add a device\", then type the code it shows. Both devices must be on \
                          the same network.",
-                    )).child(input).into_any_element(),
+                    ))).child(input).into_any_element(),
                     vec![cancel(), primary_button(
                         "confirm-join-library",
                         if submit.is_some() { "Join" } else { "Joining…" },
@@ -290,7 +293,10 @@ impl TapeRoot {
                 children.push(
                     div()
                         .text_color(t.text_muted)
-                        .child("Waiting for file selection...")
+                        .child(selectable_text(
+                            "import-waiting",
+                            "Waiting for file selection...",
+                        ))
                         .into_any_element(),
                 );
             }
@@ -299,7 +305,10 @@ impl TapeRoot {
                     div()
                         .text_color(t.text_muted)
                         .truncate()
-                        .child(format!("Scanning {}...", path.display()))
+                        .child(selectable_text(
+                            "import-scanning",
+                            format!("Scanning {}...", path.display()),
+                        ))
                         .into_any_element(),
                 );
             }
@@ -321,19 +330,22 @@ impl TapeRoot {
                                 .text_sm()
                                 .text_color(t.text_secondary)
                                 .truncate()
-                                .child(path_display),
+                                .child(selectable_text("import-preview-path", path_display)),
                         )
-                        .child(div().text_sm().child(format!(
-                            "{} audio file{}, {} playlist{} found{}",
-                            audio_files,
-                            if audio_files == 1 { "" } else { "s" },
-                            playlists,
-                            if *playlists == 1 { "" } else { "s" },
-                            if *problems > 0 {
-                                format!("; {problems} problems to report")
-                            } else {
-                                String::new()
-                            }
+                        .child(div().text_sm().child(selectable_text(
+                            "import-preview-counts",
+                            format!(
+                                "{} audio file{}, {} playlist{} found{}",
+                                audio_files,
+                                if audio_files == 1 { "" } else { "s" },
+                                playlists,
+                                if *playlists == 1 { "" } else { "s" },
+                                if *problems > 0 {
+                                    format!("; {problems} problems to report")
+                                } else {
+                                    String::new()
+                                }
+                            ),
                         )))
                         .into_any_element(),
                 );
@@ -368,7 +380,10 @@ impl TapeRoot {
                     children.push(
                         div()
                             .text_color(t.text_muted)
-                            .child("No audio files or playlists found.")
+                            .child(selectable_text(
+                                "import-nothing-found",
+                                "No audio files or playlists found.",
+                            ))
                             .into_any_element(),
                     );
                     buttons.push(cancel());
@@ -448,7 +463,10 @@ impl TapeRoot {
                             div()
                                 .text_color(t.text_muted)
                                 .truncate()
-                                .child(format!("Importing from {}...", path.display())),
+                                .child(selectable_text(
+                                    "import-from",
+                                    format!("Importing from {}...", path.display()),
+                                )),
                         )
                         .child(
                             div()
@@ -469,7 +487,7 @@ impl TapeRoot {
                             div()
                                 .text_sm()
                                 .text_color(t.text_muted)
-                                .child(progress_label),
+                                .child(selectable_text("import-progress", progress_label)),
                         )
                         .into_any_element(),
                 );
@@ -479,11 +497,11 @@ impl TapeRoot {
                             .gap_1()
                             .text_xs()
                             .text_color(t.text_muted)
-                            .children(
-                                problems
-                                    .into_iter()
-                                    .map(|problem| div().truncate().child(problem)),
-                            )
+                            .children(problems.into_iter().enumerate().map(|(index, problem)| {
+                                div()
+                                    .truncate()
+                                    .child(selectable_text(("import-problem", index), problem))
+                            }))
                             .into_any_element(),
                     );
                 }

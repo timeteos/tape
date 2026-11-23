@@ -1,3 +1,5 @@
+//! Desktop UI surfaces and shared components, including editable and selectable text.
+
 mod album_detail;
 mod album_grid;
 mod artist_detail;
@@ -26,6 +28,7 @@ pub(crate) mod rail;
 pub(crate) mod removal_modal;
 pub(crate) mod scrollbar;
 mod search_modal;
+pub(crate) mod selectable_text;
 mod settings_modal;
 pub(crate) mod sort_header;
 pub(crate) mod text_input;
@@ -39,3 +42,5 @@ pub(crate) mod uniform_list;
 mod window_header;
 
 mod playback_confirmation;
+pub(crate) mod primary_selection;
+pub(crate) mod words;

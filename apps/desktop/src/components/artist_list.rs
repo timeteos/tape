@@ -1,8 +1,11 @@
+//! Artist rows and the selectable empty-results message.
+
 use gpui::prelude::*;
 use gpui::{Context, div, px};
 use tape_app::{AppCommand, CatalogCommand, CatalogViewModel};
 
 use crate::components::rail::{HIT_WIDTH, Rail};
+use crate::components::selectable_text::selectable_text;
 use crate::components::ui::h_flex;
 use crate::components::uniform_list::uniform_list;
 use crate::root::TapeRoot;
@@ -24,7 +27,7 @@ impl TapeRoot {
                 .p(px(12.))
                 .justify_center()
                 .text_color(t.text_muted)
-                .child("No artists found.")
+                .child(selectable_text("artist-list-empty", "No artists found."))
                 .into_any_element();
         }
 

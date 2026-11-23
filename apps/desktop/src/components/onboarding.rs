@@ -2,6 +2,7 @@
 //! its first sync goes on: the theme, how Tape works, then the wait until
 //! the library opens (`OnboardingCommand::Finish` tells the app the user is
 //! done with the screens).
+//! Headings, explanations and sync feedback can be selected.
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, div, px};
@@ -9,6 +10,7 @@ use gpui::{AnyElement, Context, FontWeight, div, px};
 use tape_app::{JoiningViewModel, OnboardingCommand, TapeMode, ThemeChoice};
 
 use super::progress_ring::{progress_ring, spinner};
+use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{chip, h_flex, primary_button, v_flex};
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -122,13 +124,26 @@ impl TapeRoot {
     fn how_tape_works_step(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = theme();
         let mut children = vec![title("How Tape works")];
-        children.extend(HOW_TAPE_WORKS.map(|(lead, text)| {
-            v_flex()
-                .gap_1()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(lead))
-                .child(div().text_color(t.text_muted).child(text))
-                .into_any_element()
-        }));
+        children.extend(
+            HOW_TAPE_WORKS
+                .into_iter()
+                .enumerate()
+                .map(|(i, (lead, text))| {
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(selectable_text(("how-tape-works-lead", i), lead)),
+                        )
+                        .child(
+                            div()
+                                .text_color(t.text_muted)
+                                .child(selectable_text(("how-tape-works-text", i), text)),
+                        )
+                        .into_any_element()
+                }),
+        );
         children.push(next_button(
             "onboarding-start-listening",
             "Start listening",
@@ -169,7 +184,7 @@ impl TapeRoot {
             children.push(
                 div()
                     .text_color(t.text_muted)
-                    .child(detail)
+                    .child(selectable_text("onboarding-detail", detail))
                     .into_any_element(),
             );
         }
@@ -178,7 +193,7 @@ impl TapeRoot {
                 div()
                     .text_sm()
                     .text_color(t.text_error)
-                    .child(error)
+                    .child(selectable_text("onboarding-error", error))
                     .into_any_element(),
             );
         }
@@ -190,7 +205,7 @@ fn title(text: &'static str) -> AnyElement {
     div()
         .text_2xl()
         .font_weight(FontWeight::SEMIBOLD)
-        .child(text)
+        .child(selectable_text(text, text))
         .into_any_element()
 }
 

@@ -1,6 +1,7 @@
 //! Presentational primitives: buttons, icon, flex helpers, dialog card, modal
 //! layer, badges. Components use them rather than building their own button,
 //! card, backdrop or icon; add one here only when a second place needs it.
+//! Dialog headings and warning notes support selection.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -12,6 +13,7 @@ use gpui::{
 };
 
 use crate::assets::MONO_FONT_FAMILY;
+use crate::components::selectable_text::selectable_text;
 use crate::icons::Icon;
 use crate::theme::theme;
 
@@ -530,7 +532,18 @@ pub(crate) fn field_label(label: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
-/// A note in the warning box style.
+/// Small muted text to read: a description, a status, a path. It can be
+/// selected; `id` must be unique among its siblings.
+pub(crate) fn muted_text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Div {
+    div()
+        .text_xs()
+        .text_color(theme().text_muted)
+        .child(selectable_text(id, text))
+}
+
+/// A note in the warning box style; its text can be selected. Its id is the
+/// call site, so two notes of one parent need two call sites.
+#[track_caller]
 pub(crate) fn warning_note(text: impl Into<SharedString>) -> AnyElement {
     let t = theme();
     div()
@@ -542,7 +555,10 @@ pub(crate) fn warning_note(text: impl Into<SharedString>) -> AnyElement {
         .bg(t.warning_bg)
         .text_xs()
         .text_color(t.text_primary)
-        .child(text.into())
+        .child(selectable_text(
+            ElementId::from(std::panic::Location::caller()),
+            text.into(),
+        ))
         .into_any_element()
 }
 
@@ -680,13 +696,16 @@ pub(crate) fn card_caption(
         )
 }
 
-/// The title and optional context of a dialog.
+/// The title and optional context of a dialog; both can be selected. Their
+/// ids are the call site.
+#[track_caller]
 pub(crate) fn dialog_header(
     title: impl Into<SharedString>,
     subtitle: Option<impl Into<SharedString>>,
     close: Option<OnClick>,
 ) -> Div {
     let t = theme();
+    let id = ElementId::from(std::panic::Location::caller());
     h_flex()
         .flex_none()
         .gap_2()
@@ -701,14 +720,14 @@ pub(crate) fn dialog_header(
                         .text_sm()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(t.text_primary)
-                        .child(title.into()),
+                        .child(selectable_text((id.clone(), "title"), title.into())),
                 )
                 .children(subtitle.map(|subtitle| {
                     div()
                         .truncate()
                         .text_xs()
                         .text_color(t.text_muted)
-                        .child(subtitle.into())
+                        .child(selectable_text((id, "subtitle"), subtitle.into()))
                 })),
         )
         .children(close.map(|on_click| ghost_icon_button("close-dialog", Icon::Close, on_click)))

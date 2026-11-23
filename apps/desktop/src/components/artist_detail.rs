@@ -1,9 +1,12 @@
+//! Artist detail with selectable artist and album headings.
+
 use gpui::prelude::*;
 use gpui::{ClickEvent, Context, div, px};
 use tape_app::{AlbumViewModel, CatalogViewModel, DownloadScope, TrackRowViewModel};
 
 use crate::components::metadata_editor::{ArtistRenameOrigin, EditorOrigin};
 use crate::components::rail::catalog_gutters;
+use crate::components::selectable_text::selectable_text;
 use crate::components::track_list::artwork;
 use crate::components::ui::{h_flex, secondary_button, v_flex};
 use crate::helpers::with_year;
@@ -31,12 +34,17 @@ impl TapeRoot {
                     .text_2xl()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(t.text_primary)
-                    .child(artist.name.clone()),
+                    .child(selectable_text("artist-name", artist.name.clone())),
             )
-            .child(div().text_sm().text_color(t.text_muted).child(format!(
-                "{} albums · {track_count} tracks",
-                artist.albums.len()
-            )))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(t.text_muted)
+                    .child(selectable_text(
+                        "artist-counts",
+                        format!("{} albums · {track_count} tracks", artist.albums.len()),
+                    )),
+            )
             .child(div().py(px(4.)).child(self.render_play_buttons(
                 "artist-play",
                 artist.files.local > 0,
@@ -121,12 +129,20 @@ impl TapeRoot {
                             div()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
-                                .child(album.name.clone()),
+                                .child(selectable_text(
+                                    ("artist-album-name", index),
+                                    album.name.clone(),
+                                )),
                         )
-                        .child(div().text_sm().text_color(t.text_muted).child(with_year(
-                            format!("{} tracks", album.tracks.len()),
-                            album.year,
-                        ))),
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(t.text_muted)
+                                .child(selectable_text(
+                                    ("artist-album-meta", index),
+                                    with_year(format!("{} tracks", album.tracks.len()), album.year),
+                                )),
+                        ),
                 ),
             )
             .child(self.render_artist_track_rows(first_row, &album.tracks, cx))

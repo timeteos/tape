@@ -1,3 +1,5 @@
+//! Catalog track rows and the selectable empty-results message.
+
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -11,6 +13,7 @@ use tape_core::{Placement, TagId, TrackSort};
 
 use crate::components::drag::{DragPreview, DraggedTracks};
 use crate::components::rail::{HIT_WIDTH, Rail};
+use crate::components::selectable_text::selectable_text;
 use crate::components::sort_header::{
     ALBUM_BASIS, ARTIST_BASIS, NUMBER_WIDTH, TITLE_BASIS, YEAR_WIDTH, fixed, growing,
     track_column_visible,
@@ -312,7 +315,7 @@ impl TapeRoot {
                 .p(px(12.))
                 .justify_center()
                 .text_color(t.text_muted)
-                .child("No tracks found.")
+                .child(selectable_text("track-list-empty", "No tracks found."))
                 .into_any_element();
         }
 

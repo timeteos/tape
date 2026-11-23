@@ -1,3 +1,5 @@
+//! Desktop app initialization, platform shortcuts and window focus.
+
 mod assets;
 mod components;
 mod helpers;
@@ -120,6 +122,7 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                 KeyBinding::new("up", CarePrevious, Some("TapeCare")),
             ]);
             components::text_input::bind_keys(cx);
+            components::selectable_text::bind_keys(cx);
 
             // No context: works in both the "Tape" and "TapeOverlay" key contexts.
             #[cfg(feature = "frame-overlay")]
@@ -175,8 +178,8 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                     app_shell.set_window_active(window.is_window_active());
                     let view = cx.new(|cx| TapeRoot::new(app_shell, cx));
                     view.focus_handle(cx).focus(window, cx);
-                    // What had the keys left the window (an overlay with an
-                    // input closed): the root takes them back.
+                    // Restore focus to the nearest surviving ancestor when
+                    // an input or selectable text leaves the element tree.
                     view.update(cx, |_, cx| {
                         cx.observe_window_activation(window, |this, window, _| {
                             this.app_shell.set_window_active(window.is_window_active());
@@ -185,7 +188,10 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
                             .detach();
                         cx.on_focus_lost(window, |this, window, cx| {
-                            this.focus_handle.focus(window, cx);
+                            window
+                                .focus_lost_restore_target(cx)
+                                .unwrap_or_else(|| this.focus_handle.clone())
+                                .focus(window, cx);
                         })
                         .detach();
                     });

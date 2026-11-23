@@ -1,8 +1,10 @@
 //! Desktop export state and folder selection.
+//! The export dialog exposes its progress and result as selectable text.
 
 use gpui::prelude::*;
 use gpui::{Context, IntoElement, div, px, relative};
 
+use crate::components::selectable_text::selectable_text;
 use crate::components::ui::v_flex;
 use crate::theme::theme;
 
@@ -27,7 +29,7 @@ impl Export {
             .text_xs()
             .text_color(t.text_muted)
             .gap_1()
-            .child(export.message())
+            .child(selectable_text("export-message", export.message()))
             .when_some(
                 match export {
                     Export::Running(_, progress) => Some(progress),

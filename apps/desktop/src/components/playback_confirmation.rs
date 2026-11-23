@@ -1,3 +1,6 @@
+//! Tracklist replacement confirmation with a selectable prompt.
+
+use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{
     OnClick, card, dialog_footer, dialog_header, modal_layer, primary_button, secondary_button,
 };
@@ -24,7 +27,7 @@ impl TapeRoot {
         let card = card(420.)
             .child(dialog_header("Replace the tracklist?", None::<&str>, None))
             .child(div().id("playback-replacement-body").flex_1().min_h_0().overflow_y_scroll()
-                .child("Erase the current tracklist, including history and added tracks, and play the new selection?"))
+                .child(selectable_text("playback-replacement-text", "Erase the current tracklist, including history and added tracks, and play the new selection?")))
             .child(dialog_footer(None, [
                 secondary_button("cancel-playback-replacement", "Cancel", Some(answer(false))),
                 primary_button("confirm-playback-replacement", "Erase and play", Some(answer(true))),

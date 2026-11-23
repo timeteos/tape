@@ -1,6 +1,7 @@
-//! Whole-library listening statistics, drawn with GPUI divs.
+//! Whole-library listening statistics with selectable labels and values.
 use crate::{
     components::{
+        selectable_text::selectable_text,
         tooltip::Tooltip,
         ui::{h_flex, header_button, v_flex},
     },
@@ -29,11 +30,16 @@ fn card(title: &str) -> gpui::Div {
         .border_color(theme().border_modal)
         .rounded_md()
         .gap_2()
-        .child(div().text_xs().child(title.to_owned()))
+        .child(div().text_xs().child(selectable_text(
+            SharedString::from(format!("stats-title-{title}")),
+            title.to_owned(),
+        )))
 }
 fn ranked(title: &str, entries: &[tape_app::StatsEntry], time: bool) -> gpui::Div {
     let max = entries.first().map_or(1, |e| e.value.max(1));
-    card(title).children(entries.iter().map(|e| {
+    // Each card has its own ids: the cards have none of their own.
+    let id = |part: &str, row: usize| (SharedString::from(format!("stats-{title}-{part}")), row);
+    card(title).children(entries.iter().enumerate().map(|(row, e)| {
         v_flex()
             .gap_1()
             .child(
@@ -41,19 +47,28 @@ fn ranked(title: &str, entries: &[tape_app::StatsEntry], time: bool) -> gpui::Di
                     .flex()
                     .justify_between()
                     .gap_1()
-                    .child(div().flex_1().min_w_0().truncate().child(e.name.clone()))
-                    .child(if time {
-                        duration(e.value)
-                    } else {
-                        e.value.to_string()
-                    }),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(selectable_text(id("name", row), e.name.clone())),
+                    )
+                    .child(selectable_text(
+                        id("value", row),
+                        if time {
+                            duration(e.value)
+                        } else {
+                            e.value.to_string()
+                        },
+                    )),
             )
             .when(!e.detail.is_empty(), |d| {
                 d.child(
                     div()
                         .truncate()
                         .text_color(theme().text_muted)
-                        .child(e.detail.clone()),
+                        .child(selectable_text(id("detail", row), e.detail.clone())),
                 )
             })
             .child(
@@ -111,7 +126,7 @@ impl TapeRoot {
         controls = controls.child(
             div()
                 .text_color(theme().text_muted)
-                .child(view.title.clone()),
+                .child(selectable_text("stats-period", view.title.clone())),
         );
         if period != StatsPeriod::AllTime {
             controls = controls.child(
@@ -138,7 +153,10 @@ impl TapeRoot {
             .child(controls);
         if stats.seconds == 0 && stats.listens == 0 {
             return pane
-                .child("No listening in this period.")
+                .child(selectable_text(
+                    "stats-empty",
+                    "No listening in this period.",
+                ))
                 .into_any_element();
         }
         let comparison = view
@@ -173,10 +191,19 @@ impl TapeRoot {
                     ("Days with music", days, String::new()),
                 ]
                 .into_iter()
-                .map(|(label, value, detail)| {
+                .enumerate()
+                .map(|(index, (label, value, detail))| {
                     card(label)
-                        .child(div().text_lg().child(value))
-                        .child(div().text_color(theme().text_muted).child(detail))
+                        .child(
+                            div()
+                                .text_lg()
+                                .child(selectable_text(("stats-value", index), value)),
+                        )
+                        .child(
+                            div()
+                                .text_color(theme().text_muted)
+                                .child(selectable_text(("stats-detail", index), detail)),
+                        )
                 }),
             ),
         );
@@ -206,11 +233,11 @@ impl TapeRoot {
                             .h(px(85. * bucket.value as f32 / max as f32))
                             .bg(theme().accent),
                     )
-                    .child(div().h(px(18.)).truncate().text_size(rems(9. / 16.)).child(
-                        if i % every == 0 {
-                            bucket.detail.clone()
-                        } else {
-                            String::new()
+                    .child(div().h(px(18.)).truncate().text_size(rems(9. / 16.)).when(
+                        i % every == 0,
+                        |label| {
+                            label
+                                .child(selectable_text("stats-bucket-label", bucket.detail.clone()))
                         },
                     )),
             );
@@ -224,11 +251,10 @@ impl TapeRoot {
                         "Listening time per month"
                     },
                 )
-                .child(
-                    div()
-                        .text_color(theme().text_muted)
-                        .child(format!("Peak {}", duration(max))),
-                )
+                .child(div().text_color(theme().text_muted).child(selectable_text(
+                    "stats-peak",
+                    format!("Peak {}", duration(max)),
+                )))
                 .child(bars),
             )
             .child(
@@ -245,7 +271,11 @@ impl TapeRoot {
             .into_iter()
             .enumerate()
         {
-            let mut row = h_flex().gap(px(2.)).child(div().w(px(26.)).child(label));
+            let mut row = h_flex().gap(px(2.)).child(
+                div()
+                    .w(px(26.))
+                    .child(selectable_text(("stats-weekday", day), label)),
+            );
             for hour in 0..24 {
                 let value = stats.hours.get(day * 24 + hour).copied().unwrap_or(0);
                 row = row.child(

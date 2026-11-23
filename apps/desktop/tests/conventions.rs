@@ -4,12 +4,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Files that are larger than [`MAX_LINES`] today, with their size: they may
-/// shrink, not grow. Split a surface rather than raise a number here.
-const LARGE_FILES: &[(&str, usize)] = &[
-    ("components/metadata_editor.rs", 1426),
-    ("components/library_care.rs", 1109),
-];
 const MAX_LINES: usize = 900;
 
 /// The non-test source files, as (path relative to `src/`, content).
@@ -111,23 +105,12 @@ fn no_silenced_lints() {
 
 #[test]
 fn files_stay_small() {
-    let sources = sources();
     let mut found = Vec::new();
-    for (path, content) in &sources {
+    for (path, content) in sources() {
         let lines = content.lines().count();
-        let max = LARGE_FILES
-            .iter()
-            .find(|(large, _)| large == path)
-            .map_or(MAX_LINES, |(_, max)| *max);
-        if lines > max {
-            found.push(format!("{path}: {lines} lines, at most {max}"));
+        if lines > MAX_LINES {
+            found.push(format!("{path}: {lines} lines, at most {MAX_LINES}"));
         }
-    }
-    for (large, _) in LARGE_FILES {
-        assert!(
-            sources.iter().any(|(path, _)| path == large),
-            "{large} is gone: remove it from LARGE_FILES"
-        );
     }
     assert_none(
         "split a file that grows too large by surface (see README)",

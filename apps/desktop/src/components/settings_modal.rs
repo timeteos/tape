@@ -1,3 +1,5 @@
+//! Device settings with selectable descriptions and status messages.
+
 use gpui::prelude::*;
 use gpui::{Context, ElementId, FontWeight, SharedString, Window, div, px};
 use tape_app::{
@@ -7,7 +9,7 @@ use tape_app::{
 
 use crate::components::ui::{
     OnClick, card, checkbox, chip, dialog_footer, dialog_header, field_label, h_flex, modal_layer,
-    secondary_button, v_flex, warning_note,
+    muted_text, secondary_button, v_flex, warning_note,
 };
 use crate::helpers::format_bytes;
 use crate::root::{Overlay, TapeRoot};
@@ -128,7 +130,7 @@ impl TapeRoot {
     ) -> gpui::Div {
         v_flex()
             .gap_1()
-            .child(field_label(label))
+            .child(muted_text(label, label))
             .child(
                 h_flex()
                     .gap_2()
@@ -182,9 +184,12 @@ impl TapeRoot {
             .get(&self.library_info_view.library_id);
         v_flex()
             .gap_2()
-            .child(field_label("Keep the tracks of these tags on this device"))
+            .child(muted_text(
+                "auto-download-description",
+                "Keep the tracks of these tags on this device",
+            ))
             .when(tags.is_empty(), |this| {
-                this.child(field_label("No tags yet."))
+                this.child(muted_text("auto-download-empty", "No tags yet."))
             })
             .child(
                 h_flex()
@@ -251,24 +256,27 @@ impl TapeRoot {
         let preferences = self.settings.notifications;
         section("Notifications")
             .when(self.app_mode == TapeMode::App, |section| {
-                section.child(h_flex().flex_wrap().gap_2().child(field_label(label)).when(
-                    permission == Permission::NotDetermined,
-                    |row| {
-                        row.child(secondary_button(
-                            "notification-permission",
-                            if self.status_view.notification_permission_pending {
-                                "Waiting for permission…"
-                            } else {
-                                "Allow notifications"
-                            },
-                            Some(Box::new(cx.listener(|this, _, _, _| {
-                                this.dispatch(AppCommand::Notifications(
-                                    NotificationCommand::RequestNotificationPermission,
-                                ));
-                            }))),
-                        ))
-                    },
-                ))
+                section.child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(muted_text("notification-status", label))
+                        .when(permission == Permission::NotDetermined, |row| {
+                            row.child(secondary_button(
+                                "notification-permission",
+                                if self.status_view.notification_permission_pending {
+                                    "Waiting for permission…"
+                                } else {
+                                    "Allow notifications"
+                                },
+                                Some(Box::new(cx.listener(|this, _, _, _| {
+                                    this.dispatch(AppCommand::Notifications(
+                                        NotificationCommand::RequestNotificationPermission,
+                                    ));
+                                }))),
+                            ))
+                        }),
+                )
             })
             .child(
                 h_flex()

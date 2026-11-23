@@ -1,3 +1,5 @@
+//! Library information with selectable device details, paths and invitation codes.
+
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
@@ -7,8 +9,10 @@ use gpui::{Context, SharedString, Window, div, px, rems};
 use tape_app::{AppCommand, DeviceCommand, DevicePlatform};
 
 use crate::components::library_export::Export;
+use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{
-    dialog_header, h_flex, icon, link_button, modal_card, modal_layer, sidebar_row, v_flex,
+    dialog_header, h_flex, icon, link_button, modal_card, modal_layer, muted_text, sidebar_row,
+    v_flex,
 };
 use crate::icons::Icon;
 use crate::root::{Overlay, TapeRoot};
@@ -172,7 +176,7 @@ impl TapeRoot {
             .px(px(10.))
             .pb(px(4.))
             .child(Self::modal_section_title("Devices", add));
-        for device in &info.devices {
+        for (index, device) in info.devices.iter().enumerate() {
             let (glyph, platform) = match device.platform {
                 Some(DevicePlatform::Linux) => (Icon::OsLinux, "Computer · Linux"),
                 Some(DevicePlatform::MacOs) => (Icon::OsApple, "Computer · macOS"),
@@ -186,30 +190,30 @@ impl TapeRoot {
             } else {
                 sync_status(&device.sync)
             };
-            let mut row = h_flex()
-                .w_full()
-                .py(px(5.))
-                .gap_2()
-                .child(icon(glyph, 20., t.icon_muted))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_sm()
-                                .text_color(t.text_primary)
-                                .child(device.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(if problem { t.text_error } else { t.text_muted })
-                                .child(format!("{platform} · {status}")),
-                        ),
-                );
+            let mut row =
+                h_flex()
+                    .w_full()
+                    .py(px(5.))
+                    .gap_2()
+                    .child(icon(glyph, 20., t.icon_muted))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().text_sm().text_color(t.text_primary).child(
+                                selectable_text(("device-name", index), device.name.clone()),
+                            ))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(if problem { t.text_error } else { t.text_muted })
+                                    .child(selectable_text(
+                                        ("device-status", index),
+                                        format!("{platform} · {status}"),
+                                    )),
+                            ),
+                    );
             if !device.this_device {
                 let device_id = device.id.clone();
                 row = row.child(link_button(
@@ -243,17 +247,15 @@ impl TapeRoot {
                             .text_3xl()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.text_primary)
-                            .child(code.clone()),
+                            .child(selectable_text("invitation-code", code.clone())),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_center()
-                            .text_color(t.text_muted)
-                            .child(
-                                "On the other device, choose \"Join a library\" and type this \
-                                 code. It works once, for 5 minutes, on this network.",
-                            ),
+                        muted_text(
+                            "invitation-help",
+                            "On the other device, choose \"Join a library\" and type this \
+                             code. It works once, for 5 minutes, on this network.",
+                        )
+                        .text_center(),
                     )
                     .child(link_button(
                         "cancel-invitation",
@@ -266,12 +268,7 @@ impl TapeRoot {
             );
         }
         if let Some(message) = &info.devices_message {
-            section = section.child(
-                div()
-                    .text_xs()
-                    .text_color(t.text_muted)
-                    .child(message.clone()),
-            );
+            section = section.child(muted_text("devices-message", message.clone()));
         }
         section.into_any_element()
     }
@@ -279,15 +276,7 @@ impl TapeRoot {
     /// The library's files on this device: downloading, cancelling or
     /// removing them all, and what came of the last request.
     fn render_files_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = theme();
-        let muted = |text: String| {
-            div()
-                .w_full()
-                .truncate()
-                .text_xs()
-                .text_color(t.text_muted)
-                .child(text)
-        };
+        let muted = |id: &'static str, text: String| muted_text(id, text).w_full().truncate();
         // Exporting needs the importer, as importing does (ADR 0006).
         let export = self.status_view.can_import.then(|| {
             let running = matches!(self.export, Some(Export::Choosing | Export::Running(..)));
@@ -306,6 +295,7 @@ impl TapeRoot {
             .gap_1()
             .child(Self::modal_section_title("Files", export))
             .child(muted(
+                "files-path",
                 self.library_info_view.files_path.display().to_string(),
             ))
             .children(self.render_collection_files(
@@ -315,7 +305,12 @@ impl TapeRoot {
                 &self.tags_view.library_files,
                 cx,
             ))
-            .children(self.downloads_view.message.clone().map(muted))
+            .children(
+                self.downloads_view
+                    .message
+                    .clone()
+                    .map(|message| muted("files-message", message)),
+            )
             .children(export_message)
             .into_any_element()
     }
@@ -381,7 +376,12 @@ impl TapeRoot {
             .py(px(8.))
             .gap_2()
             .when(armed, |this| {
-                this.child(div().text_xs().text_color(t.text_error).child(warning))
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_error)
+                        .child(selectable_text("leave-warning", warning)),
+                )
             })
             .child(button)
             .when(armed, |this| {

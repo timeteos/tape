@@ -1,8 +1,11 @@
+//! File-removal confirmation with selectable details and warnings.
+
 use gpui::prelude::*;
 use gpui::{ClickEvent, Context, Window, div, px};
 use tape_app::{AppCommand, DownloadScope, FileCommand, RemovalPlan};
 
 use crate::components::confirmation::render_confirmation;
+use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{OnClick, v_flex, warning_note};
 use crate::helpers::{format_bytes, tracks_text};
 use crate::root::{Overlay, TapeRoot};
@@ -160,12 +163,12 @@ impl TapeRoot {
         let body = match text {
             None => div()
                 .text_color(t.text_muted)
-                .child("Counting the files…")
+                .child(selectable_text("removal-counting", "Counting the files…"))
                 .into_any_element(),
             Some(text) => v_flex()
                 .gap_2()
                 .text_color(t.text_muted)
-                .child(text.body)
+                .child(selectable_text("removal-body", text.body))
                 .children(text.warning.map(|warning| {
                     div()
                         .px(px(8.))
@@ -175,10 +178,10 @@ impl TapeRoot {
                         .border_color(t.warning)
                         .bg(t.warning_bg)
                         .text_color(t.text_primary)
-                        .child(warning)
+                        .child(selectable_text("removal-warning", warning))
                 }))
-                .children(text.auto_kept.map(warning_note))
-                .children(text.playing)
+                .children(text.auto_kept.map(|kept| warning_note(kept)))
+                .children((text.playing).map(|playing| selectable_text("removal-playing", playing)))
                 .into_any_element(),
         };
 

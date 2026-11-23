@@ -136,6 +136,8 @@ au changement de période, sans rafraîchissement continu.
 - Pour une année manquante, la revue cherche automatiquement la première parution dans MusicBrainz à l’ouverture du défaut. L’année peut aussi être saisie à la main, puis validée avec `Save`.
 - `Rename artist…`, sur la page artiste ou dans un résultat `Artist names`, met à jour en une transaction les crédits d’artiste et d’artiste d’album qui portent ce nom.
 - `src/components/text_input.rs` est un vrai champ texte (IME, sélection, presse-papiers, Tab), porté de l'exemple `input.rs` de GPUI ; l'éditeur, la recherche, `New tag`, le nom de bibliothèque et le code d'invitation l'utilisent ;
+- les champs texte suivent les raccourcis du système pour les mots, les extrémités de ligne et le presse-papiers. Ils gardent 100 étapes d’annulation et de rétablissement, en regroupant la frappe jusqu’au mot suivant ou au déplacement du curseur, et chaque composition IME. Sous Linux, le clic du milieu colle la sélection primaire ;
+- les textes à lire se sélectionnent à la souris et se copient avec Ctrl-C ou ⌘C. La sélection appartient à l’élément qui a le focus, dans les dialogues, les pages de détail, les statistiques et les messages ;
 - les modals et menus forment une pile (`TapeRoot::overlays`, `src/root/overlays.rs`) : seul le dernier prend les touches. Un menu au sommet est retiré avant toute ouverture ; l'éditeur ouvert depuis Library care se pose au-dessus d'elle ; tout autre modal remplace la pile. Escape (action `Dismiss`, contexte `Tape` ou `TapeOverlay`) ferme le sommet : l'éditeur et Library care gardent leurs deux temps (second Escape, retour à la liste) ; la confirmation de remplacement de la tracklist, hors pile, répond « non » d'abord ;
 
 TODO proche :

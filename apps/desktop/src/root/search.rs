@@ -1,4 +1,4 @@
-//! The search palette: opening, the rows and their selection.
+//! The search palette, with Up and Down navigating results from the query field.
 
 use gpui::{AppContext, Context, Window};
 use tape_app::{AppCommand, CatalogCommand, PlaybackCommand, QueueSource, SearchPaletteViewModel};
@@ -39,7 +39,8 @@ impl TapeRoot {
             String::new(),
         )));
         let input = cx.new(|cx| {
-            let mut input = TextInput::new("", cx);
+            // Up and down move the selected result.
+            let mut input = TextInput::new("", cx).keeping_arrows();
             input.set_placeholder("Search artists, albums and tracks");
             input
         });

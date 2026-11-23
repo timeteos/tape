@@ -1,8 +1,11 @@
+//! Startup and empty-library screens with selectable explanations.
+
 use gpui::prelude::*;
 use gpui::{Context, div, px};
 
 use tape_app::{CatalogViewModel, TapeMode};
 
+use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{h_flex, header_button, v_flex};
 use crate::root::{LibraryOnboardingModal, TapeRoot};
 use crate::theme::theme;
@@ -102,10 +105,14 @@ impl TapeRoot {
                         div()
                             .text_2xl()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(title),
+                            .child(selectable_text("empty-library-title", title)),
                     )
                     .when(!body.is_empty(), |this| {
-                        this.child(div().text_color(t.text_muted).child(body))
+                        this.child(
+                            div()
+                                .text_color(t.text_muted)
+                                .child(selectable_text("empty-library-body", body)),
+                        )
                     })
                     .child(actions),
             )

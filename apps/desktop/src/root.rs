@@ -1,3 +1,5 @@
+//! The desktop view and its overlay stack, including focus-scoped reading text.
+
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -19,6 +21,7 @@ use tape_core::{AlbumId, TrackId};
 
 use crate::components::rail::Rails;
 use crate::components::scrollbar::ScrollbarState;
+use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{WindowCorners, v_flex};
 
 use crate::theme::theme;
@@ -499,7 +502,10 @@ impl Render for TapeRoot {
                                 .when(!self.shows_onboarding_flow(), |this| {
                                     this.when_some(error.clone(), |this, error| {
                                         this.child(
-                                            div().text_sm().text_color(t.text_error).child(error),
+                                            div()
+                                                .text_sm()
+                                                .text_color(t.text_error)
+                                                .child(selectable_text("startup-error", error)),
                                         )
                                     })
                                     .child(self.render_empty_library(cx))
@@ -540,7 +546,10 @@ impl Render for TapeRoot {
                                                             .py(px(8.))
                                                             .text_sm()
                                                             .text_color(t.text_error)
-                                                            .child(error),
+                                                            .child(selectable_text(
+                                                                "catalog-error",
+                                                                error,
+                                                            )),
                                                     )
                                                 })
                                                 .child(match &self.catalog_view {

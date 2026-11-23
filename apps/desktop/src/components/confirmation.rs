@@ -1,12 +1,14 @@
 //! The confirmation card, and the confirmation of a deletion: from the
 //! library (tracks, an album) or a tag. Nothing confirms from the keyboard;
 //! Escape and Cancel close it.
+//! The deletion prompt is selectable.
 
 use gpui::prelude::*;
 use gpui::{AnyElement, ClickEvent, Context, Window, div};
 use tape_app::{AppCommand, CatalogCommand, DownloadScope, TagCommand};
 use tape_core::TagId;
 
+use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{
     OnClick, card, danger_button, dialog_footer, dialog_header, modal_layer, secondary_button,
 };
@@ -170,9 +172,10 @@ impl TapeRoot {
         render_confirmation(
             "confirmation-modal",
             confirmation.title(),
-            div()
-                .text_color(t.text_muted)
-                .child(body.unwrap_or_else(|| "Counting the tracks…".to_owned())),
+            div().text_color(t.text_muted).child(selectable_text(
+                "confirmation-body",
+                body.unwrap_or_else(|| "Counting the tracks…".to_owned()),
+            )),
             "Delete".to_owned(),
             on_confirm,
             cx,

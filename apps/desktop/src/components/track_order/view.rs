@@ -1,4 +1,4 @@
-//! GPUI rendering for the Library care track-order screen.
+//! Track-order review with selectable metadata and feedback.
 
 use std::collections::HashSet;
 
@@ -9,6 +9,7 @@ use tape_app::{Finding, TrackDetails, TrackOrderResolution};
 use super::draft::TrackOrderEvaluation;
 use super::{LookupState, TrackOrderPhase, TrackOrderScreen};
 use crate::components::progress_ring::spinner;
+use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{
     OnClick, badge, dialog_footer, h_flex, link_button, mono, primary_button, secondary_button,
     v_flex, warning_note,
@@ -71,15 +72,19 @@ impl TapeRoot {
                             .text_size(rems(15. / 16.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .truncate()
-                            .child("Set track numbers"),
+                            .child(selectable_text("order-title", "Set track numbers")),
                     )
-                    .child(div().truncate().child(subtitle))
+                    .child(
+                        div()
+                            .truncate()
+                            .child(selectable_text("order-subtitle", subtitle)),
+                    )
                     .child(
                         div()
                             .text_xs()
                             .text_color(t.text_muted)
                             .truncate()
-                            .child(finding.reason.clone()),
+                            .child(selectable_text("order-reason", finding.reason.clone())),
                     ),
             )
             .child(secondary_button("care-back", "Back", back));
@@ -87,11 +92,14 @@ impl TapeRoot {
         let body: gpui::AnyElement = match (&screen.phase, &screen.loaded) {
             (TrackOrderPhase::Loading, _) => div()
                 .text_color(t.text_muted)
-                .child("Reading the tracks…")
+                .child(selectable_text("order-reading", "Reading the tracks…"))
                 .into_any_element(),
             (TrackOrderPhase::Unloadable(error), _) => div()
                 .text_color(t.text_error)
-                .child(format!("These tracks could not be read: {error}"))
+                .child(selectable_text(
+                    "order-unloadable",
+                    format!("These tracks could not be read: {error}"),
+                ))
                 .into_any_element(),
             (_, Some(loaded)) => v_flex()
                 .gap_3()
@@ -105,7 +113,7 @@ impl TapeRoot {
             TrackOrderPhase::Failed(error) => div()
                 .line_clamp(3)
                 .text_color(t.text_error)
-                .child(error.clone())
+                .child(selectable_text("order-save-error", error.clone()))
                 .into_any_element(),
             _ if !screen.conflicts.is_empty() => warning_note(
                 "Track or disc numbers changed on another device while you edited. Nothing was \
@@ -113,7 +121,10 @@ impl TapeRoot {
             ),
             _ if screen.discard_armed() => div()
                 .text_color(t.warning)
-                .child("Press Esc again to discard your changes.")
+                .child(selectable_text(
+                    "order-discard-hint",
+                    "Press Esc again to discard your changes.",
+                ))
                 .into_any_element(),
             _ if !evaluation.duplicate_positions.is_empty() => {
                 let (disc, track) = evaluation.duplicate_positions[0];
@@ -200,7 +211,10 @@ impl TapeRoot {
             return div()
                 .text_xs()
                 .text_color(t.text_muted)
-                .child("These tracks have no album name to search on MusicBrainz; enter track numbers manually.")
+                .child(selectable_text(
+                    "order-lookup-no-album",
+                    "These tracks have no album name to search on MusicBrainz; enter track numbers manually.",
+                ))
                 .into_any_element();
         };
 
@@ -235,8 +249,11 @@ impl TapeRoot {
                     .min_w_0()
                     .text_xs()
                     .text_color(t.text_muted)
-                    .child(format!(
-                        "Searches MusicBrainz for {query} and matches titles locally. Nothing else about your library is sent."
+                    .child(selectable_text(
+                        "order-lookup-intro",
+                        format!(
+                            "Searches MusicBrainz for {query} and matches titles locally. Nothing else about your library is sent."
+                        ),
                     )),
             )
             .child(search_button);
@@ -249,22 +266,28 @@ impl TapeRoot {
                     .text_xs()
                     .text_color(t.text_muted)
                     .child(spinner("track-order-mb-spinner", 14., t.accent))
-                    .child(if lookup.candidates.is_empty() {
-                        "Looking up releases on MusicBrainz…".to_owned()
-                    } else {
-                        format!(
-                            "{} release(s) checked, looking for more…",
-                            lookup.candidates.len()
-                        )
-                    })
+                    .child(selectable_text(
+                        "order-lookup-status",
+                        if lookup.candidates.is_empty() {
+                            "Looking up releases on MusicBrainz…".to_owned()
+                        } else {
+                            format!(
+                                "{} release(s) checked, looking for more…",
+                                lookup.candidates.len()
+                            )
+                        },
+                    ))
                     .into_any_element(),
             ),
             LookupState::Failed(error) => Some(
                 div()
                     .text_xs()
                     .text_color(t.text_error)
-                    .child(format!(
-                        "MusicBrainz lookup failed: {error}. You can enter track numbers manually."
+                    .child(selectable_text(
+                        "order-lookup-status",
+                        format!(
+                            "MusicBrainz lookup failed: {error}. You can enter track numbers manually."
+                        ),
                     ))
                     .into_any_element(),
             ),
@@ -272,8 +295,11 @@ impl TapeRoot {
                 div()
                     .text_xs()
                     .text_color(t.text_muted)
-                    .child(format!(
-                        "No releases with a tracklist were found on MusicBrainz for {query}. You can enter track numbers manually."
+                    .child(selectable_text(
+                        "order-lookup-status",
+                        format!(
+                            "No releases with a tracklist were found on MusicBrainz for {query}. You can enter track numbers manually."
+                        ),
                     ))
                     .into_any_element(),
             ),
@@ -299,9 +325,12 @@ impl TapeRoot {
                             div()
                                 .text_xs()
                                 .text_color(t.text_secondary)
-                                .child(format!(
-                                    "Pre-filled {matched} of {local_count} tracks from \"{}\". Review below and click Save.",
-                                    candidate.release.release_title
+                                .child(selectable_text(
+                                    "order-lookup-status",
+                                    format!(
+                                        "Pre-filled {matched} of {local_count} tracks from \"{}\". Review below and click Save.",
+                                        candidate.release.release_title
+                                    ),
                                 ))
                                 .into_any_element(),
                         )
@@ -311,7 +340,10 @@ impl TapeRoot {
                     div()
                         .text_xs()
                         .text_color(t.text_muted)
-                        .child("Choose a MusicBrainz edition below to fill in the numbers.")
+                        .child(selectable_text(
+                            "order-lookup-status",
+                            "Choose a MusicBrainz edition below to fill in the numbers.",
+                        ))
                         .into_any_element(),
                 ),
             },
@@ -371,7 +403,7 @@ impl TapeRoot {
                                 div()
                                     .text_xs()
                                     .text_color(t.text_muted)
-                                    .child("No match")
+                                    .child(selectable_text(("order-no-match", index), "No match"))
                                     .into_any_element()
                             } else {
                                 secondary_button(
@@ -419,13 +451,19 @@ impl TapeRoot {
                                         .flex_1()
                                         .min_w_0()
                                         .gap(px(2.))
-                                        .child(div().truncate().child(title))
+                                        .child(div().truncate().child(selectable_text(
+                                            ("order-release-title", index),
+                                            title,
+                                        )))
                                         .child(
                                             div()
                                                 .truncate()
                                                 .text_size(rems(11. / 16.))
                                                 .text_color(t.text_muted)
-                                                .child(parts.join(" · ")),
+                                                .child(selectable_text(
+                                                    ("order-release-details", index),
+                                                    parts.join(" · "),
+                                                )),
                                         ),
                                 )
                                 .child(match_badge)
@@ -436,7 +474,10 @@ impl TapeRoot {
                     div()
                         .text_size(rems(11. / 16.))
                         .text_color(t.text_faint)
-                        .child("Release data from MusicBrainz."),
+                        .child(selectable_text(
+                            "order-attribution",
+                            "Release data from MusicBrainz.",
+                        )),
                 )
         });
 
@@ -531,13 +572,12 @@ impl TapeRoot {
                                     .child(
                                         h_flex()
                                             .gap_2()
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .child(details.track.title.clone()),
-                                            )
+                                            .child(div().flex_1().min_w_0().truncate().child(
+                                                selectable_text(
+                                                    "order-track-title",
+                                                    details.track.title.clone(),
+                                                ),
+                                            ))
                                             .when(row.matched == Some(false), |this| {
                                                 this.child(badge("Unmatched", t.warning))
                                             })
@@ -552,17 +592,17 @@ impl TapeRoot {
                                         div()
                                             .text_size(rems(11. / 16.))
                                             .text_color(t.text_error)
-                                            .child(error)
+                                            .child(selectable_text("order-row-error", error))
                                     })),
                             )
                             .child(
-                                mono(div())
+                                mono(h_flex())
                                     .w(px(52.))
                                     .flex_none()
-                                    .text_right()
+                                    .justify_end()
                                     .text_xs()
                                     .text_color(t.text_muted)
-                                    .child(duration),
+                                    .child(selectable_text("order-track-duration", duration)),
                             )
                     }),
             )

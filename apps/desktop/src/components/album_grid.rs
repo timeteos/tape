@@ -1,3 +1,5 @@
+//! Album cards and the selectable empty-results message.
+
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
 use tape_app::{
@@ -9,6 +11,7 @@ use tape_core::AlbumSort;
 use crate::components::downloads::collection_badge;
 use crate::components::drag::{DragPreview, DraggedAlbum};
 use crate::components::rail::{HIT_WIDTH, Rail, catalog_gutters};
+use crate::components::selectable_text::selectable_text;
 use crate::components::sort_header::{sort_header_cell, sort_mark, sort_row};
 use crate::components::track_list::artwork;
 use crate::components::ui::{CARD_CAPTION_HEIGHT, card_caption, h_flex, picture_card, v_flex};
@@ -71,7 +74,7 @@ impl TapeRoot {
                 .p(px(12.))
                 .justify_center()
                 .text_color(t.text_muted)
-                .child("No albums found.")
+                .child(selectable_text("album-grid-empty", "No albums found."))
                 .into_any_element();
         }
 

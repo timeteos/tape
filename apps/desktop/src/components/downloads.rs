@@ -1,3 +1,5 @@
+//! Download controls and selectable progress, failures and disk-space warnings.
+
 use gpui::prelude::*;
 use gpui::{Context, SharedString, Window, div, px, relative, rems};
 use tape_app::{
@@ -7,10 +9,11 @@ use tape_app::{
 
 use crate::components::file_status::fraction;
 use crate::components::progress_ring::{half_disc, progress_ring};
+use crate::components::selectable_text::selectable_text;
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
     card, dialog_footer, dialog_header, ghost_icon_button, h_flex, icon, link_button, modal_card,
-    modal_layer, primary_button, secondary_button, v_flex,
+    modal_layer, muted_text, primary_button, secondary_button, v_flex,
 };
 use crate::helpers::{format_bytes, tracks_text};
 use crate::icons::Icon;
@@ -97,7 +100,10 @@ impl TapeRoot {
                 missing_tracks,
                 missing_bytes,
             } => row
-                .child(format!("{local} of {tracks} on this device"))
+                .child(selectable_text(
+                    (id, 10usize),
+                    format!("{local} of {tracks} on this device"),
+                ))
                 .child(download(
                     format!(
                         "Download {missing_tracks} · {}",
@@ -110,9 +116,12 @@ impl TapeRoot {
                 let scope = scope.clone();
                 let progress = fraction(files.local_bytes, files.bytes);
                 row.child(progress_ring(12., Some(progress), t.accent))
-                    .child(format!(
-                        "Downloading {} · {local} of {tracks} on this device",
-                        tracks_text(downloading as usize)
+                    .child(selectable_text(
+                        (id, 11usize),
+                        format!(
+                            "Downloading {} · {local} of {tracks} on this device",
+                            tracks_text(downloading as usize)
+                        ),
                     ))
                     .child(link_button(
                         (id, 2usize),
@@ -127,9 +136,9 @@ impl TapeRoot {
             }
             CollectionState::AllHere => row
                 .child(icon(Icon::Check, 12., t.icon_muted))
-                .child(format!(
-                    "On this device · {}",
-                    format_bytes(files.local_bytes)
+                .child(selectable_text(
+                    (id, 12usize),
+                    format!("On this device · {}", format_bytes(files.local_bytes)),
                 ))
                 .child(remove(cx)),
         };
@@ -223,51 +232,50 @@ impl TapeRoot {
             )
         });
 
-        let running =
-            downloads.running.iter().enumerate().map(|(index, file)| {
-                let blob = file.blob;
-                v_flex()
-                    .w_full()
-                    .py(px(4.))
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(file.title.clone()),
-                            )
-                            .child(div().flex_none().text_xs().text_color(t.text_muted).child(
+        let running = downloads.running.iter().enumerate().map(|(index, file)| {
+            let blob = file.blob;
+            v_flex()
+                .w_full()
+                .py(px(4.))
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().truncate().child(selectable_text(
+                            ("download-title", index),
+                            file.title.clone(),
+                        )))
+                        .child(div().flex_none().text_xs().text_color(t.text_muted).child(
+                            selectable_text(
+                                ("download-progress", index),
                                 format!(
                                     "{} of {}",
                                     format_bytes(file.received),
                                     format_bytes(file.size)
                                 ),
-                            ))
-                            .child(ghost_icon_button(
-                                ("cancel-download", index),
-                                Icon::Close,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
-                                        DownloadScope::File(blob),
-                                    )));
-                                    cx.notify();
-                                }),
-                            )),
-                    )
-                    .child(
-                        div().w_full().h(px(3.)).rounded_sm().bg(t.divider).child(
-                            div()
-                                .h_full()
-                                .rounded_sm()
-                                .bg(t.accent)
-                                .w(relative(fraction(file.received, file.size))),
-                        ),
-                    )
-            });
+                            ),
+                        ))
+                        .child(ghost_icon_button(
+                            ("cancel-download", index),
+                            Icon::Close,
+                            cx.listener(move |this, _, _, cx| {
+                                this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
+                                    DownloadScope::File(blob),
+                                )));
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(
+                    div().w_full().h(px(3.)).rounded_sm().bg(t.divider).child(
+                        div()
+                            .h_full()
+                            .rounded_sm()
+                            .bg(t.accent)
+                            .w(relative(fraction(file.received, file.size))),
+                    ),
+                )
+        });
 
         let failures = downloads.failures.iter().enumerate().map(|(index, file)| {
             let blob = file.blob;
@@ -280,14 +288,13 @@ impl TapeRoot {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().child(file.title.clone()))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(t.danger_text)
-                                .child(file.reason.clone()),
-                        ),
+                        .child(div().truncate().child(selectable_text(
+                            ("download-failed-title", index),
+                            file.title.clone(),
+                        )))
+                        .child(div().truncate().text_xs().text_color(t.danger_text).child(
+                            selectable_text(("download-failed-reason", index), file.reason.clone()),
+                        )),
                 )
                 .child(link_button(
                     ("retry-download", index),
@@ -312,18 +319,16 @@ impl TapeRoot {
                     .overflow_y_scroll()
                     .px(px(10.))
                     .gap_1()
+                    .children(downloads.paused.clone().map(|paused| {
+                        div()
+                            .text_xs()
+                            .text_color(t.warning)
+                            .child(selectable_text("downloads-paused", paused))
+                    }))
+                    .child(muted_text("downloads-summary", summary))
                     .children(
-                        downloads
-                            .paused
-                            .clone()
-                            .map(|paused| div().text_xs().text_color(t.warning).child(paused)),
-                    )
-                    .child(div().text_xs().text_color(t.text_muted).child(summary))
-                    .children(
-                        downloads
-                            .message
-                            .clone()
-                            .map(|message| div().text_xs().text_color(t.text_muted).child(message)),
+                        (downloads.message.clone())
+                            .map(|message| muted_text("downloads-message", message)),
                     )
                     .children(running)
                     .when(!downloads.failures.is_empty(), |this| {
@@ -368,11 +373,14 @@ impl TapeRoot {
                     .min_h_0()
                     .overflow_y_scroll()
                     .text_color(t.text_muted)
-                    .child(format!(
-                        "{} to download ({}), {} free on this device.",
-                        format_bytes(plan.bytes),
-                        tracks_text(plan.tracks as usize),
-                        format_bytes(plan.free_bytes.unwrap_or_default())
+                    .child(selectable_text(
+                        "no-space-text",
+                        format!(
+                            "{} to download ({}), {} free on this device.",
+                            format_bytes(plan.bytes),
+                            tracks_text(plan.tracks as usize),
+                            format_bytes(plan.free_bytes.unwrap_or_default())
+                        ),
                     )),
             )
             .child(dialog_footer(

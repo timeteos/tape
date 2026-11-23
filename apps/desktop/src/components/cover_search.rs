@@ -1,6 +1,7 @@
 //! Cover candidates from MusicBrainz and the Cover Art Archive, searched
 //! by the app on an explicit click only; used by the metadata editor
 //! ("Find online…") and by Library care's missing covers.
+//! Search feedback and release metadata can be selected.
 
 use std::rc::Rc;
 
@@ -9,6 +10,7 @@ use gpui::{AnyElement, App, ObjectFit, Window, div, img, px, rems};
 use tape_app::CoverCandidate;
 
 use crate::components::progress_ring::spinner;
+use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{
     OnClick, h_flex, link_button, primary_button, secondary_button, v_flex,
 };
@@ -201,8 +203,11 @@ pub(crate) fn render_cover_search(
                 .flex_1()
                 .text_xs()
                 .text_color(t.text_muted)
-                .child(format!(
-                    "Searches MusicBrainz for {query}. Nothing else about your library is sent."
+                .child(selectable_text(
+                    "cover-search-intro",
+                    format!(
+                        "Searches MusicBrainz for {query}. Nothing else about your library is sent."
+                    ),
                 )),
         )
         .child(match search.state {
@@ -224,17 +229,22 @@ pub(crate) fn render_cover_search(
             h_flex()
                 .gap_2()
                 .child(spinner("cover-search-spinner", 14., t.accent))
-                .child(if found == 0 {
-                    "Looking for releases with artwork…".to_owned()
-                } else {
-                    format!("{found} found so far, looking for more…")
-                }),
+                .child(selectable_text(
+                    "cover-search-status",
+                    if found == 0 {
+                        "Looking for releases with artwork…".to_owned()
+                    } else {
+                        format!("{found} found so far, looking for more…")
+                    },
+                )),
         ),
-        SearchState::Found if found > 0 => {
-            Some(div().child(format!("{found} release{plural} found. Search complete.")))
-        }
-        SearchState::Stopped if search.downloading.is_none() => Some(div().child(format!(
-            "Search stopped at {found} release{plural}; search again for more."
+        SearchState::Found if found > 0 => Some(div().child(selectable_text(
+            "cover-search-status",
+            format!("{found} release{plural} found. Search complete."),
+        ))),
+        SearchState::Stopped if search.downloading.is_none() => Some(div().child(selectable_text(
+            "cover-search-status",
+            format!("Search stopped at {found} release{plural}; search again for more."),
         ))),
         _ => None,
     }
@@ -278,11 +288,14 @@ pub(crate) fn render_cover_search(
             }
             SearchState::Failed(error) => div()
                 .text_color(t.text_error)
-                .child(error.clone())
+                .child(selectable_text("cover-search-error", error.clone()))
                 .into_any_element(),
             SearchState::Found => div()
                 .text_color(t.text_muted)
-                .child(format!("No release with artwork found for {query}."))
+                .child(selectable_text(
+                    "cover-search-none",
+                    format!("No release with artwork found for {query}."),
+                ))
                 .into_any_element(),
         }
     };
@@ -294,7 +307,11 @@ pub(crate) fn render_cover_search(
         .child(body)
         .when(!search.candidates.is_empty(), |d| {
             if let SearchState::Failed(error) = &search.state {
-                d.child(div().text_color(t.text_error).child(error.clone()))
+                d.child(
+                    div()
+                        .text_color(t.text_error)
+                        .child(selectable_text("cover-search-error", error.clone())),
+                )
             } else {
                 d
             }
@@ -303,7 +320,10 @@ pub(crate) fn render_cover_search(
             div()
                 .text_size(rems(11. / 16.))
                 .text_color(t.text_faint)
-                .child("Release data from MusicBrainz. Artwork from the Cover Art Archive."),
+                .child(selectable_text(
+                    "cover-search-attribution",
+                    "Release data from MusicBrainz. Artwork from the Cover Art Archive.",
+                )),
         )
         .into_any_element()
 }
@@ -340,7 +360,10 @@ fn candidate_card(
             .text_xs()
             .text_color(t.text_secondary)
             .child(spinner(("cover-candidate-spinner", index), 12., t.accent))
-            .child("Downloading cover…")
+            .child(selectable_text(
+                "cover-candidate-downloading",
+                "Downloading cover…",
+            ))
             .into_any_element(),
     };
     let details = [
@@ -358,6 +381,7 @@ fn candidate_card(
         None => format!("score {}", candidate.score),
     };
     div()
+        .id(("cover-candidate", index))
         .w(px(320.))
         .flex()
         .gap_2()
@@ -379,28 +403,42 @@ fn candidate_card(
                 .flex_1()
                 .min_w_0()
                 .gap(px(2.))
-                .child(div().truncate().child(candidate.release_title.clone()))
+                .child(div().truncate().child(selectable_text(
+                    "cover-candidate-release",
+                    candidate.release_title.clone(),
+                )))
                 .child(
                     div()
                         .text_xs()
                         .text_color(t.text_muted)
                         .truncate()
-                        .child(details),
+                        .child(selectable_text("cover-candidate-details", details)),
                 )
-                .child(div().text_xs().text_color(t.text_muted).child(counts))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_muted)
+                        .child(selectable_text("cover-candidate-counts", counts)),
+                )
                 .child(
                     div()
                         .text_size(rems(11. / 16.))
                         .text_color(t.text_faint)
                         .truncate()
-                        .child(format!("MBID {}", candidate.release_mbid)),
+                        .child(selectable_text(
+                            "cover-candidate-mbid",
+                            format!("MBID {}", candidate.release_mbid),
+                        )),
                 )
                 .child(div().pt(px(4.)).child(button))
                 .children(error.map(|error| {
                     div()
                         .text_size(rems(11. / 16.))
                         .text_color(t.text_error)
-                        .child(format!("Download failed: {error}"))
+                        .child(selectable_text(
+                            "cover-candidate-download-error",
+                            format!("Download failed: {error}"),
+                        ))
                 })),
         )
         .into_any_element()
