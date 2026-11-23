@@ -496,10 +496,13 @@ async fn sweep(
         }
         for spec in paths.artwork_thumbnail_specs() {
             let thumbnail = paths.artwork_thumbnail_path(&blob, spec);
-            if let Err(error) = tokio::fs::remove_file(&thumbnail).await
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                log::warn!("cleanup: cannot delete {}: {error}", thumbnail.display());
+            let partial = crate::store::library::partial_thumbnail_path(&thumbnail);
+            for path in [thumbnail, partial] {
+                if let Err(error) = tokio::fs::remove_file(&path).await
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("cleanup: cannot delete {}: {error}", path.display());
+                }
             }
         }
         match files.remove(file.blob).await {

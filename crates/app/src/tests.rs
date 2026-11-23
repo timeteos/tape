@@ -4631,6 +4631,66 @@ impl LibraryStorageService for ThumbnailedStorage {
     }
 }
 
+/// Library storage with a small and a large thumbnail, each in its folder.
+struct TwoThumbnails(PathBuf);
+
+impl LibraryStorageService for TwoThumbnails {
+    fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
+        [64, 256]
+            .map(|edge_px| ArtworkThumbnailSpec {
+                edge_px,
+                format: crate::ArtworkImageFormat::Jpeg,
+            })
+            .to_vec()
+    }
+
+    fn audio_path(&self, _: &BlobId, _: Option<&str>) -> PathBuf {
+        self.0.join("audio")
+    }
+
+    fn artwork_original_path(&self, _: &BlobId, _: Option<&str>) -> PathBuf {
+        self.0.join("original")
+    }
+
+    fn artwork_thumbnail_path(&self, _: &BlobId, spec: ArtworkThumbnailSpec) -> PathBuf {
+        self.0.join(spec.edge_px.to_string())
+    }
+}
+
+/// A cover seen while its thumbnails are written (the small one done, not
+/// the large one) is shown with the large one once it is there, not with
+/// the small one for the rest of the session.
+#[test]
+fn a_view_finds_the_right_thumbnail_once_it_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let _view = app_with_library(&app);
+    let mut library = open_library(&app);
+    let storage = TwoThumbnails(dir.path().join("thumbs"));
+    std::fs::create_dir_all(&storage.0).unwrap();
+    let small = storage.0.join("64");
+    let large = storage.0.join("256");
+    library.storage = Arc::new(storage);
+    let blob = blob_text(1);
+
+    std::fs::write(&small, b"t").unwrap();
+    assert_eq!(
+        library.artwork_path_for_view(Some(&blob), None, 256),
+        Some(small)
+    );
+    std::fs::write(&large, b"t").unwrap();
+    assert_eq!(
+        library.artwork_path_for_view(Some(&blob), None, 256),
+        Some(large.clone())
+    );
+    // The right one is kept: found again without a look at the disk.
+    std::fs::remove_file(&large).unwrap();
+    assert_eq!(
+        library.artwork_path_for_view(Some(&blob), None, 256),
+        Some(large)
+    );
+}
+
 #[test]
 fn the_cleanup_deletes_thumbnails_and_leaves_downloads_alone() {
     let dir = tempfile::tempdir().unwrap();
@@ -4642,6 +4702,9 @@ fn the_cleanup_deletes_thumbnails_and_leaves_downloads_alone() {
     let thumbnail = paths.artwork_thumbnail_path(&blob_text(2), paths.artwork_thumbnail_specs()[0]);
     std::fs::create_dir_all(thumbnail.parent().unwrap()).unwrap();
     std::fs::write(&thumbnail, b"t").unwrap();
+    // Left by an app stopped while it wrote the thumbnail.
+    let half_written = crate::store::library::partial_thumbnail_path(&thumbnail);
+    std::fs::write(&half_written, b"t").unwrap();
     let partial = put(&app, 4, tape_storage::Status::Downloading, false);
 
     let cleanup = app
@@ -4656,6 +4719,7 @@ fn the_cleanup_deletes_thumbnails_and_leaves_downloads_alone() {
     assert_eq!(cleanup.failed, 0);
     assert!(cleanup.refused.is_none());
     assert!(!cover.exists() && !thumbnail.exists() && !has_row(&app, 2));
+    assert!(!half_written.exists());
     assert!(partial.exists() && has_row(&app, 4));
 }
 
