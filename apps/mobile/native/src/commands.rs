@@ -207,9 +207,22 @@ impl MobileBridge {
 
     /// Ask for other rows of the listing shown.
     pub fn set_library_visible_range(&self, start: u32, end: u32) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Catalog(CatalogCommand::SetRange(
-            start as usize..end as usize,
-        )))
+        let StateView::App(app) = self.shell.view_state() else {
+            return Ok(());
+        };
+        let Some(listing) = app
+            .views
+            .catalog
+            .view
+            .listing()
+            .map(|listing| listing.place.clone())
+        else {
+            return Ok(());
+        };
+        self.dispatch_app(AppCommand::Catalog(CatalogCommand::SetRange {
+            listing,
+            range: start as usize..end as usize,
+        }))
     }
 
     pub fn set_selected_tags(&self, tag_ids: Option<Vec<String>>) -> MobileBridgeResult<()> {

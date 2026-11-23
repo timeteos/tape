@@ -1,21 +1,45 @@
+use std::collections::HashMap;
 use std::ops::Range;
 
 use tape_core::{AlbumId, ArtistId, TagId};
 
 use crate::catalog::FIRST_ROWS;
-use crate::{AlbumSortSpec, ListingKind, TrackSortSpec, default_album_sort};
+use crate::{
+    AlbumSortSpec, ListingKind, ListingPlace, TagSelection, TrackSortSpec, default_album_sort,
+};
 
 /// Source of truth for what the catalog should show. Each method is one
 /// command (`AppCommand`); none can make a meaningless state.
 ///
 /// View models (`CatalogViewModel`, `TagsViewModel::selected_tags`) are
 /// derived from this state; controllers never reconstruct it from them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CatalogState {
     /// What the library shows, and what a closed page returns to.
     pub(crate) library: Listing,
     /// An album or artist page opened over it.
     pub(crate) page: Option<Page>,
+    /// Last range asked for each `(tags, kind)` in this session, with its
+    /// ordering epoch.
+    ranges: HashMap<(TagSelection, ListingKind), (u64, Range<usize>)>,
+    /// Window length last asked for; a listing seen for the first time (or
+    /// after its order changed) starts at `0..window_len`.
+    window_len: usize,
+    /// Monotonic counter bumped whenever an ordering or `local_only` change
+    /// invalidates remembered ranges.
+    next_epoch: u64,
+}
+
+impl Default for CatalogState {
+    fn default() -> Self {
+        Self {
+            library: Listing::default(),
+            page: None,
+            ranges: HashMap::new(),
+            window_len: FIRST_ROWS.len(),
+            next_epoch: 1,
+        }
+    }
 }
 
 /// A listing of the library.
@@ -29,6 +53,9 @@ pub(crate) struct Listing {
     pub(crate) local_only: bool,
     /// The rows of the listing the UI asks for.
     pub(crate) range: Range<usize>,
+    /// Ordering epoch of this listing; bumps when sort or `local_only` resets
+    /// its position.
+    pub(crate) epoch: u64,
 }
 
 impl Default for Listing {
@@ -40,6 +67,25 @@ impl Default for Listing {
             selected_tags: None,
             local_only: false,
             range: FIRST_ROWS,
+            epoch: 0,
+        }
+    }
+}
+
+impl Listing {
+    pub(crate) fn key(&self) -> (TagSelection, ListingKind) {
+        (
+            TagSelection::from_sorted_tags(self.selected_tags.as_deref()),
+            self.shown.kind(),
+        )
+    }
+
+    pub(crate) fn place(&self) -> ListingPlace {
+        let (tags, kind) = self.key();
+        ListingPlace {
+            tags,
+            kind,
+            epoch: self.epoch,
         }
     }
 }
@@ -78,8 +124,12 @@ pub(crate) enum Page {
 impl CatalogState {
     /// `ShowTracks`, `ShowAlbums`, `ShowArtists`.
     pub(crate) fn show(&mut self, shown: Shown) {
+        if self.page.is_none() && self.library.shown == shown {
+            return;
+        }
+        self.remember_current();
         self.library.shown = shown;
-        self.show_listing_from_start();
+        self.restore_or_start();
     }
 
     /// `OpenAlbum`, `OpenArtist`.
@@ -92,20 +142,30 @@ impl CatalogState {
         self.page = None;
     }
 
-    /// `SetRange`: dropped while a page is open, as it comes from a screen
-    /// that is gone.
-    pub(crate) fn set_range(&mut self, range: Range<usize>) {
-        if self.page.is_none() {
-            self.library.range = range;
+    /// `SetRange`: dropped unless `listing` is the one currently shown
+    /// without a page open, so a late request from an earlier view or order
+    /// never overwrites the current listing's window.
+    pub(crate) fn set_range(&mut self, listing: &ListingPlace, range: Range<usize>) {
+        if self.page.is_none() && self.library.place() == *listing {
+            self.window_len = range.len().clamp(1, crate::MAX_ROWS);
+            self.library.range = range.clone();
+            self.ranges
+                .insert(self.library.key(), (self.library.epoch, range));
         }
     }
 
     /// `SetTagFilter`: the listing shows `shown`, the sort the new selection's
     /// view has.
     pub(crate) fn set_selected_tags(&mut self, tags: Option<Vec<TagId>>, shown: Shown) {
-        self.library.selected_tags = tags.map(sorted_tags);
+        let tags = tags.map(sorted_tags);
+        if self.page.is_none() && self.library.selected_tags == tags && self.library.shown == shown
+        {
+            return;
+        }
+        self.remember_current();
+        self.library.selected_tags = tags;
         self.library.shown = shown;
-        self.show_listing_from_start();
+        self.restore_or_start();
     }
 
     /// `SetTrackSort`: dropped unless tracks are shown without a page. The
@@ -113,7 +173,7 @@ impl CatalogState {
     pub(crate) fn set_track_sort(&mut self, sort: TrackSortSpec) {
         if let (None, Shown::Tracks { sort: shown }) = (&self.page, &mut self.library.shown) {
             *shown = sort;
-            self.show_listing_from_start();
+            self.reset_current();
         }
     }
 
@@ -122,20 +182,49 @@ impl CatalogState {
     pub(crate) fn set_album_sort(&mut self, sort: AlbumSortSpec) {
         if let (None, Shown::Albums { sort: shown }) = (&self.page, &mut self.library.shown) {
             *shown = sort;
-            self.show_listing_from_start();
+            self.reset_current();
         }
     }
 
-    /// `SetLocalOnly`.
+    /// `SetLocalOnly`: changes membership of every listing, so all remembered
+    /// ranges are dropped and the active listing restarts at the first row.
     pub(crate) fn set_local_only(&mut self, local_only: bool) {
         self.library.local_only = local_only;
-        self.show_listing_from_start();
+        self.page = None;
+        self.ranges.clear();
+        self.library.epoch = self.alloc_epoch();
+        self.library.range = 0..self.window_len;
     }
 
-    /// The listing, as many rows as were asked for last, from the first.
-    fn show_listing_from_start(&mut self) {
+    fn alloc_epoch(&mut self) -> u64 {
+        let epoch = self.next_epoch;
+        self.next_epoch += 1;
+        epoch
+    }
+
+    fn remember_current(&mut self) {
+        self.ranges.insert(
+            self.library.key(),
+            (self.library.epoch, self.library.range.clone()),
+        );
+    }
+
+    fn restore_or_start(&mut self) {
         self.page = None;
-        self.library.range = 0..self.library.range.len();
+        if let Some((epoch, range)) = self.ranges.get(&self.library.key()).cloned() {
+            self.library.epoch = epoch;
+            self.library.range = range;
+        } else {
+            self.library.epoch = self.alloc_epoch();
+            self.library.range = 0..self.window_len;
+        }
+    }
+
+    fn reset_current(&mut self) {
+        self.page = None;
+        self.ranges.remove(&self.library.key());
+        self.library.epoch = self.alloc_epoch();
+        self.library.range = 0..self.window_len;
     }
 }
 

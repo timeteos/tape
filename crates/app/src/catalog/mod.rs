@@ -96,8 +96,8 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
             state.update_catalog_state(|catalog| catalog.open(Page::Artist(id)));
         }
         CatalogCommand::ClosePage => state.update_catalog_state(CatalogState::close_page),
-        CatalogCommand::SetRange(range) => {
-            state.update_catalog_state(|catalog| catalog.set_range(range));
+        CatalogCommand::SetRange { listing, range } => {
+            state.update_catalog_state(|catalog| catalog.set_range(&listing, range));
         }
         CatalogCommand::SetLocalOnly(local_only) => {
             state.update_catalog_state(|catalog| catalog.set_local_only(local_only));
@@ -343,7 +343,16 @@ where
             ticks: read_rail(step).await?,
         };
     }
-    metadata.visible_range = listing.range.start..listing.range.start;
+    metadata.place = listing.place();
+    let limit = range_limit(&listing.range) as usize;
+    let start = if metadata.total_count == 0 {
+        0
+    } else if listing.range.start >= metadata.total_count {
+        metadata.total_count.saturating_sub(limit)
+    } else {
+        listing.range.start
+    };
+    metadata.visible_range = start..start;
     Ok(metadata)
 }
 
@@ -372,7 +381,11 @@ async fn track_list_view(
     .await?;
     let rows = library
         .catalog
-        .track_view_rows(query.limit(range_limit(range)).offset(range_offset(range)))
+        .track_view_rows(
+            query
+                .limit(range_limit(range))
+                .offset(range_offset(metadata.visible_range.start)),
+        )
         .await?;
     let local = local_files(library, &rows).await?;
     let reported = reported_on(library, &rows, &local).await;
@@ -418,7 +431,7 @@ async fn album_list_view(
                 .tracks_matching(album_filter)
                 .sort(*sort)
                 .limit(range_limit(range))
-                .offset(range_offset(range)),
+                .offset(range_offset(metadata.visible_range.start)),
         )
         .await?;
     let rows = album_rows(library, groups).await?.into();
@@ -483,7 +496,7 @@ async fn artist_list_view(
             sort: vec![ArtistSort::Name],
             filter,
             limit: Some(range_limit(range)),
-            offset: Some(range_offset(range)),
+            offset: Some(range_offset(metadata.visible_range.start)),
         })
         .await?;
     let ids: Vec<ArtistId> = artists.iter().map(|artist| artist.id.clone()).collect();
@@ -769,8 +782,8 @@ fn range_limit(range: &Range<usize>) -> u32 {
     u32::try_from(rows).unwrap_or(u32::MAX)
 }
 
-fn range_offset(range: &Range<usize>) -> u32 {
-    u32::try_from(range.start).unwrap_or(u32::MAX)
+fn range_offset(start: usize) -> u32 {
+    u32::try_from(start).unwrap_or(u32::MAX)
 }
 
 fn catalog_view_summary(view: &CatalogViewModel) -> String {

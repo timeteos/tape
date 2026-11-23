@@ -55,10 +55,17 @@ sequenceDiagram
 
 ### The window
 
-- `SetRange` asks for other rows of whichever listing is shown. Showing a
-  listing (`ShowTracks`, `ShowAlbums`, `ShowArtists`), changing its filter or
-  its sort starts it again at row 0, with the same number of rows. A range
-  sent while a page is open is dropped: it comes from a screen that is gone.
+- `SetRange { listing, range }` asks for other rows of `listing`
+  (`ListingPlace`: tag selection, listing kind, and an ordering epoch).
+  `CatalogState` remembers the last range asked for each `(tag selection,
+  listing kind)` in the session: switching listings (`ShowTracks`,
+  `ShowAlbums`, `ShowArtists`) or changing `SetTagFilter` restores that
+  listing's last range (or starts at row 0 with the last window length when
+  seen for the first time), so returning to a scrolled listing loads the right
+  window on the first query. Changing a listing's sort drops its remembered
+  range and bumps its epoch; changing `SetLocalOnly` drops all remembered
+  ranges and bumps the epoch. A `SetRange` whose `listing` does not match the
+  active listing (or arrives while a page is open) is dropped.
 - The UI asks for a window around the rows on screen, and does not ask again
   while those rows are inside the window it last asked for. It draws a
   placeholder for a row that is not loaded.

@@ -12,11 +12,12 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, EntityId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, ScrollHandle, Window, canvas, div, point, px,
+    MouseUpEvent, Pixels, Window, canvas, div, px,
 };
 use tape_app::{ListingRail, RailSide, SortValue};
 
 use crate::helpers::format_seconds;
+use crate::root::scroll::{AnchoredScrollHandle, ScrollAnchor};
 use crate::theme::theme;
 
 /// The width of the area that reacts to the pointer.
@@ -77,38 +78,28 @@ pub(crate) struct Rails {
     pub artists: RailState,
 }
 
-/// The rail over the scrolling content of `handle`: place it as a sibling of
+/// The rail over the scrolling content of `scroll`: place it as a sibling of
 /// the content inside a `.relative()` container exactly as large as the
 /// content, with at least [`HIT_WIDTH`] of room on the rail's side.
 pub(crate) struct Rail<'a> {
     pub side: RailSide,
-    /// The handle attached to the scroll container.
-    pub handle: &'a ScrollHandle,
+    /// The anchored scroll state of the listing.
+    pub scroll: &'a AnchoredScrollHandle,
     pub state: &'a RailState,
     /// What to notify when the rail changes (typically the root).
     pub notify_id: EntityId,
     pub rail: &'a ListingRail,
     /// The rows of the listing.
     pub total: usize,
-    /// How many rows share a line of the content: 1 for a list, the columns
-    /// of a grid.
-    pub per_line: usize,
-    /// The height of a line of the content, with its gap.
-    pub line_height: Pixels,
-    /// The space before the first line of the content.
-    pub top_padding: Pixels,
 }
 
 /// Where a jump of the rail goes: what the mouse handlers need.
 #[derive(Clone)]
 struct Jump {
-    handle: ScrollHandle,
+    scroll: AnchoredScrollHandle,
     step: usize,
     total: usize,
     ticks: usize,
-    per_line: usize,
-    line_height: Pixels,
-    top_padding: Pixels,
 }
 
 impl Jump {
@@ -116,23 +107,24 @@ impl Jump {
     /// rail `height` high) at the top.
     fn to(&self, y: Pixels, height: Pixels) {
         let tick = nearest_tick(y, self.step, self.total, height, self.ticks);
-        let max = self.handle.max_offset().y;
-        let offset = line_offset(
-            tick * self.step,
-            self.per_line,
-            self.line_height,
-            self.top_padding,
-            max,
-        );
-        self.handle.set_offset(point(px(0.), -offset));
+        let anchor = if tick == 0 {
+            ScrollAnchor::Top(px(0.))
+        } else {
+            ScrollAnchor::Item {
+                index: tick * self.step,
+                line_fraction: 0.,
+            }
+        };
+        self.scroll.jump_to(anchor);
     }
 }
 
 impl Rail<'_> {
     pub(crate) fn render(self) -> AnyElement {
         let t = theme();
-        let area = self.handle.bounds();
-        let max_offset = self.handle.max_offset().y;
+        let handle = self.scroll.base_handle();
+        let area = handle.bounds();
+        let max_offset = handle.max_offset().y;
         let ticks = &self.rail.ticks;
         // Nothing to scroll: no rail.
         if max_offset <= px(0.) || area.size.height <= px(0.) || ticks.is_empty() || self.total == 0
@@ -144,13 +136,8 @@ impl Rail<'_> {
         let step = self.rail.step.max(1);
         let height = area.size.height * HEIGHT_SHARE;
         let top = (area.size.height - height) / 2.;
-        let per_line = self.per_line.max(1);
 
-        let first = first_row(
-            -self.handle.offset().y - self.top_padding,
-            self.line_height,
-            per_line,
-        );
+        let first = self.scroll.first_visible();
         let current = current_tick(first, step, ticks.len());
         // The pointer's height from the rail's top.
         let pointer = self.state.0.hover.get().map(|y| y - area.origin.y - top);
@@ -214,13 +201,10 @@ impl Rail<'_> {
         });
 
         let jump = Jump {
-            handle: self.handle.clone(),
+            scroll: self.scroll.clone(),
             step,
             total: self.total,
             ticks: ticks.len(),
-            per_line,
-            line_height: self.line_height,
-            top_padding: self.top_padding,
         };
         let (state, notify_id) = (self.state.clone(), self.notify_id);
 
@@ -323,27 +307,6 @@ fn nearest_tick(y: Pixels, step: usize, total: usize, height: Pixels, ticks: usi
 /// The tick of the first row on screen.
 fn current_tick(first_row: usize, step: usize, ticks: usize) -> usize {
     (first_row / step.max(1)).min(ticks.saturating_sub(1))
-}
-
-/// The first row on screen, when the content is scrolled by `offset` past
-/// its top padding. A line counts once its top is on screen, as in the list.
-fn first_row(offset: Pixels, line_height: Pixels, per_line: usize) -> usize {
-    if line_height <= px(0.) {
-        return 0;
-    }
-    ((offset / line_height).max(0.).floor() as usize) * per_line
-}
-
-/// How far to scroll to put the line of `row` at the top, no farther than
-/// `max`. The first line starts after `top`.
-fn line_offset(
-    row: usize,
-    per_line: usize,
-    line_height: Pixels,
-    top: Pixels,
-    max: Pixels,
-) -> Pixels {
-    (top + line_height * (row / per_line.max(1)) as f32).min(max)
 }
 
 /// How much a tick grows, from 1 under the pointer to 0 at [`SPREAD`] ticks

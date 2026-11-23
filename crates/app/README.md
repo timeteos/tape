@@ -179,11 +179,22 @@ keys) does (`catalog::Known`). Each listing's view also says what narrows it (`f
 sorted tag selection, `local_only`), so a frontend knows which view arrived. The UI sends only what changes:
 
 - `ShowTracks`, `ShowAlbums`, `ShowArtists` replace what the listing
-  shows, from its first row, and close any page. The sort is not the UI's to choose: each tag selection remembers, in
+  shows, at the last range remembered for that `(tag selection, listing kind)`
+  in this session (or row 0 the first time), and close any page. The sort is not the UI's to choose: each tag selection remembers, in
   the device settings, the listing it last showed and the sort
-  of each listing. `SetTagFilter` shows the new selection's listing; a selection never seen keeps
+  of each listing. `SetTagFilter` shows the new selection's listing at its
+  remembered range; a selection never seen keeps
   the listing shown, in its default sort. Showing a selection, by either command, remembers its
   listing.
+- `SetLocalOnly` (only what is on this device) narrows the listing, closes any
+  page, clears all remembered ranges and bumps the listing's ordering epoch.
+  `SetTrackSort` and `SetAlbumSort` clear the active listing's remembered range
+  and bump its epoch.
+- `SetRange { listing, range }` asks for other rows of `listing`
+  (`ListingPlace`: tag selection, listing kind, and ordering epoch). Sent for
+  another listing, an older epoch, or while a page is open, it is dropped.
+  Each listing's `ListingMetadata::place` publishes its `ListingPlace` so
+  frontends key scroll anchors and range requests on the same identity.
 - `SetTrackSort(TrackSortOrder)`, `SetAlbumSort(AlbumSortOrder)` put a key, in the
   given order, first in the sort shown and remember it for the view: its key leaves the place it
   had, or the last key goes; the others keep their order and break ties. A sort is three keys,
@@ -214,12 +225,8 @@ sorted tag selection, `local_only`), so a frontend knows which view arrived. The
 - `TagCommand::MoveTracks { tag_id, track_ids, placement }` moves tracks of a tag (keeping
   their order relative to each other) just before or after a track of it (`Placement`); the
   listing follows.
-- `OpenAlbum`, `OpenArtist` open a page; `ClosePage` goes back to the listing as it was.
-- `SetTagFilter` and `SetLocalOnly` (only what is on this device) narrow the listing, close any
-  page and restart the rows at the first. Album and artist pages ignore both and show the
-  whole album or artist.
-- `SetRange` asks for other rows of the listing shown. Sent while a page is open (from a screen
-  that is gone), it is dropped.
+- `OpenAlbum`, `OpenArtist` open a page; `ClosePage` goes back to the listing as it was. Album and
+  artist pages ignore tag selection and `local_only` and show the whole album or artist.
 
 The catalog view and "play this track" read the tracks shown from the same function,
 `catalog::listing_tracks_query`. The albums and artists listings list their tracks in one fixed

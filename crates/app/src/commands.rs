@@ -49,20 +49,23 @@ pub enum CatalogCommand {
     // catalog: what it shows. The tag selection and the local filter stay
     // until changed; an album or artist page opens over the listing.
     /// List the library's tracks, in the order this view (the tag selection)
-    /// was last given on this device, from the first row. Closes any page.
+    /// was last given on this device, at its last loaded window. Closes any page.
     ShowTracks,
     /// List the library's albums, in the order this view was last given on
-    /// this device, from the first row. Closes any page.
+    /// this device, at its last loaded window. Closes any page.
     ShowAlbums,
-    /// List the library's artists, from the first row. Closes any page.
+    /// List the library's artists, at their last loaded window. Closes any page.
     ShowArtists,
     OpenAlbum(AlbumId),
     OpenArtist(ArtistId),
     /// Back to the listing under the page, as it was.
     ClosePage,
-    /// Other rows of the listing shown, at most `MAX_ROWS` of them. Dropped
-    /// while a page is open: it comes from a screen that is gone.
-    SetRange(Range<usize>),
+    /// Other rows of `listing`, at most `MAX_ROWS` of them. Dropped unless
+    /// `listing` is the one currently shown without a page open.
+    SetRange {
+        listing: crate::ListingPlace,
+        range: Range<usize>,
+    },
     /// Sort the tracks listed by this key first, in this order; the two
     /// keys before it, without this one, break ties. Remembered for this view on
     /// this device; the listing restarts at the first row. Dropped when

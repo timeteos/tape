@@ -2,116 +2,333 @@
 //! element: an element dies when a page replaces its listing, and the
 //! position would die with it. It follows the view that arrives, never the
 //! command sent.
+//!
+//! Listings store a logical item anchor ([`ScrollAnchor`]) rather than raw
+//! pixels, so horizontal window resizes, sidebar drags and density/text-size
+//! changes keep the same item pinned without scrolling away.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use gpui::{Pixels, Point, ScrollHandle, UniformListScrollHandle};
-use tape_app::{AlbumSortSpec, CatalogViewModel, TrackSortSpec};
-use tape_core::{AlbumId, ArtistId, TagId};
+use gpui::{Pixels, Point, ScrollHandle, Size, point, px};
+use tape_app::{CatalogViewModel, ListingKind, ListingPlace, TagSelection};
+use tape_core::{AlbumId, ArtistId};
+
+/// Logical position in a uniform list or grid: independent of column count,
+/// card height, row density and text size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ScrollAnchor {
+    /// Inside the top padding (`0` = very top of the view).
+    Top(Pixels),
+    /// Anchored to `index` (top-left item in a grid, top row in a list) and a
+    /// `[0.0, 1.0)` share of one line's height scrolled past its top.
+    Item { index: usize, line_fraction: f32 },
+}
+
+impl Default for ScrollAnchor {
+    fn default() -> Self {
+        Self::Top(px(0.))
+    }
+}
+
+/// The layout geometry needed to convert between a [`ScrollAnchor`] and a
+/// GPUI pixel scroll offset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ScrollGeometry {
+    pub columns: usize,
+    pub line_height: Pixels,
+    pub top_padding: Pixels,
+}
+
+impl ScrollAnchor {
+    pub(crate) fn item_index(self) -> usize {
+        match self {
+            Self::Top(_) => 0,
+            Self::Item { index, .. } => index,
+        }
+    }
+
+    /// Derive the anchor corresponding to GPUI `offset_y` (`<= 0`) under
+    /// `geometry`.
+    pub(crate) fn derive(offset_y: Pixels, geometry: ScrollGeometry) -> Self {
+        let scroll_y = (-offset_y).max(px(0.));
+        let stride = f32::from(geometry.line_height);
+        if stride <= 0. || scroll_y <= px(0.) || scroll_y < geometry.top_padding {
+            return Self::Top(scroll_y);
+        }
+        let pos = f32::from(scroll_y - geometry.top_padding);
+        let mut line = (pos / stride).floor().max(0.) as usize;
+        let mut line_fraction = (pos - line as f32 * stride) / stride;
+        if line_fraction >= 1. {
+            line += 1;
+            line_fraction = 0.;
+        } else if line_fraction < 0. {
+            line_fraction = 0.;
+        }
+        Self::Item {
+            index: line * geometry.columns.max(1),
+            line_fraction,
+        }
+    }
+
+    /// Project this anchor into a GPUI `offset_y` (`<= 0`) under `geometry`.
+    pub(crate) fn project(self, geometry: ScrollGeometry) -> Pixels {
+        match self {
+            Self::Top(y) => -y.max(px(0.)),
+            Self::Item {
+                index,
+                line_fraction,
+            } => {
+                let line = index / geometry.columns.max(1);
+                -(geometry.top_padding
+                    + geometry.line_height * (line as f32 + line_fraction.clamp(0., 1.)))
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct AnchoredScrollState {
+    base: ScrollHandle,
+    anchor: ScrollAnchor,
+    /// True after a view switch or rail jump, until the next prepaint projects
+    /// `anchor` with the live frame's geometry.
+    pending_restore: bool,
+    /// Exact clamped `offset.y` written at the end of the last prepaint.
+    last_written: Option<Pixels>,
+    /// Minimum scrollable `offset.y` (`<= 0`) of the last prepaint, used to
+    /// clamp raw GPUI wheel deltas before interpreting them as movement.
+    last_min_offset: Option<Pixels>,
+    /// Geometry of the last prepaint.
+    last_geometry: Option<ScrollGeometry>,
+    /// First visible item after clamping, read by the navigation rail.
+    first_visible: usize,
+}
+
+impl AnchoredScrollState {
+    fn clamp_external(&self, offset_y: Pixels) -> Pixels {
+        match self.last_min_offset {
+            Some(min_offset) => clamp_offset_y(offset_y, min_offset),
+            None => offset_y.min(px(0.)),
+        }
+    }
+
+    /// If a user wheel/trackpad scroll arrived since the last prepaint, return
+    /// its clamped `offset.y`; otherwise `None`.
+    fn unprepainted_user_scroll(&self, external_offset_y: Pixels) -> Option<Pixels> {
+        if self.pending_restore {
+            return None;
+        }
+        let written = self.last_written?;
+        let clamped = self.clamp_external(external_offset_y);
+        (f32::from(clamped - written).abs() > AnchoredScrollHandle::OFFSET_EPSILON)
+            .then_some(clamped)
+    }
+}
+
+fn clamp_offset_y(offset_y: Pixels, min_offset: Pixels) -> Pixels {
+    offset_y.max(min_offset).min(px(0.))
+}
+
+/// Root-owned scroll state for one virtualized catalog listing (tracks,
+/// albums, or artists).
+#[derive(Clone, Default)]
+pub(crate) struct AnchoredScrollHandle(Rc<RefCell<AnchoredScrollState>>);
+
+impl AnchoredScrollHandle {
+    const OFFSET_EPSILON: f32 = 0.01;
+
+    pub(crate) fn base_handle(&self) -> ScrollHandle {
+        self.0.borrow().base.clone()
+    }
+
+    pub(crate) fn base_offset_y(&self) -> Pixels {
+        self.0.borrow().base.offset().y
+    }
+
+    /// First visible item on screen, reflecting any un-prepainted wheel event
+    /// so the rail highlight stays in sync on the same frame.
+    pub(crate) fn first_visible(&self) -> usize {
+        let st = self.0.borrow();
+        if let Some(clamped_y) = st.unprepainted_user_scroll(st.base.offset().y)
+            && let Some(geometry) = st.last_geometry
+        {
+            ScrollAnchor::derive(clamped_y, geometry).item_index()
+        } else {
+            st.first_visible
+        }
+    }
+
+    /// The current logical anchor, incorporating any un-prepainted user scroll
+    /// event if one arrived since the last frame.
+    pub(crate) fn current_anchor(&self) -> ScrollAnchor {
+        let st = self.0.borrow();
+        if let Some(clamped_y) = st.unprepainted_user_scroll(st.base.offset().y)
+            && let Some(geometry) = st.last_geometry
+        {
+            ScrollAnchor::derive(clamped_y, geometry)
+        } else {
+            st.anchor
+        }
+    }
+
+    /// Restore a saved anchor or jump to a rail target. Projects immediately
+    /// if a previous geometry is known, and marks `pending_restore` so the
+    /// next prepaint re-projects with the live frame's geometry.
+    pub(crate) fn jump_to(&self, anchor: ScrollAnchor) {
+        let mut st = self.0.borrow_mut();
+        st.anchor = anchor;
+        st.pending_restore = true;
+        let (offset_y, first_visible) = match st.last_geometry {
+            Some(geometry) => {
+                let clamped = st.clamp_external(anchor.project(geometry));
+                (
+                    clamped,
+                    ScrollAnchor::derive(clamped, geometry).item_index(),
+                )
+            }
+            None => {
+                let offset_y = match anchor {
+                    ScrollAnchor::Top(y) => -y.max(px(0.)),
+                    ScrollAnchor::Item { .. } => px(0.),
+                };
+                (offset_y, anchor.item_index())
+            }
+        };
+        st.first_visible = first_visible;
+        st.base.set_offset(point(px(0.), offset_y));
+        st.last_written = Some(offset_y);
+    }
+
+    /// Synchronize the GPUI scroll offset and logical anchor during `prepaint`.
+    ///
+    /// `external_offset_y` must be read from [`Self::base_offset_y`] *before*
+    /// `Interactivity::prepaint` clamps the handle for the new frame's bounds,
+    /// so external wheel/trackpad scrolling is distinguished from GPUI's
+    /// automatic resize clamping.
+    pub(crate) fn sync(
+        &self,
+        external_offset_y: Pixels,
+        geometry: ScrollGeometry,
+        item_count: usize,
+        viewport: Size<Pixels>,
+        contents: Size<Pixels>,
+    ) -> Pixels {
+        let mut st = self.0.borrow_mut();
+        if item_count == 0 || geometry.line_height <= px(0.) {
+            st.pending_restore = false;
+            st.last_geometry = Some(geometry);
+            st.last_min_offset = Some(px(0.));
+            st.last_written = Some(px(0.));
+            st.first_visible = 0;
+            st.base.set_offset(Point::default());
+            return px(0.);
+        }
+
+        let user_scroll = st.unprepainted_user_scroll(external_offset_y);
+        if let Some(clamped_y) = user_scroll {
+            let derive_geometry = st.last_geometry.unwrap_or(geometry);
+            st.anchor = ScrollAnchor::derive(clamped_y, derive_geometry);
+        }
+
+        let geometry_changed = st.last_geometry != Some(geometry);
+        let min_offset = (viewport.height - contents.height).min(px(0.));
+        let raw_offset_y = match user_scroll {
+            Some(clamped_y) if !geometry_changed => clamped_y,
+            _ => st.anchor.project(geometry),
+        };
+        let offset_y = clamp_offset_y(raw_offset_y, min_offset);
+
+        // Rebase only if a confirmed data shrink removed the anchored item.
+        if let ScrollAnchor::Item { index, .. } = st.anchor
+            && index >= item_count
+        {
+            st.anchor = ScrollAnchor::derive(offset_y, geometry);
+        }
+
+        let first_visible = ScrollAnchor::derive(offset_y, geometry).item_index();
+        st.pending_restore = false;
+        st.last_geometry = Some(geometry);
+        st.last_min_offset = Some(min_offset);
+        st.last_written = Some(offset_y);
+        st.first_visible = first_visible;
+        st.base.set_offset(point(px(0.), offset_y));
+        offset_y
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct ListingScroll {
-    pub tracks: UniformListScrollHandle,
-    pub albums: UniformListScrollHandle,
-    pub artists: UniformListScrollHandle,
+    pub tracks: AnchoredScrollHandle,
+    pub albums: AnchoredScrollHandle,
+    pub artists: AnchoredScrollHandle,
     /// The album or artist page open over a listing.
     pub page: ScrollHandle,
     /// The home page: it keeps its place while a page is open over it.
     pub home: ScrollHandle,
-    shown: Option<View>,
-    /// Where each view was when it was left, in the order it had.
-    left: HashMap<Place, (Order, Point<Pixels>)>,
+    shown: Option<Shown>,
+    /// Where each listing was when it was left, with the ordering epoch it had.
+    left: HashMap<(TagSelection, ListingKind), (u64, ScrollAnchor)>,
 }
 
-/// Which view: each keeps one position.
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Place {
-    Tracks(Option<Vec<TagId>>),
-    Albums(Option<Vec<TagId>>),
-    Artists(Option<Vec<TagId>>),
+#[derive(Clone, PartialEq, Eq)]
+enum Shown {
+    Listing(ListingPlace),
     Album(AlbumId),
     Artist(ArtistId),
 }
 
-/// The order of its rows: a position means nothing under another.
-#[derive(Clone, PartialEq, Eq)]
-struct Order {
-    sort: Sort,
-    local_only: bool,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-enum Sort {
-    Tracks(TrackSortSpec),
-    Albums(AlbumSortSpec),
-    /// Artists and pages.
-    Fixed,
-}
-
-struct View {
-    place: Place,
-    order: Order,
-}
-
-impl View {
+impl Shown {
     fn of(view: &CatalogViewModel) -> Self {
-        let filter = view.listing().map(|listing| &listing.filter);
-        let tags = || filter.and_then(|filter| filter.tags.clone());
-        let (place, sort) = match view {
-            CatalogViewModel::Tracks(v) => (Place::Tracks(tags()), Sort::Tracks(v.sort)),
-            CatalogViewModel::Albums(v) => (Place::Albums(tags()), Sort::Albums(v.sort)),
-            CatalogViewModel::Artists(_) => (Place::Artists(tags()), Sort::Fixed),
-            CatalogViewModel::Album(v) => (Place::Album(v.id.clone()), Sort::Fixed),
-            CatalogViewModel::Artist(v) => (Place::Artist(v.id.clone()), Sort::Fixed),
-        };
-        let local_only = filter.is_some_and(|filter| filter.local_only);
-        Self {
-            place,
-            order: Order { sort, local_only },
+        match view {
+            CatalogViewModel::Tracks(v) => Self::Listing(v.window.metadata.place.clone()),
+            CatalogViewModel::Albums(v) => Self::Listing(v.window.metadata.place.clone()),
+            CatalogViewModel::Artists(v) => Self::Listing(v.window.metadata.place.clone()),
+            CatalogViewModel::Album(v) => Self::Album(v.id.clone()),
+            CatalogViewModel::Artist(v) => Self::Artist(v.id.clone()),
         }
     }
 }
 
 impl ListingScroll {
-    /// The catalog shows `view`. Another view than the one shown: the position
-    /// of the one left is remembered, and the new one goes back to its own, or
-    /// to its top when never seen or when its order changed since. The same
-    /// view in another order goes to its top. The same view in the same order
-    /// (new rows, a refresh) stays where it is. Whether the rows shown are
-    /// other rows than before: the view or its order changed.
+    /// The catalog shows `view`. Another view than the one shown: the anchor of
+    /// the listing left is remembered, and the new one goes back to its own if
+    /// its ordering epoch still matches, or to the top otherwise. Detail pages
+    /// open at the top and stay put across refreshes of the same page. Returns
+    /// whether the rows shown changed (another view or another order).
     pub(crate) fn show(&mut self, view: &CatalogViewModel) -> bool {
-        let next = View::of(view);
-        let changed = match self.shown.take() {
-            Some(shown) if shown.place == next.place => {
-                let reordered = shown.order != next.order;
-                if reordered {
-                    self.handle(&next.place).set_offset(Point::default());
-                }
-                reordered
-            }
-            shown => {
-                if let Some(shown) = shown {
-                    let offset = self.handle(&shown.place).offset();
-                    self.left.insert(shown.place, (shown.order, offset));
-                }
-                let offset = match self.left.remove(&next.place) {
-                    Some((order, offset)) if order == next.order => offset,
-                    _ => Point::default(),
+        let next = Shown::of(view);
+        if self.shown.as_ref() == Some(&next) {
+            return false;
+        }
+        if let Some(Shown::Listing(prev)) = self.shown.take() {
+            let anchor = self.listing_handle(prev.kind).current_anchor();
+            self.left
+                .insert((prev.tags, prev.kind), (prev.epoch, anchor));
+        }
+        match &next {
+            Shown::Listing(place) => {
+                let key = (place.tags.clone(), place.kind);
+                let anchor = match self.left.remove(&key) {
+                    Some((epoch, anchor)) if epoch == place.epoch => anchor,
+                    _ => ScrollAnchor::default(),
                 };
-                self.handle(&next.place).set_offset(offset);
-                true
+                self.listing_handle(place.kind).jump_to(anchor);
             }
-        };
+            Shown::Album(_) | Shown::Artist(_) => {
+                self.page.set_offset(Point::default());
+            }
+        }
         self.shown = Some(next);
-        changed
+        true
     }
 
-    fn handle(&self, place: &Place) -> ScrollHandle {
-        match place {
-            Place::Tracks(_) => self.tracks.0.borrow().base_handle.clone(),
-            Place::Albums(_) => self.albums.0.borrow().base_handle.clone(),
-            Place::Artists(_) => self.artists.0.borrow().base_handle.clone(),
-            Place::Album(_) | Place::Artist(_) => self.page.clone(),
+    fn listing_handle(&self, kind: ListingKind) -> &AnchoredScrollHandle {
+        match kind {
+            ListingKind::Tracks => &self.tracks,
+            ListingKind::Albums => &self.albums,
+            ListingKind::Artists => &self.artists,
         }
     }
 }

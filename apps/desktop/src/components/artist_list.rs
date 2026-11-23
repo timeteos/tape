@@ -32,7 +32,6 @@ impl TapeRoot {
         let loaded_from = window.metadata.visible_range.start;
         let entity = cx.entity().clone();
         let window_entity = entity.clone();
-        let base_handle = self.scroll.artists.0.borrow().base_handle.clone();
         let side = self.settings.rail_side;
 
         div()
@@ -91,14 +90,11 @@ impl TapeRoot {
             .child(
                 Rail {
                     side,
-                    handle: &base_handle,
+                    scroll: &self.scroll.artists,
                     state: &self.rails.artists,
                     notify_id: cx.entity().entity_id(),
                     rail: &window.metadata.rail,
                     total: window.metadata.total_count,
-                    per_line: 1,
-                    line_height: px(ARTIST_ROW_HEIGHT),
-                    top_padding: px(0.),
                 }
                 .render(),
             )
