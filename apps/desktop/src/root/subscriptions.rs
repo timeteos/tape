@@ -59,7 +59,12 @@ impl TapeRoot {
         self.watch(
             settings,
             |this, next, cx| {
+                let close_panel =
+                    this.app_mode == TapeMode::App && this.settings.side_panel && !next.side_panel;
                 this.settings = next;
+                if close_panel {
+                    this.close_side_panel(cx);
+                }
                 cx.notify();
             },
             cx,
@@ -111,6 +116,12 @@ impl TapeRoot {
         self.watch(
             app.home.updates,
             |this, next, cx| {
+                if this.home_view.is_none()
+                    && next.is_some()
+                    && this.catalog_view.listing().is_some()
+                {
+                    this.leave_track_selection_surface(false);
+                }
                 this.home_view = next;
                 cx.notify();
             },
@@ -151,7 +162,7 @@ impl TapeRoot {
             |this, next_view, cx| {
                 // The selection is of the rows shown: other rows clear it.
                 if this.scroll.show(&next_view) {
-                    this.clear_selection();
+                    this.leave_track_selection_surface(false);
                     this.row_motion = Default::default();
                     this.requested_rows = None;
                 }
@@ -163,6 +174,9 @@ impl TapeRoot {
             },
             cx,
         );
+
+        self.panel_arrived(app.panel.view, cx);
+        self.watch(app.panel.updates, Self::panel_arrived, cx);
 
         self.watch(
             app.tracklist.updates,
@@ -265,6 +279,7 @@ impl TapeRoot {
         self.player_view = None;
         self.catalog_view = Default::default();
         self.home_view = None;
+        self.side_panel = Default::default();
         self.tracklist_view = Default::default();
         self.tags_view = Default::default();
         self.status_view = Default::default();

@@ -104,6 +104,7 @@ App mode publishes granular nodes:
 
 - player
 - catalog
+- panel (`panel`): the album or artist open beside the listing, if any
 - tracklist
 - search
 - tags
@@ -142,12 +143,12 @@ mobile has none).
 The catalog, tags and search views are projections (`src/projection.rs`): a command never computes
 them. It changes what to show (`CatalogState`, the text searched) or the library's data, says so
 (`AppState::update_catalog_state`, `AppState::data_changed`, `Projections::search`), and returns.
-One task per session computes the catalog and tags views, another the search, each for the latest
+One task per session computes the catalog, panel and tags views, another the search, each for the latest
 request only; a change made while one computes makes it compute again. So a slow query never holds
 up the next command, and the view published last is never older than the last change. Background
 work that changes the data (sync, downloads, imports, file reports) calls `data_changed` too.
 
-One function, `projection::compute_library`, computes the catalog and tags views for the data and
+One function, `projection::compute_library`, computes the catalog, panel and tags views for the data and
 the `CatalogState` as they are, unless they already show them. Opening a library calls it once
 before the `App` state is installed, so the library first appears with its content; the session's
 task then calls it on each change. A failure of that first call is a failure to open the library.
@@ -158,14 +159,21 @@ Search and catalog are different projections:
 - The catalog commands change `CatalogState` (`src/state/catalog_state.rs`), which the catalog
   view projection follows.
 
-`CatalogState` can only hold what makes sense:
+`CatalogState` holds the listing and the details opened as a page or in the side panel:
 
 ```rust
-struct CatalogState { library: Listing, page: Option<Page> }
+struct CatalogState { library: Listing, page: Option<Page>, panel: Option<Page> }
 struct Listing { shown: Shown, selected_tags: Option<Vec<TagId>>, local_only: bool, range: Range<usize> }
 enum Shown { Tracks { sort }, Albums { sort }, Artists }
 enum Page { Album(AlbumId), Artist(ArtistId) }
 ```
+
+Opening a detail in the panel closes the full-page detail, and opening a full-page detail
+closes the panel. Panel-only changes reuse the published catalog listing. The panel keeps
+its previous view while a new detail loads. When an album disappears and all of its last shown
+tracks belong to a single other album, the panel switches directly to that album. Hiding the panel,
+losing the open item without a replacement, or failing to load it clears the panel view. A failed
+catalog query leaves the current projections in place. Query errors are reported through app status.
 
 Every listing comes by ranges of rows ([ADR 0012](../../docs/decisions/0012-paged-listings-and-rail.md)):
 the view holds the `range` the UI asked for, at most `MAX_ROWS` rows whatever range is asked, with
@@ -227,6 +235,10 @@ sorted tag selection, `local_only`), so a frontend knows which view arrived. The
   listing follows.
 - `OpenAlbum`, `OpenArtist` open a page; `ClosePage` goes back to the listing as it was. Album and
   artist pages ignore tag selection and `local_only` and show the whole album or artist.
+- `ShowInPanel(Page)` and `HidePanel` open and close an album or artist beside the listing.
+  The library projection publishes the detail in `AppView::panel` and refreshes it when data changes.
+- `PlaybackCommand::PlayCollection(page, order)` plays the specified album or artist
+  independently of the listing.
 
 The catalog view and "play this track" read the tracks shown from the same function,
 `catalog::listing_tracks_query`. The albums and artists listings list their tracks in one fixed

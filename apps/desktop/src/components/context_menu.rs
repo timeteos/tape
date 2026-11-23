@@ -5,8 +5,8 @@ use gpui::{
     App, Context, Entity, MouseDownEvent, Pixels, Point, SharedString, Window, div, px, rems,
 };
 use tape_app::{
-    AlbumRowViewModel, AppCommand, CollectionFiles, DownloadPlan, DownloadScope, FileStatus,
-    PlaybackCommand, QueueSource, RemovalPlan, TagViewModel, TrackRowViewModel,
+    AlbumRowViewModel, AppCommand, CollectionFiles, DownloadPlan, DownloadScope, FileStatus, Order,
+    Page, PlaybackCommand, QueueSource, RemovalPlan, TagViewModel, TrackRowViewModel,
 };
 use tape_core::{TagId, TrackId};
 
@@ -22,7 +22,10 @@ use crate::theme::theme;
 /// What a menu item does when clicked.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum MenuAction {
-    Play(TrackId),
+    Play {
+        track: TrackId,
+        panel_page: Option<Page>,
+    },
     Queue {
         source: QueueSource,
         next: bool,
@@ -262,7 +265,10 @@ fn track_entries(menu: &TrackContextMenuContext, can_queue: bool) -> Vec<Entry> 
             Entry::item(
                 "Play",
                 menu.playable,
-                MenuAction::Play(menu.track_id.clone()),
+                MenuAction::Play {
+                    track: menu.track_id.clone(),
+                    panel_page: menu.panel_page.clone(),
+                },
             ),
             queue("Play next", true),
             queue("Add to queue", false),
@@ -387,6 +393,7 @@ impl TapeRoot {
     /// pointer, for the selection if the row is in it, else for the track.
     pub(crate) fn track_context_menu_opener(
         track: &TrackRowViewModel,
+        panel_page: Option<Page>,
         cx: &mut Context<Self>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
         let track_id = track.id.clone();
@@ -394,7 +401,7 @@ impl TapeRoot {
         // Only a track whose file is on this device can be played or queued.
         let playable = matches!(track.file, FileStatus::Local(_));
         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-            let tracks = if this.selection.contains(&track_id) {
+            let tracks = if this.selection.contains(&track_id, panel_page.is_some()) {
                 this.selection.tracks()
             } else {
                 this.clear_selection();
@@ -402,6 +409,7 @@ impl TapeRoot {
             };
             let menu = TrackContextMenuContext {
                 track_id: track_id.clone(),
+                panel_page: panel_page.clone(),
                 track_title: track_title.clone(),
                 tracks: tracks.clone(),
                 playable,
@@ -490,7 +498,9 @@ impl TapeRoot {
 
     fn run_menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            MenuAction::Play(track_id) => self.activate_track_from_view(track_id),
+            MenuAction::Play { track, panel_page } => {
+                self.play(Order::StartingAt(track), panel_page.as_ref())
+            }
             MenuAction::Queue { source, next } => {
                 self.dispatch(AppCommand::Playback(if next {
                     PlaybackCommand::PlayNext(source)

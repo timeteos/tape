@@ -7,7 +7,7 @@ use tape_core::{LibraryId, SortOrder, TagId, TrackSort};
 
 use crate::{AlbumSortSpec, TrackSortSpec};
 
-const SETTINGS_VERSION: u32 = 3;
+const SETTINGS_VERSION: u32 = 5;
 
 #[derive(Serialize, Deserialize)]
 struct SettingsEnvelope<T> {
@@ -26,6 +26,10 @@ pub struct DeviceSettings {
     pub sidebar_width: u16,
     /// The player shows the current track's format, sample rate and bitrate.
     pub player_file_info: bool,
+    /// Open albums and artists beside the listing on desktop.
+    pub side_panel: bool,
+    /// Saved desktop side panel width in pixels.
+    pub side_panel_width: u16,
     pub notifications: NotificationPreferences,
     /// Auto-downloads stop before free space falls under this (5 GB by default).
     pub auto_download_margin_bytes: u64,
@@ -43,6 +47,8 @@ impl Default for DeviceSettings {
             rail_side: RailSide::default(),
             sidebar_width: 240,
             player_file_info: true,
+            side_panel: false,
+            side_panel_width: 420,
             notifications: NotificationPreferences::default(),
             auto_download_margin_bytes: 5_000_000_000,
             listings: BTreeMap::new(),
@@ -156,6 +162,8 @@ pub enum DeviceSettingsChange {
     SetRailSide(RailSide),
     SetSidebarWidth(u16),
     SetPlayerFileInfo(bool),
+    SetSidePanel(bool),
+    SetSidePanelWidth(u16),
     SetAutoDownloadMargin(u64),
     Notifications {
         download_errors: Option<bool>,
@@ -182,6 +190,8 @@ impl DeviceSettings {
             DeviceSettingsChange::SetRailSide(side) => self.rail_side = side,
             DeviceSettingsChange::SetSidebarWidth(width) => self.sidebar_width = width,
             DeviceSettingsChange::SetPlayerFileInfo(shown) => self.player_file_info = shown,
+            DeviceSettingsChange::SetSidePanel(shown) => self.side_panel = shown,
+            DeviceSettingsChange::SetSidePanelWidth(width) => self.side_panel_width = width,
             DeviceSettingsChange::SetAutoDownloadMargin(bytes) => {
                 self.auto_download_margin_bytes = bytes
             }

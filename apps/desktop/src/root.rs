@@ -11,12 +11,13 @@ use gpui::{
 };
 use tape_app::{
     AlbumRowViewModel, AppCommand, CatalogViewModel, CommandSender, DeviceSettings, DownloadPlan,
-    DownloadsViewModel, JoiningViewModel, LibraryInfoViewModel, OnboardingCommand, PlayerViewModel,
-    RemovalPlan, StatusViewModel, TagViewModel, TagsViewModel, TapeApp, TapeMode,
+    DownloadsViewModel, JoiningViewModel, LibraryInfoViewModel, OnboardingCommand, Page,
+    PlayerViewModel, RemovalPlan, StatusViewModel, TagViewModel, TagsViewModel, TapeApp, TapeMode,
     TrackTagsViewModel, TracklistViewModel,
 };
 
 use crate::components::metadata_editor::EditorOrigin;
+use crate::components::side_panel::{DetailView, SidePanel};
 use tape_core::{AlbumId, TrackId};
 
 use crate::components::rail::Rails;
@@ -126,6 +127,7 @@ pub(crate) struct TapeRoot {
     pub(crate) is_library_section_collapsed: bool,
     pub(crate) is_tags_section_collapsed: bool,
     pub(crate) is_tracklist_panel_open: bool,
+    pub(crate) side_panel: SidePanel,
 
     pub(crate) import_state: ImportState,
 
@@ -189,6 +191,7 @@ pub(crate) struct TagPicker {
 #[derive(Debug, Clone)]
 pub(crate) struct TrackContextMenuContext {
     pub(crate) track_id: TrackId,
+    pub(crate) panel_page: Option<Page>,
     pub(crate) track_title: String,
     /// What downloading and removing act on: the selection, if the row is
     /// in it, else the track.
@@ -279,6 +282,7 @@ impl TapeRoot {
             is_library_section_collapsed: false,
             is_tags_section_collapsed: false,
             is_tracklist_panel_open: false,
+            side_panel: SidePanel::default(),
             import_state: ImportState::Idle,
             progress_interaction: ProgressInteractionState::Idle,
             progress_bar_bounds: None,
@@ -349,6 +353,9 @@ impl Render for TapeRoot {
                 .as_ref()
                 .map(ToString::to_string)
         });
+        self.update_side_panel_layout(window);
+        let side_panel_width = self.side_panel_width(window);
+        let side_panel_full = self.is_side_panel_full_view();
 
         // The outermost element is a transparent backdrop that provides an
         // invisible resize border around the visible window. When using
@@ -468,8 +475,8 @@ impl Render for TapeRoot {
                 }
             }))
             .on_action(cx.listener(|this, _: &EditMetadata, window, cx| {
-                // The selection of the track list, if any.
-                if this.app_mode == TapeMode::App && !this.selection.is_empty() {
+                // Edit the selected tracks on the visible surface.
+                if this.app_mode == TapeMode::App && this.is_selection_visible() {
                     let tracks = this.selection.tracks();
                     this.open_metadata_editor(tracks, EditorOrigin::Library, window, cx);
                 }
@@ -521,6 +528,7 @@ impl Render for TapeRoot {
                             div()
                                 .flex_1()
                                 .flex_basis(relative(0.))
+                                .relative()
                                 .overflow_hidden()
                                 .flex()
                                 .when(self.is_filter_panel_open, |this| {
@@ -534,11 +542,26 @@ impl Render for TapeRoot {
                                         .overflow_hidden()
                                         .child(
                                             v_flex()
+                                                .id("main-content")
+                                                .capture_any_mouse_down(cx.listener(
+                                                    |this, _, _, cx| {
+                                                        // The panel's full view is the panel.
+                                                        if this.leave_track_selection_surface(
+                                                            !this.is_side_panel_full_view(),
+                                                        ) {
+                                                            cx.notify();
+                                                        }
+                                                    },
+                                                ))
                                                 .flex_1()
                                                 .flex_basis(relative(0.))
                                                 .relative()
                                                 .overflow_hidden()
-                                                .children(self.render_content_header(window, cx))
+                                                .when(!side_panel_full, |this| {
+                                                    this.children(
+                                                        self.render_content_header(window, cx),
+                                                    )
+                                                })
                                                 .when_some(error.clone(), |this, error| {
                                                     this.child(
                                                         div()
@@ -556,6 +579,12 @@ impl Render for TapeRoot {
                                                     _ if self.is_library_empty() => {
                                                         self.render_empty_library(cx)
                                                     }
+                                                    // In place of the listing, which stays as it is.
+                                                    _ if side_panel_full => self
+                                                        .render_side_panel_item(
+                                                            DetailView::FullPanel,
+                                                            cx,
+                                                        ),
                                                     CatalogViewModel::Album(_) => {
                                                         self.render_album_detail(cx)
                                                     }
@@ -579,6 +608,9 @@ impl Render for TapeRoot {
                                                 // Over the content, in its left gutter.
                                                 .child(self.render_sidebar_knob(cx)),
                                         )
+                                        .when_some(side_panel_width, |this, width| {
+                                            this.child(self.render_side_panel(width, cx))
+                                        })
                                         .when(self.is_tracklist_panel_open, |this| {
                                             this.child(self.render_tracklist_panel(cx))
                                         }),

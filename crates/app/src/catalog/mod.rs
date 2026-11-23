@@ -13,14 +13,14 @@ use tape_core::{
 
 use crate::files::downloads::Failures;
 use crate::state::app::AppState;
-use crate::state::catalog_state::{CatalogState, Listing, Page, Shown};
+use crate::state::catalog_state::{CatalogState, Listing, Shown};
 use crate::store::Library;
 use crate::store::library::LocalFiles;
 use crate::view_models::sort_first;
 use crate::{
     AlbumDiscViewModel, AlbumRowViewModel, AlbumViewModel, AlbumsViewModel, AppResult,
     ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogViewModel, FileHolder,
-    ListingFilter, ListingMetadata, ListingRail, ListingWindow, MAX_ROWS, RAIL_TICKS,
+    ListingFilter, ListingMetadata, ListingRail, ListingWindow, MAX_ROWS, Page, RAIL_TICKS,
     TrackRowViewModel, TracksViewModel, default_album_sort, default_track_sort, duration_ms,
     tag_track_sort,
 };
@@ -37,6 +37,10 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
         CatalogCommand::ShowTracks => show(state, ListingKind::Tracks).await?,
         CatalogCommand::ShowAlbums => show(state, ListingKind::Albums).await?,
         CatalogCommand::ShowArtists => show(state, ListingKind::Artists).await?,
+        CatalogCommand::ShowInPanel(page) => {
+            state.update_catalog_state(|catalog| catalog.show_in_panel(page));
+        }
+        CatalogCommand::HidePanel => state.update_catalog_state(CatalogState::hide_panel),
         CatalogCommand::SetTrackSort(first) => {
             // The tag's order is never reversed.
             let first = TrackSortOrder::new(
@@ -208,8 +212,7 @@ pub(crate) fn known_of(view: &CatalogViewModel, shown: &Shown) -> Option<Known> 
 /// The track listing takes the rows asked for; playback adds `local()`.
 pub(crate) fn listing_tracks_query(state: &CatalogState) -> TrackQuery {
     match (&state.page, &state.library.shown) {
-        (Some(Page::Album(id)), _) => album_tracks(id),
-        (Some(Page::Artist(id)), _) => artist_tracks(id),
+        (Some(page), _) => collection_tracks(page),
         (None, Shown::Tracks { sort }) => library_tracks(&state.library, sort),
         (None, Shown::Albums { .. } | Shown::Artists) => TrackQuery::new()
             .filter(track_filter(
@@ -244,6 +247,13 @@ pub(crate) async fn close_gone_page(state: &AppState) -> AppResult<()> {
         });
     }
     Ok(())
+}
+
+pub(crate) fn collection_tracks(page: &Page) -> TrackQuery {
+    match page {
+        Page::Album(id) => album_tracks(id),
+        Page::Artist(id) => artist_tracks(id),
+    }
 }
 
 pub(crate) fn album_tracks(id: &AlbumId) -> TrackQuery {
@@ -297,8 +307,12 @@ pub(crate) async fn catalog_view(
     log::debug!("loading catalog view {state:?}");
     let listing = &state.library;
     let view = match (&state.page, &listing.shown) {
-        (Some(Page::Album(id)), _) => album_view(library, failures, id).await?,
-        (Some(Page::Artist(id)), _) => artist_view(library, failures, id).await?,
+        (Some(Page::Album(id)), _) => {
+            CatalogViewModel::Album(album_view(library, failures, id).await?)
+        }
+        (Some(Page::Artist(id)), _) => {
+            CatalogViewModel::Artist(artist_view(library, failures, id).await?)
+        }
         (None, Shown::Tracks { sort }) => {
             track_list_view(library, failures, listing, sort, known).await?
         }
@@ -515,11 +529,11 @@ async fn artist_list_view(
     }))
 }
 
-async fn album_view(
+pub(crate) async fn album_view(
     library: &Library,
     failures: &Failures,
     album_id: &AlbumId,
-) -> AppResult<CatalogViewModel> {
+) -> AppResult<AlbumViewModel> {
     let track_rows = library
         .catalog
         .track_view_rows(album_tracks(album_id))
@@ -555,7 +569,7 @@ async fn album_view(
         .album_files(std::slice::from_ref(album_id))
         .await?;
 
-    Ok(CatalogViewModel::Album(AlbumViewModel {
+    Ok(AlbumViewModel {
         files: files.get(album_id).copied().unwrap_or_default(),
         id: album_id.clone(),
         name,
@@ -565,7 +579,7 @@ async fn album_view(
         cover: cover.flatten(),
         tracks,
         discs,
-    }))
+    })
 }
 
 /// The year the catalog's `albums` view has, if it is one.
@@ -591,11 +605,11 @@ fn album_discs(rows: &[CatalogTrackRow]) -> Vec<AlbumDiscViewModel> {
     discs
 }
 
-async fn artist_view(
+pub(crate) async fn artist_view(
     library: &Library,
     failures: &Failures,
     artist_id: &ArtistId,
-) -> AppResult<CatalogViewModel> {
+) -> AppResult<ArtistViewModel> {
     let name = library
         .catalog
         .artist(artist_id)
@@ -659,12 +673,12 @@ async fn artist_view(
         });
     }
 
-    Ok(CatalogViewModel::Artist(ArtistViewModel {
+    Ok(ArtistViewModel {
         files: files.get(artist_id).copied().unwrap_or_default(),
         id: artist_id.clone(),
         name,
         albums,
-    }))
+    })
 }
 
 /// The tracks of a library listing: the tag selection, narrowed by what is

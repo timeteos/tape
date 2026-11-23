@@ -1,7 +1,9 @@
 //! The search palette, with Up and Down navigating results from the query field.
 
 use gpui::{AppContext, Context, Window};
-use tape_app::{AppCommand, CatalogCommand, PlaybackCommand, QueueSource, SearchPaletteViewModel};
+use tape_app::{
+    AppCommand, CatalogCommand, Page, PlaybackCommand, QueueSource, SearchPaletteViewModel,
+};
 
 use super::TapeRoot;
 use super::overlays::{Overlay, SearchPalette};
@@ -116,7 +118,7 @@ impl TapeRoot {
         let Some(&row) = search.rows().get(row) else {
             return;
         };
-        let command = match row {
+        let page = match row {
             Row::Header(_) => return,
             Row::ShowMore { section, .. } => {
                 search.expanded[section.slot()] = true;
@@ -133,21 +135,21 @@ impl TapeRoot {
                     .results
                     .artists
                     .get(index)
-                    .map(|artist| CatalogCommand::OpenArtist(artist.id.clone())),
+                    .map(|artist| Page::Artist(artist.id.clone())),
                 Section::Albums => search
                     .results
                     .albums
                     .get(index)
-                    .map(|album| CatalogCommand::OpenAlbum(album.id.clone())),
+                    .map(|album| Page::Album(album.id.clone())),
                 Section::Tracks => search
                     .results
                     .tracks
                     .get(index)
-                    .map(|track| CatalogCommand::OpenAlbum(track.album_id.clone())),
+                    .map(|track| Page::Album(track.album_id.clone())),
             },
         };
-        if let Some(command) = command {
-            self.dispatch(AppCommand::Catalog(command));
+        if let Some(page) = page {
+            self.open_detail(page, cx);
         }
         self.close_overlay(window, cx);
     }

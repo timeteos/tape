@@ -2,11 +2,14 @@
 
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::{AppCommand, CatalogViewModel, DownloadScope, PlaybackCommand, QueueSource};
+use tape_app::{
+    AlbumViewModel, AppCommand, CatalogViewModel, DownloadScope, Page, PlaybackCommand, QueueSource,
+};
 
 use crate::components::metadata_editor::EditorOrigin;
 use crate::components::rail::catalog_gutters;
 use crate::components::selectable_text::selectable_text;
+use crate::components::side_panel::DetailView;
 use crate::components::tooltip::Tooltip;
 use crate::components::track_list::artwork;
 use crate::components::ui::{link_button, v_flex};
@@ -17,26 +20,53 @@ use crate::theme::theme;
 /// The album's cover, in pixels: the size of its thumbnail.
 const ALBUM_ARTWORK_SIZE: f32 = 256.;
 
+/// The width the album's text and play buttons need, in pixels.
+const TEXT_MIN_WIDTH: f32 = 172.;
+
 impl TapeRoot {
     pub(crate) fn render_album_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = theme();
         let album = match &self.catalog_view {
             CatalogViewModel::Album(album) => album,
             _ => return div().into_any_element(),
         };
+        self.render_album(album, DetailView::Page, cx)
+    }
 
-        let back_button = Self::detail_back_button("album-detail-back", cx);
+    /// The album body shared by the catalog page and the side panel.
+    pub(crate) fn render_album(
+        &self,
+        album: &AlbumViewModel,
+        view: DetailView,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        let in_panel = view.in_panel();
+        let compact = view.is_compact();
+        let panel_page = in_panel.then(|| Page::Album(album.id.clone()));
+        let scroll = if in_panel {
+            &self.side_panel.scroll
+        } else {
+            &self.scroll.page
+        };
 
-        let artwork = artwork(album.artwork_path.clone(), gpui::ObjectFit::Cover, || {
-            div()
-                .w(px(ALBUM_ARTWORK_SIZE))
-                .h(px(ALBUM_ARTWORK_SIZE))
-                .flex_none()
-                .rounded_lg()
-                .text_xl()
-        });
+        let artwork = artwork(
+            album.artwork_path.clone(),
+            gpui::ObjectFit::Cover,
+            move || {
+                div()
+                    .w(px(ALBUM_ARTWORK_SIZE))
+                    .when(compact, |cover| cover.max_w_full().aspect_ratio(1.))
+                    .when(!compact, |cover| cover.h(px(ALBUM_ARTWORK_SIZE)))
+                    .flex_none()
+                    .rounded_lg()
+                    .text_xl()
+            },
+        );
         let artwork = div()
             .id("album-cover")
+            .when(compact, |cover| {
+                cover.w(px(ALBUM_ARTWORK_SIZE)).max_w_full()
+            })
             .flex_none()
             .when_some(album.cover, |cover, blob| {
                 let thumbnail = album.artwork_path.clone();
@@ -49,88 +79,109 @@ impl TapeRoot {
             })
             .child(artwork);
 
-        let album_header = div().w_full().flex().gap_4().child(artwork).child(
-            v_flex()
-                .justify_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_2xl()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.text_primary)
-                        .child(selectable_text("album-title", album.name.clone())),
-                )
-                .child(
-                    div()
-                        .text_base()
-                        .text_color(t.text_secondary)
-                        .child(selectable_text(
-                            "album-artist-year",
-                            with_year(album.artist_name.clone(), album.year),
-                        )),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(t.text_muted)
-                        .child(selectable_text(
-                            "album-track-count",
-                            format!("{} tracks", album.tracks.len()),
-                        )),
-                )
-                .child(self.render_play_buttons("album-play", album.files.local > 0, cx))
-                .when(
-                    album.files.local > 0 && self.tracklist_view.total_count > 0,
-                    |column| {
-                        column.child(
-                            div().flex().gap_2().children(
-                                [(true, "Play next"), (false, "Add to queue")]
-                                    .into_iter()
-                                    .map(|(next, label)| {
-                                        let id = album.id.clone();
-                                        link_button(
-                                            ("album-queue", next as usize),
-                                            label,
-                                            Some(Box::new(cx.listener(move |this, _, _, cx| {
-                                                let source = QueueSource::Album(id.clone());
-                                                this.dispatch(AppCommand::Playback(if next {
-                                                    PlaybackCommand::PlayNext(source)
-                                                } else {
-                                                    PlaybackCommand::AddToQueue(source)
-                                                }));
-                                                cx.notify();
-                                            }))),
-                                        )
-                                    }),
-                            ),
-                        )
-                    },
-                )
-                .child(div().flex().child({
-                    let id = album.id.clone();
-                    let tracks: Vec<_> = album.tracks.iter().map(|t| t.id.clone()).collect();
-                    link_button(
-                        "album-edit",
-                        "Edit album",
-                        Some(Box::new(cx.listener(move |this, _, window, cx| {
-                            this.open_metadata_editor(
-                                tracks.clone(),
-                                EditorOrigin::Album(id.clone()),
-                                window,
-                                cx,
-                            );
-                            cx.notify();
-                        }))),
+        let details = v_flex()
+            .when(compact, |text| {
+                text.flex_grow(1.)
+                    .flex_basis(px(TEXT_MIN_WIDTH))
+                    .min_w_0()
+                    .max_w_full()
+            })
+            .justify_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_2xl()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.text_primary)
+                    .child(selectable_text("album-title", album.name.clone())),
+            )
+            .child(
+                div()
+                    .text_base()
+                    .text_color(t.text_secondary)
+                    .child(selectable_text(
+                        "album-artist-year",
+                        with_year(album.artist_name.clone(), album.year),
+                    )),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(t.text_muted)
+                    .child(selectable_text(
+                        "album-track-count",
+                        format!("{} tracks", album.tracks.len()),
+                    )),
+            )
+            .child(self.render_play_buttons(
+                "album-play",
+                album.files.local > 0,
+                panel_page.as_ref(),
+                cx,
+            ))
+            .when(
+                album.files.local > 0 && self.tracklist_view.total_count > 0,
+                |column| {
+                    column.child(
+                        div().flex().flex_wrap().gap_2().children(
+                            [(true, "Play next"), (false, "Add to queue")]
+                                .into_iter()
+                                .map(|(next, label)| {
+                                    let id = album.id.clone();
+                                    link_button(
+                                        ("album-queue", next as usize),
+                                        label,
+                                        Some(Box::new(cx.listener(move |this, _, _, cx| {
+                                            let source = QueueSource::Album(id.clone());
+                                            this.dispatch(AppCommand::Playback(if next {
+                                                PlaybackCommand::PlayNext(source)
+                                            } else {
+                                                PlaybackCommand::AddToQueue(source)
+                                            }));
+                                            cx.notify();
+                                        }))),
+                                    )
+                                }),
+                        ),
                     )
-                }))
-                .children(self.render_collection_files(
-                    "album-files",
-                    DownloadScope::Album(album.id.clone()),
-                    format!("\"{}\"", album.name),
-                    &album.files,
-                    cx,
-                )),
-        );
+                },
+            )
+            .child(div().flex().child({
+                let id = album.id.clone();
+                let tracks: Vec<_> = album.tracks.iter().map(|t| t.id.clone()).collect();
+                link_button(
+                    "album-edit",
+                    "Edit album",
+                    Some(Box::new(cx.listener(move |this, _, window, cx| {
+                        this.open_metadata_editor(
+                            tracks.clone(),
+                            EditorOrigin::Album {
+                                id: id.clone(),
+                                in_panel,
+                            },
+                            window,
+                            cx,
+                        );
+                        cx.notify();
+                    }))),
+                )
+            }))
+            .children(self.render_collection_files(
+                "album-files",
+                DownloadScope::Album(album.id.clone()),
+                format!("\"{}\"", album.name),
+                &album.files,
+                cx,
+            ));
+
+        // Wrap the details below the cover when the panel gets narrow.
+        let album_header = div()
+            .w_full()
+            .flex()
+            .gap_4()
+            .when(compact, |header| header.flex_wrap())
+            .child(artwork)
+            .child(details);
 
         let tracks = v_flex().w_full().children(
             album
@@ -159,6 +210,7 @@ impl TapeRoot {
                         index,
                         track,
                         leading,
+                        panel_page.as_ref(),
                         cx,
                     );
                     disc_header.into_iter().chain([row])
@@ -174,12 +226,20 @@ impl TapeRoot {
                     .id("album-detail-scroll")
                     .size_full()
                     .overflow_y_scroll()
-                    .track_scroll(&self.scroll.page)
+                    .track_scroll(scroll)
                     .child(
-                        catalog_gutters(v_flex().w_full())
+                        v_flex()
+                            .w_full()
+                            .when(!compact, catalog_gutters)
                             .py(px(12.))
                             .gap_4()
-                            .child(div().px(px(12.)).child(back_button))
+                            .when(!compact, |body| {
+                                body.child(div().px(px(12.)).child(Self::detail_back_button(
+                                    "album-detail-back",
+                                    view,
+                                    cx,
+                                )))
+                            })
                             .child(div().px(px(12.)).child(album_header))
                             .child(tracks),
                     ),

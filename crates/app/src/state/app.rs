@@ -4,9 +4,9 @@ use crate::runtime::{RuntimeNode, SessionTasks, bounded_drain};
 use crate::state::catalog_state::CatalogState;
 use crate::{
     AppCommand, CatalogViewModel, CommandSender, CommandView, DeviceSyncViewModel, DeviceViewModel,
-    DownloadsViewModel, FileCommand, Library, LibraryInfoViewModel, PlayerViewModel,
-    SearchPaletteViewModel, StatusViewModel, TagsViewModel, TrackTagsViewModel, TracklistViewModel,
-    ViewNode,
+    DownloadsViewModel, FileCommand, Library, LibraryInfoViewModel, PanelViewModel,
+    PlayerViewModel, SearchPaletteViewModel, StatusViewModel, TagsViewModel, TrackTagsViewModel,
+    TracklistViewModel, ViewNode,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -21,6 +21,8 @@ pub struct AppView {
     pub home: ViewNode<Option<crate::HomeViewModel>>,
     pub player: ViewNode<Option<PlayerViewModel>>,
     pub catalog: ViewNode<CatalogViewModel>,
+    /// The album or artist open beside the listing.
+    pub panel: ViewNode<Option<PanelViewModel>>,
     pub tracklist: ViewNode<TracklistViewModel>,
     pub search_palette: ViewNode<SearchPaletteViewModel>,
     pub tags: ViewNode<TagsViewModel>,
@@ -47,6 +49,7 @@ pub(crate) struct AppState {
     pub(crate) catalog_state: RuntimeNode<CatalogState>,
     player: RuntimeNode<Option<PlayerViewModel>>,
     pub(crate) catalog: RuntimeNode<CatalogViewModel>,
+    pub(crate) panel: RuntimeNode<Option<PanelViewModel>>,
     pub(crate) tracklist: RuntimeNode<TracklistViewModel>,
     pub(crate) search_palette: RuntimeNode<SearchPaletteViewModel>,
     pub(crate) tags: RuntimeNode<TagsViewModel>,
@@ -108,6 +111,7 @@ impl AppState {
             catalog_state: RuntimeNode::named("app.catalog_state", CatalogState::default()),
             player: RuntimeNode::named("app.player", None),
             catalog: RuntimeNode::named("app.catalog", CatalogViewModel::default()),
+            panel: RuntimeNode::named("app.panel", None),
             tracklist: RuntimeNode::named("app.tracklist", TracklistViewModel::default()),
             search_palette: RuntimeNode::named(
                 "app.search_palette",
@@ -259,6 +263,7 @@ impl AppState {
             settings: self.device.settings.view_node(),
             player: self.player.view_node(),
             catalog: self.catalog.view_node(),
+            panel: self.panel.view_node(),
             tracklist: self.tracklist.view_node(),
             search_palette: self.search_palette.view_node(),
             tags: self.tags.view_node(),
@@ -362,7 +367,13 @@ impl AppState {
 
     /// Change what the catalog shows; its view follows.
     pub(crate) fn update_catalog_state(&self, f: impl FnOnce(&mut CatalogState)) {
-        self.catalog_state.update(f);
+        self.catalog_state.update(|catalog| {
+            let had_panel = catalog.panel.is_some();
+            f(catalog);
+            if had_panel && catalog.panel.is_none() {
+                self.panel.publish(None);
+            }
+        });
         self.projections.query_changed();
     }
 
@@ -396,32 +407,57 @@ impl AppState {
         self.spawn_session_task(runtime, crate::files::watch::watch_files(self.clone()));
     }
 
-    /// Publish a catalog view (and the matching tag selection) computed for
+    /// Publish the catalog, any recomputed panel, and the tag selection for
     /// `computed_for`, unless the catalog state has changed since.
     ///
-    /// The check and the publish happen under the catalog state's read lock,
+    /// The check and the publish happen under the catalog state's lock,
     /// so a newer state cannot be installed in between: the view shown is
-    /// always one computed for the state shown with it. Returns whether it
-    /// was published.
+    /// always one computed for the state shown with it. Returns the state
+    /// that was published, including any panel retarget or close.
+    /// A panel result of `Some(None)` clears the panel request and view.
     pub(crate) fn publish_catalog_for(
         &self,
-        computed_for: &CatalogState,
-        view: CatalogViewModel,
-    ) -> bool {
-        self.catalog_state.read(|current| {
-            if current != computed_for {
+        mut computed_for: CatalogState,
+        view: Option<CatalogViewModel>,
+        panel: Option<Option<PanelViewModel>>,
+    ) -> Option<CatalogState> {
+        let resolved_panel = match &panel {
+            Some(item) => item.as_ref().map(PanelViewModel::page),
+            None => computed_for.panel.clone(),
+        };
+        let publish = |current: &CatalogState| {
+            if *current != computed_for {
                 log::debug!("discarding catalog view computed for an outdated query");
                 return false;
             }
-            self.catalog.publish(view);
-            let selected_tags = current.library.selected_tags.clone();
-            let local_only = current.library.local_only;
-            self.tags.update(|tags| {
-                tags.selected_tags = selected_tags;
-                tags.local_only = local_only;
-            });
+            if let Some(view) = view {
+                self.catalog.publish(view);
+                let selected_tags = current.library.selected_tags.clone();
+                let local_only = current.library.local_only;
+                self.tags.update(|tags| {
+                    tags.selected_tags = selected_tags;
+                    tags.local_only = local_only;
+                });
+            }
+            if let Some(panel) = panel {
+                self.panel.publish(panel);
+            }
             true
-        })
+        };
+        let published = if resolved_panel == computed_for.panel {
+            self.catalog_state.read(publish)
+        } else {
+            let mut published = false;
+            self.catalog_state.update(|current| {
+                published = publish(current);
+                if published {
+                    current.panel.clone_from(&resolved_panel);
+                }
+            });
+            published
+        };
+        computed_for.panel = resolved_panel;
+        published.then_some(computed_for)
     }
 
     pub(crate) fn publish_player(&self, player: Option<PlayerViewModel>) {

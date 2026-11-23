@@ -12,12 +12,14 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use tape_core::{AlbumId, TrackFilter, TrackQuery};
 use tokio::sync::Notify;
 
-use crate::AppResult;
 use crate::catalog::{self, search, tags};
+use crate::files::downloads::Failures;
 use crate::state::app::AppState;
 use crate::state::catalog_state::CatalogState;
+use crate::{AppResult, Page, PanelViewModel};
 
 #[derive(Default)]
 pub(crate) struct Projections {
@@ -26,7 +28,7 @@ pub(crate) struct Projections {
     pub(crate) home: Notify,
     /// How many times the library's data changed.
     data: AtomicU64,
-    /// What the tags and catalog views show; `None` until first computed.
+    /// What the tags, catalog and panel views show.
     /// Only [`compute_library`] reads and writes it, one call at a time.
     shown: Mutex<Option<Shown>>,
     search: Notify,
@@ -92,30 +94,107 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
         catalog::close_gone_page(state).await?;
     }
     let wanted = state.catalog_state.current();
-    if shown.as_ref().is_some_and(|shown| shown.catalog == wanted) {
+    let panel_request = wanted.panel.as_ref().filter(|page| {
+        shown
+            .as_ref()
+            .and_then(|shown| shown.catalog.panel.as_ref())
+            != Some(*page)
+            // An explicit close can clear the view before the projection
+            // sees the command, followed by a request for the same panel.
+            || state.panel.read(Option::is_none)
+    });
+    if panel_request.is_none() && shown.as_ref().is_some_and(|shown| shown.catalog == wanted) {
         return Ok(());
     }
-    // Paging or sorting the same listing does not change its totals, and
-    // paging does not change its rail: they are not read again on each
-    // scroll.
-    let known = shown
-        .filter(|shown| catalog::same_listing(&shown.catalog, &wanted))
-        .and_then(|shown| {
-            state
-                .catalog
-                .read(|view| catalog::known_of(view, &shown.catalog.library.shown))
-        });
-    let failures = crate::files::downloads::failures(state);
-    let view = catalog::catalog_view(&state.library, &wanted, &failures, known).await?;
+    let catalog_changed = shown.as_ref().is_none_or(|shown| {
+        shown.catalog.page != wanted.page || shown.catalog.library != wanted.library
+    });
+    let failures = if catalog_changed || panel_request.is_some() {
+        crate::files::downloads::failures(state)
+    } else {
+        Default::default()
+    };
+    let view = if catalog_changed {
+        // Paging or sorting the same listing keeps its totals, and
+        // paging keeps its rail.
+        let known = shown
+            .as_ref()
+            .filter(|shown| catalog::same_listing(&shown.catalog, &wanted))
+            .and_then(|shown| {
+                state
+                    .catalog
+                    .read(|view| catalog::known_of(view, &shown.catalog.library.shown))
+            });
+        Some(catalog::catalog_view(&state.library, &wanted, &failures, known).await?)
+    } else {
+        None
+    };
+    let (panel, panel_error) = match panel_request {
+        Some(page) => match panel_view(state, &failures, page).await {
+            Ok(item) => (Some(item), None),
+            Err(error) => (Some(None), Some(error)),
+        },
+        None => (None, None),
+    };
+    if projections.data.load(Ordering::Acquire) != data {
+        return Ok(());
+    }
     // Not published if the state changed meanwhile: that change woke the
     // projection, which computes for it next.
-    if state.publish_catalog_for(&wanted, view) {
-        *lock(&projections.shown) = Some(Shown {
-            data,
-            catalog: wanted,
-        });
+    if let Some(catalog) = state.publish_catalog_for(wanted, view, panel) {
+        if let Some(error) = panel_error {
+            state.publish_last_error(error);
+        }
+        *lock(&projections.shown) = Some(Shown { data, catalog });
     }
     Ok(())
+}
+
+async fn panel_view(
+    state: &AppState,
+    failures: &Failures,
+    page: &Page,
+) -> AppResult<Option<PanelViewModel>> {
+    let item = match page {
+        Page::Album(id) => {
+            let mut album = catalog::album_view(&state.library, failures, id).await?;
+            if album.tracks.is_empty()
+                && let Some(destination) = replacement_album(state, id).await?
+            {
+                album = catalog::album_view(&state.library, failures, &destination).await?;
+            }
+            PanelViewModel::Album(album)
+        }
+        Page::Artist(id) => {
+            PanelViewModel::Artist(catalog::artist_view(&state.library, failures, id).await?)
+        }
+    };
+    let has_tracks = item.tracks().next().is_some();
+    Ok(has_tracks.then_some(item))
+}
+
+/// Follow a vanished album only if every track last shown moved together.
+async fn replacement_album(state: &AppState, id: &AlbumId) -> AppResult<Option<AlbumId>> {
+    let ids: Vec<_> = state.panel.read(|panel| match panel {
+        Some(PanelViewModel::Album(album)) if album.id == *id => {
+            album.tracks.iter().map(|row| row.id.clone()).collect()
+        }
+        _ => Vec::new(),
+    });
+    let mut destination = None;
+    for ids in ids.chunks(400) {
+        let query = TrackQuery::new().filter(TrackFilter::Ids(ids.to_vec()));
+        let tracks = state.library.catalog.tracks(query).await?;
+        if tracks.len() != ids.len() {
+            return Ok(None);
+        }
+        for track in tracks {
+            if destination.get_or_insert_with(|| track.album_id.clone()) != &track.album_id {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(destination.filter(|destination| destination != id))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

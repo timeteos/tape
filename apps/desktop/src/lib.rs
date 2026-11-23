@@ -106,7 +106,7 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                 KeyBinding::new("space", TogglePlayback, Some("Tape && !TapeTextInput")),
                 // Escape closes what is on top; a focused input outside the
                 // overlays has its own (below).
-                KeyBinding::new("escape", Dismiss, Some("Tape")),
+                KeyBinding::new("escape", Dismiss, Some("Tape && !TapeTextInput")),
                 KeyBinding::new("escape", Dismiss, Some("TapeOverlay")),
                 KeyBinding::new("secondary-i", EditMetadata, Some("Tape")),
                 // The metadata editor, and Library care.

@@ -199,7 +199,7 @@ impl TapeRoot {
 
     /// Escape: answers the playback confirmation first, then asks the top
     /// overlay (the editor and Library care keep their own steps), else
-    /// clears the track selection.
+    /// clears the visible track selection before closing the side panel.
     pub(crate) fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(request_id) = self.tracklist_view.replacement {
             self.dispatch(AppCommand::Playback(
@@ -213,7 +213,13 @@ impl TapeRoot {
                 Some(Overlay::Editor(_)) => self.cancel_edit(window, cx),
                 Some(Overlay::Care(_)) => self.care_back(window, cx),
                 Some(_) => self.close_overlay(window, cx),
-                None => self.clear_selection(),
+                None => {
+                    let selection_visible = self.is_selection_visible();
+                    self.clear_selection();
+                    if !selection_visible && self.has_side_panel() {
+                        self.close_side_panel(cx);
+                    }
+                }
             }
         }
         cx.notify();

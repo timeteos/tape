@@ -11,7 +11,7 @@ use gpui::{
     Task, Window,
 };
 use tape_app::{
-    AlbumYearCandidate, AppCommand, CatalogCommand, EditResult, TrackDetails, TrackEdit,
+    AlbumYearCandidate, AppCommand, CatalogCommand, EditResult, Page, TrackDetails, TrackEdit,
     TrackField, TrackValue,
 };
 use tape_core::{AlbumId, ArtistId, TrackId};
@@ -66,8 +66,11 @@ pub(crate) struct MetadataEditor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EditorOrigin {
     Library,
-    /// The album page: after a save, the page follows its tracks.
-    Album(AlbumId),
+    /// After a save, the album page or panel follows its tracks.
+    Album {
+        id: AlbumId,
+        in_panel: bool,
+    },
     Artist {
         name: String,
         source: ArtistRenameOrigin,
@@ -79,7 +82,7 @@ pub(crate) enum EditorOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ArtistRenameOrigin {
-    Page(ArtistId),
+    Detail { id: ArtistId, in_panel: bool },
     Care(String),
 }
 
@@ -131,6 +134,7 @@ enum Phase {
     Loading,
     Editing,
     Saving,
+    RefreshingConflicts,
     /// Stays editable; the message is in the footer.
     Failed(String),
     /// The tracks could not be read: nothing to edit.
@@ -156,13 +160,18 @@ impl Evaluation {
 }
 
 impl MetadataEditor {
+    fn is_finishing_save(&self) -> bool {
+        matches!(self.phase, Phase::Saving | Phase::RefreshingConflicts)
+    }
+
     fn evaluate(&self, cx: &App) -> Evaluation {
         let mut changes = Vec::new();
         let mut edits = Vec::new();
         let mut valid = true;
         let loaded = self.loaded.as_deref().unwrap_or_default();
         for field in &self.fields {
-            if field.field == TrackField::Title && matches!(self.origin, EditorOrigin::Album(_)) {
+            if field.field == TrackField::Title && matches!(self.origin, EditorOrigin::Album { .. })
+            {
                 continue;
             }
             let result = change(
@@ -284,7 +293,7 @@ impl MetadataEditor {
     }
 
     fn is_busy(&self) -> bool {
-        matches!(self.phase, Phase::Loading | Phase::Saving)
+        self.phase == Phase::Loading || self.is_finishing_save()
     }
 
     fn set_read_only(&self, read_only: bool, cx: &mut App) {
@@ -293,7 +302,7 @@ impl MetadataEditor {
                 input.set_read_only(
                     read_only
                         || (field.field == TrackField::Title
-                            && matches!(self.origin, EditorOrigin::Album(_))),
+                            && matches!(self.origin, EditorOrigin::Album { .. })),
                     cx,
                 )
             });
@@ -341,7 +350,7 @@ impl MetadataEditor {
             self.cover = CoverDraft::Keep;
         }
         let discs = match self.origin {
-            EditorOrigin::Album(_) => discs(details.iter().map(|d| d.track.disc_number)),
+            EditorOrigin::Album { .. } => discs(details.iter().map(|d| d.track.disc_number)),
             _ => Vec::new(),
         };
         let mut old = std::mem::take(&mut self.disc_covers);
@@ -410,7 +419,7 @@ impl TapeRoot {
             TrackField::Artist
         } else if lookup_year {
             TrackField::Year
-        } else if tracks.len() == 1 && !matches!(origin, EditorOrigin::Album(_)) {
+        } else if tracks.len() == 1 && !matches!(origin, EditorOrigin::Album { .. }) {
             TrackField::Title
         } else {
             TrackField::Album
@@ -521,7 +530,7 @@ impl TapeRoot {
         {
             return;
         }
-        if editor.phase == Phase::Saving {
+        if editor.is_finishing_save() {
             return;
         }
         if editor.covers.is_some() {
@@ -652,6 +661,12 @@ impl TapeRoot {
                     return;
                 }
             };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(editor) = this.editor_mut().filter(|e| e.id == id) {
+                    editor.phase = Phase::RefreshingConflicts;
+                    cx.notify();
+                }
+            });
             // Nothing was written: show the new values of what changed
             // elsewhere and keep the rest as typed.
             let details = match origin {
@@ -686,7 +701,10 @@ impl TapeRoot {
         let origin = editor.origin.clone();
         self.close_overlay(window, cx);
         match origin {
-            EditorOrigin::Album(old) => {
+            EditorOrigin::Album {
+                id: old,
+                in_panel: false,
+            } => {
                 let mut albums: Vec<AlbumId> = Vec::new();
                 for (_, album) in outcome.albums {
                     if !albums.contains(&album) {
@@ -694,18 +712,32 @@ impl TapeRoot {
                     }
                 }
                 let page_open = matches!(&self.catalog_view, tape_app::CatalogViewModel::Album(a) if a.id == old);
-                if page_open && !albums.is_empty() && !albums.contains(&old) {
-                    self.dispatch(AppCommand::Catalog(match albums.as_slice() {
-                        [new] => CatalogCommand::OpenAlbum(new.clone()),
-                        _ => CatalogCommand::ClosePage,
-                    }));
+                // The projection can already have closed the old page
+                // after the edit moved its tracks to the new album.
+                let still_open = page_open || self.catalog_view.listing().is_some();
+                if still_open && !albums.is_empty() && !albums.contains(&old) {
+                    match albums.as_slice() {
+                        [new] => {
+                            self.dispatch(AppCommand::Catalog(CatalogCommand::OpenAlbum(
+                                new.clone(),
+                            )));
+                        }
+                        _ if page_open => {
+                            self.dispatch(AppCommand::Catalog(CatalogCommand::ClosePage));
+                        }
+                        _ => {}
+                    }
                 }
             }
             EditorOrigin::Artist {
-                source: ArtistRenameOrigin::Page(id),
+                source: ArtistRenameOrigin::Detail { id, in_panel },
                 ..
             } => {
-                if matches!(&self.catalog_view, tape_app::CatalogViewModel::Artist(artist) if artist.id == id)
+                if in_panel {
+                    if self.side_panel_page() == Some(Page::Artist(id)) {
+                        self.close_side_panel(cx);
+                    }
+                } else if matches!(&self.catalog_view, tape_app::CatalogViewModel::Artist(artist) if artist.id == id)
                 {
                     self.dispatch(AppCommand::Catalog(CatalogCommand::ClosePage));
                 }
@@ -716,7 +748,7 @@ impl TapeRoot {
                 source: ArtistRenameOrigin::Care(key),
                 ..
             } => self.care_resolve(&key, window, cx),
-            EditorOrigin::Library => {}
+            EditorOrigin::Library | EditorOrigin::Album { in_panel: true, .. } => {}
         }
     }
 

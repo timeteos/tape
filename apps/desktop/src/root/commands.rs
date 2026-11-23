@@ -1,7 +1,7 @@
 //! Dispatch of commands to the app core, and the playback and tracklist commands built on it.
 
 use gpui::ScrollStrategy;
-use tape_app::{AppCommand, OnboardingCommand, Order, PlaybackCommand};
+use tape_app::{AppCommand, OnboardingCommand, Order, Page, PlaybackCommand};
 
 use super::TapeRoot;
 
@@ -36,19 +36,13 @@ impl TapeRoot {
         }
     }
 
-    pub(crate) fn activate_track_from_view(&mut self, track_id: impl Into<tape_core::TrackId>) {
-        self.dispatch(AppCommand::Playback(PlaybackCommand::Play(
-            Order::StartingAt(track_id.into()),
-        )));
-    }
-
-    /// Plays the view shown, in its order or shuffled.
-    pub(crate) fn play_view(&mut self, random: bool) {
-        self.dispatch(AppCommand::Playback(PlaybackCommand::Play(if random {
-            Order::Random
-        } else {
-            Order::Canonic
-        })));
+    /// Plays the current catalog view or the collection in the side panel.
+    pub(crate) fn play(&mut self, order: Order, panel_page: Option<&Page>) {
+        let command = match panel_page {
+            Some(page) => PlaybackCommand::PlayCollection(page.clone(), order),
+            None => PlaybackCommand::Play(order),
+        };
+        self.dispatch(AppCommand::Playback(command));
     }
 
     pub(crate) fn toggle_playback(&mut self) {

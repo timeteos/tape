@@ -78,6 +78,15 @@ impl TapeRoot {
                 [("Left", RailSide::Left), ("Right", RailSide::Right)],
                 DeviceSettingsChange::SetRailSide,
                 cx,
+            ))
+            .child(setting_checkbox(
+                "side-panel",
+                "Open albums and artists in a side panel",
+                self.settings.side_panel,
+                Box::new(cx.listener(|this, _, _, _| {
+                    let enabled = !this.settings.side_panel;
+                    this.update_settings(DeviceSettingsChange::SetSidePanel(enabled));
+                })),
             ));
         let body = card(520.)
             .child(dialog_header("Settings", None::<&str>, None))

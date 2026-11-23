@@ -1,7 +1,7 @@
 use super::*;
 use crate::default_track_sort;
 use crate::view_models::sort_first;
-use tape_core::{AlbumSort, AlbumSortOrder, TrackSort, TrackSortOrder};
+use tape_core::{AlbumId, AlbumSort, AlbumSortOrder, ArtistId, TrackSort, TrackSortOrder};
 
 fn tracks() -> Shown {
     Shown::Tracks {

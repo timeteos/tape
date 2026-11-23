@@ -7,7 +7,7 @@ fn default_envelope_has_a_stable_json_format() {
     // Changing this string means bumping SETTINGS_VERSION.
     assert_eq!(
         DeviceSettings::default().encode().unwrap(),
-        r#"{"version":3,"settings":{"theme":"System","row_density":"Comfortable","text_size":"Default","columns":{"number":true,"artist":true,"album":true,"year":true,"duration":true},"rail_side":"Left","sidebar_width":240,"player_file_info":true,"notifications":{"download_errors":true,"now_playing":false},"auto_download_margin_bytes":5000000000,"listings":{},"auto_download_tags":{}}}"#
+        r#"{"version":5,"settings":{"theme":"System","row_density":"Comfortable","text_size":"Default","columns":{"number":true,"artist":true,"album":true,"year":true,"duration":true},"rail_side":"Left","sidebar_width":240,"player_file_info":true,"side_panel":false,"side_panel_width":420,"notifications":{"download_errors":true,"now_playing":false},"auto_download_margin_bytes":5000000000,"listings":{},"auto_download_tags":{}}}"#
     );
 }
 
@@ -74,4 +74,16 @@ fn forgetting_a_library_removes_only_its_download_choices() {
         settings.auto_download_tags,
         BTreeMap::from([("second".into(), BTreeSet::from([tag]))])
     );
+}
+
+#[test]
+fn toggling_the_side_panel_preserves_its_width() {
+    let mut settings = DeviceSettings::default();
+    settings.apply(DeviceSettingsChange::SetSidePanel(true));
+    settings.apply(DeviceSettingsChange::SetSidePanelWidth(510));
+    assert!(settings.side_panel);
+
+    settings.apply(DeviceSettingsChange::SetSidePanel(false));
+    assert!(!settings.side_panel);
+    assert_eq!(settings.side_panel_width, 510);
 }

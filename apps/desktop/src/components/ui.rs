@@ -634,13 +634,28 @@ pub(crate) fn sidebar_row(
 pub(crate) const CARD_CAPTION_HEIGHT: f32 = 7. + 18. + 16. + 6.;
 
 /// A card of a grid or a page: a picture over a [`card_caption`], lit on
-/// hover. The caller sizes it.
-pub(crate) fn picture_card(id: impl Into<ElementId>) -> Stateful<Div> {
+/// hover or while its detail is open. The caller sizes it.
+pub(crate) fn picture_card(id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
     v_flex()
         .id(id)
+        .relative()
         .rounded_sm()
         .cursor_pointer()
         .hover(|style| style.bg(theme().ghost_hover))
+        .when(selected, |card| {
+            // Frame the cover and caption without resizing the card.
+            let padding = px(4.);
+            card.child(
+                div()
+                    .absolute()
+                    .top(-padding)
+                    .right(-padding)
+                    .bottom(-padding)
+                    .left(-padding)
+                    .rounded_sm()
+                    .bg(theme().ghost_selected),
+            )
+        })
 }
 
 /// The two lines under a card's picture: the `title`, then the `subtitle`

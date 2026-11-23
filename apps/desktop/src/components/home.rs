@@ -8,8 +8,8 @@ use chrono::{DateTime, Local};
 use gpui::prelude::*;
 use gpui::{Context, Div, MouseButton, canvas, div, px, rems};
 use tape_app::{
-    AppCommand, CatalogCommand, DatedAlbumViewModel, HomeViewModel, PlayedArtistViewModel,
-    PlayedItem, PlayedViewModel, TagViewModel,
+    DatedAlbumViewModel, HomeViewModel, Page, PlayedArtistViewModel, PlayedItem, PlayedViewModel,
+    TagViewModel,
 };
 
 use crate::components::album_grid::{MIN_CARD_SIZE, album_card};
@@ -142,6 +142,7 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let root = cx.entity().clone();
+        let panel_page = self.side_panel_page();
         let cards = home
             .played
             .iter()
@@ -156,11 +157,19 @@ impl TapeRoot {
                         album,
                         Some(ago),
                         square(grid.item_width),
+                        panel_page == Some(Page::Album(album.id.clone())),
                         &root,
                     )
                     .w(px(grid.item_width))
                     .into_any_element(),
-                    PlayedItem::Artist(artist) => artist_card(index, artist, ago, grid, cx),
+                    PlayedItem::Artist(artist) => artist_card(
+                        index,
+                        artist,
+                        ago,
+                        grid,
+                        panel_page == Some(Page::Artist(artist.id.clone())),
+                        cx,
+                    ),
                     PlayedItem::Tag(tag) => tag_card(("home-played", index), tag, ago, grid, cx),
                 }
             })
@@ -179,6 +188,7 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let root = cx.entity().clone();
+        let panel_page = self.side_panel_page();
         let cards = albums
             .iter()
             .take(grid.capacity())
@@ -190,6 +200,7 @@ impl TapeRoot {
                     album,
                     Some(ago),
                     square(grid.item_width),
+                    panel_page == Some(Page::Album(album.id.clone())),
                     &root,
                 )
                 .w(px(grid.item_width))
@@ -331,7 +342,7 @@ fn tag_card(
         .gap(px(2.))
         .child(mono(div()).flex_none().text_color(t.text_faint).child("#"))
         .child(div().min_w_0().truncate().child(tag.name.clone()));
-    let card = picture_card(id)
+    let card = picture_card(id, false)
         .w(px(grid.item_width))
         .child(tag_picture(tag, square(grid.item_width)))
         .child(card_caption(
@@ -348,6 +359,7 @@ fn artist_card(
     artist: &PlayedArtistViewModel,
     ago: String,
     grid: Grid,
+    selected: bool,
     cx: &mut Context<TapeRoot>,
 ) -> gpui::AnyElement {
     let t = theme();
@@ -361,13 +373,12 @@ fn artist_card(
         .gap_1()
         .child(icon(Icon::Person, 12., t.icon_muted))
         .child("Artist");
-    picture_card(("home-played", index))
+    picture_card(("home-played", index), selected)
         .w(px(grid.item_width))
         .child(picture)
         .child(card_caption(artist.name.clone(), None, subtitle, Some(ago)))
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.dispatch(AppCommand::Catalog(CatalogCommand::OpenArtist(id.clone())));
-            cx.notify();
+            this.open_detail(Page::Artist(id.clone()), cx);
         }))
         .into_any_element()
 }
