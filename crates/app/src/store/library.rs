@@ -35,8 +35,10 @@ pub struct Library {
     /// Which files this device has, for all its libraries (ADR 0003).
     pub(crate) files: Storage,
     /// The cover thumbnails found on the disk, by cover and size asked:
-    /// views ask for the same ones on every page. Only those found: one
-    /// made later is found then. A cover's thumbnails are deleted only with
+    /// views ask for the same ones on every page. Only the closest size to
+    /// the one asked: a stand-in found while the cover's thumbnails are
+    /// being written (a smaller one, or the original) is looked up again
+    /// next time. A cover's thumbnails are deleted only with
     /// the cover, once no track uses it, so no view asks for them again.
     thumbnails: Arc<std::sync::Mutex<HashMap<(BlobId, u32), PathBuf>>>,
 }
@@ -135,11 +137,14 @@ impl Library {
 
         let found = specs
             .into_iter()
-            .map(|spec| self.storage.artwork_thumbnail_path(blob_id, spec))
-            .find(|path| path.exists());
+            .enumerate()
+            .map(|(rank, spec)| (rank, self.storage.artwork_thumbnail_path(blob_id, spec)))
+            .find(|(_, path)| path.exists());
         match found {
-            Some(path) => {
-                thumbnails().insert((*blob_id, edge_px), path.clone());
+            Some((rank, path)) => {
+                if rank == 0 {
+                    thumbnails().insert((*blob_id, edge_px), path.clone());
+                }
                 Some(path)
             }
             None => original_path,
@@ -179,14 +184,27 @@ pub(crate) async fn write_artwork_thumbnails(
                     AppError::Failed(format!("failed to create {}: {error}", parent.display()))
                 })?;
             }
+            let failed = |error: &dyn std::fmt::Display| {
+                AppError::Failed(format!(
+                    "failed to write artwork thumbnail {}: {error}",
+                    path.display()
+                ))
+            };
+            // Encoded in memory, so that a write error (a full disk) is
+            // seen, not lost in a buffer dropped without its flush.
+            let mut encoded = std::io::Cursor::new(Vec::new());
             image
                 .thumbnail(spec.edge_px, spec.edge_px)
-                .save_with_format(&path, image_format(spec.format))
+                .write_to(&mut encoded, image_format(spec.format))
+                .map_err(|error| failed(&error))?;
+            // Written aside, then renamed: views look for thumbnails while
+            // they are written, and must not find one half done.
+            let partial = partial_thumbnail_path(&path);
+            std::fs::write(&partial, encoded.into_inner())
+                .and_then(|()| std::fs::rename(&partial, &path))
                 .map_err(|error| {
-                    AppError::Failed(format!(
-                        "failed to write artwork thumbnail {}: {error}",
-                        path.display()
-                    ))
+                    let _ = std::fs::remove_file(&partial);
+                    failed(&error)
                 })?;
         }
         Ok(())
@@ -245,6 +263,15 @@ impl LocalFiles {
             Some(Status::Downloading) | None => FileStatus::Remote,
         }
     }
+}
+
+/// Where a thumbnail is written before it is renamed to `path`. One left by
+/// a stopped app is written over by the next attempt, and deleted with the
+/// cover's thumbnails.
+pub(crate) fn partial_thumbnail_path(path: &std::path::Path) -> PathBuf {
+    let mut partial = path.to_path_buf().into_os_string();
+    partial.push(".part");
+    PathBuf::from(partial)
 }
 
 fn image_format(format: ArtworkImageFormat) -> image::ImageFormat {
