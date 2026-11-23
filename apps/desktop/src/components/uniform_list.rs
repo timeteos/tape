@@ -7,38 +7,62 @@ use gpui::{
 use smallvec::SmallVec;
 use std::{cmp, rc::Rc};
 
+use crate::root::scroll::{AnchoredScrollHandle, ScrollGeometry};
+
 const DEFAULT_OVERSCAN: usize = 2;
 
 type VisibleRangeCallback = dyn Fn(std::ops::Range<usize>, &mut Window, &mut App);
 type RenderItem = dyn Fn(usize, &mut Window, &mut App) -> AnyElement;
 
-pub struct UniformList {
+#[derive(Clone)]
+pub(crate) enum ListScrollHandle {
+    Uniform(UniformListScrollHandle),
+    Anchored(AnchoredScrollHandle),
+}
+
+impl From<UniformListScrollHandle> for ListScrollHandle {
+    fn from(handle: UniformListScrollHandle) -> Self {
+        Self::Uniform(handle)
+    }
+}
+
+impl From<AnchoredScrollHandle> for ListScrollHandle {
+    fn from(handle: AnchoredScrollHandle) -> Self {
+        Self::Anchored(handle)
+    }
+}
+
+pub(crate) struct UniformList {
     item_count: usize,
     item_height: Pixels,
     inset: Pixels,
-    scroll_handle: Option<UniformListScrollHandle>,
+    scroll_handle: ListScrollHandle,
     on_visible_range: Option<Rc<VisibleRangeCallback>>,
     interactivity: Interactivity,
     render_item: Rc<RenderItem>,
 }
 
-pub struct UniformListFrameState {
+pub(crate) struct UniformListFrameState {
     items: SmallVec<[AnyElement; 64]>,
 }
 
 impl UniformList {
-    pub fn new(
+    pub(crate) fn new(
         id: impl Into<ElementId>,
         item_count: usize,
         item_height: Pixels,
-        scroll_handle: Option<UniformListScrollHandle>,
+        scroll_handle: ListScrollHandle,
         render_item: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         let mut interactivity = Interactivity::new();
         interactivity.element_id = Some(id.into());
         interactivity.base_style.overflow.y = Some(Overflow::Scroll);
 
-        let mut this = Self {
+        let base_handle = match &scroll_handle {
+            ListScrollHandle::Uniform(handle) => handle.0.borrow().base_handle.clone(),
+            ListScrollHandle::Anchored(handle) => handle.base_handle(),
+        };
+        let this = Self {
             item_count,
             item_height,
             inset: px(0.),
@@ -48,12 +72,7 @@ impl UniformList {
             render_item: Rc::new(render_item),
         };
 
-        if let Some(ref handle) = this.scroll_handle {
-            let base_handle = handle.0.borrow().base_handle.clone();
-            this = this.track_scroll(&base_handle);
-        }
-
-        this
+        this.track_scroll(&base_handle)
     }
 
     pub fn on_visible_range(
@@ -153,6 +172,10 @@ impl Element for UniformList {
         let content_height = self.content_height();
         let content_size = size(bounds.size.width, content_height);
         let scroll_handle = self.scroll_handle.clone();
+        let external_offset_y = match &scroll_handle {
+            ListScrollHandle::Anchored(handle) => handle.base_offset_y(),
+            ListScrollHandle::Uniform(_) => px(0.),
+        };
 
         self.interactivity.prepaint(
             id,
@@ -162,18 +185,36 @@ impl Element for UniformList {
             window,
             cx,
             move |_, mut scroll_offset, hitbox, window, cx| {
-                update_scroll_content(&scroll_handle, bounds.size, content_size);
-
+                match &scroll_handle {
+                    ListScrollHandle::Anchored(handle) => {
+                        let geometry = ScrollGeometry {
+                            columns: 1,
+                            line_height: item_height,
+                            top_padding: px(0.),
+                        };
+                        scroll_offset.y = handle.sync(
+                            external_offset_y,
+                            geometry,
+                            item_count,
+                            bounds.size,
+                            content_size,
+                        );
+                    }
+                    ListScrollHandle::Uniform(handle) => {
+                        update_scroll_content(handle, bounds.size, content_size);
+                        if item_count > 0 && item_height > px(0.0) {
+                            clamp_scroll_offset(
+                                handle,
+                                &mut scroll_offset,
+                                bounds.size,
+                                content_size,
+                            );
+                        }
+                    }
+                }
                 if item_count == 0 || item_height <= px(0.0) {
                     return hitbox;
                 }
-
-                clamp_scroll_offset(
-                    &scroll_handle,
-                    &mut scroll_offset,
-                    bounds.size,
-                    content_size,
-                );
 
                 let viewport_start = (-scroll_offset.y).max(px(0.0));
                 let viewport_end = (-scroll_offset.y + bounds.size.height).max(px(0.0));
@@ -238,23 +279,21 @@ impl Element for UniformList {
     }
 }
 
-pub(super) fn update_scroll_content(
-    handle: &Option<UniformListScrollHandle>,
+fn update_scroll_content(
+    handle: &UniformListScrollHandle,
     viewport: gpui::Size<Pixels>,
     contents: gpui::Size<Pixels>,
 ) {
-    if let Some(handle) = handle {
-        let mut state = handle.0.borrow_mut();
-        state.last_item_size = Some(gpui::ItemSize {
-            item: viewport,
-            contents,
-        });
-        state.y_flipped = false;
-    }
+    let mut state = handle.0.borrow_mut();
+    state.last_item_size = Some(gpui::ItemSize {
+        item: viewport,
+        contents,
+    });
+    state.y_flipped = false;
 }
 
-pub(super) fn clamp_scroll_offset(
-    handle: &Option<UniformListScrollHandle>,
+fn clamp_scroll_offset(
+    handle: &UniformListScrollHandle,
     offset: &mut Point<Pixels>,
     viewport: gpui::Size<Pixels>,
     contents: gpui::Size<Pixels>,
@@ -266,16 +305,14 @@ pub(super) fn clamp_scroll_offset(
     if offset.y > px(0.0) {
         offset.y = px(0.0);
     }
-    if let Some(handle) = handle {
-        handle.0.borrow().base_handle.set_offset(*offset);
-    }
+    handle.0.borrow().base_handle.set_offset(*offset);
 }
 
-pub fn uniform_list(
+pub(crate) fn uniform_list(
     id: impl Into<ElementId>,
     item_count: usize,
     item_height: Pixels,
-    scroll_handle: impl Into<Option<UniformListScrollHandle>>,
+    scroll_handle: impl Into<ListScrollHandle>,
     render_item: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> UniformList {
     UniformList::new(

@@ -32,38 +32,6 @@ fn the_current_tick_is_the_one_of_the_first_row_on_screen() {
 }
 
 #[test]
-fn the_first_row_on_screen_comes_from_the_scroll_offset() {
-    assert_eq!(first_row(px(0.), px(36.), 1), 0);
-    assert_eq!(first_row(px(360.), px(36.), 1), 10);
-    assert_eq!(first_row(px(-20.), px(36.), 1), 0);
-    // A line counts once its top is on screen: the list floors.
-    assert_eq!(first_row(px(359.), px(36.), 1), 9);
-    assert_eq!(first_row(px(377.), px(36.), 1), 10);
-    // A grid of 5 columns: the first row of the line.
-    assert_eq!(first_row(px(300.), px(100.), 5), 15);
-}
-
-#[test]
-fn a_jump_puts_the_line_at_the_top_without_scrolling_past_the_end() {
-    assert_eq!(line_offset(10, 1, px(36.), px(0.), px(1000.)), px(360.));
-    assert_eq!(line_offset(10, 1, px(36.), px(0.), px(100.)), px(100.));
-    // Row 17 of a grid of 5 columns is in line 3.
-    assert_eq!(line_offset(17, 5, px(100.), px(0.), px(1000.)), px(300.));
-}
-
-#[test]
-fn the_top_padding_shifts_jumps_and_the_first_row() {
-    // The first line starts after 12 px.
-    assert_eq!(line_offset(0, 5, px(100.), px(12.), px(1000.)), px(12.));
-    assert_eq!(line_offset(17, 5, px(100.), px(12.), px(1000.)), px(312.));
-    assert_eq!(line_offset(17, 5, px(100.), px(12.), px(200.)), px(200.));
-    // Scrolled to a line's top, that line is the first on screen.
-    assert_eq!(first_row(px(312.) - px(12.), px(100.), 5), 15);
-    // Still inside the padding: the first line.
-    assert_eq!(first_row(px(8.) - px(12.), px(100.), 5), 0);
-}
-
-#[test]
 fn magnification_falls_off_smoothly_with_distance() {
     assert_eq!(magnification(0.), 1.);
     assert!((magnification(1.5) - 0.5).abs() < 1e-6);
@@ -79,4 +47,29 @@ fn labels_are_formatted_for_reading() {
     assert_eq!(tick_label(&SortValue::Year(1989)), "1989");
     assert_eq!(tick_label(&SortValue::Seconds(185)), "03:05");
     assert_eq!(tick_label(&SortValue::Seconds(3_725)), "1:02:05");
+}
+
+#[test]
+fn rail_jumps_set_top_for_first_tick_and_item_anchor_for_others() {
+    let scroll = AnchoredScrollHandle::default();
+    let jump = Jump {
+        scroll: scroll.clone(),
+        step: 5,
+        total: 100,
+        ticks: 20,
+    };
+
+    jump.to(px(100.), px(200.));
+    assert_eq!(
+        scroll.current_anchor(),
+        ScrollAnchor::Item {
+            index: 50,
+            line_fraction: 0.,
+        }
+    );
+    assert_eq!(scroll.first_visible(), 50);
+
+    jump.to(px(0.), px(200.));
+    assert_eq!(scroll.current_anchor(), ScrollAnchor::Top(px(0.)));
+    assert_eq!(scroll.first_visible(), 0);
 }

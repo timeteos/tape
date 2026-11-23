@@ -1,12 +1,12 @@
-use super::uniform_list::{clamp_scroll_offset, update_scroll_content};
-
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
     Hitbox, InspectorElementId, InteractiveElement, Interactivity, IntoElement, LayoutId, Overflow,
-    Pixels, StatefulInteractiveElement, UniformListScrollHandle, Window, point, px, relative, size,
+    Pixels, StatefulInteractiveElement, Window, point, px, relative, size,
 };
 use smallvec::SmallVec;
 use std::{cmp, rc::Rc};
+
+use crate::root::scroll::{AnchoredScrollHandle, ScrollGeometry};
 
 const DEFAULT_MIN_ITEM_WIDTH: f32 = 192.0;
 const DEFAULT_ITEM_EXTRA_HEIGHT: f32 = 50.0;
@@ -15,9 +15,9 @@ const DEFAULT_OVERSCAN_ROWS: usize = 1;
 type RenderItemCallback = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
 type VisibleRangeCallback = dyn Fn(std::ops::Range<usize>, &mut Window, &mut App);
 
-pub struct UniformGrid {
+pub(crate) struct UniformGrid {
     item_count: usize,
-    scroll_handle: Option<UniformListScrollHandle>,
+    scroll_handle: AnchoredScrollHandle,
     min_item_width: Pixels,
     max_item_width: Option<Pixels>,
     gap: Pixels,
@@ -31,7 +31,7 @@ pub struct UniformGrid {
     render_item: RenderItemCallback,
 }
 
-pub struct UniformGridFrameState {
+pub(crate) struct UniformGridFrameState {
     items: SmallVec<[AnyElement; 64]>,
 }
 
@@ -97,17 +97,18 @@ impl GridSizing {
 }
 
 impl UniformGrid {
-    pub fn new(
+    pub(crate) fn new(
         id: impl Into<ElementId>,
         item_count: usize,
-        scroll_handle: Option<UniformListScrollHandle>,
+        scroll_handle: AnchoredScrollHandle,
         render_item: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         let mut interactivity = Interactivity::new();
         interactivity.element_id = Some(id.into());
         interactivity.base_style.overflow.y = Some(Overflow::Scroll);
 
-        let mut this = Self {
+        let base_handle = scroll_handle.base_handle();
+        let this = Self {
             item_count,
             scroll_handle,
             min_item_width: px(DEFAULT_MIN_ITEM_WIDTH),
@@ -123,12 +124,7 @@ impl UniformGrid {
             render_item: Rc::new(render_item),
         };
 
-        if let Some(ref handle) = this.scroll_handle {
-            let base_handle = handle.0.borrow().base_handle.clone();
-            this = this.track_scroll(&base_handle);
-        }
-
-        this
+        this.track_scroll(&base_handle)
     }
 
     pub fn min_item_width(mut self, width: Pixels) -> Self {
@@ -184,21 +180,6 @@ impl UniformGrid {
             item_extra_height: self.item_extra_height,
             inset: self.inset,
         }
-    }
-
-    /// The items a line holds in a grid `viewport_width` wide.
-    pub fn columns(&self, viewport_width: Pixels) -> usize {
-        self.sizing()
-            .metrics(viewport_width, self.item_count)
-            .columns
-    }
-
-    /// The height of a line of items with the gap under it, in a grid
-    /// `viewport_width` wide.
-    pub fn row_stride(&self, viewport_width: Pixels) -> Pixels {
-        self.sizing()
-            .metrics(viewport_width, self.item_count)
-            .row_stride
     }
 
     fn compute_metrics(&self, viewport_width: Pixels) -> GridMetrics {
@@ -292,6 +273,7 @@ impl Element for UniformGrid {
         let on_visible_range = self.on_visible_range.clone();
         let content_size = self.content_size_for(bounds);
         let scroll_handle = self.scroll_handle.clone();
+        let external_offset_y = scroll_handle.base_offset_y();
         let metrics_for_bounds = self.compute_metrics(bounds.size.width);
 
         self.interactivity.prepaint(
@@ -303,19 +285,22 @@ impl Element for UniformGrid {
             cx,
             move |_, mut scroll_offset, hitbox, window, cx| {
                 let metrics = metrics_for_bounds;
-
-                update_scroll_content(&scroll_handle, bounds.size, content_size);
+                let geometry = ScrollGeometry {
+                    columns: metrics.columns,
+                    line_height: metrics.row_stride,
+                    top_padding,
+                };
+                scroll_offset.y = scroll_handle.sync(
+                    external_offset_y,
+                    geometry,
+                    item_count,
+                    bounds.size,
+                    content_size,
+                );
 
                 if metrics.row_count == 0 || metrics.row_stride <= px(0.0) {
                     return hitbox;
                 }
-
-                clamp_scroll_offset(
-                    &scroll_handle,
-                    &mut scroll_offset,
-                    bounds.size,
-                    content_size,
-                );
 
                 let viewport_start = (-scroll_offset.y - top_padding).max(px(0.0));
                 let viewport_end =
@@ -399,13 +384,13 @@ impl Element for UniformGrid {
     }
 }
 
-pub fn uniform_grid(
+pub(crate) fn uniform_grid(
     id: impl Into<ElementId>,
     item_count: usize,
-    scroll_handle: impl Into<Option<UniformListScrollHandle>>,
+    scroll_handle: AnchoredScrollHandle,
     render_item: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> UniformGrid {
-    UniformGrid::new(id, item_count, scroll_handle.into(), render_item)
+    UniformGrid::new(id, item_count, scroll_handle, render_item)
 }
 
 #[cfg(test)]

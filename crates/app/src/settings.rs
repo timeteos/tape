@@ -82,12 +82,12 @@ impl DeviceSettings {
 
 /// The key for a sorted tag selection. All music uses the empty string, and
 /// tracks without tags use `:`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct TagSelection(String);
 
 impl TagSelection {
-    pub(crate) fn from_sorted_tags(tags: Option<&[TagId]>) -> Self {
+    pub fn from_sorted_tags(tags: Option<&[TagId]>) -> Self {
         Self(match tags {
             None => String::new(),
             Some(tags) => {
@@ -109,9 +109,10 @@ pub struct ListingView {
     pub album_sort: Option<AlbumSortSpec>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ListingKind {
     Tracks,
+    #[default]
     Albums,
     Artists,
 }

@@ -197,6 +197,16 @@ impl Default for ListingRail {
     }
 }
 
+/// Which listing a view shows and which ordering of it. Any sort or
+/// `local_only` change bumps `epoch` so frontends can drop stale scroll
+/// anchors and `SetRange` requests from an earlier view or order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct ListingPlace {
+    pub tags: crate::TagSelection,
+    pub kind: crate::ListingKind,
+    pub epoch: u64,
+}
+
 /// What narrows a listing. With its kind, it names the view shown.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListingFilter {
@@ -207,6 +217,7 @@ pub struct ListingFilter {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListingMetadata {
+    pub place: ListingPlace,
     pub filter: ListingFilter,
     pub total_count: usize,
     pub totals: ListingTotals,

@@ -322,7 +322,6 @@ impl TapeRoot {
         let row_count = window.metadata.total_count;
         let entity = cx.entity().clone();
         let window_entity = entity.clone();
-        let base_handle = self.scroll.tracks.0.borrow().base_handle.clone();
         let row_height = self.track_row_height();
 
         v_flex()
@@ -358,14 +357,11 @@ impl TapeRoot {
                     .child(
                         Rail {
                             side: self.settings.rail_side,
-                            handle: &base_handle,
+                            scroll: &self.scroll.tracks,
                             state: &self.rails.tracks,
                             notify_id,
                             rail: &window.metadata.rail,
                             total: row_count,
-                            per_line: 1,
-                            line_height: row_height,
-                            top_padding: px(0.),
                         }
                         .render(),
                     ),
@@ -675,6 +671,7 @@ impl TapeRoot {
         let Some(listing) = self.catalog_view.listing() else {
             return;
         };
+        let place = listing.place.clone();
         let loaded = &listing.visible_range;
         let total = listing.total_count;
         if !(loaded.start <= visible.start && visible.end <= loaded.end) {
@@ -685,9 +682,10 @@ impl TapeRoot {
         if let Some(window) = window {
             log::info!("asking for rows {window:?} (rows {visible:?} on screen)");
             // Recorded once sent: a window that was not sent is asked again.
-            if self.dispatch(AppCommand::Catalog(CatalogCommand::SetRange(
-                window.clone(),
-            ))) {
+            if self.dispatch(AppCommand::Catalog(CatalogCommand::SetRange {
+                listing: place,
+                range: window.clone(),
+            })) {
                 self.requested_rows = Some(PendingRows {
                     rows: window,
                     sent_at: now,

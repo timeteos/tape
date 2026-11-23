@@ -80,7 +80,6 @@ impl TapeRoot {
         let entity = cx.entity().clone();
         let window_entity = entity.clone();
         let notify_id = entity.entity_id();
-        let handle = self.scroll.albums.0.borrow().base_handle.clone();
         let grid = uniform_grid(
             "album-grid",
             album_data.window.metadata.total_count,
@@ -117,18 +116,13 @@ impl TapeRoot {
         .gap(px(CARD_GAP))
         .inset(HIT_WIDTH)
         .py(px(GRID_PADDING_Y));
-        // As the grid was laid out last.
-        let per_line = grid.columns(handle.bounds().size.width);
         let rail = Rail {
             side: self.settings.rail_side,
-            handle: &handle,
+            scroll: &self.scroll.albums,
             state: &self.rails.albums,
             notify_id,
             rail: &album_data.window.metadata.rail,
             total: album_data.window.metadata.total_count,
-            per_line,
-            line_height: grid.row_stride(handle.bounds().size.width),
-            top_padding: px(GRID_PADDING_Y),
         }
         .render();
 
