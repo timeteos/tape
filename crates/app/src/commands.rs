@@ -138,6 +138,8 @@ pub enum PlaybackCommand {
     PlayCollection(Page, Order),
     /// Insert the source, in order, before the tracks already queued.
     PlayNext(QueueSource),
+    /// Insert a track on the tape immediately after the head and play it.
+    PlayTrackNow(TrackId),
     /// Append the source, in order, after the tracks already queued.
     AddToQueue(QueueSource),
     /// Answer the replacement prompt identified by this request.

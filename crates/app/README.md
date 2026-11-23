@@ -427,6 +427,11 @@ the UI supplies no view state. Canonic starts at the beginning, Random traverses
 with a seeded Feistel permutation, and StartingAt continues in canonical order with the
 prefix available as history. Visible row ranges never restrict playback.
 
+A plain desktop catalog or side-panel track click sends `PlayTrackNow(TrackId)`.
+It inserts the local track immediately after the tape head, or starts an empty tape,
+and plays it immediately. The added queue is preserved and no replacement request opens.
+The desktop track menu’s Play action and mobile catalog taps use `StartingAt`.
+
 If upcoming tape or added entries remain, Play first publishes a replacement request ID.
 Both UIs ask before sending `ConfirmTracklistReplacement`; cancellation changes nothing.
 Confirmation consumes that ID once and plays the captured query. A newer request, queue

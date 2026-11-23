@@ -6210,6 +6210,56 @@ fn cancelling_replacement_keeps_the_list_and_internal_clicks_need_no_prompt() {
 }
 
 #[test]
+fn play_track_now_starts_an_empty_list_and_keeps_the_existing_queue() {
+    use crate::{AppCommand, PlaybackCommand};
+    use tape_player::PlayerState;
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let all = rows(&view);
+    let play_now = |id: &tape_core::TrackId| {
+        dispatch(
+            &view,
+            AppCommand::Playback(PlaybackCommand::PlayTrackNow(id.clone())),
+        );
+    };
+
+    play_now(&all[0].id);
+    let initial = wait_for(view.views.tracklist.updates.clone(), |t| t.total_count == 1);
+    assert_eq!(initial.head, Some(0));
+    assert_eq!(initial.rows[0].id, all[0].id);
+
+    let player = players.handle(0);
+    until("first clicked track playing", || {
+        player.state() == PlayerState::Playing
+            && player.current() == tape_core::ops::TrackId::try_from(&all[0].id).ok()
+    });
+
+    let (_, queued) = play_with_a_queue(&view, &players);
+    dispatch(&view, AppCommand::Playback(PlaybackCommand::Pause));
+    until("playback paused", || player.state() == PlayerState::Paused);
+    play_now(&all[2].id);
+    let advanced = wait_for(view.views.tracklist.updates.clone(), |t| {
+        t.total_count == 4 || t.replacement.is_some()
+    });
+    assert_eq!(advanced.replacement, None);
+    assert_eq!(advanced.head, Some(1));
+    assert_eq!(
+        advanced.rows.iter().map(|row| &row.id).collect::<Vec<_>>(),
+        [&all[0].id, &all[2].id, &all[1].id, &all[2].id],
+    );
+    assert_eq!(queued_ids(&view), queued);
+    until("clicked track playing", || {
+        player.state() == PlayerState::Playing
+            && player.current() == tape_core::ops::TrackId::try_from(&all[2].id).ok()
+    });
+
+    dispatch(&view, AppCommand::Playback(PlaybackCommand::Skip));
+    until("first queued track playing", || {
+        player.current() == tape_core::ops::TrackId::try_from(&queued[0]).ok()
+    });
+}
+
+#[test]
 fn a_queue_edit_invalidates_the_old_replacement_answer() {
     let dir = tempfile::tempdir().unwrap();
     let (app, view, players) = app_with_players(dir.path());
