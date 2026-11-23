@@ -1,7 +1,9 @@
 use gpui::prelude::*;
 use gpui::{Context, Focusable, Window, div, px, rems};
 
-use tape_app::{AppCommand, CatalogViewModel, TagCommand, clicked_sort, default_track_sort};
+use tape_app::{
+    AppCommand, CatalogViewModel, Order, Page, TagCommand, clicked_sort, default_track_sort,
+};
 use tape_core::{TrackSort, TrackSortOrder};
 
 use crate::components::rail::catalog_gutters;
@@ -85,8 +87,12 @@ impl TapeRoot {
                 .children(self.render_listing_summary())
                 .child(div().flex_1()),
         };
-        let row =
-            row.child(self.render_play_buttons("content-play", totals.downloaded_bytes > 0, cx));
+        let row = row.child(self.render_play_buttons(
+            "content-play",
+            totals.downloaded_bytes > 0,
+            None,
+            cx,
+        ));
         Some(
             catalog_gutters(div().w_full().flex_none())
                 .child(row)
@@ -337,6 +343,7 @@ impl TapeRoot {
         &self,
         id_prefix: &'static str,
         enabled: bool,
+        panel_page: Option<&Page>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         key_strip(
@@ -346,11 +353,17 @@ impl TapeRoot {
                 (true, Icon::Shuffle, "Shuffle"),
             ]
             .map(|(random, icon, label)| {
+                let panel_page = panel_page.cloned();
                 let key = Key::new(
                     (id_prefix, random as usize),
                     enabled.then(|| -> OnClick {
                         Box::new(cx.listener(move |this, _, _, cx| {
-                            this.play_view(random);
+                            let order = if random {
+                                Order::Random
+                            } else {
+                                Order::Canonic
+                            };
+                            this.play(order, panel_page.as_ref());
                             cx.notify();
                         }))
                     }),

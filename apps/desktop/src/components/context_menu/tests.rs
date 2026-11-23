@@ -1,7 +1,7 @@
 use super::*;
 use gpui::point;
 use tape_app::CollectionFiles;
-use tape_core::AlbumId;
+use tape_core::{AlbumId, ArtistId};
 
 /// The entries as text: `-` a separator, `~` a disabled item.
 fn lines(entries: &[Entry]) -> Vec<String> {
@@ -24,6 +24,7 @@ fn track_menu(ids: &[&str], playable: bool) -> TrackContextMenuContext {
     let tracks: Vec<TrackId> = ids.iter().map(|id| TrackId((*id).to_owned())).collect();
     TrackContextMenuContext {
         track_id: tracks[0].clone(),
+        panel_page: None,
         track_title: "Sing".to_owned(),
         tracks,
         playable,
@@ -223,4 +224,18 @@ fn the_entries_count_and_weigh_the_tracks() {
         removal_entry(Some(&removal)),
         ("Remove from this device (3)".to_owned(), true)
     );
+}
+
+#[test]
+fn play_from_the_panel_keeps_the_artist_source() {
+    let mut menu = track_menu(&["a"], true);
+    menu.panel_page = Some(Page::Artist(ArtistId::from("artist")));
+    assert!(track_entries(&menu, false).contains(&Entry::item(
+        "Play",
+        true,
+        MenuAction::Play {
+            track: menu.track_id,
+            panel_page: menu.panel_page,
+        },
+    )));
 }

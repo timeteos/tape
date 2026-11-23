@@ -6,14 +6,15 @@ use std::time::{Duration, Instant};
 use gpui::prelude::*;
 use gpui::{Context, Div, ObjectFit, Pixels, Stateful, div, img, point, px};
 use tape_app::{
-    AppCommand, CatalogCommand, CatalogViewModel, MAX_ROWS, TagCommand, TrackRowViewModel,
-    TracksViewModel,
+    AppCommand, CatalogCommand, CatalogViewModel, MAX_ROWS, Page, PlaybackCommand, QueueSource,
+    TagCommand, TrackRowViewModel, TracksViewModel,
 };
 use tape_core::{Placement, TagId, TrackSort};
 
 use crate::components::drag::{DragPreview, DraggedTracks};
 use crate::components::rail::{HIT_WIDTH, Rail};
 use crate::components::selectable_text::selectable_text;
+use crate::components::side_panel::DetailView;
 use crate::components::sort_header::{
     ALBUM_BASIS, ARTIST_BASIS, NUMBER_WIDTH, TITLE_BASIS, YEAR_WIDTH, fixed, growing,
     track_column_visible,
@@ -70,8 +71,13 @@ impl TapeRoot {
     /// The tracks a drag of row `index` (`track`) moves: the whole selection
     /// if it is part of it, rows not loaded included, otherwise only it. The
     /// catalog keeps their order.
-    fn dragged_tracks(&self, index: usize, track: &TrackRowViewModel) -> DraggedTracks {
-        let tracks = if self.selection.contains(&track.id) {
+    fn dragged_tracks(
+        &self,
+        index: usize,
+        track: &TrackRowViewModel,
+        in_panel: bool,
+    ) -> DraggedTracks {
+        let tracks = if self.selection.contains(&track.id, in_panel) {
             self.selection.tracks()
         } else {
             vec![track.id.clone()]
@@ -81,38 +87,64 @@ impl TapeRoot {
             count => format!("{count} tracks").into(),
         };
         DraggedTracks {
-            from: index,
+            from: (!in_panel).then_some(index),
             tracks,
             label,
         }
     }
 
-    /// What every track row does, in the track list and on the album and
-    /// artist pages: a selected row's highlight, the right-click menu, the
-    /// drag (the selection if the row is in it, else its track) and the
-    /// click (`track_clicked`). `index` is its place in the rows shown.
+    /// Shared track row selection, playback, context menu and drag behavior.
+    /// Panel rows also support middle-click Play next when the queue has tracks.
+    /// `index` is the track's place in the rows shown.
     pub(crate) fn track_row_behaviour(
         &self,
         row: Stateful<Div>,
         index: usize,
         track: &TrackRowViewModel,
+        panel_page: Option<&Page>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let in_panel = panel_page.is_some();
         let track_id = track.id.clone();
         // Only a track whose file is on this device can be played.
         let playable = matches!(track.file, tape_app::FileStatus::Local(_));
-        row.when(self.selection.contains(&track.id), |row| {
+        let panel_page = panel_page.cloned();
+        row.when(self.selection.contains(&track.id, in_panel), |row| {
             row.bg(theme().ghost_selected)
         })
         .on_mouse_down(
             gpui::MouseButton::Right,
-            Self::track_context_menu_opener(track, cx),
+            Self::track_context_menu_opener(track, panel_page.clone(), cx),
         )
-        .on_drag(self.dragged_tracks(index, track), |dragged, _, _, cx| {
-            DragPreview::new(&dragged.label, cx)
-        })
+        .when(
+            in_panel && playable && self.tracklist_view.total_count > 0,
+            |row| {
+                let id = track_id.clone();
+                row.on_mouse_down(
+                    gpui::MouseButton::Middle,
+                    cx.listener(move |this, _, _, cx| {
+                        this.dispatch(AppCommand::Playback(PlaybackCommand::PlayNext(
+                            QueueSource::Track(id.clone()),
+                        )));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+            },
+        )
+        .on_drag(
+            self.dragged_tracks(index, track, in_panel),
+            |dragged, _, _, cx| DragPreview::new(&dragged.label, cx),
+        )
         .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-            this.track_clicked(index, &track_id, playable, event.modifiers(), cx);
+            this.track_clicked(
+                index,
+                &track_id,
+                playable,
+                event.modifiers(),
+                panel_page.as_ref(),
+                cx,
+            );
         }))
     }
 
@@ -140,7 +172,12 @@ impl TapeRoot {
         )
     }
 
-    pub(crate) fn detail_back_button(id: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Back from a page, or out of the panel's full view: it closes the panel.
+    pub(crate) fn detail_back_button(
+        id: &'static str,
+        view: DetailView,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         div()
             .id(id)
             .cursor_pointer()
@@ -148,9 +185,13 @@ impl TapeRoot {
             .text_color(theme().accent)
             .hover(|style| style.text_color(theme().text_primary))
             .child("← Back")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.dispatch(AppCommand::Catalog(CatalogCommand::ClosePage));
-                cx.notify();
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if view.in_panel() {
+                    this.close_side_panel(cx);
+                } else {
+                    this.dispatch(AppCommand::Catalog(CatalogCommand::ClosePage));
+                    cx.notify();
+                }
             }))
     }
 
@@ -160,6 +201,7 @@ impl TapeRoot {
         index: usize,
         track: &TrackRowViewModel,
         leading: gpui::AnyElement,
+        panel_page: Option<&Page>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
@@ -201,7 +243,7 @@ impl TapeRoot {
                     .text_color(t.text_muted)
                     .child(duration),
             );
-        self.track_row_behaviour(row, index, track, cx)
+        self.track_row_behaviour(row, index, track, panel_page, cx)
             .into_any_element()
     }
 
@@ -264,30 +306,34 @@ impl TapeRoot {
             .when(visible(TrackSort::Duration), |row| {
                 row.child(fixed(mono(div()), t.duration_column_width).child(duration))
             });
-        self.track_row_behaviour(row, index, track, cx)
+        self.track_row_behaviour(row, index, track, None, cx)
             .when(reorderable, |row| {
                 let over_id = drop_track_id.clone();
                 row
                     // A line where the tracks would land: above the row when they
                     // come from below it, under it otherwise.
                     .drag_over::<DraggedTracks>(move |style, dragged, _, _| {
+                        let Some(from) = dragged.from else {
+                            return style;
+                        };
                         let accent = theme().accent;
                         if dragged.tracks.contains(&over_id) {
                             style
-                        } else if index > dragged.from {
+                        } else if index > from {
                             style.border_b_2().border_color(accent)
                         } else {
                             style.border_t_2().border_b_0().border_color(accent)
                         }
                     })
                     .on_drop(cx.listener(move |this, dragged: &DraggedTracks, _, _| {
+                        let Some(from) = dragged.from else { return };
                         if dragged.tracks.contains(&drop_track_id) {
                             return;
                         }
                         let Some(tag_id) = this.reorderable_tag().cloned() else {
                             return;
                         };
-                        let placement = if index > dragged.from {
+                        let placement = if index > from {
                             Placement::After(drop_track_id.clone())
                         } else {
                             Placement::Before(drop_track_id.clone())

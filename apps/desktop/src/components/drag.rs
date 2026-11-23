@@ -17,7 +17,7 @@ use crate::theme::theme;
 /// listing).
 #[derive(Clone)]
 pub(crate) struct DraggedTracks {
-    pub(crate) from: usize,
+    pub(crate) from: Option<usize>,
     pub(crate) tracks: Vec<TrackId>,
     pub(crate) label: SharedString,
 }

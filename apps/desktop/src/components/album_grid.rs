@@ -3,8 +3,8 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
 use tape_app::{
-    AlbumRowViewModel, AlbumsViewModel, AppCommand, CatalogCommand, CatalogViewModel, clicked_sort,
-    default_album_sort,
+    AlbumRowViewModel, AlbumsViewModel, AppCommand, CatalogCommand, CatalogViewModel, Page,
+    clicked_sort, default_album_sort,
 };
 use tape_core::AlbumSort;
 
@@ -24,7 +24,7 @@ use crate::theme::theme;
 /// the min to fill a row, stop at the max, and the grid is then centered.
 pub(crate) const MIN_CARD_SIZE: f32 = 180.0;
 const MAX_CARD_SIZE: f32 = 220.0;
-const CARD_GAP: f32 = 12.0;
+pub(crate) const CARD_GAP: f32 = 12.0;
 const GRID_PADDING_Y: f32 = 12.0;
 
 impl TapeRoot {
@@ -83,6 +83,7 @@ impl TapeRoot {
         let entity = cx.entity().clone();
         let window_entity = entity.clone();
         let notify_id = entity.entity_id();
+        let panel_page = self.side_panel_page();
         let grid = uniform_grid(
             "album-grid",
             album_data.window.metadata.total_count,
@@ -104,6 +105,7 @@ impl TapeRoot {
                     album,
                     album.year.map(|year| year.to_string()),
                     || div().w_full().flex_1().rounded_sm().text_xl(),
+                    panel_page == Some(Page::Album(album.id.clone())),
                     &entity,
                 )
                 .size_full()
@@ -161,6 +163,7 @@ pub(crate) fn album_card(
     album: &AlbumRowViewModel,
     label: Option<String>,
     frame: impl Fn() -> gpui::Div + Clone + 'static,
+    selected: bool,
     root: &gpui::Entity<TapeRoot>,
 ) -> gpui::Stateful<gpui::Div> {
     let album_id = album.id.clone();
@@ -170,7 +173,7 @@ pub(crate) fn album_card(
     };
     let open_menu = TapeRoot::album_context_menu_opener(album, root.clone());
     let root = root.clone();
-    picture_card(id)
+    picture_card(id, selected)
         .child(artwork(
             album.artwork_path.clone(),
             gpui::ObjectFit::Cover,
@@ -188,10 +191,7 @@ pub(crate) fn album_card(
         })
         .on_click(move |_, _, cx| {
             root.update(cx, |this, cx| {
-                this.dispatch(AppCommand::Catalog(CatalogCommand::OpenAlbum(
-                    album_id.clone(),
-                )));
-                cx.notify();
+                this.open_detail(Page::Album(album_id.clone()), cx);
             });
         })
 }

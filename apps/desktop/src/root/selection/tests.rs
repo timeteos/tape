@@ -121,3 +121,15 @@ fn a_page_numbers_its_rows_through_its_albums() {
         (0, ids(&["d"]))
     );
 }
+
+#[test]
+fn a_track_is_selected_only_in_the_surface_that_owns_the_selection() {
+    let track = TrackId::from("a");
+    let mut selection = Selection {
+        in_panel: true,
+        ..Selection::default()
+    };
+    selection.click(std::slice::from_ref(&track), 0, 0, false);
+    assert!(selection.contains(&track, true));
+    assert!(!selection.contains(&track, false));
+}

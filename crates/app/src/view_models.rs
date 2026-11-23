@@ -107,6 +107,29 @@ pub enum CatalogViewModel {
     Artist(ArtistViewModel),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanelViewModel {
+    Album(AlbumViewModel),
+    Artist(ArtistViewModel),
+}
+
+impl PanelViewModel {
+    pub fn page(&self) -> crate::Page {
+        match self {
+            Self::Album(album) => crate::Page::Album(album.id.clone()),
+            Self::Artist(artist) => crate::Page::Artist(artist.id.clone()),
+        }
+    }
+
+    pub fn tracks(&self) -> impl Iterator<Item = &TrackRowViewModel> {
+        let albums = match self {
+            Self::Album(album) => std::slice::from_ref(album),
+            Self::Artist(artist) => artist.albums.as_slice(),
+        };
+        albums.iter().flat_map(|album| &album.tracks)
+    }
+}
+
 /// The most items each section of the home page has: enough to fill two
 /// lines of the widest window.
 pub const HOME_ITEMS: u32 = 40;

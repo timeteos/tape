@@ -2,7 +2,7 @@
 
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::{AppCommand, CatalogCommand, CatalogViewModel};
+use tape_app::{CatalogViewModel, Page};
 
 use crate::components::rail::{HIT_WIDTH, Rail};
 use crate::components::selectable_text::selectable_text;
@@ -31,6 +31,7 @@ impl TapeRoot {
                 .into_any_element();
         }
 
+        let panel_page = self.side_panel_page();
         let rows = window.rows.clone();
         let loaded_from = window.metadata.visible_range.start;
         let entity = cx.entity().clone();
@@ -62,8 +63,12 @@ impl TapeRoot {
                             return row.into_any_element();
                         };
                         let artist_id = artist.id.clone();
-                        row.cursor_pointer()
-                            .hover(|style| style.bg(theme().track_bg_hover))
+                        let selected = panel_page == Some(Page::Artist(artist_id.clone()));
+                        row.when(selected, |row| row.bg(theme().ghost_selected))
+                            .cursor_pointer()
+                            .when(!selected, |row| {
+                                row.hover(|style| style.bg(theme().track_bg_hover))
+                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -75,10 +80,7 @@ impl TapeRoot {
                                 let entity = entity.clone();
                                 move |_, _, cx| {
                                     entity.update(cx, |this, cx| {
-                                        this.dispatch(AppCommand::Catalog(
-                                            CatalogCommand::OpenArtist(artist_id.clone()),
-                                        ));
-                                        cx.notify();
+                                        this.open_detail(Page::Artist(artist_id.clone()), cx);
                                     });
                                 }
                             })

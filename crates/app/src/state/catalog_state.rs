@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use tape_core::{AlbumId, ArtistId, TagId};
+use tape_core::TagId;
 
 use crate::catalog::FIRST_ROWS;
 use crate::{
-    AlbumSortSpec, ListingKind, ListingPlace, TagSelection, TrackSortSpec, default_album_sort,
+    AlbumSortSpec, ListingKind, ListingPlace, Page, TagSelection, TrackSortSpec, default_album_sort,
 };
 
 /// Source of truth for what the catalog should show. Each method is one
@@ -19,6 +19,8 @@ pub(crate) struct CatalogState {
     pub(crate) library: Listing,
     /// An album or artist page opened over it.
     pub(crate) page: Option<Page>,
+    /// An album or artist opened beside the listing.
+    pub(crate) panel: Option<Page>,
     /// Last range asked for each `(tags, kind)` in this session, with its
     /// ordering epoch.
     ranges: HashMap<(TagSelection, ListingKind), (u64, Range<usize>)>,
@@ -35,6 +37,7 @@ impl Default for CatalogState {
         Self {
             library: Listing::default(),
             page: None,
+            panel: None,
             ranges: HashMap::new(),
             window_len: FIRST_ROWS.len(),
             next_epoch: 1,
@@ -115,13 +118,16 @@ impl Shown {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Page {
-    Album(AlbumId),
-    Artist(ArtistId),
-}
-
 impl CatalogState {
+    pub(crate) fn show_in_panel(&mut self, page: Page) {
+        self.page = None;
+        self.panel = Some(page);
+    }
+
+    pub(crate) fn hide_panel(&mut self) {
+        self.panel = None;
+    }
+
     /// `ShowTracks`, `ShowAlbums`, `ShowArtists`.
     pub(crate) fn show(&mut self, shown: Shown) {
         if self.page.is_none() && self.library.shown == shown {
@@ -134,6 +140,7 @@ impl CatalogState {
 
     /// `OpenAlbum`, `OpenArtist`.
     pub(crate) fn open(&mut self, page: Page) {
+        self.hide_panel();
         self.page = Some(page);
     }
 

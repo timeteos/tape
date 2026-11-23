@@ -71,7 +71,11 @@ impl TapeRoot {
             downloading,
             ..
         } = *files;
-        let row = h_flex().gap_2().text_xs().text_color(t.text_muted);
+        let row = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .text_xs()
+            .text_color(t.text_muted);
         let download = |label: String, cx: &mut Context<Self>| {
             let scope = scope.clone();
             link_button(

@@ -1,12 +1,9 @@
-//! The selection of tracks, the same in the track list, the album page and the
-//! artist page: the rows differ in layout, not in what a click does. It is a
-//! selection of the rows of the view shown: the root clears it when another
-//! view arrives, or the same in another order (`ListingScroll::show`).
+//! The track selection belongs to the catalog or the detail side panel.
 
 use std::collections::BTreeMap;
 
 use gpui::{Context, Modifiers};
-use tape_app::CatalogViewModel;
+use tape_app::{CatalogViewModel, Order, Page};
 use tape_core::TrackId;
 
 use super::TapeRoot;
@@ -15,6 +12,7 @@ use super::TapeRoot;
 /// Shift-click), for the menu and the drag.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Selection {
+    in_panel: bool,
     /// By row: in the listing's order, rows no longer loaded included. It is
     /// the order a drag adds them to a tag in.
     rows: BTreeMap<usize, TrackId>,
@@ -23,8 +21,12 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
-    pub(crate) fn contains(&self, track: &TrackId) -> bool {
-        self.rows.values().any(|id| id == track)
+    pub(crate) fn is_in_panel(&self) -> bool {
+        self.in_panel
+    }
+
+    pub(crate) fn contains(&self, track: &TrackId, in_panel: bool) -> bool {
+        self.in_panel == in_panel && self.rows.values().any(|id| id == track)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -91,6 +93,16 @@ impl TapeRoot {
         self.selection = Selection::default();
     }
 
+    /// Clears the selection if it belongs to the surface being left or updated.
+    pub(crate) fn leave_track_selection_surface(&mut self, in_panel: bool) -> bool {
+        if self.selection.in_panel != in_panel {
+            return false;
+        }
+        let had_selection = !self.selection.is_empty();
+        self.clear_selection();
+        had_selection
+    }
+
     /// A click on the track row `index` of the rows shown: Ctrl/Cmd toggles
     /// it, Shift extends the selection from the anchor; a plain click clears
     /// the selection and plays the track, if its file is here.
@@ -100,15 +112,31 @@ impl TapeRoot {
         track_id: &TrackId,
         playable: bool,
         modifiers: Modifiers,
+        panel_page: Option<&Page>,
         cx: &mut Context<Self>,
     ) {
         if modifiers.secondary() || modifiers.shift {
-            let (first, rows) = shown_tracks(&self.catalog_view);
+            let in_panel = panel_page.is_some();
+            let (first, rows) = if let Some(page) = panel_page {
+                let Some(panel) = self
+                    .published_side_panel()
+                    .filter(|panel| panel.page() == *page)
+                else {
+                    return;
+                };
+                (0, panel.tracks().map(|track| track.id.clone()).collect())
+            } else {
+                shown_tracks(&self.catalog_view)
+            };
+            if self.selection.in_panel != in_panel {
+                self.clear_selection();
+                self.selection.in_panel = in_panel;
+            }
             self.selection.click(&rows, first, index, modifiers.shift);
         } else {
             self.clear_selection();
             if playable {
-                self.activate_track_from_view(track_id.clone());
+                self.play(Order::StartingAt(track_id.clone()), panel_page);
             }
         }
         cx.notify();

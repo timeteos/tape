@@ -40,6 +40,8 @@ async fn device_settings_round_trip_after_reopening_the_config_store() {
         },
         rail_side: RailSide::Right,
         player_file_info: false,
+        side_panel: true,
+        side_panel_width: 510,
         notifications: NotificationPreferences {
             download_errors: false,
             now_playing: true,

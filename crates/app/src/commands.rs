@@ -5,6 +5,13 @@ use tape_core::{
     AlbumId, AlbumSortOrder, ArtistId, BlobId, Placement, TagId, TrackId, TrackSortOrder,
 };
 
+/// An album or artist detail, shown as a page or beside the listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Page {
+    Album(AlbumId),
+    Artist(ArtistId),
+}
+
 /// What a frontend asks of the app, grouped by who handles it.
 #[derive(Debug)]
 pub enum AppCommand {
@@ -56,6 +63,10 @@ pub enum CatalogCommand {
     ShowAlbums,
     /// List the library's artists, at their last loaded window. Closes any page.
     ShowArtists,
+    /// Open an album or artist beside the listing.
+    ShowInPanel(Page),
+    /// Close the detail panel beside the listing.
+    HidePanel,
     OpenAlbum(AlbumId),
     OpenArtist(ArtistId),
     /// Back to the listing under the page, as it was.
@@ -123,6 +134,8 @@ pub enum QueueSource {
 pub enum PlaybackCommand {
     /// Play the current view. The app captures its source before queueing work.
     Play(Order),
+    /// Play this album or artist independently of the current catalog view.
+    PlayCollection(Page, Order),
     /// Insert the source, in order, before the tracks already queued.
     PlayNext(QueueSource),
     /// Append the source, in order, after the tracks already queued.

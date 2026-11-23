@@ -99,6 +99,13 @@ impl TapeRoot {
             cx.notify();
             return;
         }
+        if let Some((start_x, start_width)) = self.side_panel.resize
+            && event.dragging()
+        {
+            self.side_panel.width = Some(start_width + start_x - event.position.x);
+            cx.notify();
+            return;
+        }
         if !matches!(
             self.progress_interaction,
             ProgressInteractionState::Dragging { .. }
@@ -126,6 +133,15 @@ impl TapeRoot {
             let width = self.sidebar_width();
             self.sidebar_width = Some(width);
             self.update_settings(DeviceSettingsChange::SetSidebarWidth(
+                width.as_f32().round() as u16,
+            ));
+            cx.notify();
+        }
+
+        if self.side_panel.resize.take().is_some() {
+            let width = self.persisted_side_panel_width();
+            self.side_panel.width = Some(width);
+            self.update_settings(DeviceSettingsChange::SetSidePanelWidth(
                 width.as_f32().round() as u16,
             ));
             cx.notify();

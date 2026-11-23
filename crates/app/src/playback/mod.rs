@@ -26,7 +26,7 @@ use crate::files::importer::Importer;
 use crate::playback::source::LibraryTracks;
 use crate::state::app::AppState;
 use crate::{
-    AppError, Order, PlaybackCommand, PlayerViewModel, QueueSource, TrackRowViewModel,
+    AppError, Order, Page, PlaybackCommand, PlayerViewModel, QueueSource, TrackRowViewModel,
     TracklistViewModel, duration_ms,
 };
 
@@ -73,6 +73,14 @@ impl PlaybackRequest {
                 return Self::Play {
                     source: crate::catalog::listing_tracks_query(state),
                     intent: play_intent(state, &order),
+                    order,
+                };
+            }
+            PlaybackCommand::PlayCollection(page, order) => {
+                return Self::Play {
+                    source: crate::catalog::collection_tracks(&page),
+                    intent: (!matches!(order, Order::StartingAt(_)))
+                        .then(|| collection_intent(&page)),
                     order,
                 };
             }
@@ -124,18 +132,23 @@ fn play_intent(
     state: &crate::state::catalog_state::CatalogState,
     order: &Order,
 ) -> Option<ops::PlaySource> {
-    use crate::state::catalog_state::Page;
     if matches!(order, Order::StartingAt(_)) {
         return None;
     }
     match (&state.page, &state.library.selected_tags) {
-        (Some(Page::Album(id)), _) => Some(ops::PlaySource::Album(id.clone())),
-        (Some(Page::Artist(id)), _) => Some(ops::PlaySource::Artist(id.clone())),
+        (Some(page), _) => Some(collection_intent(page)),
         (None, Some(tags)) => match tags.as_slice() {
             [tag] => ops::TagId::try_from(tag).ok().map(ops::PlaySource::Tag),
             _ => None,
         },
         (None, None) => None,
+    }
+}
+
+fn collection_intent(page: &Page) -> ops::PlaySource {
+    match page {
+        Page::Album(id) => ops::PlaySource::Album(id.clone()),
+        Page::Artist(id) => ops::PlaySource::Artist(id.clone()),
     }
 }
 
@@ -693,11 +706,30 @@ async fn title(state: &AppState, track: ops::TrackId) -> String {
 #[cfg(test)]
 mod intent_tests {
     use super::*;
-    use crate::state::catalog_state::{CatalogState, Page};
+    use crate::state::catalog_state::CatalogState;
     use tape_core::{AlbumId, TagId};
 
     fn tag(sequence: u32) -> TagId {
         ops::TagId(ops::OpId::new(ops::DeviceId(1), sequence)).into()
+    }
+
+    #[test]
+    fn play_collection_captures_the_artists_tracks_and_intent() {
+        let artist = tape_core::ArtistId::from("artist");
+        let page = Page::Artist(artist.clone());
+        let mut state = CatalogState::default();
+        state.open(Page::Album(AlbumId::from("other")));
+        let PlaybackRequest::Play {
+            source,
+            order,
+            intent,
+        } = PlaybackRequest::capture(&state, PlaybackCommand::PlayCollection(page, Order::Random))
+        else {
+            panic!("expected a play request");
+        };
+        assert_eq!(source.filter, TrackFilter::artist(artist.clone()));
+        assert!(matches!(order, Order::Random));
+        assert_eq!(intent, Some(ops::PlaySource::Artist(artist)));
     }
 
     #[test]
