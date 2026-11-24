@@ -201,6 +201,12 @@ export type LibraryDataDto =
 
 export type LibraryViewDto = {
   header: LibraryHeaderDto;
+  /**
+   * The tag selection the listing was read under (null: all the music, and a
+   * page's). The tags are patched separately: for a moment it can differ from
+   * what `TagsDto` says.
+   */
+  listingTags: string[] | null;
   selectedTrackId: string | null;
   localOnly: boolean;
   data: LibraryDataDto;

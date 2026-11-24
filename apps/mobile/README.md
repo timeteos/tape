@@ -285,8 +285,11 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    closes it. The check in the corner of a tag's picture is the desktop's
    point indicator: it adds the tag to the selection or removes it (the songs
    with all the checked tags), and the sheet stays open over the Library that
-   follows. A long press on a tag turns the sheet to its actions, and **New
-   tag** to a name (pages of the sheet: a modal is never opened over a modal).
+   follows; the checks show and compose at once, before the core answers. A
+   selection that loses all its tags (the last one is deleted, here or by a
+   sync) is All music, and **Untagged** only what was chosen as such. A long
+   press on a tag turns the sheet to its actions, and **New tag** to a name
+   (pages of the sheet: a modal is never opened over a modal).
    With a selection, a back arrow
    before the title returns to All music, as the desktop's does, and the
    header names the selection (**Untagged** for none); on Android the system's
@@ -296,8 +299,9 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    A new selection is a transition (`SelectionTransition.tsx`): the heading,
    tabs and list fade out in 120 ms, and the new ones fade in (220 ms, with a
    rise of 8 px) once the new heading is measured and its first rows are
-   there, so that they are never laid out for the old heading; the header's
-   title crossfades. Sorting, filtering and tabs are not transitions. With
+   there, so that they are never laid out for the old heading (nor shown
+   with the old selection's rows: the library patch carries the tags its
+   listing was read under, `listingTags`); the header's title crossfades. Sorting, filtering and tabs are not transitions. With
    reduced motion the fades are short and nothing moves.
 6. Each catalog listing shows its full count, duration and downloaded size.
    Play and Shuffle queue local files across the full selection, including

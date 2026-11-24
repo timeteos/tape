@@ -8,6 +8,7 @@ import Animated, {
   ReduceMotion,
   useReducedMotion,
 } from "react-native-reanimated";
+import { FADE_IN_MS, FADE_OUT_MS } from "./SelectionTransition";
 import SharedIcon from "./SharedIcon";
 import { colors } from "./theme";
 
@@ -82,17 +83,18 @@ export default function ScreenHeader({
 /**
  * The title's text. A new text fades in as the old one fades out, in the same
  * times as the Library's content; the text of a screen's first render shows
- * at once. Reduced motion: a short fade, the same for both.
+ * at once, and so does a header that goes away. Reduced motion: a short fade, the same for both.
  */
 function Title({ children, ...props }: TextProps & { children: string }) {
   const reduced = useReducedMotion();
   // Reanimated would drop the fades itself under reduced motion: they are kept, shorter.
-  const entering = FadeIn.duration(reduced ? 120 : 220)
+  const entering = FadeIn.duration(reduced ? FADE_OUT_MS : FADE_IN_MS)
     .easing(Easing.out(Easing.cubic))
     .reduceMotion(ReduceMotion.Never);
-  const exiting = FadeOut.duration(120).reduceMotion(ReduceMotion.Never);
+  const exiting = FadeOut.duration(FADE_OUT_MS).reduceMotion(ReduceMotion.Never);
   return (
-    <LayoutAnimationConfig skipEntering>
+    // Nor does a title fade out with the whole header: a screen that goes takes it along.
+    <LayoutAnimationConfig skipEntering skipExiting>
       <Animated.Text
         {...props}
         key={children}

@@ -17,6 +17,8 @@ import SharedIcon from "./SharedIcon";
 export const TEXT = "#F4F7F5";
 export const MUTED = "#8A95A8";
 export const RED = "#EF8080";
+/** The sheet's side margin: its pages have the rest of the screen's width. */
+export const SHEET_PADDING = 16;
 
 /** Whether the keyboard is on screen. */
 function useKeyboardShown() {
@@ -149,7 +151,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 16,
     borderTopRightRadius: 16,
     maxHeight: "85%",
-    paddingHorizontal: 16,
+    paddingHorizontal: SHEET_PADDING,
     paddingTop: 8,
   },
   tall: { minHeight: "70%" },

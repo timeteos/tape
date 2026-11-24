@@ -51,6 +51,8 @@ import type {
   AlbumDataDto,
   ArtistDataDto,
   TrackDataDto,
+  LibraryViewDto,
+  TagsDto,
   TrackRowDto,
 } from "@/src/tape/types";
 
@@ -89,13 +91,18 @@ export default function LibraryScreen() {
   const { browse } = useLocalSearchParams<{ browse?: string }>();
   const app = useAppSnapshot();
   const snapshot = app.state?.state === "home" ? app.state.app : null;
-  const data = snapshot?.library.data;
+  const [actionError, setActionError] = useState<string | null>(null);
+  // The tags and the listing are patched one after the other: for a moment the
+  // listing is the old selection's. It is not shown under the new one (its rows
+  // would fade in, then jump): it is not there until the listing of the
+  // selection is.
+  const selectedIds = selectedTagIds(snapshot?.tags);
+  const data = shownData(snapshot?.library, selectedIds);
   // The listing the core shows, which asks for its rows as the user scrolls.
   const listingData =
     data?.kind === "track" || data?.kind === "album" || data?.kind === "artist"
       ? data
       : null;
-  const [actionError, setActionError] = useState<string | null>(null);
   // The scroll offset of each list: the one shown moves the heading and the
   // Play bar up with its rows.
   const songsY = useSharedValue(0);
@@ -113,12 +120,7 @@ export default function LibraryScreen() {
   // listings kept for the other pages of the old selection are not shown under
   // the new one. A snapshot is kept under the filter it carries.
   // "Untagged" (a selection of no tag) is not "All music" (no selection).
-  const selectedTags = snapshot?.tags.hasActiveFilter
-    ? `tags:${snapshot.tags.tags
-        .filter((tag) => tag.selected)
-        .map((tag) => tag.id)
-        .join(",")}`
-    : "all";
+  const selectedTags = selectedIds ? `tags:${selectedIds.join(",")}` : "all";
   const cacheKey = `${selectedTags}|${snapshot?.library.localOnly ?? false}`;
   const [kept, setListings] = useState<Listings>({ key: "" });
   const listings = kept.key === cacheKey ? kept : { key: cacheKey };
@@ -202,10 +204,14 @@ export default function LibraryScreen() {
   const selectTags = useCallback((choice: TagChoice) => {
     transition.current?.begin();
     setActionError(null);
-    tapeMobileClient.setSelectedTags(choice).catch((e) => {
-      setActionError(errorMessage(e));
-      transition.current?.abort();
-    });
+    return tapeMobileClient.setSelectedTags(choice).then(
+      () => true,
+      (e) => {
+        setActionError(errorMessage(e));
+        transition.current?.abort();
+        return false;
+      },
+    );
   }, []);
   const toggleLocalOnly = useCallback(async (localOnly: boolean) => {
     setActionError(null);
@@ -277,7 +283,7 @@ export default function LibraryScreen() {
     if (!focused || (page == null && !selecting)) return;
     const back = BackHandler.addEventListener("hardwareBackPress", () => {
       if (page != null) closePage();
-      else selectTags(null);
+      else void selectTags(null);
       return true;
     });
     return () => back.remove();
@@ -376,7 +382,7 @@ export default function LibraryScreen() {
         titleLabel="Choose what to show"
         onTitlePress={() => setTagSheet((sheet) => ({ open: true, opening: sheet.opening + 1 }))}
         // A selection is left like the desktop's back arrow does.
-        onBack={tags.hasActiveFilter ? () => selectTags(null) : undefined}
+        onBack={tags.hasActiveFilter ? () => void selectTags(null) : undefined}
         backLabel="All music"
         trailing={
           <>
@@ -569,6 +575,25 @@ export default function LibraryScreen() {
       )}
     </View>
   );
+}
+/** The ids of the tags selected: `null` is all the music, `[]` the songs without a tag. */
+function selectedTagIds(tags: TagsDto | undefined) {
+  return tags?.hasActiveFilter ? tags.tags.filter((tag) => tag.selected).map((tag) => tag.id) : null;
+}
+/**
+ * The data the core shows, unless it is a listing of another selection than
+ * `selectedIds`: the old listing, for the moment before the new one is patched.
+ */
+function shownData(library: LibraryViewDto | undefined, selectedIds: string[] | null) {
+  const data = library?.data;
+  const listing = data?.kind === "track" || data?.kind === "album" || data?.kind === "artist";
+  return listing && !sameTags(library?.listingTags ?? null, selectedIds) ? undefined : data;
+}
+/** Whether these are the same tag selections: `null` is all the music, `[]` the songs without a tag. */
+function sameTags(a: string[] | null, b: string[] | null) {
+  return a == null || b == null
+    ? a === b
+    : a.length === b.length && a.every((id) => b.includes(id));
 }
 function CatalogLoading() {
   return (

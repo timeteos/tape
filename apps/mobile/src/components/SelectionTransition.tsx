@@ -10,9 +10,9 @@ import Animated, {
 } from "react-native-reanimated";
 
 /** How long the old content takes to fade out. */
-const FADE_OUT_MS = 120;
+export const FADE_OUT_MS = 120;
 /** How long the new content takes to fade in, and rises: it settles at its place. */
-const FADE_IN_MS = 220;
+export const FADE_IN_MS = 220;
 const RISE = 8;
 /** The longest the old content stays hidden for a request that changes nothing. */
 const WAIT_MS = 1500;
@@ -24,11 +24,9 @@ export type SelectionTransitionHandle = {
   abort: () => void;
 };
 
-/** The new content shows from a little below its place, rising to it as it fades in. */
-function fadeIn(opacity: SharedValue<number>, lift: SharedValue<number>, rise: number, ms: number) {
+/** Shows the content, from the opacity it has now and the rise it was put at. */
+function fadeIn(opacity: SharedValue<number>, lift: SharedValue<number>, ms: number) {
   const timing = { duration: ms, easing: Easing.out(Easing.cubic) };
-  lift.set(rise);
-  opacity.set(0);
   opacity.set(withTiming(1, timing));
   lift.set(withTiming(0, timing));
 }
@@ -40,9 +38,11 @@ function fadeIn(opacity: SharedValue<number>, lift: SharedValue<number>, rise: n
  * since it would be laid out for the old heading. Only a change of `selection`
  * shows it: not a sort, a filter or a tab. Whoever asks for the change calls
  * `begin` first, so that the old content (as it was drawn, held while it fades)
- * is the one that goes; a change that comes from elsewhere (the core, which
- * deletes a selected tag) has no old content to fade, and the new one only
- * fades in. Reduced motion: a short fade, with no rise.
+ * is the one that goes; a change that comes from elsewhere (Home, a sync, the
+ * core deleting a selected tag) has no old content to fade, and the new one
+ * only fades in. Whatever happens, the content ends visible: whenever it is
+ * of the selection it was last shown for, and nothing is asked for, it fades
+ * back in. Reduced motion: a short fade, with no rise.
  *
  * `children` is given whether the selection is changing, and what it draws is
  * what is held.
@@ -63,76 +63,110 @@ export default function SelectionTransition({
   children: (changing: boolean) => ReactNode;
 }) {
   const reduced = useReducedMotion();
-  const rise = reduced ? 0 : RISE;
-  const inMs = reduced ? FADE_OUT_MS : FADE_IN_MS;
   const opacity = useSharedValue(0);
   const lift = useSharedValue(0);
+  // What the motion is now. Switching reduced motion on or off is no reason to
+  // fade: the next fade is the one that reads it.
+  const motion = useRef({ rise: RISE, inMs: FADE_IN_MS });
+  useEffect(() => {
+    motion.current = reduced
+      ? { rise: 0, inMs: FADE_OUT_MS }
+      : { rise: RISE, inMs: FADE_IN_MS };
+  }, [reduced]);
   // The selection whose content was last shown: none yet, so the first content fades in too.
   const [revealed, setRevealed] = useState<string | null>(null);
   // Between the request and the new content: the old content as it was, while it fades out, then waiting.
   const [transition, setTransition] = useState<
     { kind: "leaving"; content: ReactNode } | { kind: "waiting" } | null
   >(null);
+  // A fade that is scheduled is dropped when another change is asked for.
+  const generation = useRef(0);
+  // Whether the selection changed since the request: when it is back to what
+  // is shown, the content comes back at once.
+  const changed = useRef(false);
   const changing = revealed !== selection;
+  const leaving = transition?.kind === "leaving";
+  // Nothing is asked for, nor changing: the content shows (or fades in).
+  const settled = !changing && transition === null;
   const content = children(changing);
+  // What is held for a fade-out is what showed.
   const latest = useRef<ReactNode>(null);
   useEffect(() => {
-    latest.current = content;
+    if (settled) latest.current = content;
   });
   useImperativeHandle(ref, () => ({
     begin: () => {
+      generation.current += 1;
+      // Already out, or on its way out: the request waits for its content.
+      if (transition !== null) return;
+      if (changing) {
+        changed.current = true;
+        setTransition({ kind: "waiting" });
+        return;
+      }
+      changed.current = false;
       const held = latest.current;
-      setTransition((was) => (was?.kind === "leaving" ? was : { kind: "leaving", content: held }));
+      setTransition((was) => was ?? { kind: "leaving", content: held });
       opacity.set(withTiming(0, { duration: FADE_OUT_MS, easing: Easing.out(Easing.quad) }));
     },
     abort: () => {
+      generation.current += 1;
+      changed.current = false;
       setTransition(null);
-      opacity.set(withTiming(1, { duration: FADE_OUT_MS }));
     },
   }));
-  const leaving = transition?.kind === "leaving";
   useEffect(() => {
     if (!leaving) return;
     const timer = setTimeout(() => setTransition({ kind: "waiting" }), FADE_OUT_MS);
     return () => clearTimeout(timer);
   }, [leaving]);
-  // The old content was faded out for a change that has not come, nor is coming.
-  const waiting = transition?.kind === "waiting";
   useEffect(() => {
-    if (!waiting || changing) return;
-    const timer = setTimeout(() => {
+    if (transition === null) return;
+    if (changing) {
+      changed.current = true;
+      return;
+    }
+    if (transition.kind !== "waiting") return;
+    if (changed.current) {
+      // The selection went and came back: what shows is as it was.
       setTransition(null);
-      opacity.set(withTiming(1, { duration: inMs }));
-    }, WAIT_MS);
+      return;
+    }
+    // The request has not changed anything, nor may it: show the content again.
+    const timer = setTimeout(() => setTransition(null), WAIT_MS);
     return () => clearTimeout(timer);
-  }, [waiting, changing, opacity, inMs]);
+  }, [transition, changing]);
   useEffect(() => {
     if (!changing || leaving) return;
     if (!ready) {
       // Nothing to show yet: not the old content, which a change that is not
-      // asked for here (the core's) did not fade out.
+      // asked for here (Home's, the core's) did not fade out.
       opacity.set(0);
       return;
     }
-    // The content is shown at nothing, and then fades in: from the frames after
-    // its first, which a long list that is laid out would make a jump of.
+    // The new content is put at nothing, a little low, and fades in once it is
+    // in place (below), from the frames after its first, which a long list
+    // that is laid out would make a jump of.
     opacity.set(0);
-    lift.set(rise);
+    lift.set(motion.current.rise);
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setRevealed(selection);
     setTransition(null);
-  }, [changing, leaving, ready, selection, opacity, lift, rise]);
+  }, [changing, leaving, ready, selection, opacity, lift]);
   useEffect(() => {
-    if (revealed == null) return;
+    if (!settled) return;
+    const mine = generation.current;
     let second = 0;
     const first = requestAnimationFrame(() => {
-      second = requestAnimationFrame(() => fadeIn(opacity, lift, rise, inMs));
+      second = requestAnimationFrame(() => {
+        if (generation.current === mine) fadeIn(opacity, lift, motion.current.inMs);
+      });
     });
     return () => {
       cancelAnimationFrame(first);
       cancelAnimationFrame(second);
     };
-  }, [revealed, opacity, lift, rise, inMs]);
+  }, [settled, opacity, lift]);
   const animated = useAnimatedStyle(() => ({
     opacity: opacity.get(),
     transform: [{ translateY: lift.get() }],
@@ -141,7 +175,8 @@ export default function SelectionTransition({
   // style, set from the UI thread a frame later, would not do.
   const hidden = changing && !leaving;
   return (
-    <View style={[style, hidden && styles.hidden]}>
+    // Content that is out, or going out, takes no touch: a tab tapped on it would be a choice nobody saw.
+    <View style={[style, hidden && styles.hidden]} pointerEvents={hidden || transition ? "none" : "auto"}>
       <Animated.View style={[styles.fill, animated]}>
         {transition?.kind === "leaving" ? transition.content : content}
       </Animated.View>

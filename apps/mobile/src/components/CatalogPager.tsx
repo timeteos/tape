@@ -36,9 +36,14 @@ export default function CatalogPager({
   // Only a swipe is the user's choice: the scrolls made for `index` also end
   // in a momentum event, which must not choose a page in return.
   const dragged = useRef(false);
+  // Whether the scroll of a new `index` is animated: not a reason to scroll when it changes alone.
+  const animate = useRef(animated);
   useEffect(() => {
-    scroll.current?.scrollTo({ x: index * width, animated });
-  }, [index, width, animated]);
+    animate.current = animated;
+  }, [animated]);
+  useEffect(() => {
+    scroll.current?.scrollTo({ x: index * width, animated: animate.current });
+  }, [index, width]);
   const onScroll = useAnimatedScrollHandler((event) => {
     if (width > 0) page.set(event.contentOffset.x / width);
   });

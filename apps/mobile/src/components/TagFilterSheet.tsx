@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import {
   Image,
+  PixelRatio,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -19,7 +20,7 @@ import {
   useCoverWidth,
 } from "./albumGrid";
 import { CollectionBadge, useFileActions, type ActionsTarget } from "./Downloads";
-import { SheetFrame, SheetTitle } from "./Sheet";
+import { SHEET_PADDING, SheetFrame, SheetTitle } from "./Sheet";
 import SharedIcon from "./SharedIcon";
 import { TextEntryView } from "./TagSheets";
 import { colors } from "./theme";
@@ -50,11 +51,20 @@ function toggled(choice: TagChoice, id: string): TagChoice {
   return rest.length > 0 ? rest : null;
 }
 
+/**
+ * `choice` as the tags there are now: one whose tags are all gone is all the
+ * music, as the core makes it, and not the songs without a tag, which only
+ * `[]` is.
+ */
+function surviving(choice: TagChoice, tags: TagDto[]): TagChoice {
+  if (choice == null || choice.length === 0) return choice;
+  const kept = choice.filter((id) => tags.some((tag) => tag.id === id));
+  return kept.length > 0 ? kept : null;
+}
+
 const sameChoice = (a: TagChoice, b: TagChoice) =>
   a == null || b == null ? a === b : a.length === b.length && a.every((id) => b.includes(id));
 
-/** The side margin the sheet keeps around its page. */
-const SHEET_PADDING = 16;
 /** The corner check looks 24 wide, and takes touches 44 wide. */
 const CHECK_SIZE = 24;
 const CHECK_HIT = 44;
@@ -65,7 +75,9 @@ const CHECK_HIT = 44;
  * "New tag". As on the desktop, a tap on a tile shows it alone, at once
  * (`onApply`, then the sheet closes), and the check in the corner of a tag's
  * picture adds it to or removes it from the selection, to combine tags, with
- * the sheet staying open over the Library that follows. A long press on a tag
+ * the sheet staying open over the Library that follows. What was asked for
+ * shows and composes at once, before the core answers (`pending`): two checks
+ * in a row are both there. A long press on a tag
  * turns the sheet to its actions, and "New tag" to a name: pages of this
  * sheet, since a modal is never opened over a modal. Mount it again (a new
  * `key`) for each opening, so that it starts at its tiles.
@@ -79,8 +91,12 @@ export default function TagFilterSheet({
   visible: boolean;
   tags: TagsDto;
   onClose: () => void;
-  onApply: (choice: TagChoice) => void;
+  /** Asks the core for this selection: false when it refused. */
+  onApply: (choice: TagChoice) => Promise<boolean>;
 }) {
+  // The selection asked for, until the core's is that: the taps that follow
+  // start from it, and not from a selection the core has not changed yet.
+  const [pending, setPending] = useState<{ choice: TagChoice } | null>(null);
   const [actions, setActions] = useState<ActionsTarget | null>(null);
   const [newTag, setNewTag] = useState(false);
   const closeActions = () => setActions(null);
@@ -119,15 +135,27 @@ export default function TagFilterSheet({
     );
   }
 
-  const choice = currentChoice(tags);
+  const core = currentChoice(tags);
+  const asked = pending && surviving(pending.choice, tags.tags);
+  if (pending && sameChoice(asked, core)) setPending(null);
+  const choice = pending ? asked : core;
+  const apply = (next: TagChoice) => {
+    setPending({ choice: next });
+    void onApply(next).then((accepted) => {
+      if (!accepted) setPending(null);
+    });
+  };
   // A tap shows that choice alone; what is shown already only closes the sheet.
   const show = (next: TagChoice) => {
-    if (!sameChoice(next, choice)) onApply(next);
+    if (!sameChoice(next, choice)) apply(next);
     onClose();
   };
-  // The grid is as wide as the album grid, which leaves the sheet a little room: centered.
+  // The grid is as wide as the album grid, which leaves the sheet a little
+  // room: centered, on whole pixels, so that the columns still fit when Yoga
+  // rounds the edges of the page.
   const grid = GRID_COLUMNS * width + (GRID_COLUMNS - 1) * GRID_GAP;
-  const side = Math.max(0, (screen - 2 * SHEET_PADDING - grid) / 2);
+  const ratio = PixelRatio.get();
+  const side = Math.max(0, Math.floor(((screen - 2 * SHEET_PADDING - grid) / 2) * ratio) / ratio);
   return (
     <SheetFrame visible={visible} ownScroll tall onClose={onClose}>
       <SheetTitle>Show</SheetTitle>
@@ -166,7 +194,7 @@ export default function TagFilterSheet({
             picture={<TagPicture tag={tag} />}
             combined={choice?.includes(tag.id) ?? false}
             onPress={() => show([tag.id])}
-            onCombine={() => onApply(toggled(choice, tag.id))}
+            onCombine={() => apply(toggled(choice, tag.id))}
             onActions={() => setActions({ scope: tagScope(tag.id), name: tag.name, tag })}
           />
         ))}
@@ -232,6 +260,7 @@ function Tile({
     <View style={{ width }}>
       <Pressable
         accessibilityRole="button"
+        accessibilityState={{ selected: current }}
         accessibilityLabel={
           action ? title : ["Show " + title, detail, note].filter(Boolean).join(", ")
         }
@@ -265,7 +294,7 @@ function Tile({
           accessibilityLabel={`Combine ${title}`}
           accessibilityState={{ checked: combined }}
           onPress={onCombine}
-          style={styles.checkHit}
+          style={({ pressed }) => [styles.checkHit, pressed && styles.pressed]}
         >
           <View style={[styles.check, combined && styles.checkOn]}>
             {combined && <SharedIcon name="check" size={14} color={colors.onAccent} />}
