@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{Pixels, Point, ScrollHandle, Size, point, px};
-use tape_app::{CatalogViewModel, ListingKind, ListingPlace, TagSelection};
+use tape_app::{CatalogViewModel, GroupBy, ListingPlace, RequestType};
 use tape_core::{AlbumId, ArtistId};
 
 /// Logical position in a uniform list or grid: independent of column count,
@@ -269,7 +269,7 @@ pub(crate) struct ListingScroll {
     pub home: ScrollHandle,
     shown: Option<Shown>,
     /// Where each listing was when it was left, with the ordering epoch it had.
-    left: HashMap<(TagSelection, ListingKind), (u64, ScrollAnchor)>,
+    left: HashMap<RequestType, (u64, ScrollAnchor)>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -303,18 +303,19 @@ impl ListingScroll {
             return false;
         }
         if let Some(Shown::Listing(prev)) = self.shown.take() {
-            let anchor = self.listing_handle(prev.kind).current_anchor();
-            self.left
-                .insert((prev.tags, prev.kind), (prev.epoch, anchor));
+            let anchor = self
+                .listing_handle(prev.request.group_by())
+                .current_anchor();
+            self.left.insert(prev.request, (prev.epoch, anchor));
         }
         match &next {
             Shown::Listing(place) => {
-                let key = (place.tags.clone(), place.kind);
-                let anchor = match self.left.remove(&key) {
+                let anchor = match self.left.remove(&place.request) {
                     Some((epoch, anchor)) if epoch == place.epoch => anchor,
                     _ => ScrollAnchor::default(),
                 };
-                self.listing_handle(place.kind).jump_to(anchor);
+                self.listing_handle(place.request.group_by())
+                    .jump_to(anchor);
             }
             Shown::Album(_) | Shown::Artist(_) => {
                 self.page.set_offset(Point::default());
@@ -324,11 +325,11 @@ impl ListingScroll {
         true
     }
 
-    fn listing_handle(&self, kind: ListingKind) -> &AnchoredScrollHandle {
-        match kind {
-            ListingKind::Tracks => &self.tracks,
-            ListingKind::Albums => &self.albums,
-            ListingKind::Artists => &self.artists,
+    fn listing_handle(&self, group: GroupBy) -> &AnchoredScrollHandle {
+        match group {
+            GroupBy::Track => &self.tracks,
+            GroupBy::Album => &self.albums,
+            GroupBy::Artist => &self.artists,
         }
     }
 }

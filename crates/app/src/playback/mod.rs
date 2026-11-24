@@ -146,9 +146,9 @@ fn play_intent(
     if matches!(order, Order::StartingAt(_)) {
         return None;
     }
-    match (&state.page, &state.library.selected_tags) {
+    match (&state.page, state.library.selected_tags()) {
         (Some(page), _) => Some(collection_intent(page)),
-        (None, Some(tags)) => match tags.as_slice() {
+        (None, Some(tags)) => match tags {
             [tag] => tag_intent(tag),
             _ => None,
         },
@@ -751,17 +751,21 @@ mod intent_tests {
 
     #[test]
     fn the_view_decides_what_playing_chooses() {
+        let tag_view = |ids| crate::state::catalog_state::Shown::Tracks {
+            selection: Some(crate::TagSelection::new(ids)),
+            sort: crate::default_track_sort(),
+        };
         let mut state = CatalogState::default();
         assert_eq!(play_intent(&state, &Order::Canonic), None);
-        state.library.selected_tags = Some(vec![]);
+        state.show(tag_view(vec![]), false);
         assert_eq!(play_intent(&state, &Order::Random), None);
-        state.library.selected_tags = Some(vec![tag(1), tag(2)]);
+        state.show(tag_view(vec![tag(1), tag(2)]), false);
         assert_eq!(play_intent(&state, &Order::Random), None);
-        state.library.selected_tags = Some(vec![tag(1)]);
+        state.show(tag_view(vec![tag(1)]), false);
         let chosen = ops::PlaySource::Tag(ops::TagId::try_from(&tag(1)).unwrap());
         assert_eq!(play_intent(&state, &Order::Canonic), Some(chosen));
         assert_eq!(play_intent(&state, &Order::StartingAt("x".into())), None);
-        state.library.selected_tags = Some(vec![TagId("not an id".into())]);
+        state.show(tag_view(vec![TagId("not an id".into())]), false);
         assert_eq!(play_intent(&state, &Order::Canonic), None);
         state.page = Some(Page::Album(AlbumId("a".into())));
         let album = ops::PlaySource::Album(AlbumId("a".into()));

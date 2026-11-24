@@ -7,23 +7,17 @@ fn default_envelope_has_a_stable_json_format() {
     // Changing this string means bumping SETTINGS_VERSION.
     assert_eq!(
         DeviceSettings::default().encode().unwrap(),
-        r#"{"version":6,"settings":{"theme":"System","row_density":"Comfortable","text_size":"Default","columns":{"number":true,"artist":true,"album":true,"year":true,"duration":true},"rail_side":"Left","sidebar_width":240,"player_file_info":true,"side_panel":false,"side_panel_width":420,"notifications":{"download_errors":true,"now_playing":false},"auto_download_margin_bytes":5000000000,"listings":{},"auto_download_tags":{},"auto_download_libraries":[]}}"#
+        r#"{"version":7,"settings":{"theme":"System","row_density":"Comfortable","text_size":"Default","columns":{"number":true,"artist":true,"album":true,"year":true,"duration":true},"rail_side":"Left","sidebar_width":240,"player_file_info":true,"side_panel":false,"side_panel_width":420,"notifications":{"download_errors":true,"now_playing":false},"auto_download_margin_bytes":5000000000,"all_music_group_by":"Album","all_music_track_sort":null,"all_music_album_sort":null,"tag_sorts":[],"auto_download_tags":{},"auto_download_libraries":[]}}"#
     );
 }
 
 #[test]
 fn invalid_stored_sorts_are_ignored_without_losing_other_preferences() {
-    let selection = TagSelection::from_sorted_tags(Some(&[TagId("tag".into())]));
     let settings = DeviceSettings {
         theme: crate::ThemeChoice::Dark,
-        listings: BTreeMap::from([(
-            selection.clone(),
-            ListingView {
-                kind: Some(ListingKind::Tracks),
-                track_sort: Some(tag_track_sort()),
-                album_sort: Some(default_album_sort()),
-            },
-        )]),
+        all_music_track_sort: Some(default_track_sort()),
+        all_music_album_sort: Some(default_album_sort()),
+        tag_sorts: BTreeMap::from([(TagSelection::new(vec!["tag".into()]), tag_track_sort())]),
         ..DeviceSettings::default()
     };
     let json = settings.encode().unwrap();
@@ -43,19 +37,14 @@ fn invalid_stored_sorts_are_ignored_without_losing_other_preferences() {
         serde_json::json!("artist+,year+,album+"),
     ] {
         let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        value["settings"]["listings"][":tag"]["track_sort"] = invalid;
-        value["settings"]["listings"][":tag"]["album_sort"] =
-            serde_json::json!([album, year, album]);
+        value["settings"]["all_music_track_sort"] = invalid.clone();
+        value["settings"]["tag_sorts"][0][1] = invalid;
+        value["settings"]["all_music_album_sort"] = serde_json::json!([album, year, album]);
         let decoded = DeviceSettings::decode(&value.to_string());
         assert_eq!(decoded.theme, settings.theme);
-        assert_eq!(
-            decoded.listings[&selection],
-            ListingView {
-                kind: Some(ListingKind::Tracks),
-                track_sort: None,
-                album_sort: None,
-            }
-        );
+        assert_eq!(decoded.all_music_track_sort, None);
+        assert_eq!(decoded.all_music_album_sort, None);
+        assert!(decoded.tag_sorts.is_empty());
     }
 }
 

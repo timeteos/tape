@@ -228,10 +228,7 @@ fn library_header_carries_full_listing_totals_without_loaded_rows() {
     let view = tape_app::CatalogViewModel::Tracks(tape_app::TracksViewModel {
         window: tape_app::ListingWindow {
             metadata: tape_app::ListingMetadata {
-                filter: tape_app::ListingFilter {
-                    local_only: true,
-                    ..Default::default()
-                },
+                local_only: true,
                 total_count: 400,
                 totals: tape_app::ListingTotals {
                     duration_seconds: 12345,
@@ -257,8 +254,11 @@ fn library_view_names_the_tags_its_listing_was_read_under() {
         let view = tape_app::CatalogViewModel::Tracks(tape_app::TracksViewModel {
             window: tape_app::ListingWindow {
                 metadata: tape_app::ListingMetadata {
-                    filter: tape_app::ListingFilter {
-                        tags,
+                    place: tape_app::ListingPlace {
+                        request: tags.map_or(
+                            tape_app::RequestType::FullLibrary(tape_app::GroupBy::Track),
+                            |ids| tape_app::RequestType::TagView(tape_app::TagSelection::new(ids)),
+                        ),
                         ..Default::default()
                     },
                     ..Default::default()

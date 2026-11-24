@@ -6,14 +6,17 @@ use tape_app::{
 };
 use tape_core::{TrackSort, TrackSortOrder};
 
+use crate::components::album_detail::ALBUM_ARTWORK_SIZE;
+use crate::components::home::empty_picture;
 use crate::components::rail::catalog_gutters;
 use crate::components::sort_header::{
     ALBUM_BASIS, ARTIST_BASIS, LEADING_WIDTH, NUMBER_WIDTH, SortMark, TAG_BUTTON_WIDTH,
     TITLE_BASIS, YEAR_WIDTH, fixed, growing, sort_header_cell, sort_mark, sort_row,
     track_column_visible,
 };
+use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
-    Key, OnClick, StripForm, ghost_icon_button, h_flex, key_strip, link_button, mono,
+    Key, OnClick, StripForm, ghost_icon_button, h_flex, key_strip, mono, v_flex,
 };
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -21,11 +24,7 @@ use crate::root::tags::{DESCRIPTION_LIMIT, collapsed};
 use crate::theme::theme;
 
 impl TapeRoot {
-    /// Header row of the library listings (40px): "All music", or the
-    /// selected tags, with the size of the listing, then Play and Shuffle
-    /// for what is listed. The sort is in the row under it. With a selection, its
-    /// back arrow clears it, as the tags panel's "Reset" does; one tag is
-    /// edited in place.
+    /// A compact library header or an album-style tag header above the sort row.
     pub(crate) fn render_content_header(
         &self,
         window: &Window,
@@ -56,43 +55,43 @@ impl TapeRoot {
             .and_then(|selected| self.tags_view.tags.iter().find(|tag| tag.id == selected[0]));
         // Inside the gutters, padded as the sort row under it, with no line
         // between them.
-        let row = h_flex()
-            .w_full()
-            .h(px(40.))
-            .px(px(12.))
-            .flex_none()
-            .gap_3()
-            .when(selected.is_some(), |row| {
-                row.child(ghost_icon_button(
-                    "tag-header-back",
-                    Icon::ArrowLeft,
-                    cx.listener(|this, _, _, cx| {
-                        this.set_tag_filter(None);
-                        cx.notify();
-                    }),
-                ))
-            });
-        let row = match tag.zip(self.tag_header.as_ref()) {
-            Some((tag, header)) => row.child(self.render_tag_header_edit(tag, header, window, cx)),
-            None => row
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(rems(15. / 16.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.text_primary)
-                        .child(title),
-                )
-                .children(self.render_listing_summary())
-                .child(div().flex_1()),
+        let play = self.render_play_buttons("content-play", totals.downloaded_bytes > 0, None, cx);
+        let heading = |title, large| {
+            div()
+                .min_w_0()
+                .truncate()
+                .when(large, |title| title.text_2xl())
+                .when(!large, |title| title.text_size(rems(15. / 16.)))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(t.text_primary)
+                .child(title)
         };
-        let row = row.child(self.render_play_buttons(
-            "content-play",
-            totals.downloaded_bytes > 0,
-            None,
-            cx,
-        ));
+        let row = h_flex().w_full().flex_none().px(px(12.));
+        let row = if selected.is_none() {
+            row.h(px(40.))
+                .gap_3()
+                .child(heading(title, false))
+                .children(self.render_listing_summary())
+                .child(div().flex_1())
+                .child(play)
+        } else {
+            let row = row.py(px(12.)).gap_4();
+            if let Some((tag, header)) = tag.zip(self.tag_header.as_ref()) {
+                let size = self.tag_artwork_size(window);
+                row.child(self.render_tag_artwork(tag, size, cx))
+                    .child(self.render_tag_header_edit(header, play, window, cx))
+            } else {
+                row.child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .child(heading(title, true))
+                        .children(self.render_listing_summary())
+                        .child(play),
+                )
+            }
+        };
         Some(
             catalog_gutters(div().w_full().flex_none())
                 .child(row)
@@ -100,58 +99,58 @@ impl TapeRoot {
         )
     }
 
-    /// The image, name and description of the one selected tag, edited in
-    /// place, in the header row.
-    fn render_tag_header_edit(
+    fn tag_artwork_size(&self, window: &Window) -> f32 {
+        let width = self.catalog_width(window) - self.side_panel_width(window).unwrap_or(px(0.));
+        // Leave room for the pinned header's controls and for the tracks below it.
+        ALBUM_ARTWORK_SIZE
+            .min((width.as_f32() - 250.).max(96.))
+            .min((window.viewport_size().height.as_f32() - 520.).max(96.))
+    }
+
+    fn render_tag_artwork(
         &self,
         tag: &tape_app::TagViewModel,
-        header: &crate::root::tags::TagHeader,
-        window: &Window,
+        size: f32,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
         let tag_id = tag.id.clone();
         let remove_id = tag.id.clone();
-        let count = collapsed(header.description.read(cx).text())
-            .chars()
-            .count();
-        let description_focused = header
-            .description
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
-        let choose = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-            // For the tag it was opened for, whatever is selected when a file
-            // is chosen.
-            let tag_id = tag_id.clone();
-            this.choose_image(cx, move |this, path, _| {
-                this.dispatch(AppCommand::Tags(TagCommand::SetImage {
-                    tag_id,
-                    image: Some(path),
-                }));
-            });
-        });
-        // The image, or while it downloads an empty square; without one, a
-        // small "Add image" after the description.
-        let (thumbnail, add_image) = if tag.has_image {
-            let thumbnail = div()
-                .id("tag-header-image")
-                .group("tag-header-image")
-                .relative()
-                .flex_none()
-                .size(px(40.))
-                .rounded_sm()
-                .overflow_hidden()
-                .cursor_pointer()
-                .bg(t.bg_surface)
-                .when_some(tag.image_path.clone(), |square, path| {
-                    square.child(
-                        gpui::img(path)
-                            .size_full()
-                            .object_fit(gpui::ObjectFit::Cover),
-                    )
-                })
-                .child(
+        let picture = match tag.image_path.clone() {
+            Some(path) => gpui::img(path)
+                .size_full()
+                .object_fit(gpui::ObjectFit::Cover)
+                .into_any_element(),
+            None => empty_picture(
+                div().size_full(),
+                mono(div())
+                    .text_xl()
+                    .text_color(t.text_faint)
+                    .child("#")
+                    .into_any_element(),
+            ),
+        };
+        div()
+            .id("tag-header-image")
+            .group("tag-header-image")
+            .relative()
+            .flex_none()
+            .size(px(size))
+            .rounded_lg()
+            .overflow_hidden()
+            .cursor_pointer()
+            .tooltip(Tooltip::builder(
+                if tag.has_image {
+                    "Change image"
+                } else {
+                    "Add image"
+                }
+                .into(),
+                Vec::new(),
+            ))
+            .child(picture)
+            .when(tag.has_image, |picture| {
+                picture.child(
                     div()
                         .absolute()
                         .top_0()
@@ -163,7 +162,8 @@ impl TapeRoot {
                         .child(ghost_icon_button(
                             "tag-header-image-remove",
                             Icon::Close,
-                            cx.listener(move |this, _, _, _| {
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
                                 this.dispatch(AppCommand::Tags(TagCommand::SetImage {
                                     tag_id: remove_id.clone(),
                                     image: None,
@@ -171,18 +171,36 @@ impl TapeRoot {
                             }),
                         )),
                 )
-                .on_click(choose);
-            (Some(thumbnail), None)
-        } else {
-            (
-                None,
-                Some(link_button(
-                    "tag-header-add-image",
-                    "Add image",
-                    Some(Box::new(choose)),
-                )),
-            )
-        };
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let tag_id = tag_id.clone();
+                this.choose_image(cx, move |this, path, _| {
+                    this.dispatch(AppCommand::Tags(TagCommand::SetImage {
+                        tag_id,
+                        image: Some(path),
+                    }));
+                });
+            }))
+            .into_any_element()
+    }
+
+    /// The editable title and description beside the tag artwork.
+    fn render_tag_header_edit(
+        &self,
+        header: &crate::root::tags::TagHeader,
+        play: gpui::AnyElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        let count = collapsed(header.description.read(cx).text())
+            .chars()
+            .count();
+        let description_focused = header
+            .description
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         let description = if description_focused {
             h_flex()
                 .flex_1()
@@ -227,27 +245,29 @@ impl TapeRoot {
                 .on_click(move |_, window, cx| focus.focus(window, cx))
                 .into_any_element()
         };
-        h_flex()
+        v_flex()
+            .key_context("TapeTagHeader")
+            .on_action(cx.listener(Self::save_tag_header))
+            .on_action(cx.listener(Self::cancel_tag_header))
             .flex_1()
             .min_w_0()
             .gap_2()
-            .children(thumbnail)
-            .child(mono(div()).flex_none().text_color(t.text_faint).child("#"))
-            // The inputs are one line each: the description shows as text
-            // until it is clicked.
             .child(
                 h_flex()
-                    .key_context("TapeTagHeader")
-                    .on_action(cx.listener(Self::save_tag_header))
-                    .on_action(cx.listener(Self::cancel_tag_header))
-                    .flex_1()
-                    .min_w_0()
+                    .max_w(px(420.))
                     .gap_2()
-                    .child(div().w(px(200.)).flex_none().child(header.name.clone()))
-                    .children(self.render_listing_summary())
-                    .child(description),
+                    .child(
+                        mono(div())
+                            .flex_none()
+                            .text_2xl()
+                            .text_color(t.text_faint)
+                            .child("#"),
+                    )
+                    .child(div().flex_1().min_w_0().child(header.name.clone())),
             )
-            .children(add_image)
+            .children(self.render_listing_summary())
+            .child(div().max_w(px(480.)).child(description))
+            .child(play)
             .into_any_element()
     }
 

@@ -20,8 +20,7 @@ use crate::files::downloads::RowChanges;
 use crate::runtime::RuntimeNode;
 use crate::store::ConfigStore;
 use crate::{
-    AppError, AppResult, DeviceSettings, LibraryStorageService, ListingView, TapeAppConfig,
-    TapeAppServices,
+    AppError, AppResult, DeviceSettings, LibraryStorageService, TapeAppConfig, TapeAppServices,
 };
 
 pub(crate) struct Device {
@@ -109,16 +108,6 @@ impl Device {
             row_changes,
             network,
             unused_files: Arc::default(),
-        })
-    }
-
-    pub(crate) fn listing_view(&self, selection: &crate::TagSelection) -> ListingView {
-        self.settings.read(|settings| {
-            settings
-                .listings
-                .get(selection)
-                .copied()
-                .unwrap_or_default()
         })
     }
 

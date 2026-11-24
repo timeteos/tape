@@ -230,7 +230,12 @@ fn join(dir: &Path, code: &str, download: bool) -> Result<(), String> {
     println!("[probe] {:.1}s app state entered", seconds());
     let view = app_view(&app)?;
     view.commands
-        .dispatch(AppCommand::Catalog(CatalogCommand::ShowTracks))
+        .dispatch(AppCommand::Catalog(CatalogCommand::Show(
+            tape_app::CatalogRequest {
+                request: tape_app::RequestType::FullLibrary(tape_app::GroupBy::Track),
+                local_only: false,
+            },
+        )))
         .map_err(|error| error.to_string())?;
     let catalog = wait(
         view.views.catalog.updates.clone(),

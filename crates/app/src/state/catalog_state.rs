@@ -1,17 +1,16 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use tape_core::TagId;
-
 use crate::catalog::FIRST_ROWS;
 use crate::{
-    AlbumSortSpec, ListingKind, ListingPlace, Page, TagSelection, TrackSortSpec, default_album_sort,
+    AlbumSortSpec, GroupBy, ListingPlace, Page, RequestType, TagSelection, TrackSortSpec,
+    default_album_sort,
 };
 
 /// Source of truth for what the catalog should show. Each method is one
 /// command (`AppCommand`); none can make a meaningless state.
 ///
-/// View models (`CatalogViewModel`, `TagsViewModel::selected_tags`) are
+/// View models (`CatalogViewModel`, `TagsViewModel::request`) are
 /// derived from this state; controllers never reconstruct it from them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CatalogState {
@@ -21,9 +20,9 @@ pub(crate) struct CatalogState {
     pub(crate) page: Option<Page>,
     /// An album or artist opened beside the listing.
     pub(crate) panel: Option<Page>,
-    /// Last range asked for each `(tags, kind)` in this session, with its
+    /// Last range asked for each view in this session, with its
     /// ordering epoch.
-    ranges: HashMap<(TagSelection, ListingKind), (u64, Range<usize>)>,
+    ranges: HashMap<RequestType, (u64, Range<usize>)>,
     /// Window length last asked for; a listing seen for the first time (or
     /// after its order changed) starts at `0..window_len`.
     window_len: usize,
@@ -49,9 +48,6 @@ impl Default for CatalogState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Listing {
     pub(crate) shown: Shown,
-    /// `None`: no tag filter. `Some(empty)`: tracks without tags.
-    /// Kept sorted and de-duplicated.
-    pub(crate) selected_tags: Option<Vec<TagId>>,
     /// Only what is on this device. Pages ignore it.
     pub(crate) local_only: bool,
     /// The rows of the listing the UI asks for.
@@ -67,7 +63,6 @@ impl Default for Listing {
             shown: Shown::Albums {
                 sort: default_album_sort(),
             },
-            selected_tags: None,
             local_only: false,
             range: FIRST_ROWS,
             epoch: 0,
@@ -76,44 +71,53 @@ impl Default for Listing {
 }
 
 impl Listing {
-    pub(crate) fn key(&self) -> (TagSelection, ListingKind) {
-        (
-            TagSelection::from_sorted_tags(self.selected_tags.as_deref()),
-            self.shown.kind(),
-        )
+    pub(crate) fn selected_tags(&self) -> Option<&[tape_core::TagId]> {
+        match &self.shown {
+            Shown::Tracks { selection, .. } => selection.as_ref().map(TagSelection::ids),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn request(&self) -> crate::CatalogRequest {
+        crate::CatalogRequest {
+            request: self.shown.request(),
+            local_only: self.local_only,
+        }
     }
 
     pub(crate) fn place(&self) -> ListingPlace {
-        let (tags, kind) = self.key();
         ListingPlace {
-            tags,
-            kind,
+            request: self.shown.request(),
             epoch: self.epoch,
         }
     }
 }
 
-/// The selected tags, sorted and de-duplicated, as a listing keeps them.
-pub(crate) fn sorted_tags(mut tags: Vec<TagId>) -> Vec<TagId> {
-    tags.sort();
-    tags.dedup();
-    tags
-}
-
 /// What a listing lists, and in which order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Shown {
-    Tracks { sort: TrackSortSpec },
-    Albums { sort: AlbumSortSpec },
+    Tracks {
+        selection: Option<TagSelection>,
+        sort: TrackSortSpec,
+    },
+    Albums {
+        sort: AlbumSortSpec,
+    },
     Artists,
 }
 
 impl Shown {
-    pub(crate) fn kind(&self) -> ListingKind {
+    pub(crate) fn request(&self) -> RequestType {
         match self {
-            Shown::Tracks { .. } => ListingKind::Tracks,
-            Shown::Albums { .. } => ListingKind::Albums,
-            Shown::Artists => ListingKind::Artists,
+            Shown::Tracks {
+                selection: Some(selection),
+                ..
+            } => RequestType::TagView(selection.clone()),
+            Shown::Tracks {
+                selection: None, ..
+            } => RequestType::FullLibrary(GroupBy::Track),
+            Shown::Albums { .. } => RequestType::FullLibrary(GroupBy::Album),
+            Shown::Artists => RequestType::FullLibrary(GroupBy::Artist),
         }
     }
 }
@@ -128,14 +132,29 @@ impl CatalogState {
         self.panel = None;
     }
 
-    /// `ShowTracks`, `ShowAlbums`, `ShowArtists`.
-    pub(crate) fn show(&mut self, shown: Shown) {
-        if self.page.is_none() && self.library.shown == shown {
-            return;
+    /// Show a new base listing and restore its last window.
+    pub(crate) fn show(&mut self, shown: Shown, local_only: bool) {
+        self.page = None;
+        let view = shown.request();
+        if self.library.local_only != local_only {
+            self.library.local_only = local_only;
+            self.ranges.clear();
+            self.reset_current();
+        } else if self.library.shown.request() != view {
+            self.ranges.insert(
+                self.library.shown.request(),
+                (self.library.epoch, self.library.range.clone()),
+            );
+            if let Some((epoch, range)) = self.ranges.remove(&view) {
+                self.library.epoch = epoch;
+                self.library.range = range;
+            } else {
+                self.reset_current();
+            }
+        } else if self.library.shown != shown {
+            self.reset_current();
         }
-        self.remember_current();
         self.library.shown = shown;
-        self.restore_or_start();
     }
 
     /// `OpenAlbum`, `OpenArtist`.
@@ -155,82 +174,20 @@ impl CatalogState {
     pub(crate) fn set_range(&mut self, listing: &ListingPlace, range: Range<usize>) {
         if self.page.is_none() && self.library.place() == *listing {
             self.window_len = range.len().clamp(1, crate::MAX_ROWS);
-            self.library.range = range.clone();
-            self.ranges
-                .insert(self.library.key(), (self.library.epoch, range));
-        }
-    }
-
-    /// `SetTagFilter`: the listing shows `shown`, the sort the new selection's
-    /// view has.
-    pub(crate) fn set_selected_tags(&mut self, tags: Option<Vec<TagId>>, shown: Shown) {
-        let tags = tags.map(sorted_tags);
-        if self.page.is_none() && self.library.selected_tags == tags && self.library.shown == shown
-        {
-            return;
-        }
-        self.remember_current();
-        self.library.selected_tags = tags;
-        self.library.shown = shown;
-        self.restore_or_start();
-    }
-
-    /// `SetTrackSort`: dropped unless tracks are shown without a page. The
-    /// rows restart at the first: the list shows its top in a new order.
-    pub(crate) fn set_track_sort(&mut self, sort: TrackSortSpec) {
-        if let (None, Shown::Tracks { sort: shown }) = (&self.page, &mut self.library.shown) {
-            *shown = sort;
-            self.reset_current();
-        }
-    }
-
-    /// `SetAlbumSort`: dropped unless albums are shown without a page. The
-    /// rows restart at the first.
-    pub(crate) fn set_album_sort(&mut self, sort: AlbumSortSpec) {
-        if let (None, Shown::Albums { sort: shown }) = (&self.page, &mut self.library.shown) {
-            *shown = sort;
-            self.reset_current();
-        }
-    }
-
-    /// `SetLocalOnly`: changes membership of every listing, so all remembered
-    /// ranges are dropped and the active listing restarts at the first row.
-    pub(crate) fn set_local_only(&mut self, local_only: bool) {
-        self.library.local_only = local_only;
-        self.page = None;
-        self.ranges.clear();
-        self.library.epoch = self.alloc_epoch();
-        self.library.range = 0..self.window_len;
-    }
-
-    fn alloc_epoch(&mut self) -> u64 {
-        let epoch = self.next_epoch;
-        self.next_epoch += 1;
-        epoch
-    }
-
-    fn remember_current(&mut self) {
-        self.ranges.insert(
-            self.library.key(),
-            (self.library.epoch, self.library.range.clone()),
-        );
-    }
-
-    fn restore_or_start(&mut self) {
-        self.page = None;
-        if let Some((epoch, range)) = self.ranges.get(&self.library.key()).cloned() {
-            self.library.epoch = epoch;
             self.library.range = range;
-        } else {
-            self.library.epoch = self.alloc_epoch();
-            self.library.range = 0..self.window_len;
+        }
+    }
+
+    /// Apply a sort only while its base listing is still visible.
+    pub(crate) fn sort(&mut self, shown: Shown) {
+        if self.page.is_none() && self.library.shown.request() == shown.request() {
+            self.show(shown, self.library.local_only);
         }
     }
 
     fn reset_current(&mut self) {
-        self.page = None;
-        self.ranges.remove(&self.library.key());
-        self.library.epoch = self.alloc_epoch();
+        self.library.epoch = self.next_epoch;
+        self.next_epoch += 1;
         self.library.range = 0..self.window_len;
     }
 }

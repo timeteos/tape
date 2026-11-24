@@ -11,7 +11,7 @@ Some choices belong to one device, not to a library:
 - how the app looks: theme, row density, text size, which track columns
   show, which side the rail is on;
 - which notifications it sends;
-- which listing and sorts each tag selection last showed;
+- the last All Music grouping and the sort for each sortable view;
 - whether it keeps the whole library or selected tags on its disk, and how much free space those
   downloads must leave ([0005](0005-downloads.md), "Automatic downloads").
 
@@ -42,15 +42,17 @@ It is stored as JSON in the device database
 | `sidebar_width` | the desktop sidebar's width in pixels, which the desktop bounds |
 | `notifications` | download errors, track changes |
 | `auto_download_margin_bytes` | free space automatic downloads leave (5 GB) |
-| `listings` | per tag selection (`TagSelection`): the listing last shown, its track sort, its album sort |
+| `all_music_group_by` | the last All Music grouping |
+| `all_music_track_sort`, `all_music_album_sort` | the sorts used by the two sortable All Music views |
+| `tag_sorts` | the track sort for each tag selection |
 | `auto_download_tags` | per `LibraryId`: the tags whose tracks this device keeps |
 | `auto_download_libraries` | the library IDs this device keeps in full |
 
 A device is one person's: these settings say how that person likes to see and
 keep their music, whichever library they open. They are not per library. The
-listing and sorts of all the music (no tag selected) are one entry, which
-every library on the device opens on. A tag selection's entry is keyed by tag
-ids, which belong to one library. Automatic download choices for tracks are
+All Music grouping and sorts are shared by all libraries on the device.
+Each library opens in the last All Music grouping. A tag view always lists
+tracks and remembers its sort by the selected tag IDs. Automatic download choices for tracks are
 kept per library, keyed by library id. The free-space margin applies across libraries.
 
 ### Format and version
@@ -115,8 +117,8 @@ Who sends edits:
 
 - the settings modal: `AppCommand::UpdateDeviceSettings`, or
   `SetupCommand::UpdateDeviceSettings` on the setup screen;
-- the catalog: changing the listing, its sort or the tag selection remembers
-  them (`catalog/mod.rs`, `catalog/tags.rs`);
+- the catalog: changing the All Music grouping or a view’s sort remembers it
+  (`catalog/mod.rs`);
 - the files worker: `FileCommand::SetAutoDownloadTag` and `FileCommand::SetAutoDownloadLibrary`
   (`files/auto_download.rs`);
 - leaving a library: `DeviceSettings::forget_library` drops its automatic download choices.
@@ -148,7 +150,8 @@ On desktop, the root view keeps the last settings and renders from them:
   rail of each listing.
 
 The settings modal (gear button, Ctrl/Cmd+, and the macOS app menu) edits every
-field except `listings`, which the catalog edits as the person browses. Its
+display and notification preferences. The catalog edits grouping and sort
+preferences as the person browses. The
 Downloads section shows the open library's Whole library switch and lists tags
 when the switch is off. Removing downloaded files keeps the audio of tracks
 chosen for automatic download ([0005](0005-downloads.md), "Automatic downloads").
@@ -174,11 +177,11 @@ chosen for automatic download ([0005](0005-downloads.md), "Automatic downloads")
 - Adding a setting: one field, its default, one `DeviceSettingsChange`
   variant, a new pinned string and a bumped `SETTINGS_VERSION`. Every
   device then starts again from the default settings.
-- Every edit rewrites the whole value. It is small, but `listings` gains an
-  entry for each tag selection ever shown and is never pruned. Deleting a tag
+- Every edit rewrites the whole value. It is small, but `tag_sorts` gains an
+  entry for each tag selection explicitly sorted and is never pruned. Deleting a tag
   leaves its selections behind; they match nothing and cost a few bytes each.
-- Leaving a library drops its automatic download choices but keeps its listings.
+- Leaving a library drops its automatic download choices and keeps its saved sorts.
 - Every edit publishes the whole value. On desktop, a sort change re-renders
   the root view once more; on mobile, it re-sends the notification preferences.
-- Mobile reads and edits only the notification preferences and the automatic
-  downloads (whole library, tags and the free-space margin).
+- Mobile uses the shared catalog grouping and sort preferences. Its settings UI
+  edits notification preferences and automatic download choices.

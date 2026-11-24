@@ -2,9 +2,10 @@ use std::future::Future;
 use std::sync::Mutex;
 
 use tape_app::{
-    AppCommand, AppView, CatalogCommand, CollectionKind, CommandView, DeviceSettingsChange,
-    DownloadScope, FileCommand, NewTagContent, NotificationCommand, OnboardingCommand, Order, Page,
-    PlaybackCommand, StateView, TagCommand, TapeApp,
+    AppCommand, AppView, CatalogCommand, CatalogRequest, CollectionKind, CommandView,
+    DeviceSettingsChange, DownloadScope, FileCommand, GroupBy, NewTagContent, NotificationCommand,
+    OnboardingCommand, Order, Page, PlaybackCommand, RequestType, StateView, TagCommand,
+    TagSelection, TapeApp,
 };
 use tape_core::{AlbumSort, AlbumSortOrder, Placement, TagId, TrackId, TrackSort, TrackSortOrder};
 use tape_player::Place;
@@ -186,11 +187,17 @@ impl MobileBridge {
     /// Show a listing of the library, in the order the app remembers for it.
     /// Closes any page.
     pub fn set_library_group_by(&self, group_by: MobileLibraryGroupBy) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Catalog(match group_by {
-            MobileLibraryGroupBy::Track => CatalogCommand::ShowTracks,
-            MobileLibraryGroupBy::Album => CatalogCommand::ShowAlbums,
-            MobileLibraryGroupBy::Artist => CatalogCommand::ShowArtists,
-        }))
+        let group = match group_by {
+            MobileLibraryGroupBy::Track => GroupBy::Track,
+            MobileLibraryGroupBy::Album => GroupBy::Album,
+            MobileLibraryGroupBy::Artist => GroupBy::Artist,
+        };
+        let app = self.app_command_view()?;
+        let mut request = app.views.tags.view.request;
+        request.request = RequestType::FullLibrary(group);
+        app.commands
+            .dispatch(AppCommand::Catalog(CatalogCommand::Show(request)))?;
+        Ok(())
     }
 
     /// Sort the `group_by` listing (tracks or albums), which must be the one
@@ -201,9 +208,16 @@ impl MobileBridge {
         attribute: &str,
         ascending: bool,
     ) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Catalog(match group_by {
+        let app = self.app_command_view()?;
+        let sort = match group_by {
             MobileLibraryGroupBy::Track => {
-                CatalogCommand::SetTrackSort(parse_track_sort(attribute, ascending)?)
+                let Some(listing) = app.views.catalog.view.listing() else {
+                    return Ok(());
+                };
+                CatalogCommand::SetTrackSort {
+                    view: listing.place.request.clone(),
+                    first: parse_track_sort(attribute, ascending)?,
+                }
             }
             MobileLibraryGroupBy::Album => {
                 CatalogCommand::SetAlbumSort(parse_album_sort(attribute, ascending)?)
@@ -211,7 +225,9 @@ impl MobileBridge {
             MobileLibraryGroupBy::Artist => {
                 return Err(MobileBridgeError::new("artists have no sort"));
             }
-        }))
+        };
+        app.commands.dispatch(AppCommand::Catalog(sort))?;
+        Ok(())
     }
 
     /// Go back from an album or artist page to the listing.
@@ -240,16 +256,29 @@ impl MobileBridge {
     }
 
     pub fn set_selected_tags(&self, tag_ids: Option<Vec<String>>) -> MobileBridgeResult<()> {
-        let tag_ids = tag_ids.map(|ids| ids.into_iter().map(TagId::from).collect());
-        self.dispatch_app(AppCommand::Catalog(CatalogCommand::SetTagFilter {
-            tag_ids,
-        }))
+        let app = self.app_command_view()?;
+        let request = match tag_ids {
+            Some(ids) => RequestType::TagView(TagSelection::new(
+                ids.into_iter().map(TagId::from).collect(),
+            )),
+            None => RequestType::FullLibrary(app.views.settings.view.all_music_group_by),
+        };
+        let request = CatalogRequest {
+            request,
+            local_only: app.views.tags.view.request.local_only,
+        };
+        app.commands
+            .dispatch(AppCommand::Catalog(CatalogCommand::Show(request)))?;
+        Ok(())
     }
 
     pub fn set_local_only(&self, local_only: bool) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Catalog(CatalogCommand::SetLocalOnly(
-            local_only,
-        )))
+        let app = self.app_command_view()?;
+        let mut request = app.views.tags.view.request;
+        request.local_only = local_only;
+        app.commands
+            .dispatch(AppCommand::Catalog(CatalogCommand::Show(request)))?;
+        Ok(())
     }
 
     /// Create a tag with its first content in one command: `content_kind`

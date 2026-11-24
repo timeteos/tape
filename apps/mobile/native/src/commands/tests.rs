@@ -596,9 +596,11 @@ fn tag_management_changes_the_catalog() {
     bridge
         .set_selected_tags(Some(vec![tag_id.clone()]))
         .unwrap();
-    bridge
-        .set_library_group_by(MobileLibraryGroupBy::Track)
-        .unwrap();
+    wait_for_snapshot(
+        &bridge,
+        "tag tracks",
+        |s| matches!(s, AppStateDto::Home(a) if matches!(&a.library.data, LibraryDataDto::Track(d) if d.total_count == 3)),
+    );
     bridge
         .set_library_sort(MobileLibraryGroupBy::Track, "title", true)
         .unwrap();

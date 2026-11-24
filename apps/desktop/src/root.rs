@@ -10,10 +10,10 @@ use gpui::{
     relative, transparent_black,
 };
 use tape_app::{
-    AlbumRowViewModel, AppCommand, CatalogViewModel, CommandSender, DeviceSettings, DownloadPlan,
-    DownloadsViewModel, JoiningViewModel, LibraryInfoViewModel, OnboardingCommand, Page,
-    PlayerViewModel, RemovalPlan, StatusViewModel, TagViewModel, TagsViewModel, TapeApp, TapeMode,
-    TrackTagsViewModel, TracklistViewModel,
+    AlbumRowViewModel, AppCommand, CatalogRequest, CatalogViewModel, CommandSender, DeviceSettings,
+    DownloadPlan, DownloadsViewModel, JoiningViewModel, LibraryInfoViewModel, OnboardingCommand,
+    Page, PlayerViewModel, RemovalPlan, StatusViewModel, TagViewModel, TagsViewModel, TapeApp,
+    TapeMode, TrackTagsViewModel, TracklistViewModel,
 };
 
 use crate::components::metadata_editor::EditorOrigin;
@@ -97,6 +97,7 @@ pub(crate) struct TapeRoot {
     pub(crate) home_view: Option<tape_app::HomeViewModel>,
     pub(crate) tracklist_view: TracklistViewModel,
     pub(crate) tags_view: TagsViewModel,
+    pending_catalog: Option<CatalogRequest>,
     /// The tags of the track a tag menu shows: valid for it only when the
     /// `track_id` is the menu's.
     pub(crate) track_tags: TrackTagsViewModel,
@@ -263,6 +264,7 @@ impl TapeRoot {
             home_view: None,
             tracklist_view: Default::default(),
             tags_view: Default::default(),
+            pending_catalog: None,
             track_tags: TrackTagsViewModel::default(),
             status_view: Default::default(),
             settings: Default::default(),

@@ -18,7 +18,7 @@ use crate::root::TapeRoot;
 use crate::theme::theme;
 
 /// The album's cover, in pixels: the size of its thumbnail.
-const ALBUM_ARTWORK_SIZE: f32 = 256.;
+pub(super) const ALBUM_ARTWORK_SIZE: f32 = 256.;
 
 /// The width the album's text and play buttons need, in pixels.
 const TEXT_MIN_WIDTH: f32 = 172.;

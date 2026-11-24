@@ -79,6 +79,9 @@ impl TapeRoot {
         self.watch(
             onboarding.status.updates,
             |this, next_view, cx| {
+                if next_view.last_error.is_some() {
+                    this.pending_catalog = None;
+                }
                 this.status_view = next_view;
                 this.local_error = None;
                 cx.notify();
@@ -208,6 +211,15 @@ impl TapeRoot {
         self.watch(
             app.tags.updates,
             |this, next_view, cx| {
+                if this.pending_catalog.as_ref().is_some_and(|pending| {
+                    *pending == next_view.request
+                        || pending.request.selected_tags().is_some_and(|ids| {
+                            ids.iter()
+                                .any(|id| !next_view.tags.iter().any(|tag| tag.id == *id))
+                        })
+                }) {
+                    this.pending_catalog = None;
+                }
                 this.tags_view = next_view;
                 this.local_error = None;
                 cx.notify();
@@ -232,6 +244,9 @@ impl TapeRoot {
                 if this.is_leaving_library && next_view.last_error.is_some() {
                     this.is_leaving_library = false;
                     this.leave_armed_at = None;
+                }
+                if next_view.last_error.is_some() {
+                    this.pending_catalog = None;
                 }
                 this.status_view = next_view;
                 this.local_error = None;
@@ -282,6 +297,7 @@ impl TapeRoot {
         self.side_panel = Default::default();
         self.tracklist_view = Default::default();
         self.tags_view = Default::default();
+        self.pending_catalog = None;
         self.status_view = Default::default();
         self.settings = Default::default();
         self.library_info_view = Default::default();
