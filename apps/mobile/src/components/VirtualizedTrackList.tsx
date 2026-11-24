@@ -51,8 +51,6 @@ type VirtualizedTrackListProps = {
   topInset: number;
   /** Receives the list's scroll offset. */
   scrollY: SharedValue<number>;
-  /** Told when the rail is being dragged. */
-  onScrub: (scrubbing: boolean) => void;
 };
 
 // --- Track list context: the rows' actions (stable callbacks) ---
@@ -153,7 +151,6 @@ function VirtualizedTrackList({
   scrollMemory,
   topInset,
   scrollY,
-  onScrub,
 }: VirtualizedTrackListProps) {
   const list = useRef<FlashListRef<ListItem>>(null);
   const { onLayout, scrollProps, railProps } = useCatalogListScroll({
@@ -167,7 +164,6 @@ function VirtualizedTrackList({
     columns: 1,
     bottom: 0,
     total: trackData.totalCount,
-    onScrub,
   });
 
   const listData = useWindowedRows(trackData);

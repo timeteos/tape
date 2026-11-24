@@ -602,9 +602,9 @@ impl LibraryViewDto {
         let group = catalog_group(&value);
         let listing = value.listing();
         let totals = listing.map(|listing| listing.totals).unwrap_or_default();
-        let local_only = listing.map_or(local_only, |listing| listing.filter.local_only);
+        let local_only = listing.map_or(local_only, |listing| listing.local_only);
         let listing_tags = listing
-            .and_then(|listing| listing.filter.tags.as_ref())
+            .and_then(|listing| listing.place.request.selected_tags())
             .map(|tags| tags.iter().map(|tag| tag.0.clone()).collect());
         let mut header = header_for(group);
         header.duration_seconds = totals.duration_seconds;

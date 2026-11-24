@@ -7,7 +7,12 @@ use super::TapeRoot;
 
 impl TapeRoot {
     pub(crate) fn update_sort(&mut self, sort: TrackSortOrder) {
-        self.dispatch(AppCommand::Catalog(CatalogCommand::SetTrackSort(sort)));
+        if let Some(listing) = self.catalog_view.listing() {
+            self.dispatch(AppCommand::Catalog(CatalogCommand::SetTrackSort {
+                view: listing.place.request.clone(),
+                first: sort,
+            }));
+        }
     }
 
     /// The tag selection of the listing shown, as its view says: the title
@@ -15,8 +20,8 @@ impl TapeRoot {
     /// arrive; under a page, which names no selection, it is the one to read.
     pub(crate) fn listed_tags(&self) -> Option<&[tape_core::TagId]> {
         match self.catalog_view.listing() {
-            Some(listing) => listing.filter.tags.as_deref(),
-            None => self.tags_view.selected_tags.as_deref(),
+            Some(listing) => listing.place.request.selected_tags(),
+            None => self.tags_view.request.request.selected_tags(),
         }
     }
 }

@@ -230,23 +230,14 @@ impl Default for ListingRail {
 /// anchors and `SetRange` requests from an earlier view or order.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct ListingPlace {
-    pub tags: crate::TagSelection,
-    pub kind: crate::ListingKind,
+    pub request: crate::RequestType,
     pub epoch: u64,
-}
-
-/// What narrows a listing. With its kind, it names the view shown.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ListingFilter {
-    /// The tag selection, sorted; `None`: the whole library.
-    pub tags: Option<Vec<TagId>>,
-    pub local_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListingMetadata {
     pub place: ListingPlace,
-    pub filter: ListingFilter,
+    pub local_only: bool,
     pub total_count: usize,
     pub totals: ListingTotals,
     pub rail: ListingRail,
@@ -472,9 +463,7 @@ pub struct SearchTrackViewModel {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TagsViewModel {
     pub tags: Vec<TagViewModel>,
-    pub selected_tags: Option<Vec<TagId>>,
-    /// Whether the catalog shows only what is on this device.
-    pub local_only: bool,
+    pub request: crate::CatalogRequest,
     /// The audio files of the whole library.
     pub library_files: CollectionFiles,
 }

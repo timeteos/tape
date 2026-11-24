@@ -31,7 +31,6 @@ export default function ArtistsList({
   scrollMemory,
   topInset,
   scrollY,
-  onScrub,
 }: {
   artists: ArtistDataDto;
   /** Whether only what is on this phone is listed: it changes the empty text, and the core starts the listing anew. */
@@ -46,8 +45,6 @@ export default function ArtistsList({
   topInset: number;
   /** Receives the list's scroll offset. */
   scrollY: SharedValue<number>;
-  /** Told when the rail is being dragged. */
-  onScrub: (scrubbing: boolean) => void;
 }) {
   const list = useRef<FlatList>(null);
   const { onLayout, scrollProps, railProps } = useCatalogListScroll({
@@ -61,7 +58,6 @@ export default function ArtistsList({
     columns: 1,
     bottom: LIST_PADDING_BOTTOM,
     total: artists.totalCount,
-    onScrub,
   });
   const data = useWindowedRows(artists);
   const onViewableItemsChanged = useViewableRange(onVisibleRangeChange);

@@ -432,12 +432,8 @@ impl AppState {
             }
             if let Some(view) = view {
                 self.catalog.publish(view);
-                let selected_tags = current.library.selected_tags.clone();
-                let local_only = current.library.local_only;
-                self.tags.update(|tags| {
-                    tags.selected_tags = selected_tags;
-                    tags.local_only = local_only;
-                });
+                self.tags
+                    .update(|tags| tags.request = current.library.request());
             }
             if let Some(panel) = panel {
                 self.panel.publish(panel);

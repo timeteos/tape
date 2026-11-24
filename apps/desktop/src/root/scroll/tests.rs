@@ -10,24 +10,21 @@ fn at(y: f32) -> Point<Pixels> {
     point(px(0.), px(y))
 }
 
-fn tag_selection(tags: Option<&[&str]>) -> TagSelection {
-    let tags: Option<Vec<TagId>> = tags.map(|ids| ids.iter().map(|id| TagId::from(*id)).collect());
-    TagSelection::from_sorted_tags(tags.as_deref())
-}
-
-fn place(tags: Option<&[&str]>, kind: ListingKind, epoch: u64) -> ListingPlace {
-    ListingPlace {
-        tags: tag_selection(tags),
-        kind,
-        epoch,
-    }
+fn place(tags: Option<&[&str]>, group: GroupBy, epoch: u64) -> ListingPlace {
+    let request = match tags {
+        Some(ids) => RequestType::TagView(tape_app::TagSelection::new(
+            ids.iter().map(|id| TagId::from(*id)).collect(),
+        )),
+        None => RequestType::FullLibrary(group),
+    };
+    ListingPlace { request, epoch }
 }
 
 fn tracks(tags: Option<&[&str]>, epoch: u64) -> CatalogViewModel {
     CatalogViewModel::Tracks(TracksViewModel {
         window: ListingWindow {
             metadata: ListingMetadata {
-                place: place(tags, ListingKind::Tracks, epoch),
+                place: place(tags, GroupBy::Track, epoch),
                 ..Default::default()
             },
             ..Default::default()
@@ -40,7 +37,7 @@ fn albums(tags: Option<&[&str]>, epoch: u64) -> CatalogViewModel {
     CatalogViewModel::Albums(AlbumsViewModel {
         window: ListingWindow {
             metadata: ListingMetadata {
-                place: place(tags, ListingKind::Albums, epoch),
+                place: place(tags, GroupBy::Album, epoch),
                 ..Default::default()
             },
             ..Default::default()

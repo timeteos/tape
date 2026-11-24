@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -41,6 +43,71 @@ pub enum NotificationCommand {
     RefreshNotificationPermission,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogRequest {
+    pub local_only: bool,
+    pub request: RequestType,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RequestType {
+    FullLibrary(GroupBy),
+    TagView(TagSelection),
+}
+
+impl Default for RequestType {
+    fn default() -> Self {
+        Self::FullLibrary(GroupBy::default())
+    }
+}
+
+impl RequestType {
+    pub fn group_by(&self) -> GroupBy {
+        match self {
+            Self::FullLibrary(group) => *group,
+            Self::TagView(_) => GroupBy::Track,
+        }
+    }
+
+    pub fn selected_tags(&self) -> Option<&[TagId]> {
+        match self {
+            Self::FullLibrary(_) => None,
+            Self::TagView(selection) => Some(selection.ids()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GroupBy {
+    Artist,
+    #[default]
+    Album,
+    Track,
+}
+
+/// A canonical set of tags. An empty set selects untagged tracks.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(from = "Vec<TagId>")]
+pub struct TagSelection(Vec<TagId>);
+
+impl TagSelection {
+    pub fn new(mut tags: Vec<TagId>) -> Self {
+        tags.sort();
+        tags.dedup();
+        Self(tags)
+    }
+
+    pub fn ids(&self) -> &[TagId] {
+        &self.0
+    }
+}
+
+impl From<Vec<TagId>> for TagSelection {
+    fn from(ids: Vec<TagId>) -> Self {
+        Self::new(ids)
+    }
+}
+
 #[derive(Debug)]
 pub enum CatalogCommand {
     /// Read whole-library statistics once, independently of the listing.
@@ -53,16 +120,8 @@ pub enum CatalogCommand {
     /// search palette node, with the text it answers. It changes no listing.
     SearchPalette(String),
 
-    // catalog: what it shows. The tag selection and the local filter stay
-    // until changed; an album or artist page opens over the listing.
-    /// List the library's tracks, in the order this view (the tag selection)
-    /// was last given on this device, at its last loaded window. Closes any page.
-    ShowTracks,
-    /// List the library's albums, in the order this view was last given on
-    /// this device, at its last loaded window. Closes any page.
-    ShowAlbums,
-    /// List the library's artists, at their last loaded window. Closes any page.
-    ShowArtists,
+    /// Show a catalog listing and close any detail page.
+    Show(CatalogRequest),
     /// Open an album or artist beside the listing.
     ShowInPanel(Page),
     /// Close the detail panel beside the listing.
@@ -80,9 +139,12 @@ pub enum CatalogCommand {
     /// Sort the tracks listed by this key first, in this order; the two
     /// keys before it, without this one, break ties. Remembered for this view on
     /// this device; the listing restarts at the first row. Dropped when
-    /// tracks are not shown, or a page is open;
+    /// the named view is no longer shown, tracks are not shown, or a page is open;
     /// `TagOrder` (always ascending) also unless exactly one tag is selected.
-    SetTrackSort(TrackSortOrder),
+    SetTrackSort {
+        view: RequestType,
+        first: TrackSortOrder,
+    },
     /// Sort the albums listed by this key first, as `SetTrackSort`. Dropped
     /// when albums are not shown, or a page is open.
     SetAlbumSort(AlbumSortOrder),
@@ -93,15 +155,6 @@ pub enum CatalogCommand {
     /// track or library on the device uses (`plan_removal` counts them).
     /// Covers stay in the device storage.
     DeleteTracks(DownloadScope),
-    /// Show only the tracks, albums and artists that are on this device.
-    /// Closes any page; the tracks listed restart at the first row.
-    SetLocalOnly(bool),
-    /// List the tracks with all these tags (`Some(empty)`: those without
-    /// tags, `None`: all). Closes any page; the tracks listed restart at the
-    /// first row.
-    SetTagFilter {
-        tag_ids: Option<Vec<TagId>>,
-    },
     RefreshLibrary,
 }
 

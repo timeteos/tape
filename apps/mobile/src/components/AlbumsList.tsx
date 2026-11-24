@@ -40,7 +40,6 @@ export default function AlbumsList({
   scrollMemory,
   topInset,
   scrollY,
-  onScrub,
 }: {
   albums: AlbumDataDto;
   /** Whether only what is on this phone is listed: it changes the empty text, and the core starts the listing anew. */
@@ -55,8 +54,6 @@ export default function AlbumsList({
   topInset: number;
   /** Receives the list's scroll offset. */
   scrollY: SharedValue<number>;
-  /** Told when the rail is being dragged. */
-  onScrub: (scrubbing: boolean) => void;
 }) {
   const width = useCoverWidth();
   // A line is as high whatever its albums: the rail knows where a row is.
@@ -74,7 +71,6 @@ export default function AlbumsList({
     columns: GRID_COLUMNS,
     bottom: LIST_PADDING_BOTTOM,
     total: albums.totalCount,
-    onScrub,
   });
   const data = useWindowedRows(albums);
   const onViewableItemsChanged = useViewableRange(onVisibleRangeChange);

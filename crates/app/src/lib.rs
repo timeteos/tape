@@ -34,9 +34,9 @@ mod tests;
 mod view_models;
 
 pub use commands::{
-    AppCommand, CatalogCommand, DeviceCommand, DownloadScope, FileCommand, ImportCommand,
-    NewTagContent, NotificationCommand, OnboardingCommand, Order, Page, PlaybackCommand,
-    QueueSource, TagCommand,
+    AppCommand, CatalogCommand, CatalogRequest, DeviceCommand, DownloadScope, FileCommand, GroupBy,
+    ImportCommand, NewTagContent, NotificationCommand, OnboardingCommand, Order, Page,
+    PlaybackCommand, QueueSource, RequestType, TagCommand, TagSelection,
 };
 pub use devices::replication::CatalogLog;
 pub use error::{AppError, AppResult};
@@ -47,8 +47,8 @@ pub use files::importer::{
 };
 pub use runtime::{CommandSender, CommandView, ViewNode};
 pub use settings::{
-    DeviceSettings, DeviceSettingsChange, ListingKind, ListingView, NotificationPreferences,
-    RailSide, RowDensity, TagSelection, TextSize, ThemeChoice, TrackColumn, TrackColumns,
+    DeviceSettings, DeviceSettingsChange, NotificationPreferences, RailSide, RowDensity, TextSize,
+    ThemeChoice, TrackColumn, TrackColumns,
 };
 pub use state::app::AppView;
 pub use state::onboarding::OnboardingView;

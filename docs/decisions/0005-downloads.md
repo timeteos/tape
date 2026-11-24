@@ -289,15 +289,10 @@ The catalog says which blobs a track, an album or a tag needs
 (`AcquiredFile` and `ReleasedFile`, [0001](0001-operation-log-and-replication.md),
 section 4): reports, never read to play or send a file.
 
-**The "on this device" filter.** `CatalogCommand::SetLocalOnly(bool)`, kept with the
-catalog's state like the search, shows the tracks, albums and artists with
-`tracks.availability = 'local'`, and combines with tags and search: albums and
-artists are those with at least one track that matches. This works in SQL because
-the column is in the library's database, whereas `storage` is not. Artist queries
-take no filter today and are extended for it. The page of an album or an artist
-ignores the filter, so that what is missing there can be seen and downloaded. The
-filter can show a `missing` file (same section of 0001). For each track, the UI can
-list the members reported in `remote_storage`.
+**The "on this device" filter.** `CatalogRequest.local_only` lists tracks
+available locally and All Music albums and artists with at least one local
+track. On tag views it narrows the matching tracks. Album and artist detail
+pages include remote tracks so their files can be downloaded.
 
 **The `downloading` table.** Counting a collection's files being downloaded
 needs `storage` joined with the library's tracks, two databases. So the

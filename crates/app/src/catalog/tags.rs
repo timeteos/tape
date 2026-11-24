@@ -1,11 +1,8 @@
-use std::collections::HashSet;
-
 use tape_catalog::Tag;
 use tape_core::ops::{MAX_TAG_NAME_CHARS, TagField, TagValue};
 use tape_core::{AlbumId, TagId, TrackId};
 
 use crate::state::app::AppState;
-use crate::state::catalog_state::sorted_tags;
 use crate::store::Library;
 use crate::{
     AppError, AppResult, NewTagContent, TagCommand, TagViewModel, TagsViewModel, TrackTagsViewModel,
@@ -162,44 +159,6 @@ pub(crate) async fn add_tracks(
     Ok(())
 }
 
-/// Select these tags (the unknown ones dropped, and all the music when none is
-/// known): the listing shown is the one
-/// the new selection last showed, with its sort; the one shown now when it
-/// has none, and the selection remembers it.
-pub(crate) async fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) -> AppResult<()> {
-    let known_tags: HashSet<_> = state
-        .tags
-        .current()
-        .tags
-        .into_iter()
-        .map(|tag| tag.id)
-        .collect();
-    // A selection of tags that are all gone is all the music, not the songs
-    // without a tag, which only an empty selection means.
-    let valid_tag_ids = tag_ids.and_then(|tag_ids| {
-        let asked = tag_ids.len();
-        let known: Vec<_> = tag_ids
-            .into_iter()
-            .filter(|tag_id| known_tags.contains(tag_id))
-            .collect();
-        (asked == 0 || !known.is_empty()).then(|| sorted_tags(known))
-    });
-
-    let current = state
-        .catalog_state
-        .read(|catalog| catalog.library.shown.clone());
-    let selection = crate::TagSelection::from_sorted_tags(valid_tag_ids.as_deref());
-    let row = state.device.listing_view(&selection);
-    let kind = row.kind.unwrap_or(current.kind());
-    let shown = super::shown(&row, &valid_tag_ids, kind);
-    state
-        .device
-        .update_settings(|settings| settings.set_listing_kind(selection, kind))
-        .await?;
-    state.update_catalog_state(|catalog| catalog.set_selected_tags(valid_tag_ids, shown));
-    Ok(())
-}
-
 /// The tags, and the files of each and of the library.
 pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
     let tags = tag_views(library, library.catalog.list_tags().await?).await?;
@@ -207,8 +166,7 @@ pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
     let library_files = library.catalog.collection_files(&all).await?;
     Ok(TagsViewModel {
         tags,
-        selected_tags: None,
-        local_only: false,
+        request: Default::default(),
         library_files,
     })
 }
@@ -246,22 +204,32 @@ pub(crate) async fn tag_views(library: &Library, tags: Vec<Tag>) -> AppResult<Ve
 /// data changed (`crate::projection`).
 pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
     let fresh = tags_view(&state.library).await?;
-    // A selection holding a deleted tag becomes the one without it, which
-    // shows the listing that selection remembers.
-    let deleted = state
-        .catalog_state
-        .read(|catalog| catalog.library.selected_tags.clone())
-        .filter(|selected| {
-            selected
-                .iter()
-                .any(|id| !fresh.tags.iter().any(|tag| tag.id == *id))
-        });
     state.tags.update(|tags| {
         tags.tags = fresh.tags;
         tags.library_files = fresh.library_files;
     });
-    if deleted.is_some() {
-        set_filter(state, deleted).await?;
+    // Keep the remaining tags, or return to All Music if the last one was deleted.
+    let request = state
+        .catalog_state
+        .read(|catalog| catalog.library.shown.request());
+    let group = state
+        .device
+        .settings
+        .read(|settings| settings.all_music_group_by);
+    if let Some(resolved) = state
+        .tags
+        .read(|tags| super::resolve_tags(&request, &tags.tags, group))
+    {
+        let shown = state
+            .device
+            .settings
+            .read(|settings| super::shown(settings, resolved));
+        // The current projection will read the updated listing directly.
+        state.catalog_state.update(|catalog| {
+            if catalog.library.shown.request() == request {
+                catalog.show(shown, catalog.library.local_only);
+            }
+        });
     }
     // A menu may be open on a track whose tags just changed.
     if let Some(track_id) = state.track_tags.current().track_id {

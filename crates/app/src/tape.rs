@@ -417,8 +417,15 @@ impl TapeApp {
         // The library is shown with its content from the start, in the
         // listing and order all the music last had on this device; the home
         // page is shown over it where the app has one.
-        let shown = crate::catalog::first_listing(&state).await;
-        state.catalog_state.update(|catalog| catalog.show(shown));
+        let shown = state.device.settings.read(|settings| {
+            crate::catalog::shown(
+                settings,
+                crate::RequestType::FullLibrary(settings.all_music_group_by),
+            )
+        });
+        state
+            .catalog_state
+            .update(|catalog| catalog.show(shown, false));
         crate::projection::compute_library(&state)
             .await
             .map_err(|error| AppError::Failed(format!("failed to load the library: {error}")))?;

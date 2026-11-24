@@ -2,7 +2,10 @@
 //! header that edits the selected tag.
 
 use gpui::Pixels;
-use tape_app::{AppCommand, CatalogCommand, NewTagContent, TagCommand};
+use tape_app::{
+    AppCommand, CatalogCommand, CatalogRequest, NewTagContent, RequestType, TagCommand,
+    TagSelection,
+};
 use tape_core::ops::MAX_TAG_NAME_CHARS;
 use tape_core::{TagId, TrackId};
 
@@ -58,7 +61,7 @@ impl TapeRoot {
             let name = cx.new(|cx| {
                 TextInput::new(tag.name.clone(), cx)
                     .with_max_chars(MAX_TAG_NAME_CHARS)
-                    .bare(15., |theme| theme.text_primary, gpui::FontWeight::SEMIBOLD)
+                    .bare(24., |theme| theme.text_primary, gpui::FontWeight::SEMIBOLD)
             });
             let description = cx.new(|cx| {
                 let mut input = TextInput::new(tag.description.clone().unwrap_or_default(), cx)
@@ -271,19 +274,28 @@ impl TapeRoot {
         self.close_overlay(window, cx);
     }
 
-    pub(crate) fn set_tag_filter(
-        &mut self,
-        selected_tags: Option<std::collections::HashSet<tape_core::TagId>>,
-    ) {
-        // The selection is owned by the core and comes back through
-        // `tags_view.selected_tags` with the filtered catalog. Mirror it
-        // optimistically so a quick second click builds on this one.
-        self.tags_view.selected_tags = selected_tags
-            .as_ref()
-            .map(|tags| tags.iter().cloned().collect());
+    pub(crate) fn set_tag_filter(&mut self, selected_tags: Option<TagSelection>) {
+        let request = match selected_tags {
+            Some(tags) => RequestType::TagView(tags),
+            None => RequestType::FullLibrary(self.settings.all_music_group_by),
+        };
         self.dispatch(AppCommand::HideHome);
-        self.dispatch(AppCommand::Catalog(CatalogCommand::SetTagFilter {
-            tag_ids: selected_tags.map(|tags| tags.into_iter().collect()),
-        }));
+        self.show_catalog(request, self.requested_catalog().local_only);
+    }
+
+    pub(crate) fn show_catalog(&mut self, request: RequestType, local_only: bool) {
+        let request = CatalogRequest {
+            request,
+            local_only,
+        };
+        if self.dispatch(AppCommand::Catalog(CatalogCommand::Show(request.clone()))) {
+            self.pending_catalog = Some(request);
+        }
+    }
+
+    pub(crate) fn requested_catalog(&self) -> &CatalogRequest {
+        self.pending_catalog
+            .as_ref()
+            .unwrap_or(&self.tags_view.request)
     }
 }
