@@ -1,52 +1,74 @@
 import type { ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import Animated, {
   useAnimatedScrollHandler,
   useAnimatedStyle,
   type SharedValue,
 } from "react-native-reanimated";
-import { HEADING_HEIGHT } from "./CatalogHeading";
-import { PLAY_BAR_HEIGHT } from "./PlayBar";
 import { colors } from "./theme";
 
 /** The height of the Library's tab row. */
 export const TAB_BAR_HEIGHT = 44;
-/** What scrolls away with the catalog: the heading and the Play bar. */
-export const COLLAPSING_HEIGHT = HEADING_HEIGHT + PLAY_BAR_HEIGHT;
-/** The whole top of the Library, which each list leaves free at its top. */
-export const CATALOG_TOP = COLLAPSING_HEIGHT + TAB_BAR_HEIGHT;
 
 /**
- * The top of the Library: the heading, the Play bar and the tab row, over its
- * lists. Each list leaves [`CATALOG_TOP`] free at its top (`TopInset`), and
- * the offset of the list on screen moves this up with its first rows: the
- * heading and the Play bar scroll away, the tab row stays under the screen's
- * header. `offsets` are those of the lists, one per page of the pager, and
- * `page` is where the pager is (1.5: halfway from the second page to the
- * third): swiping between two lists moves this from the collapse of one to
- * the collapse of the other, at the pace of the swipe. Place it after the
- * lists, in a view that clips.
+ * The top of the Library: the heading (`collapsing`) and the tab row (`tabs`),
+ * over its lists. The heading's height depends on what it shows: it is
+ * measured, reported to `onHeight`, and given back as `height`: for each
+ * `headingKey`, it is measured again whatever its height, since a heading that
+ * is as high as the one before reports nothing. Each list
+ * leaves `height + TAB_BAR_HEIGHT` free at its top (`TopInset`), and the
+ * offset of the list on screen moves this up with its first rows: the heading
+ * scrolls away, the tab row stays under the screen's header. `offsets` are
+ * those of the lists, one per page of the pager, and `page` is where the
+ * pager is (1.5: halfway from the second page to the third): swiping between
+ * two lists moves this from the collapse of one to the collapse of the other,
+ * at the pace of the swipe. Place it after the lists, in a view that clips.
+ *
+ * It is over the lists, and a touch goes through what it does not draw as a
+ * control: the lists' own `TopInset` is exactly under it, so a swipe on the
+ * picture, the text or the gaps scrolls the list, natively, with its
+ * momentum and bounce, as on an album's page. Only a control (a button, the
+ * tab row) takes its touch, and a swipe that starts on one does not scroll:
+ * whoever fills `collapsing` makes what is not a control `pointerEvents` "none"
+ * or "box-none".
  */
 export function CollapsingCatalogTop({
   offsets,
   page,
-  children,
+  height,
+  headingKey,
+  onHeight,
+  collapsing,
+  tabs,
 }: {
   offsets: SharedValue<number>[];
   page: SharedValue<number>;
-  children: ReactNode;
+  /** The heading's height, as `onHeight` last gave it. */
+  height: number;
+  /** What the heading is of: it is measured again when this changes. */
+  headingKey: string;
+  onHeight: (height: number) => void;
+  collapsing: ReactNode;
+  tabs: ReactNode;
 }) {
   const style = useAnimatedStyle(() => {
     const position = Math.min(Math.max(page.get(), 0), offsets.length - 1);
     const from = Math.min(Math.floor(position), offsets.length - 2);
     const collapse = (list: number) =>
-      Math.min(Math.max(offsets[list].get(), 0), COLLAPSING_HEIGHT);
+      Math.min(Math.max(offsets[list].get(), 0), height);
     const a = collapse(from);
     const b = collapse(from + 1);
     return { transform: [{ translateY: -(a + (b - a) * (position - from)) }] };
   });
+  const measure = (event: LayoutChangeEvent) =>
+    onHeight(Math.ceil(event.nativeEvent.layout.height));
   return (
-    <Animated.View style={[styles.top, style]}>{children}</Animated.View>
+    <Animated.View pointerEvents="box-none" style={[styles.top, style]}>
+      <View key={headingKey} pointerEvents="box-none" onLayout={measure}>
+        {collapsing}
+      </View>
+      {tabs}
+    </Animated.View>
   );
 }
 
@@ -65,7 +87,6 @@ export function useOffsetScrollHandler(offset: SharedValue<number>) {
 const styles = StyleSheet.create({
   top: {
     backgroundColor: colors.background,
-    height: CATALOG_TOP,
     left: 0,
     position: "absolute",
     right: 0,

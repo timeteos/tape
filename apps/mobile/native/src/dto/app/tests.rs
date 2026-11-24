@@ -252,6 +252,35 @@ fn library_header_carries_full_listing_totals_without_loaded_rows() {
 }
 
 #[test]
+fn library_view_names_the_tags_its_listing_was_read_under() {
+    let listing = |tags: Option<Vec<tape_core::TagId>>| {
+        let view = tape_app::CatalogViewModel::Tracks(tape_app::TracksViewModel {
+            window: tape_app::ListingWindow {
+                metadata: tape_app::ListingMetadata {
+                    filter: tape_app::ListingFilter {
+                        tags,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        serde_json::to_value(LibraryViewDto::new(view, false).unwrap()).unwrap()
+    };
+    assert_eq!(listing(None)["listingTags"], serde_json::Value::Null);
+    assert_eq!(
+        listing(Some(Vec::new()))["listingTags"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        listing(Some(vec![tape_core::TagId("a".into())]))["listingTags"],
+        serde_json::json!(["a"])
+    );
+}
+
+#[test]
 fn removal_plans_count_the_files_an_automatic_download_tag_keeps() {
     let plan = crate::dto::RemovalPlanDto::from(tape_app::RemovalPlan {
         scope_tracks: 5,

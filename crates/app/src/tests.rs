@@ -7341,6 +7341,33 @@ fn deleting_a_selected_tag_shows_what_the_remaining_selection_last_showed() {
     assert_eq!(tags.tags.len(), 1);
 }
 
+#[test]
+fn deleting_the_only_selected_tag_shows_all_the_music_not_untagged() {
+    use crate::CatalogCommand;
+    let (_dir, _app, view) = app_with_two_local_tracks();
+    let (x, _y) = two_tags(&view);
+    let select = |tag_ids| catalog_command(&view, CatalogCommand::SetTagFilter { tag_ids });
+
+    // An empty selection is the songs without a tag, and stays so.
+    select(Some(Vec::new()));
+    wait_for(view.views.tags.updates.clone(), |tags| {
+        tags.selected_tags.as_deref() == Some(&[])
+    });
+
+    select(Some(vec![x.clone()]));
+    wait_for(view.views.tags.updates.clone(), |tags| {
+        tags.selected_tags.as_deref() == Some(std::slice::from_ref(&x))
+    });
+    dispatch(
+        &view,
+        crate::AppCommand::Tags(crate::TagCommand::DeleteTag { tag_id: x }),
+    );
+    let tags = wait_for(view.views.tags.updates.clone(), |tags| {
+        tags.tags.len() == 1 && tags.selected_tags.is_none()
+    });
+    assert_eq!(tags.selected_tags, None);
+}
+
 /// Exporting copies each track this device has with the library's current
 /// fields under `Artist/Album`, writes each tag as a playlist in its order,
 /// reports the tracks whose file is missing, and replaces no file.

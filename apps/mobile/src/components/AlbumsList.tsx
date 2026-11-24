@@ -1,9 +1,20 @@
 import { useRef } from "react";
-import { FlatList, Image, PixelRatio, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { FlatList, Image, Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { type SharedValue } from "react-native-reanimated";
 import { TopInset } from "./CollapsingCatalog";
 import { useCatalogListScroll, type ScrollMemory } from "./scrollMemory";
 import Rail, { RAIL_WIDTH } from "./Rail";
+import {
+  CAPTION_HEIGHT,
+  COVER_RADIUS,
+  GRID_COLUMNS,
+  GRID_GAP,
+  GRID_GUTTER,
+  GRID_ROW_GAP,
+  SUBTITLE_LINE,
+  TITLE_LINE,
+  useCoverWidth,
+} from "./albumGrid";
 import SharedIcon from "./SharedIcon";
 import { CollectionBadge } from "./Downloads";
 import { colors } from "./theme";
@@ -11,18 +22,8 @@ import { imageUri } from "@/src/tape/useAppSnapshot";
 import type { AlbumDataDto, AlbumRowDto } from "@/src/tape/types";
 import { isPlaceholder, useViewableRange, useWindowedRows } from "./useWindowedRows";
 
-const GUTTER = 16;
-const GRID_GAP = 12;
-
-const COLUMNS = 2;
 const LIST_PADDING_TOP = 14;
 const LIST_PADDING_BOTTOM = 24;
-/** Under a cover: the title's line (after 8) and the artist's (after 2). */
-const TITLE_LINE = 18;
-const ARTIST_LINE = 16;
-const CAPTION_HEIGHT = 8 + TITLE_LINE + 2 + ARTIST_LINE;
-/** Between two lines of albums. */
-const ROW_GAP = 18;
 const VIEWABILITY = { minimumViewTime: 200, itemVisiblePercentThreshold: 50 };
 
 /**
@@ -57,14 +58,10 @@ export default function AlbumsList({
   /** Told when the rail is being dragged. */
   onScrub: (scrubbing: boolean) => void;
 }) {
-  // The covers are on whole pixels, so that a line is as high as the offsets
-  // computed for it say, however many there are.
-  const width = PixelRatio.roundToNearestPixel(
-    (useWindowDimensions().width - GUTTER - RAIL_WIDTH - GRID_GAP) / COLUMNS,
-  );
+  const width = useCoverWidth();
   // A line is as high whatever its albums: the rail knows where a row is.
   const cell = { width, height: width + CAPTION_HEIGHT };
-  const rowHeight = cell.height + ROW_GAP;
+  const rowHeight = cell.height + GRID_ROW_GAP;
   const list = useRef<FlatList>(null);
   const { onLayout, scrollProps, railProps } = useCatalogListScroll({
     list,
@@ -74,7 +71,7 @@ export default function AlbumsList({
     topInset,
     contentTop: topInset + LIST_PADDING_TOP,
     rowHeight,
-    columns: COLUMNS,
+    columns: GRID_COLUMNS,
     bottom: LIST_PADDING_BOTTOM,
     total: albums.totalCount,
     onScrub,
@@ -95,7 +92,7 @@ export default function AlbumsList({
       getItemLayout={getItemLayout}
       data={data}
       ListHeaderComponent={<TopInset height={topInset} />}
-      numColumns={COLUMNS}
+      numColumns={GRID_COLUMNS}
       keyExtractor={(a) => (isPlaceholder(a) ? a.id : a.albumId)}
       onViewableItemsChanged={onViewableItemsChanged}
       viewabilityConfig={VIEWABILITY}
@@ -145,20 +142,20 @@ export default function AlbumsList({
 const styles = StyleSheet.create({
   page: { flex: 1 },
   // The rail has the room on the right.
-  list: { paddingLeft: GUTTER, paddingRight: RAIL_WIDTH, paddingTop: LIST_PADDING_TOP, paddingBottom: LIST_PADDING_BOTTOM },
+  list: { paddingLeft: GRID_GUTTER, paddingRight: RAIL_WIDTH, paddingTop: LIST_PADDING_TOP, paddingBottom: LIST_PADDING_BOTTOM },
   columns: { gap: GRID_GAP },
-  album: { marginBottom: ROW_GAP },
+  album: { marginBottom: GRID_ROW_GAP },
   art: {
     width: "100%",
     aspectRatio: 1,
-    borderRadius: 6,
+    borderRadius: COVER_RADIUS,
     backgroundColor: colors.surface,
     alignItems: "center",
     justifyContent: "center",
   },
   title: { color: colors.text, fontSize: 14, fontWeight: "500", lineHeight: TITLE_LINE, marginTop: 8 },
-  meta: { flexDirection: "row", alignItems: "center", gap: 6, height: ARTIST_LINE, marginTop: 2 },
-  subtitle: { color: colors.muted, fontSize: 12, lineHeight: ARTIST_LINE, flexShrink: 1 },
+  meta: { flexDirection: "row", alignItems: "center", gap: 6, height: SUBTITLE_LINE, marginTop: 2 },
+  subtitle: { color: colors.muted, fontSize: 12, lineHeight: SUBTITLE_LINE, flexShrink: 1 },
   empty: { color: colors.secondary, paddingVertical: 24, textAlign: "center" },
   skeleton: { height: 10, borderRadius: 5, backgroundColor: colors.surface },
   pressed: { opacity: 0.65 },

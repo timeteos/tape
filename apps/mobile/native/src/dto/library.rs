@@ -47,6 +47,10 @@ pub enum LibraryDataDto {
 #[serde(rename_all = "camelCase")]
 pub struct LibraryViewDto {
     pub header: LibraryHeaderDto,
+    /// The tag selection the listing was read under: `None` is all the music,
+    /// and also what a page (an album, an artist) has. It can differ for a
+    /// moment from `TagsDto`'s, which is patched separately.
+    pub listing_tags: Option<Vec<String>>,
     pub selected_track_id: Option<String>,
     pub local_only: bool,
     pub data: LibraryDataDto,
@@ -599,11 +603,15 @@ impl LibraryViewDto {
         let listing = value.listing();
         let totals = listing.map(|listing| listing.totals).unwrap_or_default();
         let local_only = listing.map_or(local_only, |listing| listing.filter.local_only);
+        let listing_tags = listing
+            .and_then(|listing| listing.filter.tags.as_ref())
+            .map(|tags| tags.iter().map(|tag| tag.0.clone()).collect());
         let mut header = header_for(group);
         header.duration_seconds = totals.duration_seconds;
         header.downloaded_bytes = totals.downloaded_bytes;
         Ok(Self {
             header,
+            listing_tags,
             selected_track_id: None,
             local_only,
             data: value.try_into()?,

@@ -32,6 +32,8 @@ const MAX_GROWTH = 18;
 const SPREAD = 3;
 /** The share of the room the rail takes: as on the desktop, centered. */
 const HEIGHT_SHARE = 0.8;
+/** The rail is not seen while its length is under this, and is whole from twice it: it grows as the top of the Library scrolls away. */
+const MIN_LENGTH = 48;
 const CARD_HEIGHT = 32;
 const CARD_MAX_WIDTH = 240;
 
@@ -48,7 +50,8 @@ function magnification(distance: number) {
  * of the rail's height. The tick of the first row on screen is drawn larger.
  * A finger on the rail grows the ticks near it and shows a card with the label
  * of the nearest one; pressing and dragging puts that tick's row at the top of
- * the list. Not drawn when the list does not scroll.
+ * the list. Not drawn when the list does not scroll, and faded in as the top
+ * of the Library leaves it room.
  *
  * The rail takes its share of the list's part that shows: under the top of the
  * Library, which scrolls away, so the rail grows with it. While a finger is on
@@ -106,8 +109,10 @@ export default function Rail({
   const step = Math.max(rail.step, 1);
   const ticks = rail.ticks.length;
   const contentHeight = top + Math.ceil(total / columns) * rowHeight + bottom;
+  // Not whether the top of the Library leaves room now: a tall one (a tag's
+  // picture and description) covers the list until it scrolls away.
   const scrolls =
-    height > inset && contentHeight > height && ticks > 0 && total > 0;
+    height > covered && contentHeight > height && ticks > 0 && total > 0;
 
   // Where the rail is: its share of the list under what covers it now.
   const placeOf = (offset: number) => {
@@ -123,6 +128,16 @@ export default function Rail({
     () => placeOf(scrollY.get()),
     (next) => {
       if (!held.get()) place.set(next);
+    },
+  );
+
+  // Whether the rail is long enough to be seen: until then it takes no touch,
+  // so that a swipe there goes to the list under it.
+  const [visible, setVisible] = useState(() => placeOf(0).length >= MIN_LENGTH);
+  useAnimatedReaction(
+    () => place.get().length >= MIN_LENGTH,
+    (now, before) => {
+      if (now !== before) scheduleOnRN(setVisible, now);
     },
   );
 
@@ -148,8 +163,10 @@ export default function Rail({
   // The finger at `y`: the ticks near it grow; `jump` goes to the nearest tick.
   const touch = (y: number, jump: boolean) => {
     "worklet";
-    held.set(true);
     const length = place.get().length;
+    // Not seen yet (the top of the Library still covers the list): not touched.
+    if (length < MIN_LENGTH) return;
+    held.set(true);
     const clamped = Math.min(Math.max(y, 0), length);
     pointer.set(clamped);
     if (!jump) return;
@@ -169,6 +186,7 @@ export default function Rail({
     scheduleOnRN(release);
   };
   const pan = usePanGesture({
+    enabled: visible,
     activeOffsetY: [-4, 4],
     failOffsetX: [-12, 12],
     onBegin: (event) => {
@@ -191,6 +209,7 @@ export default function Rail({
     },
   });
   const tap = useTapGesture({
+    enabled: visible,
     maxDistance: 10,
     onBegin: (event) => {
       "worklet";
@@ -208,10 +227,14 @@ export default function Rail({
   const gesture = useCompetingGestures(pan, tap);
 
   const label = touched == null ? null : rail.ticks[touched];
-  const railStyle = useAnimatedStyle(() => ({
-    top: place.get().top,
-    height: place.get().length,
-  }));
+  const railStyle = useAnimatedStyle(() => {
+    const { top, length } = place.get();
+    return {
+      top,
+      height: length,
+      opacity: Math.min(Math.max((length - MIN_LENGTH) / MIN_LENGTH, 0), 1),
+    };
+  });
   // The card beside the touched tick: its share of the rail.
   const touchedShare = touched == null ? 0 : (touched * step) / total;
   const cardStyle = useAnimatedStyle(() => ({
@@ -224,6 +247,7 @@ export default function Rail({
           <Animated.View
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
+            pointerEvents={visible ? "auto" : "none"}
             style={[styles.rail, railStyle]}
           >
             {rail.ticks.map((_, i) => (

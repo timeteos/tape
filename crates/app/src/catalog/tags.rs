@@ -162,7 +162,8 @@ pub(crate) async fn add_tracks(
     Ok(())
 }
 
-/// Select these tags (the unknown ones dropped): the listing shown is the one
+/// Select these tags (the unknown ones dropped, and all the music when none is
+/// known): the listing shown is the one
 /// the new selection last showed, with its sort; the one shown now when it
 /// has none, and the selection remembers it.
 pub(crate) async fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) -> AppResult<()> {
@@ -173,13 +174,15 @@ pub(crate) async fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) ->
         .into_iter()
         .map(|tag| tag.id)
         .collect();
-    let valid_tag_ids = tag_ids.map(|tag_ids| {
-        sorted_tags(
-            tag_ids
-                .into_iter()
-                .filter(|tag_id| known_tags.contains(tag_id))
-                .collect(),
-        )
+    // A selection of tags that are all gone is all the music, not the songs
+    // without a tag, which only an empty selection means.
+    let valid_tag_ids = tag_ids.and_then(|tag_ids| {
+        let asked = tag_ids.len();
+        let known: Vec<_> = tag_ids
+            .into_iter()
+            .filter(|tag_id| known_tags.contains(tag_id))
+            .collect();
+        (asked == 0 || !known.is_empty()).then(|| sorted_tags(known))
     });
 
     let current = state
@@ -226,7 +229,11 @@ pub(crate) async fn tag_views(library: &Library, tags: Vec<Tag>) -> AppResult<Ve
             has_image: tag.image.is_some(),
             description: tag.description,
             image_path: tag.image.as_ref().and_then(|(blob, _)| {
-                library.artwork_path_for_view(Some(blob), local.path(Some(blob)), 192)
+                library.artwork_path_for_view(
+                    Some(blob),
+                    local.path(Some(blob)),
+                    super::TAG_ARTWORK_EDGE_PX,
+                )
             }),
             files: files.get(&tag.id).copied().unwrap_or_default(),
             id: tag.id,

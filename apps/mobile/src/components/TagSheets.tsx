@@ -2,10 +2,9 @@ import { useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import SharedIcon from "./SharedIcon";
-import { ActionRow, MUTED, RED, SheetBack, SheetFrame, TEXT } from "./Sheet";
+import { ActionRow, MUTED, RED, SheetBack, TEXT } from "./Sheet";
 import { colors } from "./theme";
-import { tapeMobileClient } from "@/src/tape/client";
-import { charCount, MAX_TAG_NAME_CHARS, normalizeTagName, showFailure } from "@/src/tape/tags";
+import { charCount, normalizeTagName } from "@/src/tape/tags";
 import type { TagDto } from "@/src/tape/types";
 
 /**
@@ -184,27 +183,6 @@ export function TextEntryView({
         </Pressable>
       </View>
     </>
-  );
-}
-
-/** A sheet asking for the name of a new tag. */
-export function NewTagSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
-  return (
-    <SheetFrame visible={visible} onClose={onClose}>
-      {visible ? (
-        <TextEntryView
-          title="New tag"
-          placeholder="Tag name"
-          submitLabel="Create"
-          maxLength={MAX_TAG_NAME_CHARS}
-          onBack={onClose}
-          onSubmit={(name) => {
-            tapeMobileClient.createTag(name).catch(showFailure);
-            onClose();
-          }}
-        />
-      ) : null}
-    </SheetFrame>
   );
 }
 

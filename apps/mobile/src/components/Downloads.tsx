@@ -201,7 +201,7 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
       break;
   }
   return (
-    <View style={styles.collection}>
+    <View pointerEvents="box-none" style={styles.collection}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
@@ -211,7 +211,8 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
       >
         {icon}
       </Pressable>
-      <View>
+      {/* The text takes no touch: on a page's heading a swipe on it scrolls. */}
+      <View pointerEvents="none">
         <Text style={styles.info}>{lines[0]}</Text>
         <Text style={styles.info}>{lines[1]}</Text>
       </View>
@@ -284,6 +285,22 @@ function tagOrderNeighbours(app: AppDto | null, trackId: string) {
  * the tags, a name or a description turns the sheet to that page.
  */
 export function FileActions({ target, onClose }: { target: ActionsTarget | null; onClose: () => void }) {
+  const { content, ownScroll, onBack } = useFileActions(target, onClose);
+  return (
+    <SheetFrame visible={target != null} ownScroll={ownScroll} onClose={onClose} onBack={onBack}>
+      {content}
+    </SheetFrame>
+  );
+}
+
+/**
+ * The pages of [`FileActions`] without their frame: what the sheet shows for
+ * `target` (nothing for `null`), whether the frame scrolls it itself, and what
+ * the system's back button does. A sheet that has a page of its own for the
+ * actions (the Library's "Show") uses this inside its frame: a modal is never
+ * opened over a modal.
+ */
+export function useFileActions(target: ActionsTarget | null, onClose: () => void) {
   const app = useApp();
   const queue = target == null ? null : queueSource(target.scope);
   // The plans of the target they were counted for.
@@ -517,16 +534,11 @@ export function FileActions({ target, onClose }: { target: ActionsTarget | null;
       </>
     );
   }
-  return (
-    <SheetFrame
-      visible={target != null}
-      ownScroll={page === "tags" || page === "addToTag"}
-      onClose={onClose}
-      onBack={page != null ? goBack : undefined}
-    >
-      {content}
-    </SheetFrame>
-  );
+  return {
+    content,
+    ownScroll: page === "tags" || page === "addToTag",
+    onBack: page != null ? goBack : undefined,
+  };
 }
 
 /** An arrow pointing up (`-90deg`) or down. */
