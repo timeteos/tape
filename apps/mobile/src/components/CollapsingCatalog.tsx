@@ -23,6 +23,14 @@ export const TAB_BAR_HEIGHT = 44;
  * pager is (1.5: halfway from the second page to the third): swiping between
  * two lists moves this from the collapse of one to the collapse of the other,
  * at the pace of the swipe. Place it after the lists, in a view that clips.
+ *
+ * It is over the lists, and a touch goes through what it does not draw as a
+ * control: the lists' own `TopInset` is exactly under it, so a swipe on the
+ * picture, the text or the gaps scrolls the list, natively, with its
+ * momentum and bounce, as on an album's page. Only a control (a button, the
+ * tab row) takes its touch, and a swipe that starts on one does not scroll:
+ * whoever fills `collapsing` makes what is not a control `pointerEvents` "none"
+ * or "box-none".
  */
 export function CollapsingCatalogTop({
   offsets,
@@ -55,8 +63,8 @@ export function CollapsingCatalogTop({
   const measure = (event: LayoutChangeEvent) =>
     onHeight(Math.ceil(event.nativeEvent.layout.height));
   return (
-    <Animated.View style={[styles.top, style]}>
-      <View key={headingKey} onLayout={measure}>
+    <Animated.View pointerEvents="box-none" style={[styles.top, style]}>
+      <View key={headingKey} pointerEvents="box-none" onLayout={measure}>
         {collapsing}
       </View>
       {tabs}

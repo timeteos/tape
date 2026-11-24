@@ -201,7 +201,7 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
       break;
   }
   return (
-    <View style={styles.collection}>
+    <View pointerEvents="box-none" style={styles.collection}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
@@ -211,7 +211,8 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
       >
         {icon}
       </Pressable>
-      <View>
+      {/* The text takes no touch: on a page's heading a swipe on it scrolls. */}
+      <View pointerEvents="none">
         <Text style={styles.info}>{lines[0]}</Text>
         <Text style={styles.info}>{lines[1]}</Text>
       </View>

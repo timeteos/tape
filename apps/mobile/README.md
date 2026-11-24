@@ -275,6 +275,12 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    place of the other tabs' titles. Tap a tab or swipe the catalog horizontally
    to switch (the pager is a native paging `ScrollView`).
    The player remains accessible. Vertical scrolling stays inside each list.
+   The heading and the tab row are over the lists, and let touches through to
+   the list under them (`pointerEvents`, the lists' `TopInset` spacer being
+   exactly there): a swipe on the picture, the description, the counts or the
+   gaps scrolls the list natively, with its momentum and bounce, as on an
+   album page. Only the controls take a touch (Play and Shuffle, the download
+   button, **more**, the tabs), and a swipe that starts on one does not scroll.
 5. The Library's title is a menu (a small chevron follows it): it opens the
    **Show** sheet, the tag selection as on desktop, a grid of tiles as big as
    the albums' (`albumGrid.ts` has their size): **All music** (no selection),

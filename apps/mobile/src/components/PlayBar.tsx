@@ -22,7 +22,7 @@ export default function PlayBar({
   onShuffle: () => void;
 }) {
   return (
-    <View style={styles.bar}>
+    <View pointerEvents="box-none" style={styles.bar}>
       <PlayBarButton icon="play" label="Play" primary disabled={disabled} onPress={onPlay} />
       <PlayBarButton icon="shuffle" label="Shuffle" disabled={disabled} onPress={onShuffle} />
     </View>

@@ -21,7 +21,9 @@ const DESCRIPTION_LINES = 4;
  * (and "Kept" when the phone downloads it by itself); for All music or
  * several tags, only the facts. `children` (the Play bar) goes under it.
  *
- * Its height depends on what it shows: whoever places it measures it.
+ * Its height depends on what it shows: whoever places it measures it. It is
+ * placed over a list, whose swipes it lets through: only its buttons take
+ * touches (`CollapsingCatalogTop`).
  */
 export default function CatalogHeading({
   facts,
@@ -37,24 +39,24 @@ export default function CatalogHeading({
   const { width } = useWindowDimensions();
   const size = Math.round(width * COVER_SHARE);
   return (
-    <View>
-      <View style={styles.top}>
+    <View pointerEvents="box-none">
+      <View pointerEvents="box-none" style={styles.top}>
         {tag?.imageUri ? (
           <Image
             accessibilityIgnoresInvertColors
             source={{ uri: imageUri(tag.imageUri) }}
-            style={[styles.picture, { width: size, height: size }]}
+            style={[styles.picture, styles.inert, { width: size, height: size }]}
           />
         ) : null}
         {tag?.description ? <Description key={tag.id} text={tag.description} /> : null}
-        <Text maxFontSizeMultiplier={1.3} style={styles.facts}>
+        <Text maxFontSizeMultiplier={1.3} style={[styles.facts, styles.inert]}>
           {facts}
         </Text>
         {tag ? (
-          <View style={styles.download}>
+          <View pointerEvents="box-none" style={styles.download}>
             <CollectionButton scope={tagScope(tag.id)} name={tag.name} files={tag.files} />
             {tag.autoDownload ? (
-              <View style={styles.kept}>
+              <View style={[styles.kept, styles.inert]}>
                 <SharedIcon name="download" size={12} color={colors.accent} />
                 <Text style={styles.keptText}>Kept</Text>
               </View>
@@ -67,26 +69,20 @@ export default function CatalogHeading({
   );
 }
 
-/** A tag's description: all of it, wrapping, cut after a few lines with "more". */
+/**
+ * A tag's description: all of it, wrapping, cut after a few lines with a
+ * "more" button. The text takes no touch, so that a swipe on it scrolls the
+ * list; the button is the only part that does.
+ */
 function Description({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   const [long, setLong] = useState(false);
   return (
-    <Pressable
-      // A description that fits is only text; a cut one is a button.
-      accessible={long}
-      accessibilityRole={long ? "button" : undefined}
-      accessibilityLabel={long ? `Description: ${text}` : undefined}
-      accessibilityHint={long ? (open ? "Shows fewer lines" : "Shows the whole description") : undefined}
-      accessibilityState={long ? { expanded: open } : undefined}
-      disabled={!long}
-      onPress={() => setOpen((was) => !was)}
-      style={styles.description}
-    >
+    <View pointerEvents="box-none" style={styles.description}>
       <Text
         maxFontSizeMultiplier={1.3}
         numberOfLines={open ? undefined : DESCRIPTION_LINES}
-        style={styles.descriptionText}
+        style={[styles.descriptionText, styles.inert]}
       >
         {text}
       </Text>
@@ -96,13 +92,23 @@ function Description({ text }: { text: string }) {
         importantForAccessibility="no-hide-descendants"
         maxFontSizeMultiplier={1.3}
         onTextLayout={(event) => setLong(event.nativeEvent.lines.length > DESCRIPTION_LINES)}
-        pointerEvents="none"
-        style={[styles.descriptionText, styles.measure]}
+        style={[styles.descriptionText, styles.measure, styles.inert]}
       >
         {text}
       </Text>
-      {long ? <Text style={styles.more}>{open ? "less" : "more"}</Text> : null}
-    </Pressable>
+      {long ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={open ? "Show fewer lines of the description" : "Show the whole description"}
+          accessibilityState={{ expanded: open }}
+          hitSlop={8}
+          onPress={() => setOpen((was) => !was)}
+          style={styles.moreButton}
+        >
+          <Text style={styles.more}>{open ? "less" : "more"}</Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
@@ -114,6 +120,9 @@ const styles = StyleSheet.create({
   measure: { left: 0, opacity: 0, position: "absolute", right: 0, top: 0 },
   descriptionText: { color: colors.secondary, fontSize: 14, lineHeight: 19, textAlign: "center" },
   more: { color: colors.accent, fontSize: 13, fontWeight: "600" },
+  moreButton: { paddingVertical: 4 },
+  // Takes no touch: it falls to the list under the heading, which scrolls.
+  inert: { pointerEvents: "none" },
   download: { alignItems: "center", flexDirection: "row", gap: 14 },
   kept: { alignItems: "center", flexDirection: "row", gap: 4 },
   keptText: { color: colors.accent, fontSize: 12 },
