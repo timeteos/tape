@@ -291,7 +291,10 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    closes it. The check in the corner of a tag's picture is the desktop's
    point indicator: it adds the tag to the selection or removes it (the songs
    with all the checked tags), and the sheet stays open over the Library that
-   follows; the checks show and compose at once, before the core answers. A
+   follows; the checks show and compose at once, before the core answers
+   (`tagSelection.ts`: requests go one at a time, only the latest is sent
+   after one, and what was asked for is kept until the core shows it, or
+   gives up with the core's error). A
    selection that loses all its tags (the last one is deleted, here or by a
    sync) is All music, and **Untagged** only what was chosen as such. A long
    press on a tag turns the sheet to its actions, and **New tag** to a name
@@ -307,7 +310,8 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    rise of 8 px) once the new heading is measured and its first rows are
    there, so that they are never laid out for the old heading (nor shown
    with the old selection's rows: the library patch carries the tags its
-   listing was read under, `listingTags`); the header's title crossfades. Sorting, filtering and tabs are not transitions. With
+   listing was read under, `listingTags`); the header's title crossfades. A selection whose listing does not come in 3 seconds
+   shows its error with **Try again** and **Show all music**, not a blank. Sorting, filtering and tabs are not transitions. With
    reduced motion the fades are short and nothing moves.
 6. Each catalog listing shows its full count, duration and downloaded size.
    Play and Shuffle queue local files across the full selection, including

@@ -131,6 +131,16 @@ export default function Rail({
     },
   );
 
+  // Whether the rail is long enough to be seen: until then it takes no touch,
+  // so that a swipe there goes to the list under it.
+  const [visible, setVisible] = useState(() => placeOf(0).length >= MIN_LENGTH);
+  useAnimatedReaction(
+    () => place.get().length >= MIN_LENGTH,
+    (now, before) => {
+      if (now !== before) scheduleOnRN(setVisible, now);
+    },
+  );
+
   // The tick of the first row on screen.
   const current = useDerivedValue(() => {
     const line = Math.max(0, Math.floor((scrollY.get() + covered - top) / rowHeight));
@@ -176,6 +186,7 @@ export default function Rail({
     scheduleOnRN(release);
   };
   const pan = usePanGesture({
+    enabled: visible,
     activeOffsetY: [-4, 4],
     failOffsetX: [-12, 12],
     onBegin: (event) => {
@@ -198,6 +209,7 @@ export default function Rail({
     },
   });
   const tap = useTapGesture({
+    enabled: visible,
     maxDistance: 10,
     onBegin: (event) => {
       "worklet";
@@ -235,6 +247,7 @@ export default function Rail({
           <Animated.View
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
+            pointerEvents={visible ? "auto" : "none"}
             style={[styles.rail, railStyle]}
           >
             {rail.ticks.map((_, i) => (

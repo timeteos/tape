@@ -16,6 +16,8 @@ export const FADE_IN_MS = 220;
 const RISE = 8;
 /** The longest the old content stays hidden for a request that changes nothing. */
 const WAIT_MS = 1500;
+/** How long the new content may take to be there before `stuck` shows in its place. */
+const STUCK_MS = 3000;
 
 export type SelectionTransitionHandle = {
   /** A change of the selection was asked for: the old content fades out now. */
@@ -42,7 +44,9 @@ function fadeIn(opacity: SharedValue<number>, lift: SharedValue<number>, ms: num
  * core deleting a selected tag) has no old content to fade, and the new one
  * only fades in. Whatever happens, the content ends visible: whenever it is
  * of the selection it was last shown for, and nothing is asked for, it fades
- * back in. Reduced motion: a short fade, with no rise.
+ * back in. A new content that is not `ready` after a while (its listing did
+ * not load) is not a blank: `stuck` shows in its place, with what to do. Reduced
+ * motion: a short fade, with no rise.
  *
  * `children` is given whether the selection is changing, and what it draws is
  * what is held.
@@ -50,6 +54,7 @@ function fadeIn(opacity: SharedValue<number>, lift: SharedValue<number>, ms: num
 export default function SelectionTransition({
   selection,
   ready,
+  stuck,
   style,
   ref,
   children,
@@ -58,6 +63,8 @@ export default function SelectionTransition({
   selection: string;
   /** Whether the content of `selection` can show: measured, with its first rows. */
   ready: boolean;
+  /** What shows when the content of `selection` does not come: the error, and a way out. */
+  stuck: ReactNode;
   style: StyleProp<ViewStyle>;
   ref?: Ref<SelectionTransitionHandle>;
   children: (changing: boolean) => ReactNode;
@@ -167,6 +174,18 @@ export default function SelectionTransition({
       cancelAnimationFrame(second);
     };
   }, [settled, opacity, lift]);
+  // The selection whose content did not come in time.
+  const [lateFor, setLateFor] = useState<string | null>(null);
+  const waitingForContent = changing && !leaving && !ready;
+  useEffect(() => {
+    if (!waitingForContent) return;
+    const timer = setTimeout(() => setLateFor(selection), STUCK_MS);
+    return () => {
+      clearTimeout(timer);
+      setLateFor(null);
+    };
+  }, [waitingForContent, selection]);
+  const late = waitingForContent && lateFor === selection;
   const animated = useAnimatedStyle(() => ({
     opacity: opacity.get(),
     transform: [{ translateY: lift.get() }],
@@ -175,11 +194,17 @@ export default function SelectionTransition({
   // style, set from the UI thread a frame later, would not do.
   const hidden = changing && !leaving;
   return (
-    // Content that is out, or going out, takes no touch: a tab tapped on it would be a choice nobody saw.
-    <View style={[style, hidden && styles.hidden]} pointerEvents={hidden || transition ? "none" : "auto"}>
-      <Animated.View style={[styles.fill, animated]}>
-        {transition?.kind === "leaving" ? transition.content : content}
-      </Animated.View>
+    <View style={style}>
+      {/* Content that is out, or going out, takes no touch: a tab tapped on it would be a choice nobody saw. */}
+      <View
+        pointerEvents={hidden || transition ? "none" : "auto"}
+        style={[styles.fill, hidden && styles.hidden]}
+      >
+        <Animated.View style={[styles.fill, animated]}>
+          {transition?.kind === "leaving" ? transition.content : content}
+        </Animated.View>
+      </View>
+      {late ? <View style={StyleSheet.absoluteFill}>{stuck}</View> : null}
     </View>
   );
 }

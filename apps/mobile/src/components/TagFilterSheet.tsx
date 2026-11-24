@@ -27,43 +27,9 @@ import { colors } from "./theme";
 import { tagScope, tapeMobileClient } from "@/src/tape/client";
 import { plural } from "@/src/tape/format";
 import { MAX_TAG_NAME_CHARS, showFailure } from "@/src/tape/tags";
+import { sameChoice, toggled, type TagChoice } from "@/src/tape/tagSelection";
 import { imageUri } from "@/src/tape/useAppSnapshot";
 import type { TagDto, TagsDto } from "@/src/tape/types";
-
-/**
- * What the Library shows, as the core's tag selection: `null` is all the
- * music, `[]` the songs without a tag, else the songs with all these tags.
- */
-export type TagChoice = string[] | null;
-
-/** The selection the core has now. */
-export function currentChoice(tags: TagsDto): TagChoice {
-  return tags.hasActiveFilter
-    ? tags.tags.filter((tag) => tag.selected).map((tag) => tag.id)
-    : null;
-}
-
-/** `choice` with `id` added, or removed when it is there: no tag left is all the music. */
-function toggled(choice: TagChoice, id: string): TagChoice {
-  if (choice == null || choice.length === 0) return [id];
-  if (!choice.includes(id)) return [...choice, id];
-  const rest = choice.filter((other) => other !== id);
-  return rest.length > 0 ? rest : null;
-}
-
-/**
- * `choice` as the tags there are now: one whose tags are all gone is all the
- * music, as the core makes it, and not the songs without a tag, which only
- * `[]` is.
- */
-function surviving(choice: TagChoice, tags: TagDto[]): TagChoice {
-  if (choice == null || choice.length === 0) return choice;
-  const kept = choice.filter((id) => tags.some((tag) => tag.id === id));
-  return kept.length > 0 ? kept : null;
-}
-
-const sameChoice = (a: TagChoice, b: TagChoice) =>
-  a == null || b == null ? a === b : a.length === b.length && a.every((id) => b.includes(id));
 
 /** The corner check looks 24 wide, and takes touches 44 wide. */
 const CHECK_SIZE = 24;
@@ -75,9 +41,9 @@ const CHECK_HIT = 44;
  * "New tag". As on the desktop, a tap on a tile shows it alone, at once
  * (`onApply`, then the sheet closes), and the check in the corner of a tag's
  * picture adds it to or removes it from the selection, to combine tags, with
- * the sheet staying open over the Library that follows. What was asked for
- * shows and composes at once, before the core answers (`pending`): two checks
- * in a row are both there. A long press on a tag
+ * the sheet staying open over the Library that follows. `choice` is what was
+ * asked for last (`useTagSelection`), which shows and composes at once, before
+ * the core answers: two checks in a row are both there. A long press on a tag
  * turns the sheet to its actions, and "New tag" to a name: pages of this
  * sheet, since a modal is never opened over a modal. Mount it again (a new
  * `key`) for each opening, so that it starts at its tiles.
@@ -85,18 +51,18 @@ const CHECK_HIT = 44;
 export default function TagFilterSheet({
   visible,
   tags,
+  choice,
   onClose,
-  onApply,
+  onChoose,
 }: {
   visible: boolean;
   tags: TagsDto;
+  /** The selection as chosen last, which the core may not show yet. */
+  choice: TagChoice;
   onClose: () => void;
-  /** Asks the core for this selection: false when it refused. */
-  onApply: (choice: TagChoice) => Promise<boolean>;
+  /** Asks for this selection. */
+  onChoose: (choice: TagChoice) => void;
 }) {
-  // The selection asked for, until the core's is that: the taps that follow
-  // start from it, and not from a selection the core has not changed yet.
-  const [pending, setPending] = useState<{ choice: TagChoice } | null>(null);
   const [actions, setActions] = useState<ActionsTarget | null>(null);
   const [newTag, setNewTag] = useState(false);
   const closeActions = () => setActions(null);
@@ -135,19 +101,9 @@ export default function TagFilterSheet({
     );
   }
 
-  const core = currentChoice(tags);
-  const asked = pending && surviving(pending.choice, tags.tags);
-  if (pending && sameChoice(asked, core)) setPending(null);
-  const choice = pending ? asked : core;
-  const apply = (next: TagChoice) => {
-    setPending({ choice: next });
-    void onApply(next).then((accepted) => {
-      if (!accepted) setPending(null);
-    });
-  };
   // A tap shows that choice alone; what is shown already only closes the sheet.
   const show = (next: TagChoice) => {
-    if (!sameChoice(next, choice)) apply(next);
+    if (!sameChoice(next, choice)) onChoose(next);
     onClose();
   };
   // The grid is as wide as the album grid, which leaves the sheet a little
@@ -194,7 +150,7 @@ export default function TagFilterSheet({
             picture={<TagPicture tag={tag} />}
             combined={choice?.includes(tag.id) ?? false}
             onPress={() => show([tag.id])}
-            onCombine={() => apply(toggled(choice, tag.id))}
+            onCombine={() => onChoose(toggled(choice, tag.id))}
             onActions={() => setActions({ scope: tagScope(tag.id), name: tag.name, tag })}
           />
         ))}

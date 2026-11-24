@@ -31,7 +31,7 @@ import SelectionTransition, {
   type SelectionTransitionHandle,
 } from "@/src/components/SelectionTransition";
 import SharedIcon from "@/src/components/SharedIcon";
-import TagFilterSheet, { type TagChoice } from "@/src/components/TagFilterSheet";
+import TagFilterSheet from "@/src/components/TagFilterSheet";
 import CatalogHeading from "@/src/components/CatalogHeading";
 import CatalogPager from "@/src/components/CatalogPager";
 import {
@@ -41,6 +41,7 @@ import {
 import { colors } from "@/src/components/theme";
 import VirtualizedTrackList from "@/src/components/VirtualizedTrackList";
 import { tapeMobileClient } from "@/src/tape/client";
+import { choiceKey, currentChoice, sameChoice, useTagSelection } from "@/src/tape/tagSelection";
 import { useTabFocus } from "@/src/tape/useTabFocus";
 import { formatBytes } from "@/src/tape/downloads";
 import { plural } from "@/src/tape/format";
@@ -52,7 +53,6 @@ import type {
   ArtistDataDto,
   TrackDataDto,
   LibraryViewDto,
-  TagsDto,
   TrackRowDto,
 } from "@/src/tape/types";
 
@@ -96,7 +96,7 @@ export default function LibraryScreen() {
   // listing is the old selection's. It is not shown under the new one (its rows
   // would fade in, then jump): it is not there until the listing of the
   // selection is.
-  const selectedIds = selectedTagIds(snapshot?.tags);
+  const selectedIds = snapshot ? currentChoice(snapshot.tags) : null;
   const data = shownData(snapshot?.library, selectedIds);
   // The listing the core shows, which asks for its rows as the user scrolls.
   const listingData =
@@ -120,7 +120,9 @@ export default function LibraryScreen() {
   // listings kept for the other pages of the old selection are not shown under
   // the new one. A snapshot is kept under the filter it carries.
   // "Untagged" (a selection of no tag) is not "All music" (no selection).
-  const selectedTags = selectedIds ? `tags:${selectedIds.join(",")}` : "all";
+  // Not by the order of the tags, which follows their last use: another
+  // device using one must not look like another selection.
+  const selectedTags = choiceKey(selectedIds);
   const cacheKey = `${selectedTags}|${snapshot?.library.localOnly ?? false}`;
   const [kept, setListings] = useState<Listings>({ key: "" });
   const listings = kept.key === cacheKey ? kept : { key: cacheKey };
@@ -199,20 +201,23 @@ export default function LibraryScreen() {
     [chooseTab],
   );
   // Whoever asks for a selection, the content fades out at once, before the
-  // core answers with the new one.
+  // core answers with the new one; and fades back in if the selection is not
+  // coming.
   const transition = useRef<SelectionTransitionHandle>(null);
-  const selectTags = useCallback((choice: TagChoice) => {
+  const askedTags = useCallback(() => {
     transition.current?.begin();
     setActionError(null);
-    return tapeMobileClient.setSelectedTags(choice).then(
-      () => true,
-      (e) => {
-        setActionError(errorMessage(e));
-        transition.current?.abort();
-        return false;
-      },
-    );
   }, []);
+  const gaveUpTags = useCallback((message: string | null) => {
+    setActionError(message ?? "The selection could not be changed.");
+    transition.current?.abort();
+  }, []);
+  const { choice, ask: selectTags } = useTagSelection({
+    tags: snapshot?.tags,
+    lastError: snapshot?.status.lastError ?? null,
+    onAsk: askedTags,
+    onGiveUp: gaveUpTags,
+  });
   const toggleLocalOnly = useCallback(async (localOnly: boolean) => {
     setActionError(null);
     try {
@@ -283,7 +288,7 @@ export default function LibraryScreen() {
     if (!focused || (page == null && !selecting)) return;
     const back = BackHandler.addEventListener("hardwareBackPress", () => {
       if (page != null) closePage();
-      else void selectTags(null);
+      else selectTags(null);
       return true;
     });
     return () => back.remove();
@@ -382,7 +387,7 @@ export default function LibraryScreen() {
         titleLabel="Choose what to show"
         onTitlePress={() => setTagSheet((sheet) => ({ open: true, opening: sheet.opening + 1 }))}
         // A selection is left like the desktop's back arrow does.
-        onBack={tags.hasActiveFilter ? () => void selectTags(null) : undefined}
+        onBack={tags.hasActiveFilter ? () => selectTags(null) : undefined}
         backLabel="All music"
         trailing={
           <>
@@ -412,6 +417,31 @@ export default function LibraryScreen() {
         ref={transition}
         selection={selectedTags}
         ready={ready}
+        stuck={
+          <View style={styles.centered}>
+            <Text accessibilityRole="alert" style={styles.stuckText}>
+              {error ?? "This is taking longer than expected."}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              // The core does nothing for the selection it has already: go by another one.
+              onPress={() => {
+                selectTags(choice == null ? [] : null);
+                selectTags(choice);
+              }}
+              style={({ pressed }) => [styles.stuckButton, pressed && styles.pressed]}
+            >
+              <Text style={styles.text}>Try again</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => selectTags(null)}
+              style={({ pressed }) => [styles.stuckButton, pressed && styles.pressed]}
+            >
+              <Text style={styles.text}>Show all music</Text>
+            </Pressable>
+          </View>
+        }
         style={styles.catalog}
       >
         {(changing) => (
@@ -569,16 +599,13 @@ export default function LibraryScreen() {
           key={tagSheet.opening}
           visible={tagSheet.open}
           tags={tags}
+          choice={choice}
           onClose={() => setTagSheet((sheet) => ({ ...sheet, open: false }))}
-          onApply={selectTags}
+          onChoose={selectTags}
         />
       )}
     </View>
   );
-}
-/** The ids of the tags selected: `null` is all the music, `[]` the songs without a tag. */
-function selectedTagIds(tags: TagsDto | undefined) {
-  return tags?.hasActiveFilter ? tags.tags.filter((tag) => tag.selected).map((tag) => tag.id) : null;
 }
 /**
  * The data the core shows, unless it is a listing of another selection than
@@ -587,13 +614,7 @@ function selectedTagIds(tags: TagsDto | undefined) {
 function shownData(library: LibraryViewDto | undefined, selectedIds: string[] | null) {
   const data = library?.data;
   const listing = data?.kind === "track" || data?.kind === "album" || data?.kind === "artist";
-  return listing && !sameTags(library?.listingTags ?? null, selectedIds) ? undefined : data;
-}
-/** Whether these are the same tag selections: `null` is all the music, `[]` the songs without a tag. */
-function sameTags(a: string[] | null, b: string[] | null) {
-  return a == null || b == null
-    ? a === b
-    : a.length === b.length && a.every((id) => b.includes(id));
+  return listing && !sameChoice(library?.listingTags ?? null, selectedIds) ? undefined : data;
 }
 function CatalogLoading() {
   return (
@@ -736,6 +757,8 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   text: { color: colors.text },
+  stuckText: { color: colors.secondary, marginBottom: 8, textAlign: "center" },
+  stuckButton: { alignItems: "center", justifyContent: "center", minHeight: 44, paddingHorizontal: 16 },
   // Its rim on the gutter: the header leaves room for a borderless 44 button.
   roundButton: {
     marginRight: 10,
