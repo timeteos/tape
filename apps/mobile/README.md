@@ -62,7 +62,9 @@ apps/mobile/
       CollapsingCatalog.tsx  # The Library's heading (measured), Play bar and tabs over its lists: the heading scrolls away with the active list
       AlbumsList.tsx, ArtistsList.tsx, VirtualizedTrackList.tsx, useWindowedRows.ts
                           # The Library's lists
-      TagFilterSheet.tsx  # The sheet of the Library's title: what to show (all music, tags, untagged)
+      TagFilterSheet.tsx  # The sheet of the Library's title: what to show (all music, tags, untagged), as tiles
+      albumGrid.ts        # The size of an album's cover in the grid, which the tag tiles share
+      SelectionTransition.tsx  # The fade between two tag selections of the Library's content
       Downloads.tsx       # Download buttons and the file actions sheet
       Sheet.tsx           # The sheet frame and rows the action sheets share
       TagSheets.tsx       # The tag pages of those sheets: pick, create, rename, describe, delete
@@ -274,21 +276,29 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    to switch (the pager is a native paging `ScrollView`).
    The player remains accessible. Vertical scrolling stays inside each list.
 5. The Library's title is a menu (a small chevron follows it): it opens the
-   **Show** sheet, the tag selection as on desktop. **All music** (no
-   selection), every tag (its picture or a tag glyph, its song count, "Kept"
-   when it is kept on this phone), **Untagged** (the songs without a tag, the
-   core's selection of no tag) and **New tag**. The check circles are a draft: tap
-   several tags to combine them (the songs with all of them, as on desktop),
-   **All music** or **Untagged** to leave them; **Done** applies it
-   (`setSelectedTags`), and closing the sheet any other way changes nothing. A
-   long press on a tag turns the sheet to its actions, and **New tag** to a name
-   (pages of the sheet: a modal is never opened over a modal). With a
-   selection, a back arrow
+   **Show** sheet, the tag selection as on desktop, a grid of tiles as big as
+   the albums' (`albumGrid.ts` has their size): **All music** (no selection),
+   every tag (its picture or a tag glyph, its song count, "Kept" when it is
+   kept on this phone), **Untagged** (the songs without a tag, the core's
+   selection of no tag) and **New tag**. A tap on a tile shows it alone, at
+   once (`setSelectedTags`), and closes the sheet; what is shown already only
+   closes it. The check in the corner of a tag's picture is the desktop's
+   point indicator: it adds the tag to the selection or removes it (the songs
+   with all the checked tags), and the sheet stays open over the Library that
+   follows. A long press on a tag turns the sheet to its actions, and **New
+   tag** to a name (pages of the sheet: a modal is never opened over a modal).
+   With a selection, a back arrow
    before the title returns to All music, as the desktop's does, and the
    header names the selection (**Untagged** for none); on Android the system's
    Back does the same. Home's tag cards open the Library on that tag. The tab
    follows the listing the core shows for a new selection; a tab you picked
    holds for that selection only, and an album or artist page is not a tab.
+   A new selection is a transition (`SelectionTransition.tsx`): the heading,
+   tabs and list fade out in 120 ms, and the new ones fade in (220 ms, with a
+   rise of 8 px) once the new heading is measured and its first rows are
+   there, so that they are never laid out for the old heading; the header's
+   title crossfades. Sorting, filtering and tabs are not transitions. With
+   reduced motion the fades are short and nothing moves.
 6. Each catalog listing shows its full count, duration and downloaded size.
    Play and Shuffle queue local files across the full selection, including
    rows not loaded on screen. Long-press a track, album, artist or tag for file

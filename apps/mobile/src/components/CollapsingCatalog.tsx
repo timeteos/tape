@@ -13,7 +13,9 @@ export const TAB_BAR_HEIGHT = 44;
 /**
  * The top of the Library: the heading (`collapsing`) and the tab row (`tabs`),
  * over its lists. The heading's height depends on what it shows: it is
- * measured, reported to `onHeight`, and given back as `height`. Each list
+ * measured, reported to `onHeight`, and given back as `height`: for each
+ * `headingKey`, it is measured again whatever its height, since a heading that
+ * is as high as the one before reports nothing. Each list
  * leaves `height + TAB_BAR_HEIGHT` free at its top (`TopInset`), and the
  * offset of the list on screen moves this up with its first rows: the heading
  * scrolls away, the tab row stays under the screen's header. `offsets` are
@@ -26,6 +28,7 @@ export function CollapsingCatalogTop({
   offsets,
   page,
   height,
+  headingKey,
   onHeight,
   collapsing,
   tabs,
@@ -34,6 +37,8 @@ export function CollapsingCatalogTop({
   page: SharedValue<number>;
   /** The heading's height, as `onHeight` last gave it. */
   height: number;
+  /** What the heading is of: it is measured again when this changes. */
+  headingKey: string;
   onHeight: (height: number) => void;
   collapsing: ReactNode;
   tabs: ReactNode;
@@ -51,7 +56,9 @@ export function CollapsingCatalogTop({
     onHeight(Math.ceil(event.nativeEvent.layout.height));
   return (
     <Animated.View style={[styles.top, style]}>
-      <View onLayout={measure}>{collapsing}</View>
+      <View key={headingKey} onLayout={measure}>
+        {collapsing}
+      </View>
       {tabs}
     </Animated.View>
   );

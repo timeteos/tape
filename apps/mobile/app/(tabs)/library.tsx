@@ -27,6 +27,9 @@ import { OverPage, UnderPage } from "@/src/components/PageLayer";
 import { ScrollMemory } from "@/src/components/scrollMemory";
 import PlayBar from "@/src/components/PlayBar";
 import ScreenHeader from "@/src/components/ScreenHeader";
+import SelectionTransition, {
+  type SelectionTransitionHandle,
+} from "@/src/components/SelectionTransition";
 import SharedIcon from "@/src/components/SharedIcon";
 import TagFilterSheet, { type TagChoice } from "@/src/components/TagFilterSheet";
 import CatalogHeading from "@/src/components/CatalogHeading";
@@ -154,8 +157,7 @@ export default function LibraryScreen() {
     height: GUESSED_HEADING_HEIGHT,
   });
   const topInset = measured.height + TAB_BAR_HEIGHT;
-  // The sheet of the title is mounted again for each opening: its draft
-  // starts from the selection then.
+  // The sheet of the title is mounted again for each opening: it starts at its tiles.
   const [tagSheet, setTagSheet] = useState({ open: false, opening: 0 });
   const [page, setPage] = useState<CatalogPageTarget | null>(null);
   // The tab is the group of the listing the core shows, which the core
@@ -194,10 +196,17 @@ export default function LibraryScreen() {
     (index: number) => chooseTab(GROUPS[index].kind),
     [chooseTab],
   );
-  const selectTags = useCallback(
-    (choice: TagChoice) => runAction(() => tapeMobileClient.setSelectedTags(choice)),
-    [runAction],
-  );
+  // Whoever asks for a selection, the content fades out at once, before the
+  // core answers with the new one.
+  const transition = useRef<SelectionTransitionHandle>(null);
+  const selectTags = useCallback((choice: TagChoice) => {
+    transition.current?.begin();
+    setActionError(null);
+    tapeMobileClient.setSelectedTags(choice).catch((e) => {
+      setActionError(errorMessage(e));
+      transition.current?.abort();
+    });
+  }, []);
   const toggleLocalOnly = useCallback(async (localOnly: boolean) => {
     setActionError(null);
     try {
@@ -325,10 +334,9 @@ export default function LibraryScreen() {
       : "Untagged"
     : "All music";
   // The heading's height is that of one tag's page, or of the counts. After a
-  // change of selection the top of the Library is hidden until its new height
-  // is measured: it would be laid out for the old one for a frame.
+  // change of selection the content is hidden until its new height is measured
+  // (and its first rows are there): it would be laid out for the old one.
   const headingKey = selected.length === 1 ? selected[0].id : "plain";
-  const settled = measured.key === headingKey;
   const header = snapshot.library.header;
   const localOnly = snapshot.library.localOnly;
   const albumListing = data?.kind === "album" ? data : listings.album;
@@ -340,6 +348,10 @@ export default function LibraryScreen() {
       : activeTab === "album"
         ? albumListing
         : songListing;
+  const ready =
+    measured.key === headingKey &&
+    shownListing != null &&
+    (shownListing.totalCount === 0 || shownListing.rows.length > 0);
   // A listing is scrolled where it was left for each tag selection, filter and sort.
   const scrollKey = (kind: string, sort: string) => `${cacheKey}|${kind}|${sort}`;
   const sortMenu =
@@ -390,9 +402,18 @@ export default function LibraryScreen() {
           </>
         }
       />
-      <View style={[styles.catalog, !settled && styles.unsettled]}>
+      <SelectionTransition
+        ref={transition}
+        selection={selectedTags}
+        ready={ready}
+        style={styles.catalog}
+      >
+        {(changing) => (
+        <>
         <CatalogPager
           index={GROUPS.findIndex((group) => group.kind === activeTab)}
+          // A new selection restores its own tab, out of sight.
+          animated={!changing}
           onChange={swipeTab}
           page={pagerPage}
           scrollEnabled={!scrubbing}
@@ -467,6 +488,7 @@ export default function LibraryScreen() {
           offsets={[songsY, albumsY, artistsY]}
           page={pagerPage}
           height={measured.height}
+          headingKey={headingKey}
           onHeight={(height) =>
             setMeasured((was) =>
               was.key === headingKey && was.height === height ? was : { key: headingKey, height },
@@ -508,7 +530,9 @@ export default function LibraryScreen() {
           </View>
           }
         />
-      </View>
+        </>
+        )}
+      </SelectionTransition>
       {error && (
         <Text accessibilityRole="alert" style={styles.error}>
           {error}
@@ -680,7 +704,6 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   // It clips: the heading and the Play bar scroll up out of it, under the header.
   catalog: { flex: 1, minHeight: 0, overflow: "hidden" },
-  unsettled: { opacity: 0 },
   centered: {
     flex: 1,
     alignItems: "center",

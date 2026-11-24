@@ -1,6 +1,23 @@
 import { useState, type ReactNode } from "react";
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import {
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from "react-native";
 
+import {
+  COVER_RADIUS,
+  GRID_COLUMNS,
+  GRID_GAP,
+  GRID_ROW_GAP,
+  SUBTITLE_LINE,
+  TITLE_LINE,
+  useCoverWidth,
+} from "./albumGrid";
 import { CollectionBadge, useFileActions, type ActionsTarget } from "./Downloads";
 import { SheetFrame, SheetTitle } from "./Sheet";
 import SharedIcon from "./SharedIcon";
@@ -25,17 +42,6 @@ export function currentChoice(tags: TagsDto): TagChoice {
     : null;
 }
 
-/**
- * `choice` as the tags that are there now: a tag deleted since it was checked
- * (here or by a sync) is dropped, and a choice left with none of its tags is
- * all the music, not the songs without a tag, which only `[]` chose.
- */
-function pruned(choice: TagChoice, tags: TagDto[]): TagChoice {
-  if (choice == null || choice.length === 0) return choice;
-  const kept = choice.filter((id) => tags.some((tag) => tag.id === id));
-  return kept.length > 0 ? kept : null;
-}
-
 /** `choice` with `id` added, or removed when it is there: no tag left is all the music. */
 function toggled(choice: TagChoice, id: string): TagChoice {
   if (choice == null || choice.length === 0) return [id];
@@ -47,14 +53,22 @@ function toggled(choice: TagChoice, id: string): TagChoice {
 const sameChoice = (a: TagChoice, b: TagChoice) =>
   a == null || b == null ? a === b : a.length === b.length && a.every((id) => b.includes(id));
 
+/** The side margin the sheet keeps around its page. */
+const SHEET_PADDING = 16;
+/** The corner check looks 24 wide, and takes touches 44 wide. */
+const CHECK_SIZE = 24;
+const CHECK_HIT = 44;
+
 /**
- * The sheet of the Library's title, "Show": all the music, the songs without
- * a tag, or the songs with tags to combine. Its checks are a draft: Done
- * applies it with `onApply`, and closing the sheet any other way changes
- * nothing. A long press on a tag turns the sheet to its actions, and "New
- * tag" to a name: pages of this sheet, since a modal is never opened over a
- * modal. Mount it again (a new `key`) for each opening, so that the draft
- * starts from the selection then.
+ * The sheet of the Library's title, "Show": the tags as tiles as big as the
+ * albums', led by all the music and followed by the songs without a tag and
+ * "New tag". As on the desktop, a tap on a tile shows it alone, at once
+ * (`onApply`, then the sheet closes), and the check in the corner of a tag's
+ * picture adds it to or removes it from the selection, to combine tags, with
+ * the sheet staying open over the Library that follows. A long press on a tag
+ * turns the sheet to its actions, and "New tag" to a name: pages of this
+ * sheet, since a modal is never opened over a modal. Mount it again (a new
+ * `key`) for each opening, so that it starts at its tiles.
  */
 export default function TagFilterSheet({
   visible,
@@ -67,18 +81,12 @@ export default function TagFilterSheet({
   onClose: () => void;
   onApply: (choice: TagChoice) => void;
 }) {
-  const [draft, setDraft] = useState(() => currentChoice(tags));
   const [actions, setActions] = useState<ActionsTarget | null>(null);
   const [newTag, setNewTag] = useState(false);
   const closeActions = () => setActions(null);
   const tagActions = useFileActions(actions, closeActions);
-
-  // What the checks show and Done applies: the draft over the tags there are now.
-  const choice = pruned(draft, tags.tags);
-  const done = () => {
-    if (!sameChoice(choice, currentChoice(tags))) onApply(choice);
-    onClose();
-  };
+  const width = useCoverWidth();
+  const screen = useWindowDimensions().width;
 
   if (actions != null) {
     return (
@@ -110,26 +118,39 @@ export default function TagFilterSheet({
       </SheetFrame>
     );
   }
+
+  const choice = currentChoice(tags);
+  // A tap shows that choice alone; what is shown already only closes the sheet.
+  const show = (next: TagChoice) => {
+    if (!sameChoice(next, choice)) onApply(next);
+    onClose();
+  };
+  // The grid is as wide as the album grid, which leaves the sheet a little room: centered.
+  const grid = GRID_COLUMNS * width + (GRID_COLUMNS - 1) * GRID_GAP;
+  const side = Math.max(0, (screen - 2 * SHEET_PADDING - grid) / 2);
   return (
-    <SheetFrame visible={visible} ownScroll onClose={onClose}>
+    <SheetFrame visible={visible} ownScroll tall onClose={onClose}>
       <SheetTitle>Show</SheetTitle>
-      <ScrollView keyboardShouldPersistTaps="handled">
-        <ChoiceRow
-          role="radio"
-          checked={choice == null}
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        style={styles.scroll}
+        contentContainerStyle={[styles.grid, { paddingHorizontal: side }]}
+      >
+        <Tile
+          width={width}
           title="All music"
           detail={plural(tags.libraryFiles.tracks, "song")}
-          tile={<SharedIcon name="music" size={16} color={colors.secondary} />}
-          onPress={() => setDraft(null)}
+          current={choice == null}
+          picture={<SharedIcon name="music" size={32} color={colors.faint} />}
+          onPress={() => show(null)}
         />
         {tags.tags.map((tag) => (
-          <ChoiceRow
+          <Tile
             key={tag.id}
-            role="checkbox"
-            checked={choice?.includes(tag.id) ?? false}
+            width={width}
             title={tag.name}
             detail={plural(tag.files.tracks, "song")}
-            tile={<TagTile tag={tag} />}
+            note={tag.autoDownload ? "kept on this phone" : undefined}
             trailing={
               <>
                 <CollectionBadge files={tag.files} />
@@ -141,148 +162,176 @@ export default function TagFilterSheet({
                 )}
               </>
             }
-            note={tag.autoDownload ? "kept on this phone" : undefined}
-            onPress={() => setDraft(toggled(choice, tag.id))}
+            current={choice?.includes(tag.id) ?? false}
+            picture={<TagPicture tag={tag} />}
+            combined={choice?.includes(tag.id) ?? false}
+            onPress={() => show([tag.id])}
+            onCombine={() => onApply(toggled(choice, tag.id))}
             onActions={() => setActions({ scope: tagScope(tag.id), name: tag.name, tag })}
           />
         ))}
-        <ChoiceRow
-          role="radio"
-          checked={choice != null && choice.length === 0}
+        <Tile
+          width={width}
           title="Untagged"
-          tile={<SharedIcon name="tag" size={16} color={colors.muted} />}
-          onPress={() => setDraft([])}
+          current={choice != null && choice.length === 0}
+          picture={<SharedIcon name="tag" size={32} color={colors.faint} />}
+          onPress={() => show([])}
         />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="New tag"
+        <Tile
+          width={width}
+          title="New tag"
+          action
+          picture={<SharedIcon name="plus" size={32} color={colors.accent} />}
           onPress={() => setNewTag(true)}
-          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-        >
-          <View style={styles.checkSpace} />
-          <View style={styles.tile}>
-            <SharedIcon name="plus" size={16} color={colors.accent} />
-          </View>
-          <Text style={styles.newTag}>New tag</Text>
-        </Pressable>
+        />
       </ScrollView>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Done"
-        onPress={done}
-        style={({ pressed }) => [styles.done, pressed && styles.pressed]}
-      >
-        <Text style={styles.doneText}>Done</Text>
-      </Pressable>
     </SheetFrame>
   );
 }
 
-function ChoiceRow({
-  role,
-  checked,
+/**
+ * A tile of the grid: a picture as wide as an album's cover, its name under
+ * it, then its song count and marks. A tap shows it. A tag's picture has the
+ * check (`onCombine`) in its corner, and a long press opens its actions.
+ */
+function Tile({
+  width,
   title,
   detail,
-  tile,
   trailing,
   note,
+  picture,
+  current = false,
+  combined,
+  action = false,
   onPress,
+  onCombine,
   onActions,
 }: {
-  /** A radio: one choice that excludes the tags. A checkbox: a tag to combine. */
-  role: "radio" | "checkbox";
-  checked: boolean;
+  width: number;
   title: string;
+  /** The song count. */
   detail?: string;
-  tile: ReactNode;
+  /** The marks after it: what the phone has of the tag, "Kept". */
   trailing?: ReactNode;
   /** More the screen reader says after the count. */
   note?: string;
+  picture: ReactNode;
+  /** Whether the Library shows it: it has the accent's outline and name. */
+  current?: boolean;
+  /** Whether a tag is in the selection, as the corner check says; absent for a tile that cannot be combined. */
+  combined?: boolean;
+  /** A tile that is not a choice of what to show: its name is in the accent. */
+  action?: boolean;
   onPress: () => void;
+  onCombine?: () => void;
   /** The long press: the tag's actions. */
   onActions?: () => void;
 }) {
   return (
-    <Pressable
-      accessibilityRole={role}
-      accessibilityLabel={[title, detail, note].filter(Boolean).join(", ")}
-      accessibilityState={{ checked }}
-      accessibilityHint={onActions ? "Long press for the tag's actions" : undefined}
-      accessibilityActions={onActions ? [{ name: "longpress", label: "Tag actions" }] : undefined}
-      onAccessibilityAction={(event) => {
-        if (event.nativeEvent.actionName === "longpress") onActions?.();
-      }}
-      onPress={onPress}
-      onLongPress={onActions}
-      style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-    >
-      <View style={[styles.check, checked && styles.checkOn]}>
-        {checked && <SharedIcon name="check" size={14} color={colors.onAccent} />}
-      </View>
-      <View style={styles.tile}>{tile}</View>
-      <View style={styles.text}>
-        <Text numberOfLines={1} style={[styles.name, checked && styles.nameOn]}>
+    <View style={{ width }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={
+          action ? title : ["Show " + title, detail, note].filter(Boolean).join(", ")
+        }
+        accessibilityHint={onActions ? "Long press for the tag's actions" : undefined}
+        accessibilityActions={onActions ? [{ name: "longpress", label: "Tag actions" }] : undefined}
+        onAccessibilityAction={(event) => {
+          if (event.nativeEvent.actionName === "longpress") onActions?.();
+        }}
+        onPress={onPress}
+        onLongPress={onActions}
+        style={({ pressed }) => pressed && styles.pressed}
+      >
+        <View style={[styles.picture, { width, height: width }]}>
+          {picture}
+          {current && <View pointerEvents="none" style={styles.outline} />}
+        </View>
+        <Text
+          numberOfLines={1}
+          style={[styles.name, (current || action) && styles.nameOn]}
+        >
           {title}
         </Text>
-        {(detail || trailing) && (
-          <View style={styles.meta}>
-            {detail ? <Text style={styles.count}>{detail}</Text> : null}
-            {trailing}
+        <View style={styles.meta}>
+          {detail ? <Text style={styles.count}>{detail}</Text> : null}
+          {trailing}
+        </View>
+      </Pressable>
+      {onCombine && (
+        <Pressable
+          accessibilityRole="checkbox"
+          accessibilityLabel={`Combine ${title}`}
+          accessibilityState={{ checked: combined }}
+          onPress={onCombine}
+          style={styles.checkHit}
+        >
+          <View style={[styles.check, combined && styles.checkOn]}>
+            {combined && <SharedIcon name="check" size={14} color={colors.onAccent} />}
           </View>
-        )}
-      </View>
-    </Pressable>
+        </Pressable>
+      )}
+    </View>
   );
 }
 
 /** A tag's picture, or the tag glyph. */
-function TagTile({ tag }: { tag: TagDto }) {
+function TagPicture({ tag }: { tag: TagDto }) {
   return tag.imageUri ? (
-    <Image source={{ uri: imageUri(tag.imageUri) }} style={styles.image} />
+    <Image
+      accessibilityIgnoresInvertColors
+      source={{ uri: imageUri(tag.imageUri) }}
+      style={styles.image}
+    />
   ) : (
-    <SharedIcon name="tag" size={16} color={colors.secondary} />
+    <SharedIcon name="tag" size={32} color={colors.faint} />
   );
 }
 
 const styles = StyleSheet.create({
-  row: { alignItems: "center", flexDirection: "row", gap: 12, minHeight: 56 },
-  check: {
-    alignItems: "center",
-    borderColor: colors.faint,
-    borderRadius: 13,
-    borderWidth: 1.5,
-    height: 26,
-    justifyContent: "center",
-    width: 26,
-  },
-  checkSpace: { width: 26 },
-  checkOn: { backgroundColor: colors.accent, borderColor: colors.accent },
-  tile: {
+  scroll: { flex: 1 },
+  grid: { columnGap: GRID_GAP, flexDirection: "row", flexWrap: "wrap", paddingBottom: 8, rowGap: GRID_ROW_GAP },
+  picture: {
     alignItems: "center",
     backgroundColor: colors.surface,
-    borderRadius: 8,
-    height: 36,
+    borderRadius: COVER_RADIUS,
     justifyContent: "center",
     overflow: "hidden",
-    width: 36,
   },
   image: { height: "100%", width: "100%" },
-  text: { flex: 1, minWidth: 0 },
-  name: { color: colors.text, fontSize: 15, fontWeight: "500" },
+  outline: {
+    ...StyleSheet.absoluteFill,
+    borderColor: colors.accent,
+    borderRadius: COVER_RADIUS,
+    borderWidth: 2.5,
+  },
+  name: { color: colors.text, fontSize: 14, fontWeight: "500", lineHeight: TITLE_LINE, marginTop: 8 },
   nameOn: { color: colors.accent },
-  meta: { alignItems: "center", flexDirection: "row", gap: 6, marginTop: 2 },
-  count: { color: colors.muted, fontSize: 12 },
+  meta: { alignItems: "center", flexDirection: "row", gap: 6, height: SUBTITLE_LINE, marginTop: 2 },
+  count: { color: colors.muted, flexShrink: 1, fontSize: 12, lineHeight: SUBTITLE_LINE },
   kept: { alignItems: "center", flexDirection: "row", gap: 3 },
   keptText: { color: colors.accent, fontSize: 12 },
-  newTag: { color: colors.accent, fontSize: 15, fontWeight: "500" },
-  done: {
+  // The touch area is bigger than the check, which sits in the picture's corner.
+  checkHit: {
     alignItems: "center",
-    backgroundColor: colors.accent,
-    borderRadius: 22,
-    height: 44,
+    height: CHECK_HIT,
     justifyContent: "center",
-    marginTop: 8,
+    position: "absolute",
+    right: 0,
+    top: 0,
+    width: CHECK_HIT,
   },
-  doneText: { color: colors.onAccent, fontSize: 15, fontWeight: "600" },
+  check: {
+    alignItems: "center",
+    backgroundColor: "rgba(16, 18, 20, 0.55)",
+    borderColor: "rgba(244, 247, 245, 0.9)",
+    borderRadius: CHECK_SIZE / 2,
+    borderWidth: 1.5,
+    height: CHECK_SIZE,
+    justifyContent: "center",
+    width: CHECK_SIZE,
+  },
+  checkOn: { backgroundColor: colors.accent, borderColor: colors.accent },
   pressed: { opacity: 0.65 },
 });

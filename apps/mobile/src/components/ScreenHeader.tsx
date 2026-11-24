@@ -1,5 +1,13 @@
 import type { ReactNode } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, View, type TextProps } from "react-native";
+import Animated, {
+  Easing,
+  FadeIn,
+  FadeOut,
+  LayoutAnimationConfig,
+  ReduceMotion,
+  useReducedMotion,
+} from "react-native-reanimated";
 import SharedIcon from "./SharedIcon";
 import { colors } from "./theme";
 
@@ -13,6 +21,7 @@ export const GUTTER = 16;
  * title on the left, after a back button on a page over a tab, and optional
  * accessories (buttons) on the right. A long title shrinks to fit its line.
  * With `onTitlePress` the title is a menu button, marked by a small chevron.
+ * A title that changes (the Library's, with its tag selection) crossfades.
  */
 export default function ScreenHeader({
   title,
@@ -55,31 +64,47 @@ export default function ScreenHeader({
           onPress={onTitlePress}
           style={({ pressed }) => [styles.titleButton, pressed && styles.pressed]}
         >
-          <Text
-            adjustsFontSizeToFit
-            minimumFontScale={0.7}
-            numberOfLines={1}
-            style={[styles.title, styles.titleText]}
-          >
-            {title}
-          </Text>
+          <Title style={[styles.title, styles.titleText]}>{title}</Title>
           <View style={styles.titleChevron}>
             <SharedIcon name="chevron" size={16} color={colors.secondary} />
           </View>
         </Pressable>
       ) : (
-        <Text
-          accessibilityRole="header"
-          adjustsFontSizeToFit
-          minimumFontScale={0.7}
-          numberOfLines={1}
-          style={styles.title}
-        >
+        <Title accessibilityRole="header" style={styles.title}>
           {title}
-        </Text>
+        </Title>
       )}
       {trailing ? <View style={styles.trailing}>{trailing}</View> : null}
     </View>
+  );
+}
+
+/**
+ * The title's text. A new text fades in as the old one fades out, in the same
+ * times as the Library's content; the text of a screen's first render shows
+ * at once. Reduced motion: a short fade, the same for both.
+ */
+function Title({ children, ...props }: TextProps & { children: string }) {
+  const reduced = useReducedMotion();
+  // Reanimated would drop the fades itself under reduced motion: they are kept, shorter.
+  const entering = FadeIn.duration(reduced ? 120 : 220)
+    .easing(Easing.out(Easing.cubic))
+    .reduceMotion(ReduceMotion.Never);
+  const exiting = FadeOut.duration(120).reduceMotion(ReduceMotion.Never);
+  return (
+    <LayoutAnimationConfig skipEntering>
+      <Animated.Text
+        {...props}
+        key={children}
+        adjustsFontSizeToFit
+        minimumFontScale={0.7}
+        numberOfLines={1}
+        entering={entering}
+        exiting={exiting}
+      >
+        {children}
+      </Animated.Text>
+    </LayoutAnimationConfig>
   );
 }
 

@@ -15,12 +15,15 @@ import Animated, {
 /** Horizontal catalog navigation; vertical list scrolling and the player stay independent. */
 export default function CatalogPager({
   index,
+  animated = true,
   onChange,
   page,
   scrollEnabled,
   children,
 }: {
   index: number;
+  /** Whether a change of `index` scrolls to its page; else the pager is there at once. */
+  animated?: boolean;
   onChange: (index: number) => void;
   /** Receives where the pager is, in pages: 1.5 is halfway from the second to the third. */
   page: SharedValue<number>;
@@ -34,8 +37,8 @@ export default function CatalogPager({
   // in a momentum event, which must not choose a page in return.
   const dragged = useRef(false);
   useEffect(() => {
-    scroll.current?.scrollTo({ x: index * width, animated: true });
-  }, [index, width]);
+    scroll.current?.scrollTo({ x: index * width, animated });
+  }, [index, width, animated]);
   const onScroll = useAnimatedScrollHandler((event) => {
     if (width > 0) page.set(event.contentOffset.x / width);
   });

@@ -38,17 +38,20 @@ function useKeyboardShown() {
  * sheet is at most 85% of the screen high and rises above the keyboard; it
  * clears the bottom safe area, which the keyboard covers while it is shown.
  * Its content scrolls, unless `ownScroll`: a page with a list that scrolls
- * itself under a header that stays.
+ * itself under a header that stays. A `tall` sheet is never shorter than 70%
+ * of the screen, for a page of tiles to choose from.
  */
 export function SheetFrame({
   visible = true,
   ownScroll = false,
+  tall = false,
   onClose,
   onBack,
   children,
 }: {
   visible?: boolean;
   ownScroll?: boolean;
+  tall?: boolean;
   /** Closes the sheet: the dimmed screen. */
   onClose: () => void;
   /** What the system's back button does, when it is not closing the sheet: go back a page. */
@@ -61,10 +64,10 @@ export function SheetFrame({
     <Modal animationType="slide" transparent visible={visible} onRequestClose={onBack ?? onClose}>
       <KeyboardAvoidingView style={styles.fill} behavior="padding">
         <Pressable accessibilityRole="button" accessibilityLabel="Close" style={styles.dim} onPress={onClose} />
-        <View style={[styles.sheet, { paddingBottom: 16 + (keyboard ? 0 : insets.bottom) }]}>
+        <View style={[styles.sheet, tall && styles.tall, { paddingBottom: 16 + (keyboard ? 0 : insets.bottom) }]}>
           <View style={styles.grab} />
           {ownScroll ? (
-            <View style={styles.page}>{children}</View>
+            <View style={[styles.page, tall && styles.fillPage]}>{children}</View>
           ) : (
             <ScrollView
               keyboardShouldPersistTaps="handled"
@@ -149,8 +152,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 8,
   },
+  tall: { minHeight: "70%" },
   scroll: { flexGrow: 0, flexShrink: 1 },
   page: { gap: 4, flexShrink: 1 },
+  fillPage: { flexGrow: 1 },
   grab: { alignSelf: "center", backgroundColor: "#3A4558", borderRadius: 2, height: 4, marginBottom: 10, width: 34 },
   title: { color: TEXT, fontSize: 16, fontWeight: "700", marginBottom: 6 },
   backRow: { alignItems: "center", flexDirection: "row", gap: 2, marginBottom: 6 },
