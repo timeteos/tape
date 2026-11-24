@@ -226,7 +226,11 @@ pub(crate) async fn tag_views(library: &Library, tags: Vec<Tag>) -> AppResult<Ve
             has_image: tag.image.is_some(),
             description: tag.description,
             image_path: tag.image.as_ref().and_then(|(blob, _)| {
-                library.artwork_path_for_view(Some(blob), local.path(Some(blob)), 192)
+                library.artwork_path_for_view(
+                    Some(blob),
+                    local.path(Some(blob)),
+                    super::TAG_ARTWORK_EDGE_PX,
+                )
             }),
             files: files.get(&tag.id).copied().unwrap_or_default(),
             id: tag.id,

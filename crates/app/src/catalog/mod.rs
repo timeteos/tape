@@ -182,6 +182,9 @@ pub(crate) const TRACK_ARTWORK_EDGE_PX: u32 = 64;
 pub(crate) const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
 /// An album page shows its cover large.
 const ALBUM_PAGE_ARTWORK_EDGE_PX: u32 = 512;
+/// A tag's picture is shown large on its page (the phone's is 60% of the
+/// screen's width), and tags are few: the same edge as an album page's.
+pub(crate) const TAG_ARTWORK_EDGE_PX: u32 = 512;
 
 /// The same tracks, whatever their order and the loaded page.
 pub(crate) fn same_listing(before: &CatalogState, after: &CatalogState) -> bool {
