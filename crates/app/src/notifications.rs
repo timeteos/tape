@@ -107,11 +107,11 @@ impl AppNotifications {
                     1,
                     Some(Notification {
                         id: DOWNLOAD_ERRORS.into(),
+                        // Audio files only: a cover that fails says nothing.
                         title: if count == 1 {
                             "Download failed".into()
                         } else {
-                            // Files, not tracks: a track's cover counts too.
-                            format!("{count} files could not be downloaded")
+                            format!("{count} tracks could not be downloaded")
                         },
                         body: reason,
                         image: None,
@@ -158,9 +158,11 @@ impl AppNotifications {
     }
 }
 
-/// New failures are alerted at most once per five seconds while files
-/// remain, and always summarized when none remains. Progress ticks never
-/// repeat alerts. The count is that of the failures listed (capped).
+/// New failures of audio files are alerted at most once per five seconds
+/// while files remain, and always summarized when none remains. Progress
+/// ticks never repeat alerts. Covers that fail are only listed in the
+/// downloads view: a missing picture is not worth a notification. The count
+/// is that of the audio failures listed (capped).
 #[derive(Default)]
 pub(crate) struct DownloadAlerts {
     /// The file of the latest failure alerted, and how many were listed then.
@@ -175,7 +177,8 @@ impl DownloadAlerts {
         }
     }
     fn key(state: &tape_transfer::DownloadState) -> Option<(tape_core::ops::BlobId, usize)> {
-        Some((state.failures.last()?.blob, state.failures.len()))
+        let latest = audio_failures(state).last()?;
+        Some((latest.blob, audio_failures(state).count()))
     }
     pub(crate) fn observe(
         &mut self,
@@ -195,9 +198,15 @@ impl DownloadAlerts {
         }
         self.notified = key;
         self.last = Some(now);
-        let latest = state.failures.last()?;
-        Some((latest.reason.clone(), state.failures.len()))
+        let latest = audio_failures(state).last()?;
+        Some((latest.reason.clone(), audio_failures(state).count()))
     }
+}
+
+fn audio_failures(
+    state: &tape_transfer::DownloadState,
+) -> impl DoubleEndedIterator<Item = &tape_transfer::FailedFile> {
+    (state.failures.iter()).filter(|failure| failure.kind == tape_transfer::FileKind::Audio)
 }
 
 pub(crate) fn handle(

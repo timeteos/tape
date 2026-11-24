@@ -1,5 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
+import Animated, { type SharedValue } from "react-native-reanimated";
+import { TopInset } from "./CollapsingCatalog";
+import { useCatalogListScroll, type ScrollMemory } from "./scrollMemory";
+import Rail, { RAIL_WIDTH } from "./Rail";
 import SharedIcon from "./SharedIcon";
 import { CollectionBadge } from "./Downloads";
 import { colors } from "./theme";
@@ -7,6 +11,10 @@ import { plural } from "@/src/tape/format";
 import type { ArtistDataDto, ArtistRowDto } from "@/src/tape/types";
 import { isPlaceholder, useViewableRange, useWindowedRows } from "./useWindowedRows";
 
+/** An artist's row: fixed, so that the rail knows where a row is. */
+const ARTIST_HEIGHT = 64;
+const LIST_PADDING_TOP = 6;
+const LIST_PADDING_BOTTOM = 24;
 const VIEWABILITY = { minimumViewTime: 200, itemVisiblePercentThreshold: 50 };
 
 /**
@@ -15,29 +23,62 @@ const VIEWABILITY = { minimumViewTime: 200, itemVisiblePercentThreshold: 50 };
  */
 export default function ArtistsList({
   artists,
-  active,
+  localOnly,
   onOpen,
   onLongPress,
   onVisibleRangeChange,
+  scrollKey,
+  scrollMemory,
+  topInset,
+  scrollY,
+  onScrub,
 }: {
   artists: ArtistDataDto;
-  /** Whether this list is the one shown: it starts at the top then. */
-  active: boolean;
+  /** Whether only what is on this phone is listed: it changes the empty text, and the core starts the listing anew. */
+  localOnly: boolean;
   onOpen: (artist: ArtistRowDto) => void;
   onLongPress: (artist: ArtistRowDto) => void;
   onVisibleRangeChange: (start: number, end: number) => void;
+  /** The listing shown, and the offsets kept for the ones seen. */
+  scrollKey: string;
+  scrollMemory: ScrollMemory;
+  /** What the top of the Library covers: the list starts under it. */
+  topInset: number;
+  /** Receives the list's scroll offset. */
+  scrollY: SharedValue<number>;
+  /** Told when the rail is being dragged. */
+  onScrub: (scrubbing: boolean) => void;
 }) {
-  // The core shows the first rows again when the listing is shown anew.
   const list = useRef<FlatList>(null);
-  useEffect(() => {
-    if (active) list.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [active]);
+  const { onLayout, scrollProps, railProps } = useCatalogListScroll({
+    list,
+    scrollKey,
+    memory: scrollMemory,
+    scrollY,
+    topInset,
+    contentTop: topInset + LIST_PADDING_TOP,
+    rowHeight: ARTIST_HEIGHT,
+    columns: 1,
+    bottom: LIST_PADDING_BOTTOM,
+    total: artists.totalCount,
+    onScrub,
+  });
   const data = useWindowedRows(artists);
   const onViewableItemsChanged = useViewableRange(onVisibleRangeChange);
+  // Every row is as high: the list knows where any row is, to scroll there at once.
+  const getItemLayout = (_: unknown, index: number) => ({
+    length: ARTIST_HEIGHT,
+    offset: topInset + LIST_PADDING_TOP + ARTIST_HEIGHT * index,
+    index,
+  });
   return (
-    <FlatList
+    <View style={styles.page} onLayout={onLayout}>
+    <Animated.FlatList
       ref={list}
+      {...scrollProps}
+      getItemLayout={getItemLayout}
       data={data}
+      ListHeaderComponent={<TopInset height={topInset} />}
       keyExtractor={(a) => (isPlaceholder(a) ? a.id : a.artistId)}
       onViewableItemsChanged={onViewableItemsChanged}
       viewabilityConfig={VIEWABILITY}
@@ -75,19 +116,24 @@ export default function ArtistsList({
         </Pressable>
         )
       }
-      ListEmptyComponent={<Text style={styles.empty}>No artists match this selection.</Text>}
+      ListEmptyComponent={<Text style={styles.empty}>{localOnly ? "Nothing on this phone yet." : "No artists match this selection."}</Text>}
     />
+    <Rail rail={artists.rail} {...railProps} />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  list: { paddingTop: 6, paddingBottom: 24 },
+  page: { flex: 1 },
+  list: { paddingTop: LIST_PADDING_TOP, paddingBottom: LIST_PADDING_BOTTOM },
   artist: {
     flexDirection: "row",
     alignItems: "center",
     gap: 14,
-    minHeight: 64,
-    paddingHorizontal: 16,
+    height: ARTIST_HEIGHT,
+    paddingLeft: 16,
+    // The rail has the room on the right.
+    paddingRight: RAIL_WIDTH,
   },
   avatar: {
     width: 44,

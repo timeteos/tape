@@ -122,14 +122,16 @@ statistics on `listening_stats`, once per request. `StatsPeriod` selects Monday
 weeks, calendar months, calendar years or all time; `back` selects earlier periods.
 `ListeningStatsViewModel` carries totals, comparison seconds, labeled buckets,
 top five artists/albums/tracks, Monday-first hourly cells and named devices.
-It ignores listing filters and does not refresh on data changes. Calendar and SQL
+It ignores listing filters and does not refresh on data changes.
+`TapeApp::listening_stats(period, back)` reads the same view model once and returns it, without
+publishing a node (the mobile statistics screen reads it so). Calendar and SQL
 grouping use the current local UTC offset for the entire range, so historical
 hours and days across DST are approximate.
 
 Home is its own state and view beside the catalog (`src/home.rs`), not a listing: `AppState::home_shown`
 says whether it is shown and `home` is its view (`HomeViewModel`), `None` while it is not. `AppCommand::ShowHome`
-shows it; `ShowTracks`, `ShowAlbums`, `ShowArtists` and `SetTagFilter` hide it (flag down and view
-`None` at once, in the command); pages, ranges, sorts and `SetLocalOnly` do not. It touches neither the
+shows it and `AppCommand::HideHome` hides it (flag down and view `None` at once, in the command): the
+UI sends `HideHome` when the page is left, and no listing, page or tag command hides it. It touches neither the
 `CatalogState` nor the tag selection, so the listing under it stays live and comes back as it was. It
 covers the whole library whatever the tag selection and `local_only`. Its view holds at most `HOME_ITEMS`
 of each section: what was played (`play_intents`, newest first), the albums last imported, the albums
@@ -138,7 +140,8 @@ listened to as much as two whole plays but not for 30 days (`forgotten`, the mos
 data changed (`data_changed`) or a play intent or a listen was recorded (`AppState::plays_changed`, which
 wakes nothing else); the view is published only if the flag is still up, checked under the flag's lock.
 `TapeAppConfig::opens_on_home` makes the library open on it, computed before the first view (desktop;
-mobile has none).
+mobile has none). Mobile shows Home as its first tab, with `ShowHome` while the tab is shown and
+`HideHome` when it is not.
 
 The catalog, tags and search views are projections (`src/projection.rs`): a command never computes
 them. It changes what to show (`CatalogState`, the text searched) or the library's data, says so
@@ -239,6 +242,11 @@ sorted tag selection, `local_only`), so a frontend knows which view arrived. The
   The library projection publishes the detail in `AppView::panel` and refreshes it when data changes.
 - `PlaybackCommand::PlayCollection(page, order)` plays the specified album or artist
   independently of the listing.
+- `PlaybackCommand::PlayTag(tag_id, order)` plays a tag in its track order (or shuffled)
+  independently of the listing and the tag selection; unless it starts at a given track, it records the tag as a play intent.
+- `TagCommand::CreateTag { name, with: Option<NewTagContent> }` creates a tag and, in the same
+  step, puts a track (`NewTagContent::Track`) or an album's tracks in their order
+  (`NewTagContent::Album`) in it.
 
 The catalog view and "play this track" read the tracks shown from the same function,
 `catalog::listing_tracks_query`. The albums and artists listings list their tracks in one fixed
@@ -328,18 +336,21 @@ enter app mode; a catalog command only needs `AppState`.
   members (the `devices` of its catalog) at once, every 30 s and shortly
   after each local change; operations received from others refresh the
   views;
-- `DeviceCommand::InviteDevice` shows a pairing code in `LibraryInfoViewModel`
-  and makes the device that uses it a member; `OnboardingCommand::JoinLibrary`
+- On desktop, `DeviceCommand::InviteDevice` shows a pairing code in
+  `LibraryInfoViewModel` and makes the device that uses it a member.
+  `OnboardingCommand::JoinLibrary`
   pairs, records the library from the code, and returns: a task of the app's
   runtime then makes the first sync with the inviter (`first_sync`, retried
   until it succeeds) while the device stays in `Onboarding`. Nothing reacts
   per received batch there, since there is no session yet.
-  `OnboardingView::joining` (`JoiningViewModel`: pairing, syncing with its
-  progress, opening) shows it. The library becomes the active one, and
+  `OnboardingView::joining` reports pairing, sync progress, first-sync completion,
+  and opening through `JoiningViewModel`. The library becomes the active one, and
   opens (projections computed, then `App`), once the sync is done and
   `OnboardingCommand::Finish` has been received, in either order; a join
   interrupted before then restarts in onboarding.
-  `DeviceCommand::RemoveDevice` removes a member for good;
+  Desktop uses `DeviceCommand::RemoveDevice` to remove a member.
+  Mobile shows sync status and uses
+  `AppCommand::LeaveLibrary` to leave;
 - each member in `LibraryInfoViewModel::devices` carries its sync status
   (`DeviceSyncViewModel`): the running sync's progress, the last success,
   and the last problem (unreachable, interrupted, library not open there,
@@ -379,18 +390,21 @@ enter app mode; a catalog command only needs `AppState`.
   `download_covers` asks for every cover the library's tracks refer to that
   the device storage has no row for, never audio, with `background`
   sources: failures are not shown, the next sync asks again;
-- `FileCommand::SetAutoDownloadTag { tag, keep }` sets whether this device keeps
-  the tracks of a tag in the open library (`src/files/auto_download.rs`, ADR 0005,
-  "Automatic downloads"): their audio is queued by itself, within
-  `DeviceSettings::auto_download_margin_bytes` of free space, when the library
-  opens, after a sync round, when other devices change the catalog and when the
-  tags or the margin change. `DeviceSettings::auto_download_tags` publishes the
-  choices by library, and `DownloadsViewModel::auto_download_stopped` publishes
+- `FileCommand::SetAutoDownloadTag { tag, keep }` chooses a tag to keep on this
+  device. `FileCommand::SetAutoDownloadLibrary { keep }` chooses every track
+  in the open library and takes precedence over tags. The chosen audio is queued
+  automatically (`src/files/auto_download.rs`, ADR 0005, "Automatic downloads")
+  when the library opens, after a sync round, when other devices change the
+  catalog and when the choices or the margin change. Each batch leaves
+  `DeviceSettings::auto_download_margin_bytes` of free space.
+  `DeviceSettings::auto_download_tags` and
+  `DeviceSettings::auto_download_libraries` publish the choices by library, and
+  `DownloadsViewModel::auto_download_stopped` publishes
   the bytes left out for lack of space;
-  removing files keeps audio used by any track with a chosen tag, even when
-  the tagged track is outside the removal scope. `RemovalPlan::auto_kept`
-  counts the local tracks in scope kept by tags. The plan counts only removable
-  files toward the tracks, bytes and last copies that would be deleted;
+  removing files keeps audio used by any track chosen for automatic download,
+  even when that track is outside the removal scope. `RemovalPlan::auto_kept`
+  counts the local tracks in scope kept by automatic downloads. The plan counts
+  only removable files toward the tracks, bytes and last copies that would be deleted;
 - the downloader is the platform's (`tape_downloader::platform`), compiled
   per platform: the app does not choose it.
 
@@ -427,10 +441,10 @@ the UI supplies no view state. Canonic starts at the beginning, Random traverses
 with a seeded Feistel permutation, and StartingAt continues in canonical order with the
 prefix available as history. Visible row ranges never restrict playback.
 
-A plain desktop catalog or side-panel track click sends `PlayTrackNow(TrackId)`.
+A plain catalog track click (desktop) or tap (mobile) sends `PlayTrackNow(TrackId)`.
 It inserts the local track immediately after the tape head, or starts an empty tape,
 and plays it immediately. The added queue is preserved and no replacement request opens.
-The desktop track menu’s Play action and mobile catalog taps use `StartingAt`.
+The desktop track menu’s Play action uses `StartingAt`.
 
 If upcoming tape or added entries remain, Play first publishes a replacement request ID.
 Both UIs ask before sending `ConfirmTracklistReplacement`; cancellation changes nothing.

@@ -45,6 +45,8 @@ scheduling, media-session controls and Live Activities are outside this scope.
   failures (including networking disabled) and final transfer failures notify.
   A running batch updates at most once per five seconds and is summarized at
   completion. Retries inside the transfer engine and cancellation aren't errors.
+  Only audio files notify: a cover that fails is listed in the downloads view,
+  never notified.
 - Track changes are opt-in in desktop Settings or the mobile Settings tab. A notification contains title,
   artist and local artwork. On desktop, track changes notify only while Tape’s
   window is inactive. Position updates and pause/resume do not notify.

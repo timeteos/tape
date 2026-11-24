@@ -50,7 +50,7 @@ export async function requestDownload(scope: Scope) {
       `${formatBytes(plan.bytes)} to download (${tracksText(plan.tracks)}), ` +
         `${formatBytes(plan.freeBytes ?? 0)} free on this phone.`,
       [
-        { text: "Manage storage", onPress: () => router.push("/storage") },
+        { text: "Manage storage", onPress: () => router.push("/settings/storage") },
         { text: "OK", style: "cancel" },
       ],
     );
@@ -89,16 +89,25 @@ export function removalText(plan: RemovalPlanDto, playingTitle: string | null) {
   const kept = plan.playing != null ? 1 : 0;
   const removed = Math.max(0, plan.tracks - kept);
   const lines = [
-    plan.tracks === 0
-      ? "None of its files are on this phone."
-      : `Frees ${kept > 0 ? "up to " : ""}${formatBytes(plan.bytes)}. The tracks stay in the ` +
-        "library: you can download them again from another device.",
+    plan.tracks > 0
+      ? `Frees ${kept > 0 ? "up to " : ""}${formatBytes(plan.bytes)}. The tracks stay in the ` +
+        "library: you can download them again from another device."
+      : plan.autoKept > 0 || plan.playing != null
+        ? "There are no files to remove."
+        : "None of its files are on this phone.",
   ];
   if (plan.lastCopies > 0) {
     lines.push(
       plan.lastCopies === 1
         ? "1 track is only on this phone: removing it deletes the last copy."
         : `${tracksText(plan.lastCopies)} are only on this phone: removing them deletes the last copy.`,
+    );
+  }
+  if (plan.autoKept > 0) {
+    const [verb, pronoun] = plan.autoKept === 1 ? ["stays", "it"] : ["stay", "them"];
+    lines.push(
+      `${tracksText(plan.autoKept)} ${verb} on this phone because automatic downloads keep ${pronoun}. ` +
+        `Change your Downloads settings to remove ${pronoun}.`,
     );
   }
   if (plan.playing != null) {

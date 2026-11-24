@@ -16,7 +16,7 @@ use tape_catalog::Catalog;
 use tape_core::{BlobId, LibraryId, TrackFilter, TrackId, TrackQuery};
 use tape_storage::{Status, Storage, StoredFile};
 
-use crate::files::{auto_download::chosen_tags, downloads::scope_filter};
+use crate::files::{auto_download::wanted_tracks, downloads::scope_filter};
 use crate::state::app::AppState;
 use crate::store::ConfigStore;
 use crate::store::library_storage::LibraryStorageService;
@@ -120,10 +120,10 @@ pub(crate) fn playing(state: &AppState) -> Option<TrackId> {
 /// stay, on the members that have their files. A file no other member has
 /// is deleted too: the UI warned first (`plan_removal`).
 ///
-/// Keeps the file of the track playing, those kept by a chosen download tag,
+/// Keeps the file of the track playing, those kept by automatic downloads,
 /// those another library on the device uses, and those outside the app's
 /// folders. Cancels downloads for the scope's audio except for blobs kept by
-/// tags. Refuses the deletion if a library cannot be read. The outcome is
+/// automatic downloads. Refuses the deletion if a library cannot be read. The outcome is
 /// the downloads' message. For one track, a file kept is refused with the
 /// reason instead. Files that could not be deleted keep their row and report,
 /// and fail the command.
@@ -175,7 +175,7 @@ impl Removal {
         for (count, why) in [
             (self.playing, "playing"),
             (self.shared, "another library on this device uses"),
-            (self.auto_kept.len(), "an automatic-download tag keeps them"),
+            (self.auto_kept.len(), "automatic downloads keep them"),
             (self.outside, "outside the app's folders"),
         ] {
             if count > 0 {
@@ -192,7 +192,7 @@ impl Removal {
         } else if self.shared > 0 {
             "Another library on this device uses this file".to_owned()
         } else if !self.auto_kept.is_empty() {
-            "An automatic-download tag keeps this track on this device".to_owned()
+            "Automatic downloads keep this track on this device".to_owned()
         } else if self.outside > 0 {
             "This file is not in the app's folders, so the app does not delete it".to_owned()
         } else {
@@ -232,7 +232,11 @@ pub(crate) async fn plan_removal(
     let counts = state
         .library
         .catalog
-        .removal_counts(&scope_filter(scope), chosen_tags(state), playing.as_ref())
+        .removal_counts(
+            &scope_filter(scope),
+            wanted_tracks(state).as_ref(),
+            playing.as_ref(),
+        )
         .await?;
     Ok(RemovalPlan {
         scope_tracks: counts.scope_tracks,
@@ -247,17 +251,22 @@ pub(crate) async fn plan_removal(
 async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     let _preferences = state.auto_download.preferences.lock().await;
     let filter = scope_filter(scope);
-    let tagged = state
-        .library
-        .catalog
-        .audio_kept_by_tags(&filter, chosen_tags(state))
-        .await?;
+    let auto_kept = match wanted_tracks(state) {
+        Some(wanted) => {
+            state
+                .library
+                .catalog
+                .audio_kept_for_download(&filter, &wanted)
+                .await?
+        }
+        None => HashSet::new(),
+    };
     let (_, tracks_of) = scope_tracks(state, filter).await?;
     cancel_downloads(
         state,
         tracks_of
             .keys()
-            .filter(|blob| !tagged.contains(blob))
+            .filter(|blob| !auto_kept.contains(blob))
             .copied(),
     )
     .await;
@@ -270,7 +279,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
             .map(|track| track.blob_id),
         None => None,
     };
-    let (kept, files) = removable_audio(state, &tracks_of, playing, &tagged).await?;
+    let (kept, files) = removable_audio(state, &tracks_of, playing, &auto_kept).await?;
     delete_audio(state, &tracks_of, kept, files).await
 }
 
@@ -338,7 +347,7 @@ async fn removable_audio(
     state: &AppState,
     tracks_of: &HashMap<BlobId, Vec<TrackId>>,
     playing: Option<BlobId>,
-    tagged: &HashSet<BlobId>,
+    auto_kept: &HashSet<BlobId>,
 ) -> AppResult<(Removal, Vec<StoredFile>)> {
     let library = &state.library;
     let blobs: Vec<_> = tracks_of.keys().copied().collect();
@@ -352,7 +361,7 @@ async fn removable_audio(
         let blob = row.blob;
         if playing == Some(blob) {
             removal.playing += 1;
-        } else if tagged.contains(&blob) {
+        } else if auto_kept.contains(&blob) {
             removal.auto_kept.push(blob);
         } else if !in_app_folders(&row.path, &blob, library.storage.as_ref()) {
             removal.outside += 1;

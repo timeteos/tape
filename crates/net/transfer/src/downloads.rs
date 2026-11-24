@@ -77,6 +77,7 @@ impl DownloadState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedFile {
     pub blob: BlobId,
+    pub kind: FileKind,
     pub reason: String,
 }
 
@@ -805,7 +806,11 @@ impl<N: Network> Engine<N> {
             log::debug!("background download of {blob:?} failed: {reason}");
             return;
         }
-        self.state.failures.push(FailedFile { blob, reason });
+        self.state.failures.push(FailedFile {
+            blob,
+            kind: tracked.wanted.kind,
+            reason,
+        });
         let excess = self.state.failures.len().saturating_sub(MAX_FAILURES);
         self.state.failures.drain(..excess);
         self.state.generation += 1;

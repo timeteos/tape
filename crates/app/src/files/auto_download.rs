@@ -1,33 +1,33 @@
-//! Automatic downloads by tag (ADR 0005, "Automatic downloads"): the tracks
-//! carrying a tag the user chose for this library are kept on this device.
+//! Automatic downloads (ADR 0005): keep the tracks with any chosen tag
+//! or the whole library on this device.
 //!
 //! One task per library session runs them. A run is asked for ([`AppState::auto_download_wanted`])
-//! when the library opens, when the tags or the margin change, after a sync
+//! when the library opens, when the choices or the margin change, after a sync
 //! round and when other devices change the catalog; asks that come while one
 //! is waiting or running make one more run, not several. A run waits for the
 //! downloads' queue to be empty, so that it never resumes a queue the user
-//! paused nor adds to a long one, then queues the audio files the tags want
-//! that fit above the margin. Nothing is persisted but the tags: the catalog
+//! paused nor adds to a long one, then queues the wanted audio files
+//! that fit above the margin. Only the preferences are persisted: the catalog
 //! and the device storage say what is missing.
 
 use std::sync::{Arc, Mutex};
 
-use tape_core::{TagId, TrackFilter};
+use tape_core::{LibraryId, TagId, TrackFilter};
 use tape_transfer::DownloadState;
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-use crate::AppResult;
 use crate::files::downloads::{MemberSources, free_space, wanted_files};
 use crate::state::app::AppState;
+use crate::{AppResult, DeviceSettings};
 
 #[derive(Default)]
 pub(crate) struct AutomaticDownloads {
     pub(crate) wanted: Notify,
-    /// Held while the tags or the margin change and while a run queues files
+    /// Held while the choices or the margin change and while a run queues files
     /// from them, so that a run never acts on choices already replaced. True
-    /// once leaving forgot the library: a tag edit still queued is dropped.
+    /// once leaving forgot the library: a preference edit still queued is dropped.
     pub(crate) preferences: tokio::sync::Mutex<bool>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -42,32 +42,50 @@ impl AutomaticDownloads {
     }
 }
 
-/// Edit one tag's setting, then look for what the chosen tags want.
 pub(crate) async fn set_tag(state: &AppState, tag: &TagId, keep: bool) -> AppResult<()> {
+    update_preferences(state, |settings, id| {
+        settings.set_auto_download_tag(id, tag, keep)
+    })
+    .await
+}
+
+pub(crate) async fn set_library(state: &AppState, keep: bool) -> AppResult<()> {
+    update_preferences(state, |settings, id| {
+        settings.set_auto_download_library(id, keep)
+    })
+    .await
+}
+
+async fn update_preferences(
+    state: &AppState,
+    edit: impl FnOnce(&mut DeviceSettings, &LibraryId),
+) -> AppResult<()> {
     let forgotten = state.auto_download.preferences.lock().await;
     if *forgotten {
         return Ok(());
     }
     let library_id = &state.library.info.library_id;
-    let (_, settings) = state
+    state
         .device
-        .update_settings(|settings| settings.set_auto_download_tag(library_id, tag, keep))
+        .update_settings(|settings| edit(settings, library_id))
         .await?;
-    if !settings.auto_download_tags.contains_key(library_id) {
-        state.publish_downloads(|view| view.auto_download_stopped = None);
-    }
+    // What stopped the last run was what the old choices wanted: the next run,
+    // which may wait for the queue, says again what these ones want.
+    state.publish_downloads(|view| view.auto_download_stopped = None);
     state.auto_download_wanted();
     Ok(())
 }
 
-pub(crate) fn chosen_tags(state: &AppState) -> Vec<TagId> {
+pub(crate) fn wanted_tracks(state: &AppState) -> Option<TrackFilter> {
     let library_id = &state.library.info.library_id;
     state.device.settings.read(|settings| {
+        if settings.auto_download_libraries.contains(library_id) {
+            return Some(TrackFilter::all());
+        }
         settings
             .auto_download_tags
             .get(library_id)
-            .map(|tags| tags.iter().cloned().collect())
-            .unwrap_or_default()
+            .map(|tags| TrackFilter::has_any_tag(tags.iter().cloned().collect()))
     })
 }
 
@@ -100,7 +118,7 @@ pub(crate) async fn when_quiet(queue: &mut tokio::sync::watch::Receiver<Download
         .is_ok()
 }
 
-/// Queue the audio files of the chosen tags this device lacks, as many as
+/// Queue the wanted audio files this device lacks, as many as
 /// fit above the margin.
 async fn run(state: &AppState) -> AppResult<()> {
     let Some(network) = &state.device.network else {
@@ -118,14 +136,11 @@ async fn run(state: &AppState) -> AppResult<()> {
 
 /// Returns false when a manual batch took the queue while we were preparing.
 async fn run_if_idle(state: &AppState, network: &crate::device::Network) -> AppResult<bool> {
-    let tags = chosen_tags(state);
-    if tags.is_empty() {
+    let Some(filter) = wanted_tracks(state) else {
         state.publish_downloads(|view| view.auto_download_stopped = None);
         return Ok(true);
-    }
-    let wanted = (state.library.catalog)
-        .audio_to_download(&TrackFilter::has_any_tag(tags))
-        .await?;
+    };
+    let wanted = state.library.catalog.audio_to_download(&filter).await?;
     let margin = state
         .device
         .settings

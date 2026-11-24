@@ -2,13 +2,16 @@ use std::future::Future;
 use std::sync::Mutex;
 
 use tape_app::{
-    AppCommand, AppView, CatalogCommand, CollectionKind, CommandView, DeviceCommand,
-    DeviceSettingsChange, DownloadScope, FileCommand, NotificationCommand, OnboardingCommand,
-    Order, PlaybackCommand, StateView, TapeApp,
+    AppCommand, AppView, CatalogCommand, CollectionKind, CommandView, DeviceSettingsChange,
+    DownloadScope, FileCommand, NewTagContent, NotificationCommand, OnboardingCommand, Order, Page,
+    PlaybackCommand, StateView, TagCommand, TapeApp,
 };
-use tape_core::{AlbumSort, AlbumSortOrder, TagId, TrackSort, TrackSortOrder};
+use tape_core::{AlbumSort, AlbumSortOrder, Placement, TagId, TrackId, TrackSort, TrackSortOrder};
+use tape_player::Place;
 
-use crate::dto::{AppStateDto, DownloadPlanDto, RemovalPlanDto, StorageDto};
+use crate::dto::{
+    AppStateDto, DownloadPlanDto, ListeningStatsDto, RemovalPlanDto, StatsPeriodDto, StorageDto,
+};
 use crate::observer::{ObserverHandle, SnapshotCallback};
 use crate::{MobileBridgeError, MobileBridgeResult};
 
@@ -35,7 +38,7 @@ pub fn parse_scope(kind: &str, id: String) -> MobileBridgeResult<DownloadScope> 
     })
 }
 
-/// How the storage screen groups what is on this device.
+/// A collection kind named by the UI.
 pub fn parse_collection_kind(kind: &str) -> MobileBridgeResult<CollectionKind> {
     Ok(match kind {
         "album" => CollectionKind::Album,
@@ -49,12 +52,14 @@ pub fn parse_collection_kind(kind: &str) -> MobileBridgeResult<CollectionKind> {
     })
 }
 
-/// Waits for one of the app's reads on the calling thread, which is never
+/// Waits for an app operation on the calling thread, which is never
 /// one of the app's runtime (a native module's background thread).
 fn wait<T>(read: impl Future<Output = T>) -> MobileBridgeResult<T> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
-        .map_err(|error| MobileBridgeError::new(format!("cannot wait for a read: {error}")))?;
+        .map_err(|error| {
+            MobileBridgeError::new(format!("cannot wait for an app operation: {error}"))
+        })?;
     Ok(runtime.block_on(read))
 }
 
@@ -67,6 +72,7 @@ pub enum MobileLibraryGroupBy {
 
 fn parse_track_sort(name: &str, ascending: bool) -> MobileBridgeResult<TrackSortOrder> {
     let key = match name {
+        "tagOrder" => TrackSort::TagOrder,
         "artist" => TrackSort::Artist,
         "title" => TrackSort::Title,
         "album" => TrackSort::Album,
@@ -93,6 +99,14 @@ fn parse_album_sort(name: &str, ascending: bool) -> MobileBridgeResult<AlbumSort
         }
     };
     Ok(AlbumSortOrder::new(key, ascending))
+}
+
+fn playback_order(random: bool) -> Order {
+    if random {
+        Order::Random
+    } else {
+        Order::Canonic
+    }
 }
 
 pub struct MobileBridge {
@@ -232,12 +246,125 @@ impl MobileBridge {
         }))
     }
 
+    pub fn set_local_only(&self, local_only: bool) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Catalog(CatalogCommand::SetLocalOnly(
+            local_only,
+        )))
+    }
+
+    /// Create a tag with its first content in one command: `content_kind`
+    /// (`track` or `album`) and the id of what it names, both or neither.
+    pub fn create_tag(
+        &self,
+        name: String,
+        content_kind: Option<String>,
+        content_id: Option<String>,
+    ) -> MobileBridgeResult<()> {
+        let with = match (content_kind.as_deref(), content_id) {
+            (None, None) => None,
+            (Some("track"), Some(id)) => Some(NewTagContent::Track(id.into())),
+            (Some("album"), Some(id)) => Some(NewTagContent::Album(id.into())),
+            (kind, id) => {
+                return Err(MobileBridgeError::new(format!(
+                    "invalid new tag content: kind {kind:?}, id {id:?}"
+                )));
+            }
+        };
+        self.dispatch_app(AppCommand::Tags(TagCommand::CreateTag { name, with }))
+    }
+
+    pub fn rename_tag(&self, tag_id: String, name: String) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Tags(TagCommand::RenameTag {
+            tag_id: tag_id.into(),
+            name,
+        }))
+    }
+
+    pub fn delete_tag(&self, tag_id: String) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Tags(TagCommand::DeleteTag {
+            tag_id: tag_id.into(),
+        }))
+    }
+
+    pub fn set_tag_description(
+        &self,
+        tag_id: String,
+        description: Option<String>,
+    ) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Tags(TagCommand::SetDescription {
+            tag_id: tag_id.into(),
+            description,
+        }))
+    }
+
+    pub fn load_track_tags(&self, track_id: String) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Tags(TagCommand::LoadTrackTags(track_id.into())))
+    }
+
+    pub fn toggle_track_tag(&self, track_id: String, tag_id: String) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Tags(TagCommand::ToggleTrackTag {
+            track_id: track_id.into(),
+            tag_id: tag_id.into(),
+        }))
+    }
+
+    pub fn add_album_to_tag(&self, tag_id: String, album_id: String) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Tags(TagCommand::AddAlbumToTag {
+            tag_id: tag_id.into(),
+            album_id: album_id.into(),
+        }))
+    }
+
+    pub fn add_tracks_to_tag(
+        &self,
+        tag_id: String,
+        track_ids: Vec<String>,
+    ) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Tags(TagCommand::AddTracksToTag {
+            tag_id: tag_id.into(),
+            track_ids: track_ids.into_iter().map(TrackId::from).collect(),
+        }))
+    }
+
+    pub fn move_tracks_in_tag(
+        &self,
+        tag_id: String,
+        track_ids: Vec<String>,
+        side: &str,
+        anchor_track_id: String,
+    ) -> MobileBridgeResult<()> {
+        let placement = match side {
+            "before" => Placement::Before(anchor_track_id.into()),
+            "after" => Placement::After(anchor_track_id.into()),
+            other => {
+                return Err(MobileBridgeError::new(format!(
+                    "unknown placement: {other}"
+                )));
+            }
+        };
+        self.dispatch_app(AppCommand::Tags(TagCommand::MoveTracks {
+            tag_id: tag_id.into(),
+            track_ids: track_ids.into_iter().map(TrackId::from).collect(),
+            placement,
+        }))
+    }
+
     /// Search the library: the answer comes back in the snapshot's `search`,
     /// with the text it answers (the desktop palette's command).
     pub fn search(&self, text: impl Into<String>) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::Catalog(CatalogCommand::SearchPalette(
             text.into(),
         )))
+    }
+
+    /// Start publishing the Home view beside the current catalog listing.
+    pub fn show_home(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::ShowHome)
+    }
+
+    /// Stop publishing the Home view: it is dropped from the snapshot.
+    pub fn hide_home(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::HideHome)
     }
 
     /// Show an album's page in the catalog, as the desktop does from search.
@@ -255,11 +382,6 @@ impl MobileBridge {
         )))
     }
 
-    /// Onboarding: create a new library on this device.
-    pub fn create_library(&self, name: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_onboarding(OnboardingCommand::CreateLibrary { name: name.into() })
-    }
-
     /// Onboarding: join a library shown on another device, with its code.
     /// The mobile app has no onboarding screens to show while the first sync
     /// goes on: they are finished first, and the library opens when that sync
@@ -269,40 +391,59 @@ impl MobileBridge {
         self.dispatch_onboarding(OnboardingCommand::JoinLibrary { code: code.into() })
     }
 
-    /// Show a pairing code (in the library info) to add a device.
-    pub fn invite_device(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Devices(DeviceCommand::InviteDevice))
+    pub fn leave_library(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::LeaveLibrary)
     }
 
-    pub fn cancel_invitation(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Devices(DeviceCommand::CancelInvitation))
-    }
-
-    pub fn remove_device(&self, device_id: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Devices(DeviceCommand::RemoveDevice {
-            device_id: device_id.into(),
-        }))
-    }
-
+    /// A tapped track plays now, inserted right after the current one, as a
+    /// desktop click does: the tracklist and the queue stay.
     pub fn play_track(&self, track_id: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Playback(PlaybackCommand::Play(
-            Order::StartingAt(track_id.into().into()),
+        self.dispatch_app(AppCommand::Playback(PlaybackCommand::PlayTrackNow(
+            track_id.into().into(),
         )))
     }
 
     pub fn play_view(&self, random: bool) -> MobileBridgeResult<()> {
-        let order = if random {
-            Order::Random
-        } else {
-            Order::Canonic
+        self.dispatch_app(AppCommand::Playback(PlaybackCommand::Play(playback_order(
+            random,
+        ))))
+    }
+
+    pub fn play_collection(&self, kind: &str, id: String, random: bool) -> MobileBridgeResult<()> {
+        let order = playback_order(random);
+        let command = match parse_collection_kind(kind)? {
+            CollectionKind::Album => PlaybackCommand::PlayCollection(Page::Album(id.into()), order),
+            CollectionKind::Artist => {
+                PlaybackCommand::PlayCollection(Page::Artist(id.into()), order)
+            }
+            CollectionKind::Tag => PlaybackCommand::PlayTag(id.into(), order),
         };
-        self.dispatch_app(AppCommand::Playback(PlaybackCommand::Play(order)))
+        self.dispatch_app(AppCommand::Playback(command))
     }
 
     /// Download what the scope lacks; refused when it does not fit (the UI
     /// asks `plan_download` first, to say so).
     pub fn download(&self, scope: DownloadScope) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::Files(FileCommand::Download(scope)))
+    }
+
+    pub fn set_auto_download_library(&self, keep: bool) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Files(FileCommand::SetAutoDownloadLibrary {
+            keep,
+        }))
+    }
+
+    pub fn set_auto_download_tag(&self, tag_id: String, keep: bool) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Files(FileCommand::SetAutoDownloadTag {
+            tag: tag_id.into(),
+            keep,
+        }))
+    }
+
+    pub fn set_auto_download_margin(&self, bytes: u64) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::UpdateDeviceSettings(
+            DeviceSettingsChange::SetAutoDownloadMargin(bytes),
+        ))
     }
 
     pub fn cancel_downloads(&self, scope: DownloadScope) -> MobileBridgeResult<()> {
@@ -336,6 +477,14 @@ impl MobileBridge {
         Ok(wait(self.shell.storage(kind))??.into())
     }
 
+    pub fn listening_stats(
+        &self,
+        period: StatsPeriodDto,
+        back: u32,
+    ) -> MobileBridgeResult<ListeningStatsDto> {
+        Ok(wait(self.shell.listening_stats(period.into(), back))??.into())
+    }
+
     pub fn next_track(&self) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::Playback(PlaybackCommand::Skip))
     }
@@ -349,6 +498,44 @@ impl MobileBridge {
 
     pub fn seek_playback(&self, position_ms: u64) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::Playback(PlaybackCommand::Seek(position_ms)))
+    }
+
+    pub fn read_tracklist_page(
+        &self,
+        tape_start: Option<usize>,
+        added_start: usize,
+    ) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Playback(PlaybackCommand::ReadTracklistPage {
+            tape_start,
+            added_start,
+        }))
+    }
+
+    pub fn activate_tracklist_entry(&self, place: Place) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Playback(match place {
+            Place::Tape(index) => PlaybackCommand::ActivateTracklistEntry(index),
+            Place::Added(index) => PlaybackCommand::ActivateQueuedEntry(index),
+        }))
+    }
+
+    pub fn swap_tracklist_places(&self, first: Place, second: Place) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Playback(PlaybackCommand::SwapTracklistPlaces(
+            first, second,
+        )))
+    }
+
+    pub fn remove_queued_entry(&self, index: usize) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Playback(PlaybackCommand::RemoveQueuedEntry(
+            index,
+        )))
+    }
+
+    pub fn clear_queue(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Playback(PlaybackCommand::ClearQueue))
+    }
+
+    pub fn clear_tracklist(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Playback(PlaybackCommand::ClearTracklist))
     }
 
     /// Push the state to `callback` as it changes (see `crate::observer`):

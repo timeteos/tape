@@ -88,8 +88,46 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("setSelectedTags") { (json: String?) throws in
       try self.bridge { try nativeSetSelectedTags(tagIdsJson: json) }
     }
+    AsyncFunction("setLocalOnly") { (localOnly: Bool) throws in
+      try self.bridge { try nativeSetLocalOnly(localOnly: localOnly) }
+    }
+    AsyncFunction("createTag") { (name: String, contentKind: String?, contentId: String?) throws in
+      try self.bridge {
+        try nativeCreateTag(name: name, contentKind: contentKind, contentId: contentId)
+      }
+    }
+    AsyncFunction("renameTag") { (tagId: String, name: String) throws in
+      try self.bridge { try nativeRenameTag(tagId: tagId, name: name) }
+    }
+    AsyncFunction("deleteTag") { (tagId: String) throws in
+      try self.bridge { try nativeDeleteTag(tagId: tagId) }
+    }
+    AsyncFunction("setTagDescription") { (tagId: String, description: String?) throws in
+      try self.bridge { try nativeSetTagDescription(tagId: tagId, description: description) }
+    }
+    AsyncFunction("loadTrackTags") { (trackId: String) throws in
+      try self.bridge { try nativeLoadTrackTags(trackId: trackId) }
+    }
+    AsyncFunction("toggleTrackTag") { (trackId: String, tagId: String) throws in
+      try self.bridge { try nativeToggleTrackTag(trackId: trackId, tagId: tagId) }
+    }
+    AsyncFunction("addAlbumToTag") { (tagId: String, albumId: String) throws in
+      try self.bridge { try nativeAddAlbumToTag(tagId: tagId, albumId: albumId) }
+    }
+    AsyncFunction("addTracksToTag") { (tagId: String, trackIdsJson: String) throws in
+      try self.bridge { try nativeAddTracksToTag(tagId: tagId, trackIdsJson: trackIdsJson) }
+    }
+    AsyncFunction("moveTracksInTag") { (tagId: String, trackIdsJson: String, side: String, anchorTrackId: String) throws in
+      try self.bridge { try nativeMoveTracksInTag(tagId: tagId, trackIdsJson: trackIdsJson, side: side, anchorTrackId: anchorTrackId) }
+    }
     AsyncFunction("search") { (text: String) throws in
       try self.bridge { try nativeSearch(text: text) }
+    }
+    AsyncFunction("showHome") { () throws in
+      try self.bridge { try nativeShowHome() }
+    }
+    AsyncFunction("hideHome") { () throws in
+      try self.bridge { try nativeHideHome() }
     }
     AsyncFunction("showAlbum") { (albumId: String) throws in
       try self.bridge { try nativeShowAlbum(albumId: albumId) }
@@ -109,17 +147,52 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("playView") { (random: Bool) throws in
       try self.bridge { try nativePlayView(random: random) }
     }
+    AsyncFunction("playCollection") { (kind: String, id: String, random: Bool) throws in
+      try self.bridge { try nativePlayCollection(kind: kind, id: id, random: random) }
+    }
     AsyncFunction("togglePlayback") { () throws in
       try self.bridge { try nativeTogglePlayback() }
     }
     AsyncFunction("seekPlayback") { (positionMs: Double) throws in
       try self.bridge { try nativeSeekPlayback(positionMs: positionMs) }
     }
+    AsyncFunction("readTracklistPage") { (tapeStart: Double?, addedStart: Double) throws in
+      try self.bridge { try nativeReadTracklistPage(tapeStart: tapeStart, addedStart: addedStart) }
+    }
+    AsyncFunction("activateTracklistEntry") { (kind: String, index: Double) throws in
+      try self.bridge { try nativeActivateTracklistEntry(kind: kind, index: index) }
+    }
+    AsyncFunction("swapTracklistPlaces") { (firstKind: String, firstIndex: Double, secondKind: String, secondIndex: Double) throws in
+      try self.bridge {
+        try nativeSwapTracklistPlaces(firstKind: firstKind, firstIndex: firstIndex, secondKind: secondKind, secondIndex: secondIndex)
+      }
+    }
+    AsyncFunction("removeQueuedEntry") { (index: Double) throws in
+      try self.bridge { try nativeRemoveQueuedEntry(index: index) }
+    }
+    AsyncFunction("clearQueue") { () throws in
+      try self.bridge { try nativeClearQueue() }
+    }
+    AsyncFunction("clearTracklist") { () throws in
+      try self.bridge { try nativeClearTracklist() }
+    }
     AsyncFunction("joinLibrary") { (code: String) throws in
       try self.bridge { try nativeJoinLibrary(code: code) }
     }
+    AsyncFunction("leaveLibrary") { () throws in
+      try self.bridge { try nativeLeaveLibrary() }
+    }
     AsyncFunction("download") { (scope: String, id: String) throws in
       try self.bridge { try nativeDownload(scope: scope, id: id) }
+    }
+    AsyncFunction("setAutoDownloadLibrary") { (keep: Bool) throws in
+      try self.bridge { try nativeSetAutoDownloadLibrary(keep: keep) }
+    }
+    AsyncFunction("setAutoDownloadTag") { (tagId: String, keep: Bool) throws in
+      try self.bridge { try nativeSetAutoDownloadTag(tagId: tagId, keep: keep) }
+    }
+    AsyncFunction("setAutoDownloadMargin") { (bytes: Double) throws in
+      try self.bridge { try nativeSetAutoDownloadMargin(bytes: bytes) }
     }
     AsyncFunction("cancelDownloads") { (scope: String, id: String) throws in
       try self.bridge { try nativeCancelDownloads(scope: scope, id: id) }
@@ -141,6 +214,9 @@ public class TapeMobileBridgeModule: Module {
     }
     AsyncFunction("storage") { (kind: String) throws -> String in
       try self.bridge { try nativeStorage(kind: kind) }
+    }
+    AsyncFunction("listeningStats") { (period: String, back: Double) throws -> String in
+      try self.bridge { try nativeListeningStats(period: period, back: back) }
     }
     AsyncFunction("requestNotificationPermission") { () throws in
       try self.bridge { try nativeRequestNotificationPermission() }

@@ -61,8 +61,8 @@ fn tracks_kept_by_a_tag_are_excluded_from_the_confirmation_count() {
     assert_eq!(
         text.auto_kept.as_deref(),
         Some(
-            "3 tracks stay on this device: an automatic-download tag keeps them. \
-             Turn off the tag in Settings to remove them."
+            "3 tracks stay on this device because automatic downloads keep them. \
+             Change your Downloads settings to remove them."
         )
     );
     assert_eq!(text.button.as_deref(), Some("Remove 1 track"));
@@ -84,8 +84,8 @@ fn a_last_copy_kept_by_a_tag_has_no_warning_or_confirm_button() {
     assert_eq!(
         text.auto_kept.as_deref(),
         Some(
-            "1 track stays on this device: an automatic-download tag keeps it. \
-             Turn off the tag in Settings to remove it."
+            "1 track stays on this device because automatic downloads keep it. \
+             Change your Downloads settings to remove it."
         ),
     );
 }

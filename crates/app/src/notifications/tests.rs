@@ -147,7 +147,7 @@ async fn pending_notifications_coalesce_and_disabled_categories_are_silent() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(notification.title, "99 files could not be downloaded");
+    assert_eq!(notification.title, "99 tracks could not be downloaded");
     let previous = settings.current().notifications;
     let disabled = NotificationPreferences {
         download_errors: false,
@@ -163,9 +163,10 @@ async fn pending_notifications_coalesce_and_disabled_categories_are_silent() {
 }
 #[test]
 fn download_alerts_ignore_history_rate_limit_a_batch_and_summarize_at_completion() {
-    use tape_transfer::{DownloadState, FailedFile};
+    use tape_transfer::{DownloadState, FailedFile, FileKind};
     let failure = |n: u8| FailedFile {
         blob: tape_core::ops::BlobId([n; 32]),
+        kind: FileKind::Audio,
         reason: "Network unavailable".into(),
     };
     let mut state = DownloadState {
@@ -195,5 +196,26 @@ fn download_alerts_ignore_history_rate_limit_a_batch_and_summarize_at_completion
         alerts
             .observe(&state, now + Duration::from_secs(4))
             .is_some()
+    );
+}
+#[test]
+fn download_alerts_say_nothing_of_covers() {
+    use tape_transfer::{DownloadState, FailedFile, FileKind};
+    let failure = |n: u8, kind| FailedFile {
+        blob: tape_core::ops::BlobId([n; 32]),
+        kind,
+        reason: "Network unavailable".into(),
+    };
+    let mut state = DownloadState::default();
+    let now = Instant::now();
+    let mut alerts = DownloadAlerts::existing(&state);
+    state.failures.push(failure(1, FileKind::Artwork));
+    assert_eq!(alerts.observe(&state, now), None);
+    // A track's audio that fails after it is alerted, and counted alone.
+    state.failures.push(failure(2, FileKind::Audio));
+    state.failures.push(failure(3, FileKind::Artwork));
+    assert_eq!(
+        alerts.observe(&state, now + Duration::from_secs(1)),
+        Some(("Network unavailable".into(), 1))
     );
 }

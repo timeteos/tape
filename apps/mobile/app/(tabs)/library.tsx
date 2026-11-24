@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
-import { useFocusEffect, useRouter } from "expo-router";
-import { Image } from "expo-image";
+import { useLocalSearchParams } from "expo-router";
+import { useSharedValue } from "react-native-reanimated";
 import {
   ActivityIndicator,
   BackHandler,
   Modal,
+  ScrollView,
   Pressable,
   StyleSheet,
   Text,
@@ -22,14 +23,24 @@ import {
   FileActions,
   type ActionsTarget,
 } from "@/src/components/Downloads";
-import PlayerBar from "@/src/components/PlayerBar";
-import Pill from "@/src/components/Pill";
+import { NewTagSheet } from "@/src/components/TagSheets";
+import { OverPage, UnderPage } from "@/src/components/PageLayer";
+import { ScrollMemory } from "@/src/components/scrollMemory";
+import PlayBar from "@/src/components/PlayBar";
+import ScreenHeader from "@/src/components/ScreenHeader";
 import SharedIcon from "@/src/components/SharedIcon";
 import TagsList from "@/src/components/TagsList";
+import CatalogHeading from "@/src/components/CatalogHeading";
 import CatalogPager from "@/src/components/CatalogPager";
+import {
+  CATALOG_TOP,
+  CollapsingCatalogTop,
+  TAB_BAR_HEIGHT,
+} from "@/src/components/CollapsingCatalog";
 import { colors } from "@/src/components/theme";
 import VirtualizedTrackList from "@/src/components/VirtualizedTrackList";
 import { tagScope, tapeMobileClient } from "@/src/tape/client";
+import { useTabFocus } from "@/src/tape/useTabFocus";
 import { formatBytes } from "@/src/tape/downloads";
 import { plural } from "@/src/tape/format";
 import { errorMessage, useAppSnapshot } from "@/src/tape/useAppSnapshot";
@@ -49,6 +60,8 @@ const GROUPS = [
   { kind: "artist", label: "Artists" },
 ] as const;
 
+/** A tag's own order of its songs: it has no direction. */
+const TAG_ORDER_SORT = { value: "tagOrder", label: "Order", directionless: true };
 const TRACK_SORTS = [
   { value: "artist", label: "Artist" },
   { value: "title", label: "Title" },
@@ -64,13 +77,15 @@ const ALBUM_SORTS = [
 
 type LibraryTab = (typeof GROUPS)[number]["kind"];
 type Listings = {
+  /** The selected tags and the "Only on this phone" filter the listings were read under. */
+  key: string;
   album?: AlbumDataDto;
   artist?: ArtistDataDto;
   track?: TrackDataDto;
 };
 
 export default function LibraryScreen() {
-  const router = useRouter();
+  const { browse } = useLocalSearchParams<{ browse?: string }>();
   const app = useAppSnapshot();
   const snapshot = app.state?.state === "home" ? app.state.app : null;
   const data = snapshot?.library.data;
@@ -81,8 +96,31 @@ export default function LibraryScreen() {
       : null;
   const [actionError, setActionError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<LibraryTab>("tags");
+  // The scroll offset of each list: the one shown moves the heading and the
+  // Play bar up with its rows.
+  const tagsY = useSharedValue(0);
+  const songsY = useSharedValue(0);
+  const albumsY = useSharedValue(0);
+  const artistsY = useSharedValue(0);
+  // Where the pager is, in pages: the top of the Library goes from one list's
+  // collapse to the next's as it is swiped.
+  const pagerPage = useSharedValue(0);
+  // A drag along a rail: the pager keeps still meanwhile.
+  const [scrubbing, setScrubbing] = useState(false);
+  // Where each listing was left: coming back to it (another tag selection,
+  // another tab) puts it there.
+  const [scrollMemory] = useState(() => new ScrollMemory());
   const followCore = useRef(false);
-  const [listings, setListings] = useState<Listings>({});
+  // Whoever changes the selected tags or the "Only on this phone" filter, the
+  // listings kept for the other pages of the old selection are not shown under
+  // the new one. A snapshot is kept under the filter it carries.
+  const selectedTags = (snapshot?.tags.tags ?? [])
+    .filter((tag) => tag.selected)
+    .map((tag) => tag.id)
+    .join(",");
+  const cacheKey = `${selectedTags}|${snapshot?.library.localOnly ?? false}`;
+  const [kept, setListings] = useState<Listings>({ key: "" });
+  const listings = kept.key === cacheKey ? kept : { key: cacheKey };
   useEffect(() => {
     if (
       data?.kind === "track" ||
@@ -91,10 +129,25 @@ export default function LibraryScreen() {
     ) {
       // Keep the last native snapshot for adjacent pages and their scroll positions.
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      setListings((previous) => ({ ...previous, [data.kind]: data }));
+      setListings((previous) => ({
+        ...(previous.key === cacheKey ? previous : {}),
+        key: cacheKey,
+        [data.kind]: data,
+      }));
     }
-  }, [data]);
+  }, [data, cacheKey]);
+  // A list that is not there (its listing is loading) is at the top: the top of
+  // the Library must not keep the offset of what was there before.
+  const songsLoaded = data?.kind === "track" || listings.track != null;
+  const albumsLoaded = data?.kind === "album" || listings.album != null;
+  const artistsLoaded = data?.kind === "artist" || listings.artist != null;
+  useEffect(() => {
+    if (!songsLoaded) songsY.set(0);
+    if (!albumsLoaded) albumsY.set(0);
+    if (!artistsLoaded) artistsY.set(0);
+  }, [songsLoaded, albumsLoaded, artistsLoaded, songsY, albumsY, artistsY]);
   const [actions, setActions] = useState<ActionsTarget | null>(null);
+  const [newTag, setNewTag] = useState(false);
   const [page, setPage] = useState<CatalogPageTarget | null>(null);
   const currentGroup =
     snapshot?.library.header.groups.find((g) => g.selected)?.kind ?? "track";
@@ -105,6 +158,15 @@ export default function LibraryScreen() {
       setActiveTab(currentGroup);
     }
   }, [currentGroup, activeTab]);
+  // Home sends a tag here: its listing is shown, whichever tab was open, and
+  // the tab follows the core from then on, as after a tap on the Tags tab.
+  const browsed = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (browse == null || browse === browsed.current) return;
+    browsed.current = browse;
+    followCore.current = true;
+    setActiveTab(currentGroup);
+  }, [browse, currentGroup]);
   const runAction = useCallback((action: () => Promise<void>) => {
     setActionError(null);
     action().catch((e) => setActionError(errorMessage(e)));
@@ -125,7 +187,6 @@ export default function LibraryScreen() {
   );
   const selectTags = useCallback(async (ids: string[] | null) => {
     setActionError(null);
-    setListings({});
     try {
       await tapeMobileClient.setSelectedTags(ids);
     } catch (e) {
@@ -133,14 +194,14 @@ export default function LibraryScreen() {
       throw e;
     }
   }, []);
-  useEffect(() => {
-    if (
-      app.state != null &&
-      app.state.state !== "home" &&
-      app.state.state !== "loading"
-    )
-      router.replace("/setup");
-  }, [app.state, router]);
+  const toggleLocalOnly = useCallback(async (localOnly: boolean) => {
+    setActionError(null);
+    try {
+      await tapeMobileClient.setLocalOnly(localOnly);
+    } catch (e) {
+      setActionError(errorMessage(e));
+    }
+  }, []);
   // Small libraries need no placeholders. Large ones request a window as they scroll.
   // The core sends at most MAX_ROWS (1024) rows in one view: keep this the same.
   useEffect(() => {
@@ -154,23 +215,33 @@ export default function LibraryScreen() {
         .catch((e) => setActionError(errorMessage(e)));
     }
   }, [listingData]);
-  const lastRange = useRef({ start: 0, end: 0 });
-  useEffect(() => {
-    lastRange.current = { start: 0, end: 0 };
-  }, [currentGroup, snapshot?.tags]);
+  // The last window asked for, and the listing it was asked of: the same rows
+  // of another listing (another sort, another selection) are asked for again.
+  const lastRange = useRef<{ id: string; start: number; end: number } | null>(null);
+  const listingId = listingData
+    ? `${cacheKey}|${listingData.kind}|${
+        listingData.kind === "artist"
+          ? ""
+          : `${listingData.sortAttribute}${listingData.sortAscending}`
+      }`
+    : null;
   const requestRange = useCallback(
     (start: number, end: number) => {
-      if (!listingData) return;
+      // Only the listing shown asks, and not while a page covers it: the core
+      // then shows another view, or is about to.
+      if (!listingData || listingId == null || listingData.kind !== activeTab || page)
+        return;
       start = Math.max(0, start);
       end = Math.min(end, listingData.totalCount);
       if (start >= listingData.visibleStart && end <= listingData.visibleEnd)
         return;
-      if (lastRange.current.start === start && lastRange.current.end === end)
+      const last = lastRange.current;
+      if (last?.id === listingId && last.start === start && last.end === end)
         return;
-      lastRange.current = { start, end };
+      lastRange.current = { id: listingId, start, end };
       runAction(() => tapeMobileClient.setLibraryVisibleRange(start, end));
     },
-    [listingData, runAction],
+    [listingData, listingId, activeTab, page, runAction],
   );
   const closePage = useCallback(() => {
     setPage(null);
@@ -180,19 +251,20 @@ export default function LibraryScreen() {
   useEffect(() => {
     pageRef.current = page;
   }, [page]);
-  useFocusEffect(
-    useCallback(() => {
-      const back = BackHandler.addEventListener("hardwareBackPress", () => {
-        if (!pageRef.current) return false;
-        closePage();
-        return true;
-      });
-      return () => {
-        back.remove();
-        if (pageRef.current) closePage();
-      };
-    }, [closePage]),
-  );
+  // A screen over the tabs only covers this one, which keeps its page; another
+  // tab closes it.
+  const focus = useTabFocus(() => {
+    if (pageRef.current) closePage();
+  });
+  const focused = focus === "here";
+  useEffect(() => {
+    if (!focused || page == null) return;
+    const back = BackHandler.addEventListener("hardwareBackPress", () => {
+      closePage();
+      return true;
+    });
+    return () => back.remove();
+  }, [closePage, focused, page]);
   const openAlbum = (album: AlbumRowDto) => {
     setPage({ kind: "album", id: album.albumId, title: album.albumTitle });
     runAction(() => tapeMobileClient.showAlbum(album.albumId));
@@ -213,19 +285,10 @@ export default function LibraryScreen() {
   );
   const error = actionError ?? snapshot?.status.lastError ?? app.error;
   const player = snapshot?.player ?? null;
-  const playerBar = (
-    <PlayerBar
-      player={player}
-      onNext={() => runAction(() => tapeMobileClient.nextTrack())}
-      onPrevious={() => runAction(() => tapeMobileClient.previousTrack())}
-      onTogglePlayback={() =>
-        runAction(() => tapeMobileClient.togglePlayback())
-      }
-    />
-  );
   if (!snapshot)
     return (
       <View style={styles.screen}>
+        <ScreenHeader title="All music" />
         <View style={styles.centered}>
           {app.error ? (
             <>
@@ -242,24 +305,6 @@ export default function LibraryScreen() {
         </View>
       </View>
     );
-  if (page) {
-    return (
-      <View style={styles.screen}>
-        <CatalogPage
-          target={page}
-          data={data}
-          currentTrackId={player?.trackId ?? null}
-          isPlaying={player?.status === "playing"}
-          error={actionError}
-          backLabel="Library"
-          onBack={closePage}
-          onPlay={playTrack}
-          onPlayAll={(shuffle) => runAction(() => tapeMobileClient.playView(shuffle))}
-        />
-        {playerBar}
-      </View>
-    );
-  }
   const tags = snapshot.tags;
   const selected = tags.hasActiveFilter
     ? tags.tags.filter((t) => t.selected)
@@ -268,6 +313,7 @@ export default function LibraryScreen() {
     ? selected.map((t) => t.name).join(" + ")
     : "All music";
   const header = snapshot.library.header;
+  const localOnly = snapshot.library.localOnly;
   const albumListing = data?.kind === "album" ? data : listings.album;
   const artistListing = data?.kind === "artist" ? data : listings.artist;
   const songListing = data?.kind === "track" ? data : listings.track;
@@ -277,10 +323,12 @@ export default function LibraryScreen() {
       : activeTab === "album"
         ? albumListing
         : songListing;
+  // A listing is scrolled where it was left for each tag selection, filter and sort.
+  const scrollKey = (kind: string, sort: string) => `${cacheKey}|${kind}|${sort}`;
   const sortMenu =
     activeTab === "track" && songListing
       ? {
-          options: TRACK_SORTS,
+          options: selected.length === 1 ? [TAG_ORDER_SORT, ...TRACK_SORTS] : TRACK_SORTS,
           attribute: songListing.sortAttribute,
           ascending: songListing.sortAscending,
         }
@@ -293,130 +341,44 @@ export default function LibraryScreen() {
   const noun =
     activeTab === "track" ? "song" : activeTab === "tags" ? "tag" : activeTab;
   const playable = header.downloadedBytes > 0;
-  const download = () =>
-    setActions({
-      scope: selected.length
-        ? { kind: "tags", id: JSON.stringify(selected.map((t) => t.id)) }
-        : { kind: "library", id: "" },
-      name: title,
-    });
   return (
     <View style={styles.screen}>
-      <View style={styles.catalog}>
-        <View style={styles.header}>
-          <View style={styles.titleRow}>
-            {selected.length === 1 && selected[0].imageUri && (
-              <Image source={{ uri: selected[0].imageUri }} style={{ width: 96, height: 96, borderRadius: 12, marginRight: 12 }} contentFit="cover" />
-            )}
-            <Text numberOfLines={1} style={[styles.title, styles.titleText]}>
-              {title}
-            </Text>
-            {selected.length > 0 && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Clear tags"
-                onPress={() => void selectTags(null).catch(() => {})}
-                style={({ pressed }) => [
-                  styles.clearButton,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <SharedIcon name="close" size={14} color={colors.text} />
-              </Pressable>
-            )}
-          </View>
-          {selected.length === 1 && selected[0].description && (
-            <Text style={{ color: colors.secondary, marginTop: 8 }}>{selected[0].description}</Text>
-          )}
-          <Text numberOfLines={1} style={styles.stats}>
-            {plural(count, noun)}
-            {activeTab !== "tags" &&
-              ` · ${duration(header.durationSeconds)} · ${formatBytes(header.downloadedBytes)} on this phone`}
-          </Text>
-          <View style={styles.actions}>
-            <Pill
-              icon="play"
-              label="Play"
-              primary
-              disabled={!playable}
-              onPress={() =>
-                runAction(() => tapeMobileClient.playView(false))
-              }
-            />
-            <Pill
-              icon="shuffle"
-              label="Shuffle"
-              disabled={!playable}
-              onPress={() =>
-                runAction(() => tapeMobileClient.playView(true))
-              }
-            />
-            <View style={styles.spacer} />
-            {snapshot.downloads.active && <DownloadsButton />}
-            {sortMenu && (
-              <SortButton
-                options={sortMenu.options}
-                attribute={sortMenu.attribute}
-                ascending={sortMenu.ascending}
-                onSort={(attribute, ascending) =>
-                  runAction(() =>
-                    tapeMobileClient.setLibrarySort(
-                      activeTab,
-                      attribute,
-                      ascending,
-                    ),
-                  )
+      <UnderPage covered={page != null}>
+      <ScreenHeader
+        title={title}
+        trailing={
+          <>
+            {/* It shows only while downloads run, and keeps its sheet open after. */}
+            <DownloadsButton />
+            {/* The tags have no sort or filter. */}
+            {activeTab !== "tags" && (
+              <SortFilterButton
+                sort={
+                  sortMenu && {
+                    ...sortMenu,
+                    onSort: (attribute, ascending) =>
+                      runAction(() =>
+                        tapeMobileClient.setLibrarySort(
+                          activeTab,
+                          attribute,
+                          ascending,
+                        ),
+                      ),
+                  }
                 }
+                localOnly={localOnly}
+                onLocalOnly={(next) => void toggleLocalOnly(next)}
               />
             )}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Download"
-              disabled={count === 0}
-              onPress={download}
-              style={({ pressed }) => [
-                styles.roundButton,
-                count === 0 && styles.disabled,
-                pressed && styles.pressed,
-              ]}
-            >
-              <SharedIcon name="download" size={18} color={colors.text} />
-            </Pressable>
-          </View>
-        </View>
-        <View accessibilityRole="tablist" style={styles.tabs}>
-          {GROUPS.map((g) => {
-            const active = activeTab === g.kind;
-            const badge = g.kind === "tags" ? selected.length : 0;
-            return (
-              <Pressable
-                key={g.kind}
-                accessibilityRole="tab"
-                accessibilityLabel={
-                  badge ? `${g.label}, ${badge} selected` : g.label
-                }
-                accessibilityState={{ selected: active }}
-                onPress={() => chooseTab(g.kind)}
-                style={styles.tab}
-              >
-                <View style={styles.tabLabel}>
-                  <Text style={[styles.tabText, active && styles.activeText]}>
-                    {g.label}
-                  </Text>
-                  {badge > 0 && (
-                    <View style={styles.tabBadge}>
-                      <Text style={styles.tabBadgeText}>{badge}</Text>
-                    </View>
-                  )}
-                  {active && <View style={styles.indicator} />}
-                </View>
-              </Pressable>
-            );
-          })}
-        </View>
+          </>
+        }
+      />
+      <View style={styles.catalog}>
         <CatalogPager
           index={GROUPS.findIndex((group) => group.kind === activeTab)}
           onChange={swipeTab}
+          page={pagerPage}
+          scrollEnabled={!scrubbing}
         >
           <TagsList
             tags={tags.tags}
@@ -425,31 +387,44 @@ export default function LibraryScreen() {
               followCore.current = true;
               setActiveTab(currentGroup);
             }}
+            onNewTag={() => setNewTag(true)}
+            topInset={CATALOG_TOP}
+            scrollY={tagsY}
             onLongPress={(tag) =>
-              setActions({ scope: tagScope(tag.id), name: tag.name })
+              setActions({ scope: tagScope(tag.id), name: tag.name, tag })
             }
           />
           {songListing ? (
             <VirtualizedTrackList
               trackData={songListing}
-              active={activeTab === "track"}
+              scrollKey={scrollKey("track", `${songListing.sortAttribute}${songListing.sortAscending}`)}
+              scrollMemory={scrollMemory}
+              localOnly={localOnly}
               currentTrackId={player?.trackId ?? null}
               onPlay={playTrack}
+              topInset={CATALOG_TOP}
+              scrollY={songsY}
+              onScrub={setScrubbing}
               onLongPress={trackActions}
               onVisibleRangeChange={(start, end) => {
                 if (activeTab === "track") requestRange(start, end);
               }}
             />
           ) : (
-            <CatalogLoading empty={data?.kind === "empty"} />
+            <CatalogLoading />
           )}
           {albumListing ? (
             <AlbumsList
               albums={albumListing}
-              active={activeTab === "album"}
+              scrollKey={scrollKey("album", `${albumListing.sortAttribute}${albumListing.sortAscending}`)}
+              scrollMemory={scrollMemory}
+              localOnly={localOnly}
               onVisibleRangeChange={(start, end) => {
                 if (activeTab === "album") requestRange(start, end);
               }}
+              topInset={CATALOG_TOP}
+              scrollY={albumsY}
+              onScrub={setScrubbing}
               onOpen={openAlbum}
               onLongPress={(album) =>
                 setActions({
@@ -459,15 +434,20 @@ export default function LibraryScreen() {
               }
             />
           ) : (
-            <CatalogLoading empty={data?.kind === "empty"} />
+            <CatalogLoading />
           )}
           {artistListing ? (
             <ArtistsList
               artists={artistListing}
-              active={activeTab === "artist"}
+              scrollKey={scrollKey("artist", "")}
+              scrollMemory={scrollMemory}
+              localOnly={localOnly}
               onVisibleRangeChange={(start, end) => {
                 if (activeTab === "artist") requestRange(start, end);
               }}
+              topInset={CATALOG_TOP}
+              scrollY={artistsY}
+              onScrub={setScrubbing}
               onOpen={openArtist}
               onLongPress={(artist) =>
                 setActions({
@@ -477,28 +457,105 @@ export default function LibraryScreen() {
               }
             />
           ) : (
-            <CatalogLoading empty={data?.kind === "empty"} />
+            <CatalogLoading />
           )}
         </CatalogPager>
+        <CollapsingCatalogTop offsets={[tagsY, songsY, albumsY, artistsY]} page={pagerPage}>
+          <CatalogHeading
+            subtitle={
+              plural(count, noun) +
+              (activeTab !== "tags"
+                ? ` · ${duration(header.durationSeconds)} · ${formatBytes(header.downloadedBytes)} on this phone`
+                : "")
+            }
+            description={selected.length === 1 ? selected[0].description : null}
+            artworkPath={selected.length === 1 ? selected[0].imageUri || undefined : undefined}
+            trailing={
+              selected.length > 0 && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear tags"
+                  onPress={() => void selectTags(null).catch(() => {})}
+                  style={({ pressed }) => [
+                    styles.clearButton,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <SharedIcon name="close" size={14} color={colors.text} />
+                </Pressable>
+              )
+            }
+          />
+          <PlayBar
+            disabled={!playable}
+            onPlay={() => runAction(() => tapeMobileClient.playView(false))}
+            onShuffle={() => runAction(() => tapeMobileClient.playView(true))}
+          />
+          <View accessibilityRole="tablist" style={styles.tabs}>
+            {GROUPS.map((g) => {
+              const active = activeTab === g.kind;
+              const badge = g.kind === "tags" ? selected.length : 0;
+              return (
+                <Pressable
+                  key={g.kind}
+                  accessibilityRole="tab"
+                  accessibilityLabel={
+                    badge ? `${g.label}, ${badge} selected` : g.label
+                  }
+                  accessibilityState={{ selected: active }}
+                  onPress={() => chooseTab(g.kind)}
+                  style={styles.tab}
+                >
+                  <View style={styles.tabLabel}>
+                    <Text style={[styles.tabText, active && styles.activeText]}>
+                      {g.label}
+                    </Text>
+                    {badge > 0 && (
+                      <View style={styles.tabBadge}>
+                        <Text style={styles.tabBadgeText}>{badge}</Text>
+                      </View>
+                    )}
+                    {active && <View style={styles.indicator} />}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        </CollapsingCatalogTop>
       </View>
       {error && (
         <Text accessibilityRole="alert" style={styles.error}>
           {error}
         </Text>
       )}
-      {playerBar}
+      </UnderPage>
+      {/* The page opens over the lists, which keep their scroll for the way back. */}
+      {page && (
+        <OverPage>
+          <CatalogPage
+            key={`${page.kind}:${page.id}`}
+            target={page}
+            data={data}
+            currentTrackId={player?.trackId ?? null}
+            isPlaying={player?.status === "playing"}
+            error={actionError}
+            covered={focus === "covered"}
+            backLabel="Library"
+            onBack={closePage}
+            onPlay={playTrack}
+            onPlayAll={(shuffle) => runAction(() => tapeMobileClient.playView(shuffle))}
+          />
+        </OverPage>
+      )}
       <FileActions target={actions} onClose={() => setActions(null)} />
+      <NewTagSheet visible={newTag} onClose={() => setNewTag(false)} />
     </View>
   );
 }
-function CatalogLoading({ empty }: { empty: boolean }) {
+function CatalogLoading() {
   return (
     <View style={styles.centered}>
-      {empty ? (
-        <Text style={styles.stats}>No music yet.</Text>
-      ) : (
-        <ActivityIndicator color="#F4F7F5" />
-      )}
+      <ActivityIndicator color="#F4F7F5" />
     </View>
   );
 }
@@ -509,23 +566,27 @@ function duration(seconds: number) {
     : `${minutes}m`;
 }
 /**
- * The sort button and its menu: the first attribute is checked, with its
- * direction; choosing it again reverses it. `ascending` is null when the
- * listing has no direction.
+ * The button of the listing's sort and filter, and its menu. "Sort by": the
+ * checked attribute shows its direction, and choosing it again reverses it
+ * (`ascending` is null when the listing has no direction). "Show": the "only on
+ * this phone" filter. `sort` is null for a listing that has no sort.
  */
-function SortButton({
-  options,
-  attribute,
-  ascending,
-  onSort,
+function SortFilterButton({
+  sort,
+  localOnly,
+  onLocalOnly,
 }: {
-  options: { value: string; label: string }[];
-  attribute: string;
-  ascending: boolean | null;
-  onSort: (attribute: string, ascending: boolean) => void;
+  sort: {
+    options: { value: string; label: string; directionless?: boolean }[];
+    attribute: string;
+    ascending: boolean | null;
+    onSort: (attribute: string, ascending: boolean) => void;
+  } | null;
+  localOnly: boolean;
+  onLocalOnly: (localOnly: boolean) => void;
 }) {
   const button = useRef<ComponentRef<typeof Pressable>>(null);
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(
     null,
   );
@@ -538,62 +599,93 @@ function SortButton({
       <Pressable
         ref={button}
         accessibilityRole="button"
-        accessibilityLabel="Sort"
+        accessibilityLabel="Sort and filter"
+        accessibilityState={{ selected: localOnly }}
         onPress={open}
         style={({ pressed }) => [styles.roundButton, pressed && styles.pressed]}
       >
-        <SharedIcon name="sort" size={18} color={colors.text} />
+        <SharedIcon name="sliders" size={18} color={colors.text} />
+        {localOnly && <View style={styles.filterDot} />}
       </Pressable>
       <Modal transparent visible={anchor != null} onRequestClose={() => setAnchor(null)}>
         <Pressable
-          accessibilityLabel="Close sort menu"
+          accessibilityLabel="Close sort and filter menu"
           style={StyleSheet.absoluteFill}
           onPress={() => setAnchor(null)}
         />
         {anchor && (
-          <View style={[styles.menu, anchor]}>
-            <Text style={styles.menuHeader}>Sort by</Text>
-            {options.map((option) => {
-              const active = option.value === attribute;
-              return (
-                <Pressable
-                  key={option.value}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  onPress={() => {
-                    setAnchor(null);
-                    if (!active) onSort(option.value, true);
-                    else if (ascending != null) onSort(option.value, !ascending);
-                  }}
-                  style={({ pressed }) => [
-                    styles.menuRow,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <View style={styles.menuCheck}>
-                    {active && (
-                      <SharedIcon name="check" size={16} color={colors.accent} />
-                    )}
-                  </View>
-                  <Text style={styles.menuLabel}>{option.label}</Text>
-                  {active && ascending != null && (
-                    <Text style={styles.menuDirection}>
-                      {ascending ? "↑" : "↓"}
-                    </Text>
-                  )}
-                </Pressable>
-              );
-            })}
-          </View>
+          // Scrolls where the screen ends before it does.
+          <ScrollView
+            bounces={false}
+            style={[styles.menu, anchor, { maxHeight: height - anchor.top - MENU_MARGIN }]}
+          >
+            {sort && (
+              <>
+                <Text style={styles.menuHeader}>Sort by</Text>
+                {sort.options.map((option) => {
+                  const active = option.value === sort.attribute;
+                  return (
+                    <Pressable
+                      key={option.value}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      onPress={() => {
+                        setAnchor(null);
+                        if (!active) sort.onSort(option.value, true);
+                        else if (sort.ascending != null && !option.directionless)
+                          sort.onSort(option.value, !sort.ascending);
+                      }}
+                      style={({ pressed }) => [
+                        styles.menuRow,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <View style={styles.menuCheck}>
+                        {active && (
+                          <SharedIcon name="check" size={16} color={colors.accent} />
+                        )}
+                      </View>
+                      <Text style={styles.menuLabel}>{option.label}</Text>
+                      {active && sort.ascending != null && !option.directionless && (
+                        <Text style={styles.menuDirection}>
+                          {sort.ascending ? "↑" : "↓"}
+                        </Text>
+                      )}
+                    </Pressable>
+                  );
+                })}
+                <View style={styles.menuSeparator} />
+              </>
+            )}
+            <Text style={styles.menuHeader}>Show</Text>
+            <Pressable
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: localOnly }}
+              onPress={() => {
+                setAnchor(null);
+                onLocalOnly(!localOnly);
+              }}
+              style={({ pressed }) => [styles.menuRow, pressed && styles.pressed]}
+            >
+              <View style={styles.menuCheck}>
+                {localOnly && (
+                  <SharedIcon name="check" size={16} color={colors.accent} />
+                )}
+              </View>
+              <Text style={styles.menuLabel}>Only on this phone</Text>
+            </Pressable>
+          </ScrollView>
         )}
       </Modal>
     </>
   );
 }
-const GUTTER = 16;
+/** The room the sort and filter menu leaves under it, at least. */
+const MENU_MARGIN = 24;
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  catalog: { flex: 1, minHeight: 0 },
+  // It clips: the heading and the Play bar scroll up out of it, under the header.
+  catalog: { flex: 1, minHeight: 0, overflow: "hidden" },
   centered: {
     flex: 1,
     alignItems: "center",
@@ -601,9 +693,6 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   text: { color: colors.text },
-  header: { paddingTop: 14, paddingHorizontal: GUTTER, paddingBottom: 12 },
-  titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  titleText: { flexShrink: 1 },
   clearButton: {
     width: 30,
     height: 30,
@@ -612,24 +701,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  title: {
-    color: colors.text,
-    fontSize: 24,
-    fontWeight: "700",
-    letterSpacing: -0.3,
-  },
-  stats: { color: colors.muted, fontSize: 12, marginTop: 2 },
-  actions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    marginTop: 12,
-  },
-  spacer: { flex: 1 },
+  // Its rim on the gutter: the header leaves room for a borderless 44 button.
   roundButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    marginRight: 10,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: colors.line,
     alignItems: "center",
@@ -657,12 +734,29 @@ const styles = StyleSheet.create({
     height: 44,
     paddingHorizontal: 14,
   },
+  menuSeparator: {
+    height: StyleSheet.hairlineWidth,
+    marginVertical: 6,
+    backgroundColor: colors.line,
+  },
+  // On the rim, clear of the icon.
+  filterDot: {
+    position: "absolute",
+    top: -1,
+    right: -1,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    borderWidth: 2,
+    borderColor: colors.background,
+    backgroundColor: colors.accent,
+  },
   menuCheck: { width: 16 },
   menuLabel: { flex: 1, color: colors.text, fontSize: 15 },
   menuDirection: { color: colors.accent, fontSize: 16, fontWeight: "700" },
-  disabled: { opacity: 0.35 },
   pressed: { opacity: 0.65 },
   tabs: {
+    height: TAB_BAR_HEIGHT,
     flexDirection: "row",
     paddingHorizontal: 4,
     borderBottomWidth: StyleSheet.hairlineWidth,

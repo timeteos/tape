@@ -13,15 +13,16 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tape_app::{
-    AppView, CatalogViewModel, DeviceSettings, DownloadsViewModel, LibraryInfoViewModel,
-    PlayerViewModel, SearchPaletteViewModel, StateView, StatusViewModel, TagsViewModel, TapeApp,
-    TracklistViewModel,
+    AppView, CatalogViewModel, DeviceSettings, DownloadsViewModel, HomeViewModel, JoiningViewModel,
+    LibraryInfoViewModel, PlayerViewModel, SearchPaletteViewModel, StateView, StatusViewModel,
+    TagsViewModel, TapeApp, TrackTagsViewModel, TracklistViewModel,
 };
+use tape_core::LibraryId;
 use tokio::sync::watch;
 
 use crate::dto::{
-    AppStateDto, DownloadsDto, LibraryInfoDto, LibraryViewDto, NotificationSettingsDto, PlayerDto,
-    SearchDto, StatusDto, TagsDto, TracklistDto,
+    AppStateDto, DownloadsDto, HomeDto, LibraryInfoDto, LibraryViewDto, NotificationSettingsDto,
+    PlayerDto, SearchDto, StatusDto, TagsDto, TrackTagsDto, TracklistDto,
 };
 
 /// Called with each message, a JSON text.
@@ -92,11 +93,17 @@ async fn observe(shell: TapeApp, stop: Arc<AtomicBool>, callback: SnapshotCallba
             if stopped() {
                 return;
             }
+            // A new session: the outer loop sends its whole state. A message
+            // built from it here would be sent twice.
+            if session.has_changed().unwrap_or(true) {
+                break;
+            }
             let message = match &mut views {
                 Views::App(app) => app.patch(&mut sent),
                 // Onboarding's state is small: sent whole.
-                Views::Onboarding(status) => {
+                Views::Onboarding { status, joining } => {
                     status.borrow_and_update();
+                    joining.borrow_and_update();
                     full_state(shell.view_state(), &mut sent)
                 }
                 Views::None => None,
@@ -149,11 +156,16 @@ impl Sent {
 enum Views {
     /// Loading, or an error: nothing changes until the session does.
     None,
-    Onboarding(watch::Receiver<StatusViewModel>),
+    Onboarding {
+        status: watch::Receiver<StatusViewModel>,
+        joining: watch::Receiver<JoiningViewModel>,
+    },
     App(Box<AppViews>),
 }
 
 struct AppViews {
+    library_id: LibraryId,
+    home: watch::Receiver<Option<HomeViewModel>>,
     catalog: watch::Receiver<CatalogViewModel>,
     player: watch::Receiver<Option<PlayerViewModel>>,
     tracklist: watch::Receiver<TracklistViewModel>,
@@ -162,6 +174,7 @@ struct AppViews {
     library_info: watch::Receiver<LibraryInfoViewModel>,
     downloads: watch::Receiver<DownloadsViewModel>,
     tags: watch::Receiver<TagsViewModel>,
+    track_tags: watch::Receiver<TrackTagsViewModel>,
     search: watch::Receiver<SearchPaletteViewModel>,
 }
 
@@ -169,9 +182,10 @@ impl Views {
     fn of(state: &StateView) -> Self {
         match state {
             StateView::Loading | StateView::Error(_) => Self::None,
-            StateView::Onboarding(onboarding) => {
-                Self::Onboarding(onboarding.views.status.updates.clone())
-            }
+            StateView::Onboarding(onboarding) => Self::Onboarding {
+                status: onboarding.views.status.updates.clone(),
+                joining: onboarding.views.joining.updates.clone(),
+            },
             StateView::App(app) => Self::App(Box::new(AppViews::of(&app.views))),
         }
     }
@@ -181,8 +195,12 @@ impl Views {
     async fn changed(&self) {
         match self {
             Self::None => std::future::pending().await,
-            Self::Onboarding(status) => wait(status).await,
+            Self::Onboarding { status, joining } => tokio::select! {
+                () = wait(status) => {}
+                () = wait(joining) => {}
+            },
             Self::App(app) => tokio::select! {
+                () = wait(&app.home) => {}
                 () = wait(&app.catalog) => {}
                 () = wait(&app.player) => {}
                 () = wait(&app.tracklist) => {}
@@ -191,6 +209,7 @@ impl Views {
                 () = wait(&app.library_info) => {}
                 () = wait(&app.downloads) => {}
                 () = wait(&app.tags) => {}
+                () = wait(&app.track_tags) => {}
                 () = wait(&app.search) => {}
             },
         }
@@ -200,6 +219,8 @@ impl Views {
 impl AppViews {
     fn of(views: &AppView) -> Self {
         Self {
+            library_id: views.library_info.view.library_id.clone(),
+            home: views.home.updates.clone(),
             catalog: views.catalog.updates.clone(),
             player: views.player.updates.clone(),
             tracklist: views.tracklist.updates.clone(),
@@ -208,6 +229,7 @@ impl AppViews {
             library_info: views.library_info.updates.clone(),
             downloads: views.downloads.updates.clone(),
             tags: views.tags.updates.clone(),
+            track_tags: views.track_tags.updates.clone(),
             search: views.search_palette.updates.clone(),
         }
     }
@@ -215,8 +237,21 @@ impl AppViews {
     /// The fields of the views that changed, if their value did.
     fn patch(&mut self, sent: &mut Sent) -> Option<String> {
         let mut fields = HashMap::new();
-        if let Some(catalog) = take(&mut self.catalog) {
-            fields.insert("library", json(LibraryViewDto::try_from(catalog)));
+        if let Some(home) = take(&mut self.home) {
+            fields.insert("home", json(Ok(home.map(HomeDto::from))));
+        }
+        let tags = take(&mut self.tags);
+        let catalog = take(&mut self.catalog).or_else(|| {
+            // Detail pages carry no listing metadata. Their filter comes from the tags view.
+            tags.as_ref()?;
+            let catalog = self.catalog.borrow();
+            catalog.listing().is_none().then(|| catalog.clone())
+        });
+        if let Some(catalog) = catalog {
+            let local_only = tags
+                .as_ref()
+                .map_or_else(|| self.tags.borrow().local_only, |tags| tags.local_only);
+            fields.insert("library", json(LibraryViewDto::new(catalog, local_only)));
         }
         if let Some(player) = take(&mut self.player) {
             fields.insert("player", json(Ok(player.map(PlayerDto::from))));
@@ -225,12 +260,28 @@ impl AppViews {
             fields.insert("tracklist", json(TracklistDto::try_from(tracklist)));
         }
         let status = take(&mut self.status);
-        if status.is_some() || self.settings.has_changed().unwrap_or(false) {
+        let settings = take(&mut self.settings);
+        if status.is_some() || settings.is_some() {
             let dto = NotificationSettingsDto::new(
                 status.as_ref().unwrap_or(&self.status.borrow()),
-                self.settings.borrow_and_update().notifications,
+                settings
+                    .as_ref()
+                    .unwrap_or(&self.settings.borrow())
+                    .notifications,
             );
             fields.insert("notificationSettings", json(Ok(dto)));
+        }
+        if let Some(settings) = &settings {
+            fields.insert(
+                "autoDownloadLibrary",
+                json(Ok(settings
+                    .auto_download_libraries
+                    .contains(&self.library_id))),
+            );
+            fields.insert(
+                "autoDownloadMarginBytes",
+                json(Ok(settings.auto_download_margin_bytes)),
+            );
         }
         if let Some(status) = status {
             fields.insert("status", json(Ok(StatusDto::from(status))));
@@ -241,8 +292,20 @@ impl AppViews {
         if let Some(downloads) = take(&mut self.downloads) {
             fields.insert("downloads", json(Ok(DownloadsDto::from(downloads))));
         }
-        if let Some(tags) = take(&mut self.tags) {
-            fields.insert("tags", json(Ok(TagsDto::from(tags))));
+        if tags.is_some() || settings.is_some() {
+            let tags = tags.unwrap_or_else(|| self.tags.borrow().clone());
+            let dto = TagsDto::new(
+                tags,
+                settings
+                    .as_ref()
+                    .unwrap_or(&self.settings.borrow())
+                    .auto_download_tags
+                    .get(&self.library_id),
+            );
+            fields.insert("tags", json(Ok(dto)));
+        }
+        if let Some(track_tags) = take(&mut self.track_tags) {
+            fields.insert("trackTags", json(Ok(TrackTagsDto::from(track_tags))));
         }
         if let Some(search) = take(&mut self.search) {
             fields.insert("search", json(Ok(SearchDto::from(search))));

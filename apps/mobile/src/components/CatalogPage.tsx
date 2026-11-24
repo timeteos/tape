@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -6,9 +6,11 @@ import {
   SectionList,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
-import Pill from "./Pill";
+import PlayBar from "./PlayBar";
+import ScreenHeader, { GUTTER } from "./ScreenHeader";
 import SharedIcon from "./SharedIcon";
 import { colors } from "./theme";
 
@@ -24,7 +26,7 @@ import {
 } from "@/src/components/Downloads";
 import { pressFile } from "@/src/tape/downloads";
 import { plural } from "@/src/tape/format";
-import { imageUri } from "@/src/tape/useAppSnapshot";
+import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
 import type {
   AlbumRowDto,
   LibraryDataDto,
@@ -52,6 +54,8 @@ type Props = {
   /** Where the back button goes: "Search", "Library". */
   backLabel: string;
   onBack: () => void;
+  /** A screen over the tabs hides this page: it neither goes back nor retargets meanwhile. */
+  covered: boolean;
   onPlay: (track: TrackRowDto) => void;
   onPlayAll: (shuffled: boolean) => void;
 };
@@ -78,15 +82,22 @@ export function pageTracks(page: ReturnType<typeof pageData>): TrackRowDto[] {
 }
 
 export default function CatalogPage(props: Props) {
-  const { target, data, error, onBack } = props;
+  const { target, data, onBack, covered } = props;
+  // A command the core refused (a tag renamed to nothing, a delete that
+  // failed) only shows in its status.
+  const status = useApp()?.status.lastError ?? null;
+  const error = props.error ?? status;
   const page = pageData(target, data);
   const tracks = pageTracks(page);
   const playable = tracks.some((track) => track.file === "local");
   const [actions, setActions] = useState<ActionsTarget | null>(null);
 
+  const { width } = useWindowDimensions();
   let sections: Section[] = [];
   let artworkPath: string | null = null;
   let title = target.title;
+  // The album's artist, over the facts.
+  let lead: string | null = null;
   let subtitle = "";
   let files = null;
   if (page?.kind === "albumDetail") {
@@ -94,7 +105,8 @@ export default function CatalogPage(props: Props) {
     artworkPath = page.album?.artworkPath ?? null;
     title = page.album?.albumTitle || title;
     files = page.album?.files ?? null;
-    subtitle = [page.album?.artistName, plural(page.tracks.length, "track")]
+    lead = page.album?.artistName || null;
+    subtitle = [page.year, plural(page.tracks.length, "track"), page.lengthLabel]
       .filter(Boolean)
       .join(" · ");
   } else if (page?.kind === "artistDetail") {
@@ -116,21 +128,26 @@ export default function CatalogPage(props: Props) {
   const failed = page == null && data?.kind === "error" ? data : null;
   const scope = { kind: target.kind, id: target.id } as const;
 
+  // A page that was shown and is no longer in the data (removed by a sync)
+  // goes back instead of waiting for it. Not while a screen covers the tab.
+  const pageKey = `${target.kind}:${target.id}`;
+  const shownKey = useRef<string | null>(null);
+  const noPage = page == null;
+  const waiting = noPage && failed == null && error == null;
+  useEffect(() => {
+    if (covered) return;
+    if (!noPage) shownKey.current = pageKey;
+    else if (waiting && shownKey.current === pageKey) onBack();
+  }, [covered, noPage, waiting, pageKey, onBack]);
+
   return (
     <View style={styles.screen}>
-      <View style={styles.topBar}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Back to ${props.backLabel}`}
-          hitSlop={8}
-          onPress={onBack}
-          style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
-        >
-          <View style={{ transform: [{ rotate: "180deg" }] }}><SharedIcon name="chevron" /></View>
-          <Text style={styles.backText}>{props.backLabel}</Text>
-        </Pressable>
-        <DownloadsButton />
-      </View>
+      <ScreenHeader
+        title={title}
+        onBack={onBack}
+        backLabel={props.backLabel}
+        trailing={<DownloadsButton />}
+      />
 
       {page == null ? (
         <View style={styles.centered}>
@@ -146,47 +163,56 @@ export default function CatalogPage(props: Props) {
           )}
         </View>
       ) : (
-        <SectionList
-          sections={sections}
-          keyExtractor={(track) => track.id}
-          stickySectionHeadersEnabled={false}
-          contentContainerStyle={styles.listContent}
-          ListHeaderComponent={
-            <View style={styles.header}>
-              <View style={styles.headerRow}>
-                {target.kind === "album" ? (
-                  <Artwork path={artworkPath} size={88} />
-                ) : null}
-                <View style={styles.headerText}>
-                  <Text numberOfLines={2} style={styles.title}>{title}</Text>
-                  {subtitle ? <Text numberOfLines={1} style={styles.muted}>{subtitle}</Text> : null}
-                  <View style={styles.playRow}>
-                    <Pill icon="play" label="Play" primary disabled={!playable} onPress={() => props.onPlayAll(false)} />
-                    <Pill icon="shuffle" label="Shuffle" disabled={!playable} onPress={() => props.onPlayAll(true)} />
+        <>
+          <SectionList
+            sections={sections}
+            keyExtractor={(track) => track.id}
+            stickySectionHeadersEnabled={false}
+            contentContainerStyle={styles.listContent}
+            ListHeaderComponent={
+              // They scroll away with the tracks.
+              <>
+                <View style={styles.top}>
+                  {target.kind === "album" ? (
+                    <Artwork path={artworkPath} size={Math.round(width * COVER_SHARE)} />
+                  ) : null}
+                  <View style={styles.facts}>
+                    {lead ? <Text numberOfLines={1} style={styles.lead}>{lead}</Text> : null}
+                    {subtitle ? <Text numberOfLines={1} style={styles.subtitle}>{subtitle}</Text> : null}
                   </View>
+                  {files != null ? <CollectionButton scope={scope} name={title} files={files} /> : null}
+                  {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
                 </View>
-              </View>
-              {files != null ? <CollectionButton scope={scope} name={title} files={files} /> : null}
-              {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-            </View>
-          }
-          renderSectionHeader={({ section }) =>
-            section.album != null ? (
-              <AlbumHeader album={section.album} onLongPress={setActions} />
-            ) : null
-          }
-          renderItem={({ item }) => (
-            <TrackRow
-              track={item}
-              highlighted={item.id === target.highlightTrackId}
-              current={item.id === props.currentTrackId}
-              playing={props.isPlaying}
-              onPlay={props.onPlay}
-              onLongPress={setActions}
-            />
-          )}
-          ListEmptyComponent={<Text style={[styles.muted, styles.empty]}>No tracks.</Text>}
-        />
+                <PlayBar
+                  disabled={!playable}
+                  onPlay={() => props.onPlayAll(false)}
+                  onShuffle={() => props.onPlayAll(true)}
+                />
+                <View style={styles.divider} />
+              </>
+            }
+            renderSectionHeader={({ section }) =>
+              section.album != null ? (
+                <AlbumHeader album={section.album} onLongPress={setActions} />
+              ) : null
+            }
+            renderItem={({ item }) => (
+              <TrackRow
+                track={item}
+                // An album's tracks go by their number, and name their artist
+                // only where it is not the album's.
+                number={target.kind === "album" ? item.trackNumber : undefined}
+                showArtist={target.kind !== "album" || item.artist !== lead}
+                highlighted={item.id === target.highlightTrackId}
+                current={item.id === props.currentTrackId}
+                playing={props.isPlaying}
+                onPlay={props.onPlay}
+                onLongPress={setActions}
+              />
+            )}
+            ListEmptyComponent={<Text style={[styles.muted, styles.empty]}>No tracks.</Text>}
+          />
+        </>
       )}
       <FileActions target={actions} onClose={() => setActions(null)} />
     </View>
@@ -221,6 +247,8 @@ function AlbumHeader({ album, onLongPress }: { album: AlbumRowDto; onLongPress: 
 
 const TrackRow = React.memo(function TrackRow({
   track,
+  number,
+  showArtist,
   highlighted,
   current,
   playing,
@@ -228,6 +256,9 @@ const TrackRow = React.memo(function TrackRow({
   onLongPress,
 }: {
   track: TrackRowDto;
+  /** On an album page: its number there (`null` untagged); elsewhere none. */
+  number: number | null | undefined;
+  showArtist: boolean;
   highlighted: boolean;
   current: boolean;
   playing: boolean;
@@ -247,20 +278,24 @@ const TrackRow = React.memo(function TrackRow({
         pressed && styles.pressed,
       ]}
     >
-      <View style={styles.trackIcon}>
-        {local ? (
+      <View style={[styles.trackIcon, number !== undefined && styles.trackNumber]}>
+        {local && (current || number === undefined) ? (
           <SharedIcon
             name={current && playing ? "pause" : "play"}
             size={current ? 14 : 12}
             color={current ? colors.accent : colors.faint}
           />
+        ) : number != null ? (
+          <Text style={styles.number}>{number}</Text>
         ) : null}
       </View>
       <View style={styles.headerText}>
         <Text numberOfLines={1} style={[styles.rowTitle, current && styles.currentText, !local && styles.remoteText]}>
           {track.title || "Unknown title"}
         </Text>
-        <Text numberOfLines={1} style={styles.rowSubtitle}>{track.artist || "Unknown artist"}</Text>
+        {showArtist ? (
+          <Text numberOfLines={1} style={styles.rowSubtitle}>{track.artist || "Unknown artist"}</Text>
+        ) : null}
       </View>
       <Text style={styles.duration}>{track.durationLabel}</Text>
       <View style={styles.trackAction}>
@@ -270,31 +305,24 @@ const TrackRow = React.memo(function TrackRow({
   );
 });
 
+/** An album's cover takes this share of the screen's width, centered. */
+const COVER_SHARE = 0.6;
+
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: "#101214" },
-  topBar: {
-    alignItems: "center",
-    borderBottomColor: "#2C3440",
-    borderBottomWidth: 1,
-    flexDirection: "row",
-    justifyContent: "space-between",
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-  },
-  backButton: { flexDirection: "row", alignItems: "center", gap: 4, padding: 6 },
-  backText: { color: "#F4F7F5", fontSize: 15, fontWeight: "600" },
   centered: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 24 },
   listContent: { paddingBottom: 24 },
-  header: { gap: 14, padding: 16 },
-  headerRow: { flexDirection: "row", gap: 14 },
+  top: { alignItems: "center", gap: 12, paddingHorizontal: GUTTER, paddingTop: 8 },
+  facts: { alignItems: "center", gap: 4 },
+  lead: { color: colors.text, fontSize: 16, fontWeight: "600" },
+  subtitle: { color: colors.secondary, fontSize: 13 },
+  divider: { backgroundColor: colors.line, height: StyleSheet.hairlineWidth },
   headerText: { flex: 1, minWidth: 0, gap: 4 },
-  title: { color: "#F4F7F5", fontSize: 20, fontWeight: "700" },
   muted: { color: "#7E8895", fontSize: 13 },
   empty: { textAlign: "center", padding: 24 },
   error: { color: "#F87171", fontSize: 13 },
   errorTitle: { color: "#F4F7F5", fontSize: 16, fontWeight: "600" },
-  playRow: { flexDirection: "row", gap: 8, marginTop: 6 },
-  artwork: { backgroundColor: "#1E2329", borderRadius: 6 },
+  artwork: { backgroundColor: "#1E2329", borderRadius: 8 },
   albumHeader: {
     alignItems: "center",
     borderTopColor: "#2C3440",
@@ -315,6 +343,8 @@ const styles = StyleSheet.create({
   },
   highlighted: { backgroundColor: "#1A2420" },
   trackIcon: { width: 16, alignItems: "center" },
+  trackNumber: { width: 22 },
+  number: { color: colors.muted, fontSize: 13, fontVariant: ["tabular-nums"] },
   rowTitle: { color: "#F4F7F5", fontSize: 15 },
   rowSubtitle: { color: "#7E8895", fontSize: 12 },
   currentText: { color: colors.accent },

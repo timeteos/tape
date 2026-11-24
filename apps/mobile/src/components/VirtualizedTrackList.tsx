@@ -2,7 +2,6 @@ import React, {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useRef,
 } from "react";
@@ -16,6 +15,10 @@ import {
 import SharedIcon from "./SharedIcon";
 import { colors } from "./theme";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
+import Animated, { type SharedValue } from "react-native-reanimated";
+import { TopInset } from "./CollapsingCatalog";
+import { useCatalogListScroll, type ScrollMemory } from "./scrollMemory";
+import Rail, { RAIL_WIDTH } from "./Rail";
 import { act, fileLabel, TrackFileIcon } from "@/src/components/Downloads";
 import { pressFile } from "@/src/tape/downloads";
 import { imageUri } from "@/src/tape/useAppSnapshot";
@@ -29,16 +32,27 @@ import {
 
 const TRACK_ROW_HEIGHT = 64;
 
+const AnimatedFlashList = Animated.createAnimatedComponent(FlashList<ListItem>);
+
 type ListItem = TrackRowDto | PlaceholderItem;
 
 type VirtualizedTrackListProps = {
   trackData: TrackDataDto;
-  /** Whether this list is the one shown: it starts at the top then. */
-  active: boolean;
+  /** Whether only what is on this phone is listed: it changes the empty text, and the core starts the listing anew. */
+  localOnly: boolean;
   currentTrackId: string | null;
   onPlay: (track: TrackRowDto) => void;
   onLongPress: (track: TrackRowDto) => void;
   onVisibleRangeChange: (start: number, end: number) => void;
+  /** The listing shown, and the offsets kept for the ones seen. */
+  scrollKey: string;
+  scrollMemory: ScrollMemory;
+  /** What the top of the Library covers: the list starts under it. */
+  topInset: number;
+  /** Receives the list's scroll offset. */
+  scrollY: SharedValue<number>;
+  /** Told when the rail is being dragged. */
+  onScrub: (scrubbing: boolean) => void;
 };
 
 // --- Track list context: the rows' actions (stable callbacks) ---
@@ -130,19 +144,31 @@ MemoizedTrackRow.displayName = "MemoizedTrackRow";
 // --- VirtualizedTrackList ---
 function VirtualizedTrackList({
   trackData,
-  active,
+  localOnly,
   currentTrackId,
   onPlay,
   onLongPress,
   onVisibleRangeChange,
+  scrollKey,
+  scrollMemory,
+  topInset,
+  scrollY,
+  onScrub,
 }: VirtualizedTrackListProps) {
-  // The core shows the first rows again when the listing is shown or sorted
-  // anew, so the list goes back to them rather than keep its offset.
   const list = useRef<FlashListRef<ListItem>>(null);
-  const { sortAttribute, sortAscending } = trackData;
-  useEffect(() => {
-    if (active) list.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [active, sortAttribute, sortAscending]);
+  const { onLayout, scrollProps, railProps } = useCatalogListScroll({
+    list,
+    scrollKey,
+    memory: scrollMemory,
+    scrollY,
+    topInset,
+    contentTop: topInset,
+    rowHeight: TRACK_ROW_HEIGHT,
+    columns: 1,
+    bottom: 0,
+    total: trackData.totalCount,
+    onScrub,
+  });
 
   const listData = useWindowedRows(trackData);
 
@@ -159,40 +185,44 @@ function VirtualizedTrackList({
 
   const contextValue = useMemo(() => ({ onPlay, onLongPress }), [onPlay, onLongPress]);
 
-  const overrideItemLayout = useCallback(
-    (layout: { size?: number; span?: number }) => {
-      layout.size = TRACK_ROW_HEIGHT;
-    },
-    [],
-  );
-
   return (
     <TrackListContext.Provider value={contextValue}>
-      <FlashList<ListItem>
+      <View style={styles.list} onLayout={onLayout}>
+      <AnimatedFlashList
         ref={list}
+        {...scrollProps}
+        ListHeaderComponent={<TopInset height={topInset} />}
         data={listData}
         renderItem={renderItem}
         keyExtractor={keyExtractor}
-        overrideItemLayout={overrideItemLayout}
         drawDistance={TRACK_ROW_HEIGHT * 16}
         // drawDistance=3000
+        ListEmptyComponent={
+          <Text style={styles.empty}>
+            {localOnly ? "Nothing on this phone yet." : "No songs match this selection."}
+          </Text>
+        }
         onViewableItemsChanged={onViewableItemsChanged}
         viewabilityConfig={{
           minimumViewTime: 200,
           itemVisiblePercentThreshold: 50,
         }}
       />
+      <Rail rail={trackData.rail} {...railProps} />
+      </View>
     </TrackListContext.Provider>
   );
 }
 
 const styles = StyleSheet.create({
+  list: { flex: 1 },
   trackRow: {
     flexDirection: "row",
     alignItems: "center",
     height: TRACK_ROW_HEIGHT,
     paddingLeft: 8,
-    paddingRight: 16,
+    // The rail has the room on the right.
+    paddingRight: RAIL_WIDTH,
   },
   trackRowCurrent: { backgroundColor: colors.accentTint },
   artwork: {
@@ -231,6 +261,7 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     backgroundColor: colors.surface,
   },
+  empty: { color: colors.secondary, paddingVertical: 24, textAlign: "center" },
   skeletonShort: { width: "30%", marginTop: 8 },
 });
 

@@ -111,7 +111,8 @@ missing sort tags when the first word matches a Bloom filter generated from
 the CC0 U.S. Social Security Administration forename data at build time
 (see the [crate README](../../crates/media/person-name/README.md)). Matching ignores case and accents. The filter
 targets a 1% false-positive rate per lookup. Users review suggestions before writing them.
-Explicit sort names retain articles. The artist page and artist findings offer a
-library-wide rename that updates matching track and album artist credits together.
+Explicit sort names retain articles. On desktop, the artist page and artist
+findings offer a library-wide rename that updates matching track and album
+artist credits together.
 Artist browsing groups multiple track credits by identity, preferring explicit sort keys to automatic ones. Albums use the same rule.
 Among conflicting explicit keys, the minimum wins deterministically.

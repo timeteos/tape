@@ -1375,7 +1375,7 @@ async fn removal_counts_protect_audio_shared_with_a_tagged_track_outside_the_sco
     let album = laptop.track(&tracks[1]).await.unwrap().unwrap().album_id;
     let scope = TrackFilter::album(album);
     assert_eq!(
-        laptop.removal_counts(&scope, vec![], None).await.unwrap(),
+        laptop.removal_counts(&scope, None, None).await.unwrap(),
         RemovalCounts {
             scope_tracks: 5,
             tracks: 4,
@@ -1386,7 +1386,7 @@ async fn removal_counts_protect_audio_shared_with_a_tagged_track_outside_the_sco
     );
     assert_eq!(
         laptop
-            .removal_counts(&scope, vec![tag.clone()], None)
+            .removal_counts(&scope, Some(&TrackFilter::has_tag(tag.clone())), None)
             .await
             .unwrap(),
         RemovalCounts {
@@ -1400,7 +1400,7 @@ async fn removal_counts_protect_audio_shared_with_a_tagged_track_outside_the_sco
     );
     assert_eq!(
         laptop
-            .removal_counts(&scope, vec![tag], Some(&tracks[2]))
+            .removal_counts(&scope, Some(&TrackFilter::has_tag(tag)), Some(&tracks[2]))
             .await
             .unwrap(),
         RemovalCounts {

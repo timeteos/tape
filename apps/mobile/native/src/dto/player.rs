@@ -24,6 +24,9 @@ pub struct PlayerDto {
     pub position_moving: bool,
     pub duration_ms: Option<u64>,
     pub artwork_path: Option<String>,
+    /// The cover's original file, when it is on this phone: the player shows
+    /// it across the screen, where the thumbnail would blur.
+    pub cover_path: Option<String>,
 }
 
 impl From<PlayerViewModel> for PlayerDto {
@@ -39,6 +42,7 @@ impl From<PlayerViewModel> for PlayerDto {
             position_moving: value.position.moving,
             duration_ms: value.duration_ms,
             artwork_path: value.artwork_path.map(|path| path.display().to_string()),
+            cover_path: value.cover_path.map(|path| path.display().to_string()),
         }
     }
 }

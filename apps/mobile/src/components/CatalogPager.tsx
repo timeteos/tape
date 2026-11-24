@@ -6,16 +6,26 @@ import {
   type ComponentRef,
   type ReactNode,
 } from "react";
-import { ScrollView, StyleSheet, View } from "react-native";
+import { StyleSheet, View, type ScrollView } from "react-native";
+import Animated, {
+  useAnimatedScrollHandler,
+  type SharedValue,
+} from "react-native-reanimated";
 
 /** Horizontal catalog navigation; vertical list scrolling and the player stay independent. */
 export default function CatalogPager({
   index,
   onChange,
+  page,
+  scrollEnabled,
   children,
 }: {
   index: number;
   onChange: (index: number) => void;
+  /** Receives where the pager is, in pages: 1.5 is halfway from the second to the third. */
+  page: SharedValue<number>;
+  /** Off while something else on a page is being dragged. */
+  scrollEnabled: boolean;
   children: ReactNode;
 }) {
   const [width, setWidth] = useState(0);
@@ -26,9 +36,14 @@ export default function CatalogPager({
   useEffect(() => {
     scroll.current?.scrollTo({ x: index * width, animated: true });
   }, [index, width]);
+  const onScroll = useAnimatedScrollHandler((event) => {
+    if (width > 0) page.set(event.contentOffset.x / width);
+  });
   return (
-    <ScrollView
+    <Animated.ScrollView
       ref={scroll}
+      onScroll={onScroll}
+      scrollEnabled={scrollEnabled}
       horizontal
       pagingEnabled
       showsHorizontalScrollIndicator={false}
@@ -47,7 +62,7 @@ export default function CatalogPager({
       {Children.map(children, (child) => (
         <View style={{ width }}>{child}</View>
       ))}
-    </ScrollView>
+    </Animated.ScrollView>
   );
 }
 const styles = StyleSheet.create({

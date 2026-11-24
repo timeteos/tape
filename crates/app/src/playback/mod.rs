@@ -55,7 +55,6 @@ pub(crate) enum PlaybackRequest {
         tape_start: Option<usize>,
         added_start: usize,
     },
-    RestartCurrentTrack,
     Confirm {
         request_id: u64,
         replace: bool,
@@ -85,10 +84,20 @@ impl PlaybackRequest {
                     order,
                 };
             }
+            PlaybackCommand::PlayTag(tag, order) => {
+                return Self::Play {
+                    intent: (!matches!(order, Order::StartingAt(_)))
+                        .then(|| tag_intent(&tag))
+                        .flatten(),
+                    source: TrackQuery::new()
+                        .filter(TrackFilter::has_tag(tag))
+                        .sort([TrackSort::TagOrder]),
+                    order,
+                };
+            }
             PlaybackCommand::PlayNext(source) => return Self::PlayNext(source),
             PlaybackCommand::PlayTrackNow(id) => return Self::PlayTrackNow(id),
             PlaybackCommand::AddToQueue(source) => return Self::AddToQueue(source),
-            PlaybackCommand::RestartCurrentTrack => return Self::RestartCurrentTrack,
             PlaybackCommand::ConfirmTracklistReplacement {
                 request_id,
                 replace,
@@ -140,11 +149,15 @@ fn play_intent(
     match (&state.page, &state.library.selected_tags) {
         (Some(page), _) => Some(collection_intent(page)),
         (None, Some(tags)) => match tags.as_slice() {
-            [tag] => ops::TagId::try_from(tag).ok().map(ops::PlaySource::Tag),
+            [tag] => tag_intent(tag),
             _ => None,
         },
         (None, None) => None,
     }
+}
+
+fn tag_intent(tag: &tape_core::TagId) -> Option<ops::PlaySource> {
+    ops::TagId::try_from(tag).ok().map(ops::PlaySource::Tag)
 }
 
 fn collection_intent(page: &Page) -> ops::PlaySource {
@@ -215,7 +228,6 @@ pub(crate) async fn handle(state: &AppState, request: PlaybackRequest) -> Result
             state.playback.command(Command::PlayTrack(track)).await;
         }
         PlaybackRequest::AddToQueue(source) => queue_source(state, source, false).await?,
-        PlaybackRequest::RestartCurrentTrack => restart_current(state).await,
         PlaybackRequest::Transport(command) => {
             if matches!(
                 command,
@@ -357,13 +369,6 @@ pub(crate) async fn transport(state: &AppState, command: Command) {
     state.playback.command(command).await;
 }
 
-/// Jumping to the head starts the current track over.
-pub(crate) async fn restart_current(state: &AppState) {
-    if let Some(head) = state.playback.tracklist(|tracklist| tracklist.head()).await {
-        state.playback.command(Command::Jump(head)).await;
-    }
-}
-
 fn op_id(track_id: &TrackId) -> Result<ops::TrackId, AppError> {
     ops::TrackId::try_from(track_id).map_err(|_| AppError::Invalid("invalid track id".to_owned()))
 }
@@ -388,6 +393,7 @@ struct CachedTrack {
     album: Option<String>,
     duration_ms: Option<u64>,
     artwork_path: Option<std::path::PathBuf>,
+    cover_path: Option<std::path::PathBuf>,
     artwork_blob: Option<ops::BlobId>,
     /// The audio file `audio` was read from.
     audio_blob: ops::BlobId,
@@ -491,6 +497,7 @@ async fn player_view_model(
         position: snapshot.position,
         duration_ms: known.duration_ms,
         artwork_path: known.artwork_path.clone(),
+        cover_path: known.cover_path.clone(),
         audio: known.audio.clone(),
     }))
 }
@@ -514,20 +521,21 @@ async fn current_track(
         }
         _ => None,
     };
-    let artwork_path = match track.cover_art.as_ref() {
+    let (artwork_path, cover_path) = match track.cover_art.as_ref() {
         Some(blob_id) => {
             let original_path = state
                 .library
                 .local_files([blob_id])
                 .await?
                 .path(Some(blob_id));
-            state.library.artwork_path_for_view(
+            let thumbnail = state.library.artwork_path_for_view(
                 Some(blob_id),
-                original_path,
+                original_path.clone(),
                 PLAYER_ARTWORK_EDGE_PX,
-            )
+            );
+            (thumbnail, original_path)
         }
-        None => None,
+        None => (None, None),
     };
     Ok(Some(CachedTrack {
         id: current,
@@ -537,6 +545,7 @@ async fn current_track(
         album: track.album,
         duration_ms: duration_ms(track.duration_seconds),
         artwork_path,
+        cover_path,
         artwork_blob: track.cover_art,
         audio_blob: track.blob_id,
         audio,

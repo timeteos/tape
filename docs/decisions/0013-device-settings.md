@@ -1,7 +1,7 @@
 # 0013. Device settings
 
 - Status: Proposed; implemented on desktop (settings modal); mobile edits only
-  its notification preferences
+  its notification preferences and its automatic downloads (whole library, tags and margin)
 - Date: 2026-11-18
 
 ## Context
@@ -12,7 +12,7 @@ Some choices belong to one device, not to a library:
   show, which side the rail is on;
 - which notifications it sends;
 - which listing and sorts each tag selection last showed;
-- which tags' tracks it keeps on its disk, and how much free space those
+- whether it keeps the whole library or selected tags on its disk, and how much free space those
   downloads must leave ([0005](0005-downloads.md), "Automatic downloads").
 
 A library is replicated ([0001](0001-operation-log-and-replication.md)); these
@@ -44,13 +44,14 @@ It is stored as JSON in the device database
 | `auto_download_margin_bytes` | free space automatic downloads leave (5 GB) |
 | `listings` | per tag selection (`TagSelection`): the listing last shown, its track sort, its album sort |
 | `auto_download_tags` | per `LibraryId`: the tags whose tracks this device keeps |
+| `auto_download_libraries` | the library IDs this device keeps in full |
 
 A device is one person's: these settings say how that person likes to see and
 keep their music, whichever library they open. They are not per library. The
 listing and sorts of all the music (no tag selected) are one entry, which
 every library on the device opens on. A tag selection's entry is keyed by tag
-ids, which belong to one library. Only the automatic download tags are kept
-per library, keyed by library id, because a tag only exists in its library.
+ids, which belong to one library. Automatic download choices for tracks are
+kept per library, keyed by library id. The free-space margin applies across libraries.
 
 ### Format and version
 
@@ -82,7 +83,7 @@ Every edit goes through `Device::update_settings` as a closure that edits the
 current value. Settings commands carry a `DeviceSettingsChange` (such as
 `SetTheme` or `SetTrackColumn`), which the controller applies to
 `DeviceSettings`. Internal callers use methods on `DeviceSettings` to edit
-listings and automatic download tags. `Device::update_settings`:
+listings and automatic download choices. `Device::update_settings`:
 
 1. takes `Device::settings_write`, so edits run one at a time;
 2. applies the change to the current settings;
@@ -116,24 +117,24 @@ Who sends edits:
   `SetupCommand::UpdateDeviceSettings` on the setup screen;
 - the catalog: changing the listing, its sort or the tag selection remembers
   them (`catalog/mod.rs`, `catalog/tags.rs`);
-- the files worker: `FileCommand::SetAutoDownloadTag`
+- the files worker: `FileCommand::SetAutoDownloadTag` and `FileCommand::SetAutoDownloadLibrary`
   (`files/auto_download.rs`);
-- leaving a library: `DeviceSettings::forget_library` drops its automatic download tags.
+- leaving a library: `DeviceSettings::forget_library` drops its automatic download choices.
 
 The automatic downloads also hold their own lock
-(`AutomaticDownloads::preferences`) around tag and margin edits and around each
-run. A run then never queues files for a tag already turned off. That lock is
+(`AutomaticDownloads::preferences`) around download preference edits and around each
+run. Each run queues files using the current preferences. That lock is
 taken before `settings_write`, never the other way around. A run does not hold
 `settings_write` while it reads the catalog, so sorting a list never waits for
-it. Once leaving forgets the library, the lock's flag is set: a tag edit still
-queued for that library is dropped instead of writing its tags back.
+it. Once leaving forgets the library, the lock's flag is set and pending edits
+to that library's download choices are dropped.
 
 ### Reading
 
 The same runtime node is in `SetupView` and `AppView`: one value from the setup
 screen to any library, read at `Device::open`. Readers in `tape-app` read the
 node, not the database: the catalog for a selection's listing, the automatic
-downloads for their tags and margin, the notifications for their preferences.
+downloads for their library choices and margin, the notifications for their preferences.
 
 On desktop, the root view keeps the last settings and renders from them:
 
@@ -148,15 +149,14 @@ On desktop, the root view keeps the last settings and renders from them:
 
 The settings modal (gear button, Ctrl/Cmd+, and the macOS app menu) edits every
 field except `listings`, which the catalog edits as the person browses. Its
-Downloads section shows the open library's tags, so it lists them only in a
-library, not on the setup screen. Removing downloaded files keeps the audio
-used by tracks with a chosen tag. The removal confirmation explains how to turn
-off the tag in Settings ([0005](0005-downloads.md), "Automatic downloads").
+Downloads section shows the open library's Whole library switch and lists tags
+when the switch is off. Removing downloaded files keeps the audio of tracks
+chosen for automatic download ([0005](0005-downloads.md), "Automatic downloads").
 
 ## Alternatives considered
 
 - **A table per kind of setting** (one for listing views, one for automatic
-  download tags, keys in `config_store_meta` for the rest). Each new setting
+  download choices, keys in `config_store_meta` for the rest). Each new setting
   then needs a schema change, its own store code and its own text encoding, and
   nothing checks their formats together.
 - **Replicated settings**, stored in the library. Columns, text size and the
@@ -177,9 +177,8 @@ off the tag in Settings ([0005](0005-downloads.md), "Automatic downloads").
 - Every edit rewrites the whole value. It is small, but `listings` gains an
   entry for each tag selection ever shown and is never pruned. Deleting a tag
   leaves its selections behind; they match nothing and cost a few bytes each.
-- Leaving a library drops its automatic download tags but keeps its listings.
-  Rejoining it finds its sorts again and no tags.
+- Leaving a library drops its automatic download choices but keeps its listings.
 - Every edit publishes the whole value. On desktop, a sort change re-renders
   the root view once more; on mobile, it re-sends the notification preferences.
-- Mobile reads and edits only the notification preferences. A settings screen
-  there needs no change in `tape-app`.
+- Mobile reads and edits only the notification preferences and the automatic
+  downloads (whole library, tags and the free-space margin).

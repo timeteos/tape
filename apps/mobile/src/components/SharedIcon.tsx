@@ -5,6 +5,9 @@ import { SvgXml } from "react-native-svg";
 const icons = {
   warning: require("../../../../assets/icons/warning.svg") as string,
   chevron: require("../../../../assets/icons/chevron_right.svg") as string,
+  chevronLeft: require("../../../../assets/icons/chevron_left.svg") as string,
+  chevronDown: require("../../../../assets/icons/chevron_down.svg") as string,
+  playing: require("../../../../assets/icons/audio_on.svg") as string,
   tag: require("../../../../assets/icons/tag.svg") as string,
   play: require("../../../../assets/icons/player_play.svg") as string,
   pause: require("../../../../assets/icons/player_pause.svg") as string,
@@ -12,7 +15,7 @@ const icons = {
   previous: require("../../../../assets/icons/player_previous.svg") as string,
   shuffle: require("../../../../assets/icons/shuffle.svg") as string,
   download: require("../../../../assets/icons/arrow_down.svg") as string,
-  sort: require("../../../../assets/icons/arrow_up_down.svg") as string,
+  sliders: require("../../../../assets/icons/sliders.svg") as string,
   check: require("../../../../assets/icons/check.svg") as string,
   plus: require("../../../../assets/icons/plus.svg") as string,
   close: require("../../../../assets/icons/close.svg") as string,
@@ -21,6 +24,13 @@ const icons = {
   music: require("../../../../assets/icons/list_music.svg") as string,
   search: require("../../../../assets/icons/magnifying_glass.svg") as string,
   settings: require("../../../../assets/icons/settings.svg") as string,
+  back: require("../../../../assets/icons/chevron_left.svg") as string,
+  leave: require("../../../../assets/icons/log_out.svg") as string,
+  devices: require("../../../../assets/icons/monitor_smartphone.svg") as string,
+  osApple: require("../../../../assets/icons/os_apple.svg") as string,
+  osLinux: require("../../../../assets/icons/os_linux.svg") as string,
+  osWindows: require("../../../../assets/icons/os_windows.svg") as string,
+  osAndroid: require("../../../../assets/icons/os_android.svg") as string,
 } as const;
 
 export type SharedIconName = keyof typeof icons;

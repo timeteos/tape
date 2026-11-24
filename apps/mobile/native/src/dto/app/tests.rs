@@ -7,6 +7,146 @@ fn the_app_opening_is_a_state_of_its_own() {
 }
 
 #[test]
+fn tracklist_pages_serialize_rows_with_metadata_and_absolute_places() {
+    let row = tape_app::TrackRowViewModel {
+        id: "track".into(),
+        title: "Song".into(),
+        artist: "Artist".into(),
+        album: None,
+        track_number: None,
+        disc_number: None,
+        year: None,
+        artwork_path: Some("/cache/cover.jpg".into()),
+        duration_ms: Some(90_000),
+        blob: None,
+        file: tape_app::FileStatus::Missing,
+        reported_on: Vec::new(),
+    };
+    let dto = TracklistDto::try_from(tape_app::TracklistViewModel {
+        replacement: Some(u64::MAX),
+        total_count: 25,
+        visible_range: 9..12,
+        rows: vec![row.clone(); 3],
+        head: Some(10),
+        added: vec![row],
+        added_count: 5,
+        added_range: 4..5,
+    })
+    .unwrap();
+    let json = serde_json::to_value(dto).unwrap();
+    assert_eq!(json["replacement"], u64::MAX.to_string());
+    assert_eq!(json["totalCount"], 25);
+    assert_eq!(json["visibleStart"], 9);
+    assert_eq!(json["visibleEnd"], 12);
+    assert_eq!(json["head"], 10);
+    assert_eq!(json["addedCount"], 5);
+    assert_eq!(json["addedStart"], 4);
+    assert_eq!(json["addedEnd"], 5);
+    assert_eq!(
+        json["rows"][0]["place"],
+        serde_json::json!({"kind": "tape", "index": 9})
+    );
+    assert_eq!(
+        json["rows"][1]["place"],
+        serde_json::json!({"kind": "tape", "index": 10})
+    );
+    assert_eq!(
+        json["rows"][2]["place"],
+        serde_json::json!({"kind": "tape", "index": 11})
+    );
+    assert_eq!(
+        json["added"][0],
+        serde_json::json!({
+            "id": "track",
+            "title": "Song",
+            "artist": "Artist",
+            "artworkPath": "/cache/cover.jpg",
+            "durationMs": 90_000,
+            "file": "missing",
+            "place": {"kind": "added", "index": 4}
+        })
+    );
+}
+
+#[test]
+fn setup_activity_carries_first_sync_progress() {
+    assert_eq!(
+        serde_json::to_value(SetupActivityDto::from(JoiningViewModel::Syncing {
+            received: 27,
+            to_receive: 48,
+        }))
+        .unwrap(),
+        serde_json::json!({ "kind": "syncing", "received": 27, "toReceive": 48 })
+    );
+}
+
+#[test]
+fn library_info_carries_the_device_platform_and_sync_details() {
+    let view = tape_app::LibraryInfoViewModel {
+        library_name: "Music".into(),
+        device_name: "Phone".into(),
+        invitation_code: Some("AAAA-BBBB-CCCC".into()),
+        devices_message: Some("Computer joined the library".into()),
+        devices: vec![
+            tape_app::DeviceViewModel {
+                platform: Some(tape_app::DevicePlatform::Ios),
+                id: "1".into(),
+                peer: "phone".into(),
+                name: "Phone".into(),
+                this_device: true,
+                sync: Default::default(),
+            },
+            tape_app::DeviceViewModel {
+                platform: Some(tape_app::DevicePlatform::MacOs),
+                id: "2".into(),
+                peer: "computer".into(),
+                name: "Computer".into(),
+                this_device: false,
+                sync: tape_app::DeviceSyncViewModel {
+                    last_synced_at_ms: Some(123456789),
+                    progress: Some(tape_app::SyncProgressViewModel {
+                        received: 7,
+                        to_receive: 10,
+                        sent: 3,
+                        to_send: 4,
+                    }),
+                    problem: None,
+                },
+            },
+            tape_app::DeviceViewModel {
+                platform: None,
+                id: "3".into(),
+                peer: "other".into(),
+                name: "Other".into(),
+                this_device: false,
+                sync: tape_app::DeviceSyncViewModel {
+                    problem: Some(tape_app::SyncProblem::Failed("network error".into())),
+                    ..Default::default()
+                },
+            },
+        ],
+        ..Default::default()
+    };
+    let json = serde_json::to_value(LibraryInfoDto::try_from(view).unwrap()).unwrap();
+    assert_eq!(json["libraryName"], "Music");
+    assert_eq!(json["deviceName"], "Phone");
+    assert!(json.get("invitationCode").is_none());
+    assert_eq!(json["devicesMessage"], "Computer joined the library");
+    assert_eq!(json["devices"][0]["platform"], "ios");
+    assert_eq!(json["devices"][0]["thisDevice"], true);
+    assert_eq!(json["devices"][1]["platform"], "macOs");
+    assert_eq!(json["devices"][1]["thisDevice"], false);
+    assert_eq!(json["devices"][1]["sync"]["lastSyncedAtMs"], 123456789);
+    assert_eq!(
+        json["devices"][1]["sync"]["progress"],
+        serde_json::json!({ "received": 7, "toReceive": 10, "sent": 3, "toSend": 4 })
+    );
+    assert!(json["devices"][2]["platform"].is_null());
+    assert_eq!(json["devices"][2]["sync"]["problem"], "failed");
+    assert_eq!(json["devices"][2]["sync"]["message"], "network error");
+}
+
+#[test]
 fn downloads_carry_the_running_files_and_the_failures() {
     let downloads = tape_app::DownloadsViewModel {
         active: true,
@@ -19,6 +159,7 @@ fn downloads_carry_the_running_files_and_the_failures() {
             size: 20,
         }],
         done: 4,
+        auto_download_stopped: Some(4096),
         failures: vec![tape_app::FailedFile {
             blob: tape_core::BlobId([1; 32]),
             title: "Other".into(),
@@ -36,6 +177,7 @@ fn downloads_carry_the_running_files_and_the_failures() {
     assert_eq!(json["running"][0]["received"], 10);
     assert_eq!(json["failures"][0]["title"], "Other");
     assert_eq!(json["failures"][0]["reason"], "peer unavailable");
+    assert_eq!(json["autoDownloadStopped"], 4096);
 }
 
 #[test]
@@ -86,6 +228,10 @@ fn library_header_carries_full_listing_totals_without_loaded_rows() {
     let view = tape_app::CatalogViewModel::Tracks(tape_app::TracksViewModel {
         window: tape_app::ListingWindow {
             metadata: tape_app::ListingMetadata {
+                filter: tape_app::ListingFilter {
+                    local_only: true,
+                    ..Default::default()
+                },
                 total_count: 400,
                 totals: tape_app::ListingTotals {
                     duration_seconds: 12345,
@@ -97,9 +243,32 @@ fn library_header_carries_full_listing_totals_without_loaded_rows() {
         },
         ..Default::default()
     });
-    let json = serde_json::to_value(LibraryViewDto::try_from(view).unwrap()).unwrap();
+    let json = serde_json::to_value(LibraryViewDto::new(view, true).unwrap()).unwrap();
     assert_eq!(json["header"]["durationSeconds"], 12345);
     assert_eq!(json["header"]["downloadedBytes"], 987654321);
     assert_eq!(json["data"]["totalCount"], 400);
     assert_eq!(json["data"]["rows"], serde_json::json!([]));
+    assert_eq!(json["localOnly"], true);
+}
+
+#[test]
+fn removal_plans_count_the_files_an_automatic_download_tag_keeps() {
+    let plan = crate::dto::RemovalPlanDto::from(tape_app::RemovalPlan {
+        scope_tracks: 5,
+        tracks: 2,
+        bytes: 4096,
+        last_copies: 1,
+        auto_kept: 3,
+        playing: Some(tape_core::TrackId("t".into())),
+    });
+    assert_eq!(
+        serde_json::to_value(plan).unwrap(),
+        serde_json::json!({
+            "tracks": 2,
+            "bytes": 4096,
+            "lastCopies": 1,
+            "autoKept": 3,
+            "playing": "t",
+        })
+    );
 }

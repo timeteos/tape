@@ -19,7 +19,7 @@ pub use metadata::{
     resolve_tracklist_candidates,
 };
 pub use metadata::{
-    CareReport, CoverDetails, EditResult, Finding, FindingKind, TrackDetails, TrackEdit,
+    CareReport, CoverDetails, EditResult, Finding, FindingKind, Track, TrackDetails, TrackEdit,
     TrackField, TrackValue,
 };
 mod playback;
@@ -35,7 +35,8 @@ mod view_models;
 
 pub use commands::{
     AppCommand, CatalogCommand, DeviceCommand, DownloadScope, FileCommand, ImportCommand,
-    NotificationCommand, OnboardingCommand, Order, Page, PlaybackCommand, QueueSource, TagCommand,
+    NewTagContent, NotificationCommand, OnboardingCommand, Order, Page, PlaybackCommand,
+    QueueSource, TagCommand,
 };
 pub use devices::replication::CatalogLog;
 pub use error::{AppError, AppResult};

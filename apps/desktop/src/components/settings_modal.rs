@@ -224,12 +224,28 @@ impl TapeRoot {
             )
     }
 
-    /// The tags whose tracks this device keeps, and the free space they leave.
+    /// What this device keeps, and how much free space to leave.
     fn download_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
         let margin = self.settings.auto_download_margin_bytes;
+        let whole_library = self
+            .settings
+            .auto_download_libraries
+            .contains(&self.library_info_view.library_id);
         section("Downloads")
             .when(self.app_mode == TapeMode::App, |this| {
-                this.child(self.auto_download_tag_settings(cx))
+                this.child(setting_checkbox(
+                    "auto-download-library",
+                    "Whole library",
+                    whole_library,
+                    Box::new(cx.listener(move |this, _, _, _| {
+                        this.dispatch(AppCommand::Files(FileCommand::SetAutoDownloadLibrary {
+                            keep: !whole_library,
+                        }));
+                    })),
+                ))
+                .when(!whole_library, |this| {
+                    this.child(self.auto_download_tag_settings(cx))
+                })
             })
             .child(self.setting_choices(
                 "Stop before free space falls under",

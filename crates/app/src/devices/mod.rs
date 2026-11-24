@@ -17,12 +17,20 @@ use crate::{AppError, AppResult, DeviceCommand};
 pub(crate) async fn handle(state: &AppState, command: DeviceCommand) -> AppResult<()> {
     match command {
         DeviceCommand::RefreshDeviceName => refresh_name(state).await,
-        DeviceCommand::InviteDevice => invite(state).await,
+        DeviceCommand::InviteDevice => {
+            // A failure is then always a change the UI sees, even when the
+            // same message is already there from an earlier attempt.
+            state.update_status(|status| status.last_error = None);
+            invite(state).await
+        }
         DeviceCommand::CancelInvitation => {
             cancel_invitation(state);
             Ok(())
         }
-        DeviceCommand::RemoveDevice { device_id } => remove(state, &device_id).await,
+        DeviceCommand::RemoveDevice { device_id } => {
+            state.update_status(|status| status.last_error = None);
+            remove(state, &device_id).await
+        }
     }
 }
 

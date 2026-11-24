@@ -35,13 +35,38 @@ This is an **Expo** (React Native) app that shares business logic with the deskt
 ```
 apps/mobile/
   app/                    # File-based routing (Expo Router)
-    _layout.tsx           # Root layout (stack: tabs, setup, storage)
+    _layout.tsx           # Root layout (stack: tabs, settings and now-playing modals; setup when there is no library)
+    settings/             # A sheet from the bottom, opened from Home's gear; its pages push inside it
+      index.tsx           # Library, notifications, listening, storage, kept tags
+      library-info.tsx    # Devices and sync status, with an action to leave the library
+      listening.tsx       # Listening statistics by week, month, year or all time
+      storage.tsx         # Storage management
+    now-playing.tsx       # Player over the tabs: Now playing, with the Tracklist as its second page
     setup.tsx             # Join a library with a pairing code
-    storage.tsx           # Storage management
-    (tabs)/               # Home, Library, Search and Settings tabs
+    (tabs)/               # Tab screens
+      index.tsx           # Home
+      library.tsx         # Library: Tags / Songs / Albums / Artists
+      search.tsx          # Search
   src/
-    components/           # Catalog page, downloads, virtualized track list
-    tape/                 # client.ts (bridge client), snapshot hook, DTO types
+    components/
+      PlayerBar.tsx       # The player above the tab bar; a tap opens Now playing
+      NowPlaying.tsx      # The Now playing page: track, SeekBar, transport
+      SeekBar.tsx         # Seek bar of the player
+      Tracklist.tsx       # The tracklist: history, current, next up, queue
+      CatalogPage.tsx     # Album or artist page, shared by Home, Library and Search
+      CatalogPager.tsx    # Horizontal paging between the Library's lists
+      PageLayer.tsx       # An album or artist page opens over its screen, which stays mounted under it
+      scrollMemory.ts     # The scroll of a Library list: its offset for the top of the Library, kept per tag selection and sort
+      Rail.tsx            # The rail of the Songs, Albums and Artists lists (ADR 0012): ticks along the listing, a touch jumps
+      CollapsingCatalog.tsx  # The Library's heading, Play bar and tabs over its lists: they scroll away with the active list
+      AlbumsList.tsx, ArtistsList.tsx, TagsList.tsx, VirtualizedTrackList.tsx, useWindowedRows.ts
+                          # The Library's lists
+      Downloads.tsx       # Download buttons and the file actions sheet
+      Sheet.tsx           # The sheet frame and rows the action sheets share
+      TagSheets.tsx       # The tag pages of those sheets: pick, create, rename, describe, delete
+      Pill.tsx, SharedIcon.tsx, theme.ts
+    tape/                 # client.ts (bridge client), snapshot hook, DTO types, and the helpers of
+                          # downloads, tags, devices and tab focus
   assets/                 # Images, fonts
   native/                 # tape-mobile: Rust entry point and Expo bindings
 ```
@@ -173,7 +198,10 @@ The mobile app bridges into these Rust crates from the workspace:
 `native/` produces an `rlib`, an Android `cdylib` (`libtape_mobile.so`) and an
 iOS `staticlib`. Kotlin and Swift call it through generated UniFFI bindings.
 
-The main mobile app UI talks to the Rust-backed app bridge; the network module supplies the multicast lock independently of JavaScript listeners.
+The Rust-backed app bridge exposes playback, downloads and local file removal,
+tagging, and library joining and leaving. Library snapshots include devices and
+their sync status. The network module supplies the multicast lock independently
+of JavaScript listeners.
 
 ---
 
@@ -216,28 +244,67 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    **Add a device**. Keep that invitation open and both devices on the same
    LAN/Wi-Fi (not an isolated guest network).
 2. On the phone's setup screen, type that code and tap **Join library**.
-   Joining dispatches `SetupCommand::JoinLibrary { code }`. Errors come from
-   `setup.status.lastError`; the phone enters the library after joining.
-3. **Library** has **Tags / Songs / Albums / Artists** below the Play,
-   Shuffle and Download buttons. Tap a tab or swipe the catalog horizontally
+   Joining dispatches `OnboardingCommand::JoinLibrary { code }`. Errors come from
+   `setup.status.lastError`; the phone enters the library after joining. While
+   it works, the screen shows `setup.activity` (pairing, syncing, opening).
+   **Settings** opens from the gear at Home's top-right and is a screen
+   over the tabs, not a tab. **Settings → Library** lists devices and their sync status. **Leave library**
+   returns the app to setup.
+3. **Home** is the first tab. It shows rows of cards: recently played (albums,
+   artists and tags), recently imported albums, albums not played in a while,
+   and the tags last updated. A card's play button plays the album, artist or
+   tag (`PlaybackCommand::PlayTag` for a tag) if some of it is on the phone;
+   a tap opens the album or artist page over the tab, or, for a tag, the
+   Library tab on that tag's listing. The tab sends `ShowHome` while it is
+   shown and `HideHome` when it is not.
+4. **Library** has **Tags / Songs / Albums / Artists** below the Play and
+   Shuffle bar, which sits at the same place on every view of tracks (the
+   Library, a tag selection, an album or artist page): under the screen's
+   header and a heading of fixed height. The header names what the tab shows
+   (**All music**, the selected tags, or the album or artist open), at the
+   place of the other tabs' titles. Tap a tab or swipe the catalog horizontally
    to switch (the pager is a native paging `ScrollView`).
    The player remains accessible. Vertical scrolling stays inside each list.
-4. In **Tags**, tap a name to select that tag alone and open the last catalog
+5. In **Tags**, tap a name to select that tag alone and open the last catalog
    tab (Songs initially). Its adjacent +/check toggles it without leaving
    Tags, so several tags can be selected before swiping to the catalog.
    Selection applies immediately and matches all selected tags, as on desktop;
    there is no Apply step. The ✕ in the header (shown while tags are selected)
    returns to All music. The Tags tab shows the number selected, and the header
    names the active selection.
-5. Each catalog listing shows its full count, duration and downloaded size.
+6. Each catalog listing shows its full count, duration and downloaded size.
    Play and Shuffle queue local files across the full selection, including
-   rows not loaded on screen. Download offers download or removal for the
-   selection (the whole library without tags), with the existing plans and
-   confirmations. Long-press a track, album, artist or tag for file actions.
-   The download progress button joins the actions while downloads are active.
-6. The bottom player's Previous / Play-Pause / Next controls remain available
-   while browsing tags or switching catalog tabs. Playback never streams or
-   downloads.
+   rows not loaded on screen. Long-press a track, album, artist or tag for file
+   actions. The download progress button shows in the header while downloads
+   are active. The sort and filter button, at the right of the header, sorts
+   the listing and, under **Show**, lists **Only on this phone** (a dot on the
+   button while it is on). A
+   tag's long-press actions can **Keep on this phone** (marked "Kept" in the
+   Tags list): the core downloads its tracks automatically. Settings →
+   Downloads has a **Whole library** switch (every track is kept, and the tags'
+   switches hide), the tags with a switch each, and the free space to leave
+   (1 to 20 GB); a note shows when automatic downloads stopped at that margin.
+   The same sheets manage tags (`Sheet.tsx`, `TagSheets.tsx`). A track offers
+   **Tags…** to toggle its tags or create one, and an album offers **Add to
+   tag…** in its sheet and on its page. A tag offers **Rename…**, **Edit
+   description…** and **Delete tag…**. The Tags list ends with **New tag**.
+   With one tag selected, the Songs sort menu offers **Order** (the tag's own
+   order) and each track's sheet offers **Move up** / **Move down** past its
+   loaded neighbour.
+7. The bottom player's Previous / Play-Pause / Next controls remain available
+   while browsing tags or switching catalog tabs. A tap on it opens **Now
+   playing** over the tabs: the artwork, a seek bar and the transport. Its
+   tracklist button opens the **Tracklist** as a second page: history, the
+   current track, Next up and the queue. A long-press on a row offers **Move
+   up** and **Move down** (and **Remove from queue** for a queued track);
+   **Clear** and **Clear queue** empty the sections, and **Current** scrolls
+   back to the playing track. A down button, the back
+   button or a swipe down closes it. Playback never streams or downloads.
+8. **Settings → Listening** shows the listening statistics, read once per
+   period and offset (`TapeApp::listening_stats`, no published view): totals,
+   listening time per day or month, top artists, albums and tracks, and the
+   devices. Week, Month, Year and All time choose the period, and the
+   previous and next buttons move between periods.
 
 The tracklist is persisted. Starting a new selection asks for
 confirmation when tracks remain queued; cancelling leaves playback untouched.
@@ -252,7 +319,7 @@ loads them as masks; mobile's Metro transformer bundles their source and
 desktop's `CatalogCommand::SearchPalette`) and shows the snapshot's `search` answer only
 when its `query` is the text typed now. Artists, albums and tracks show 5
 results each, with "Show N more". An artist or album opens its page; a
-track opens its album (its artist without one). Pages use the shared
+track opens the page of its album (also the album-less group), with that track highlighted. Pages use the shared
 catalog view, so leaving the page or the tab brings back the listing the
 Library tab showed. Pages play only downloaded tracks and offer download
 for the others.

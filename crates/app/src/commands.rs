@@ -23,10 +23,10 @@ pub enum AppCommand {
     Devices(DeviceCommand),
     Notifications(NotificationCommand),
     UpdateDeviceSettings(crate::DeviceSettingsChange),
-    /// Show the home page. Choosing a listing (`ShowTracks`, `ShowAlbums`,
-    /// `ShowArtists`, `SetTagFilter`) leaves it; the listing under it is not
-    /// touched.
+    /// Show and keep the home view up to date independently of the catalog.
     ShowHome,
+    /// Stop updating the home view and clear it.
+    HideHome,
     /// This device leaves the library: it writes its own `RemoveDevice`,
     /// tries to hand it (and what is pending) to reachable members for a few
     /// seconds, forgets the library and goes back to onboarding, then deletes the
@@ -136,6 +136,8 @@ pub enum PlaybackCommand {
     Play(Order),
     /// Play this album or artist independently of the current catalog view.
     PlayCollection(Page, Order),
+    /// Play this tag in its track order or shuffled, independently of the current catalog view.
+    PlayTag(TagId, Order),
     /// Insert the source, in order, before the tracks already queued.
     PlayNext(QueueSource),
     /// Insert a track on the tape immediately after the head and play it.
@@ -178,7 +180,14 @@ pub enum PlaybackCommand {
     RemoveQueuedEntry(usize),
     /// Remove all queued tracks that have not played.
     ClearQueue,
-    RestartCurrentTrack,
+}
+
+/// What a new tag starts with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewTagContent {
+    Track(TrackId),
+    /// The tracks of the album, in its order (disc, track number).
+    Album(AlbumId),
 }
 
 #[derive(Debug)]
@@ -198,9 +207,10 @@ pub enum TagCommand {
         track_id: TrackId,
         tag_id: TagId,
     },
+    /// Create a tag, and in the same step put `with` in it.
     CreateTag {
         name: String,
-        track_id: Option<TrackId>,
+        with: Option<NewTagContent>,
     },
     RenameTag {
         tag_id: TagId,
@@ -269,6 +279,10 @@ pub enum FileCommand {
     /// or choosing fewer tags deletes nothing.
     SetAutoDownloadTag {
         tag: TagId,
+        keep: bool,
+    },
+    /// Keep the whole open library on this device, with the same margin as tags.
+    SetAutoDownloadLibrary {
         keep: bool,
     },
 }

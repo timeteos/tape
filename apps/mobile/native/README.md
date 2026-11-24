@@ -64,3 +64,7 @@ Playback replacement prompts arrive as `tracklist.replacement` (a string request
 The JavaScript client shows a Cancel / Erase and play alert and answers through
 `confirmTracklistReplacement`. Rust consumes the pending captured request; the UI does
 not reconstruct its source. Cancelling or answering an obsolete request erases nothing.
+
+`setAutoDownloadLibrary(keep)` and `setAutoDownloadTag(tagId, keep)` update
+automatic downloads for the open library on this device. The snapshot and
+observer patches carry `autoDownloadLibrary`, `tags` and `autoDownloadMarginBytes`.

@@ -13,6 +13,8 @@ import type { AppDto, AppStateDto, DeviceDto, DownloadsDto } from "./types";
  */
 let state: AppStateDto | null = null;
 let error: string | null = null;
+/** Counts the states received: a state arriving again, equal or not, is new. */
+let version = 0;
 const listeners = new Set<() => void>();
 let subscription: EventSubscription | null = null;
 
@@ -31,6 +33,7 @@ function onPushed({ json }: { json: string }) {
   } else {
     state = pushed;
   }
+  version += 1;
   error = null;
   showReplacement();
   emit();
@@ -57,7 +60,7 @@ function read() {
   tapeMobileClient.getSnapshot().then(
     (next) => {
       // A push may have come first; it is as new.
-      if (state == null) state = next;
+      if (state == null) { state = next; version += 1; }
       showReplacement();
       error = null;
       emit();
@@ -88,12 +91,14 @@ function subscribe(listener: () => void) {
 export function useAppSnapshot() {
   const current = useSyncExternalStore(subscribe, () => state);
   const failure = useSyncExternalStore(subscribe, () => error);
+  const pushes = useSyncExternalStore(subscribe, () => version);
   const refresh = useCallback(() => {
     error = null;
     emit();
     read();
   }, []);
-  return { state: current, error: failure, refresh };
+  /** `pushes` counts the states received, so that a screen can tell that a new one came. */
+  return { state: current, error: failure, pushes, refresh };
 }
 
 /** The app's views now, outside of rendering. */
@@ -126,6 +131,7 @@ const NO_DOWNLOADS: DownloadsDto = {
   failures: [],
   paused: null,
   message: null,
+  autoDownloadStopped: null,
 };
 
 /** The downloads; a few times a second at most while files arrive. */

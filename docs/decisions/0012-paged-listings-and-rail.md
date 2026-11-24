@@ -1,6 +1,6 @@
 # 0012. Paged listings and their rail
 
-- Status: Proposed; implemented (desktop rail checked by hand; mobile pages albums and artists but draws no rail)
+- Status: Proposed; implemented (desktop and mobile rails checked by hand)
 - Date: 2026-11-17
 
 ## Context
@@ -69,6 +69,12 @@ sequenceDiagram
 - The UI asks for a window around the rows on screen, and does not ask again
   while those rows are inside the window it last asked for. It draws a
   placeholder for a row that is not loaded.
+- The phone keeps the scroll offset of each (tag selection, listing kind,
+  sort) in memory for the session (`ScrollMemory`), and puts a list back at
+  it when that listing shows again: the core's restored window says which
+  rows are loaded there, the offset says where the list is. An album or
+  artist page opens over its screen instead of replacing it, so the screen
+  and its lists keep their scroll for the way back.
 - Album and artist pages are not paged: each holds a single album or artist.
 
 ### The rail
@@ -132,7 +138,47 @@ sequenceDiagram
   pointer until the button is released.
 
 The play queue panel is not a catalog listing: it has a plain scrollbar
-(`components/scrollbar.rs`). Mobile does not draw the rail.
+(`components/scrollbar.rs`).
+
+### The mobile rail
+
+`apps/mobile/src/components/Rail.tsx` draws the same rail on the right edge of
+the Songs, Albums and Artists lists, whose native scroll indicator is hidden:
+
+- **Data.** The bridge sends `ListingRail` with each of the three listings
+  (`RailDto`: `step`, and one label or `null` per tick). The labels are
+  formatted in Rust, as the desktop's card does: durations `mm:ss` (`h:mm:ss`
+  from an hour), years, text.
+- **Place.** The Library's heading, Play bar and tab row cover the top of
+  every list until it scrolls (the heading and the Play bar scroll away with
+  it). The rail's ticks cover 80% of the part of the list that shows under
+  them, centered: the rail grows as the heading and Play bar scroll away.
+  While a finger is on it, it keeps its place, so that a jump does not move
+  the ticks under the finger. It is not drawn when the list's content is not
+  taller than the list.
+- **Rows.** The jump needs the offset of a row, so every row of a list has a
+  fixed height (a line of two albums, whatever its covers or captions): tick
+  `i` goes to offset `top + floor(i·step / columns) · rowHeight`, held within
+  the scrollable range. The current tick is that of the first line on screen.
+- **Touch.** The lists leave the rail's width free at their right, so nothing
+  tappable is under it. A tap on the rail puts the nearest tick's row at the
+  top (the first tick, the top of the list); a drag keeps doing so, once it is
+  vertical: a swipe that starts on the rail and goes sideways is the pager's
+  (which keeps still while a drag runs). The ticks grow near the finger as on
+  the desktop, and a card to the left of the rail shows the label of the
+  nearest tick, with a light haptic when it changes. The jump is a plain scroll: the windowed
+  list asks the core for the rows there as for any scroll (its viewability
+  callback, after a short rest), and draws placeholders meanwhile.
+
+- **To do: the rail held by a finger.** A drag that starts with the heading
+  and Play bar shown keeps the rail where it was, under them, while the jumps
+  scroll them away: a gap shows above the rail until the finger lifts, and
+  only then does the rail grow into it. Growing it during the drag would move
+  the ticks under the finger, and the first tick goes back to the top, which
+  brings the heading back. A fix needs a rule for both, for example collapsing
+  the heading as a drag starts (and the first tick going to the first row
+  under the collapsed block, not to the top) so that the rail's place is
+  final from the first touch.
 
 ## Alternatives considered
 

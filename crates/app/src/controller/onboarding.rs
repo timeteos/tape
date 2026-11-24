@@ -1,7 +1,7 @@
 use crate::commands::OnboardingCommand;
 use crate::devices::{create_library, join_library};
 use crate::state::onboarding::OnboardingState;
-use crate::{AppError, TapeApp};
+use crate::{AppError, StatusViewModel, TapeApp};
 
 pub(crate) async fn handle(
     app: &TapeApp,
@@ -22,6 +22,7 @@ pub(crate) async fn handle(
             ))
         }
         OnboardingCommand::CreateLibrary { name } => {
+            state.publish_status(StatusViewModel::default());
             create_library::handle(app, &state, name).await
         }
         OnboardingCommand::JoinLibrary { code } => join_library::handle(app, &state, &code).await,

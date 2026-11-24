@@ -335,7 +335,7 @@ fn tag(dir: &Path, name: &str) -> Result<(), String> {
     view.commands
         .dispatch(AppCommand::Tags(TagCommand::CreateTag {
             name: name.to_owned(),
-            track_id: None,
+            with: None,
         }))
         .map_err(|error| error.to_string())?;
     // Synced once the other device shows as synced after the tag.

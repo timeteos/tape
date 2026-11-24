@@ -1660,3 +1660,33 @@ async fn clearing_a_restored_tracklist_does_not_create_a_native_player() {
     );
     assert!(playback.tracklist(|l| l.upcoming(1).is_empty()).await);
 }
+
+#[tokio::test]
+async fn editing_a_restored_tracklist_does_not_create_a_native_player() {
+    let rig = rig();
+    rig.play_list(ts(1..=5), 1).await;
+    rig.command(Command::AddToQueue(ts(21..=22))).await;
+    let tracklist = rig.playback.tracklist(|l| l.clone()).await;
+    let players = Arc::new(TestPlayers {
+        handles: Mutex::default(),
+        queueing: AtomicBool::new(false),
+    });
+    let playback = Playback::with_tracklist(players.clone(), rig.files.clone(), tracklist);
+    playback.command(Command::SwapAdded(0, 1)).await;
+    playback.command(Command::RemoveAdded(1)).await;
+    playback.command(Command::Swap(3, 4)).await;
+    assert!(players.handles.lock().unwrap().is_empty());
+    assert_eq!(playback.state().borrow().status, PlayerState::Stopped);
+    assert_eq!(
+        playback
+            .tracklist(|l| tracks_of(l.added_entries(0..l.added_len())))
+            .await,
+        vec![t(22)]
+    );
+    assert_eq!(
+        playback
+            .tracklist(|l| tracks_of(l.entries(0..l.len())))
+            .await,
+        vec![t(1), t(2), t(3), t(5), t(4)]
+    );
+}

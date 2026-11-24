@@ -1,11 +1,11 @@
 use serde::{Deserialize, Serialize};
-use tape_app::{AppView, NotificationPreferences, StateView, StatusViewModel};
+use tape_app::{AppView, JoiningViewModel, NotificationPreferences, StateView, StatusViewModel};
 
 use crate::{
     MobileBridgeResult,
     dto::{
-        DownloadsDto, LibraryInfoDto, LibraryViewDto, PlayerDto, SearchDto, StatusDto, TagsDto,
-        TracklistDto,
+        DownloadsDto, HomeDto, LibraryInfoDto, LibraryViewDto, PlayerDto, SearchDto, StatusDto,
+        TagsDto, TrackTagsDto, TracklistDto,
     },
 };
 
@@ -26,6 +26,39 @@ pub struct OnboardingDto {
     pub device_name: String,
     pub device_id: String,
     pub status: StatusDto,
+    pub activity: SetupActivityDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+pub enum SetupActivityDto {
+    Idle,
+    Pairing,
+    Syncing { received: u64, to_receive: u64 },
+    Synced,
+    Opening,
+}
+
+impl From<JoiningViewModel> for SetupActivityDto {
+    fn from(value: JoiningViewModel) -> Self {
+        match value {
+            JoiningViewModel::Idle => Self::Idle,
+            JoiningViewModel::Pairing => Self::Pairing,
+            JoiningViewModel::Syncing {
+                received,
+                to_receive,
+            } => Self::Syncing {
+                received,
+                to_receive,
+            },
+            JoiningViewModel::Synced => Self::Synced,
+            JoiningViewModel::Opening => Self::Opening,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,11 +76,15 @@ pub struct NotificationSettingsDto {
 #[serde(rename_all = "camelCase")]
 pub struct AppDto {
     pub notification_settings: NotificationSettingsDto,
+    pub auto_download_library: bool,
+    pub auto_download_margin_bytes: u64,
     pub player: Option<PlayerDto>,
+    pub home: Option<HomeDto>,
     pub library: LibraryViewDto,
     pub tracklist: TracklistDto,
     pub search: SearchDto,
     pub tags: TagsDto,
+    pub track_tags: TrackTagsDto,
     pub library_info: LibraryInfoDto,
     pub downloads: DownloadsDto,
     pub status: StatusDto,
@@ -66,6 +103,7 @@ impl TryFrom<StateView> for AppStateDto {
                 device_name: onboarding.views.device_name,
                 device_id: onboarding.views.device_id,
                 status: onboarding.views.status.view.into(),
+                activity: onboarding.views.joining.view.into(),
             })),
             StateView::App(app) => Ok(Self::Home(Box::new(app.views.try_into()?))),
         }
@@ -95,16 +133,28 @@ impl TryFrom<AppView> for AppDto {
     type Error = crate::MobileBridgeError;
 
     fn try_from(value: AppView) -> MobileBridgeResult<Self> {
+        let settings = &value.settings.view;
         Ok(Self {
             notification_settings: NotificationSettingsDto::new(
                 &value.status.view,
-                value.settings.view.notifications,
+                settings.notifications,
             ),
+            auto_download_library: settings
+                .auto_download_libraries
+                .contains(&value.library_info.view.library_id),
+            auto_download_margin_bytes: settings.auto_download_margin_bytes,
             player: value.player.view.map(PlayerDto::from),
-            library: value.catalog.view.try_into()?,
+            home: value.home.view.map(HomeDto::from),
+            library: LibraryViewDto::new(value.catalog.view, value.tags.view.local_only)?,
             tracklist: value.tracklist.view.try_into()?,
             search: value.search_palette.view.into(),
-            tags: value.tags.view.into(),
+            tags: TagsDto::new(
+                value.tags.view,
+                settings
+                    .auto_download_tags
+                    .get(&value.library_info.view.library_id),
+            ),
+            track_tags: value.track_tags.view.into(),
             downloads: value.downloads.view.clone().into(),
             library_info: value.library_info.view.try_into()?,
             status: value.status.view.into(),

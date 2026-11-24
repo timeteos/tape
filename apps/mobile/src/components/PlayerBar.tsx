@@ -1,36 +1,30 @@
-import { useEffect, useState } from "react";
+import { useRouter } from "expo-router";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+
+import { act } from "@/src/components/Downloads";
+import { tapeMobileClient } from "@/src/tape/client";
+import { usePlayerPosition } from "@/src/tape/usePlayerPosition";
+import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
 import SharedIcon from "./SharedIcon";
 import { colors } from "./theme";
-import { imageUri } from "@/src/tape/useAppSnapshot";
-import type { PlayerDto } from "@/src/tape/types";
 
-export default function PlayerBar({
-  player,
-  onTogglePlayback,
-  onNext,
-  onPrevious,
-}: {
-  onNext: () => void;
-  onPrevious: () => void;
-  player: PlayerDto | null;
-  onTogglePlayback: () => void;
-}) {
-  const [, setTick] = useState(0);
-  const moving = player != null && player.positionMoving;
-  useEffect(() => {
-    if (!moving) {
-      return;
-    }
-    const timer = setInterval(() => setTick((tick) => tick + 1), 500);
-    return () => clearInterval(timer);
-  }, [moving, player?.trackId]);
+/**
+ * The player, above the tab bar of every tab. Its buttons drive playback; a
+ * tap anywhere else opens the Now playing screen.
+ */
+export default function PlayerBar() {
+  const router = useRouter();
+  const player = useApp()?.player ?? null;
+  const position = usePlayerPosition(player, 500);
 
   if (player == null || player.trackId == null) {
     return null;
   }
 
-  const progress = progressRatio(player);
+  const progress =
+    player.durationMs != null && player.durationMs > 0
+      ? Math.max(0, Math.min(1, position / player.durationMs))
+      : 0;
   const subtitle = [player.artist, player.album].filter(Boolean).join(" · ");
 
   return (
@@ -39,28 +33,35 @@ export default function PlayerBar({
         <View style={[styles.progressFill, { width: `${progress * 100}%` }]} />
       </View>
       <View style={styles.playerBar}>
-        {player.artworkPath ? (
-          <Image
-            source={{ uri: imageUri(player.artworkPath) }}
-            style={styles.artwork}
-          />
-        ) : (
-          <View style={styles.artwork}>
-            <SharedIcon name="music" size={20} color={colors.faint} />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Now playing: ${player.title}. Open the player`}
+          onPress={() => router.navigate("/now-playing")}
+          style={({ pressed }) => [styles.open, pressed && styles.pressed]}
+        >
+          {player.artworkPath ? (
+            <Image
+              source={{ uri: imageUri(player.artworkPath) }}
+              style={styles.artwork}
+            />
+          ) : (
+            <View style={styles.artwork}>
+              <SharedIcon name="music" size={20} color={colors.faint} />
+            </View>
+          )}
+          <View style={styles.playerText}>
+            <Text numberOfLines={1} style={styles.playerTitle}>
+              {player.title}
+            </Text>
+            <Text numberOfLines={1} style={styles.playerSubtitle}>
+              {subtitle}
+            </Text>
           </View>
-        )}
-        <View style={styles.playerText}>
-          <Text numberOfLines={1} style={styles.playerTitle}>
-            {player.title}
-          </Text>
-          <Text numberOfLines={1} style={styles.playerSubtitle}>
-            {subtitle}
-          </Text>
-        </View>
+        </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Previous track"
-          onPress={onPrevious}
+          onPress={() => act(() => tapeMobileClient.previousTrack())}
           style={({ pressed }) => [
             styles.playerButton,
             pressed && styles.pressed,
@@ -71,7 +72,7 @@ export default function PlayerBar({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={player.status === "playing" ? "Pause" : "Play"}
-          onPress={onTogglePlayback}
+          onPress={() => act(() => tapeMobileClient.togglePlayback())}
           style={({ pressed }) => [
             styles.playerButton,
             pressed && styles.pressed,
@@ -88,7 +89,7 @@ export default function PlayerBar({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Next track"
-          onPress={onNext}
+          onPress={() => act(() => tapeMobileClient.nextTrack())}
           style={({ pressed }) => [
             styles.playerButton,
             pressed && styles.pressed,
@@ -101,21 +102,6 @@ export default function PlayerBar({
   );
 }
 
-function positionNow(player: PlayerDto) {
-  if (player.positionMoving) {
-    return player.positionMs + Math.max(0, Date.now() - player.positionAtMs);
-  }
-  return player.positionMs;
-}
-
-function progressRatio(player: PlayerDto) {
-  if (player.durationMs == null || player.durationMs <= 0) {
-    return 0;
-  }
-
-  return Math.max(0, Math.min(1, positionNow(player) / player.durationMs));
-}
-
 const styles = StyleSheet.create({
   player: { backgroundColor: colors.surface },
   progressTrack: { backgroundColor: colors.line, height: 2 },
@@ -126,6 +112,13 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingLeft: 10,
     paddingRight: 6,
+    height: 64,
+  },
+  open: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
     height: 64,
   },
   artwork: {

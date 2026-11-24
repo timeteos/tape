@@ -596,10 +596,9 @@ fn a_library_opens_on_the_home_page_when_the_app_has_one() {
     assert!(view.views.catalog.view.listing().is_some());
 }
 
-/// Home is a view of its own: a page opened over it and closed leaves it, a
-/// listing replaces it, and it never changes the tag selection.
+/// Catalog navigation leaves the Home view available.
 #[test]
-fn home_is_shown_beside_the_catalog_until_a_listing_is_chosen() {
+fn home_stays_beside_the_catalog_until_explicitly_hidden() {
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());
     let view = app_with_library(&app);
@@ -608,7 +607,7 @@ fn home_is_shown_beside_the_catalog_until_a_listing_is_chosen() {
         &view,
         crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "mix".to_owned(),
-            track_id: None,
+            with: None,
         }),
     );
     let tag = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1).tags[0]
@@ -642,7 +641,13 @@ fn home_is_shown_beside_the_catalog_until_a_listing_is_chosen() {
     });
     assert!(home.borrow().is_some());
 
-    catalog_command(&view, crate::CatalogCommand::ShowAlbums);
+    catalog_command(&view, crate::CatalogCommand::ShowArtists);
+    wait_for(view.views.catalog.updates.clone(), |shown| {
+        matches!(shown, crate::CatalogViewModel::Artists(_))
+    });
+    assert!(home.borrow().is_some());
+
+    dispatch(&view, crate::AppCommand::HideHome);
     wait_for(home, |home| home.is_none());
 }
 
@@ -883,7 +888,7 @@ fn tag_description_and_image_commands() {
         &view,
         AppCommand::Tags(TagCommand::CreateTag {
             name: "Night".into(),
-            track_id: None,
+            with: None,
         }),
     );
     let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
@@ -1015,7 +1020,7 @@ fn tag_image_requires_an_importer() {
         &view,
         crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "Tag".into(),
-            track_id: None,
+            with: None,
         }),
     );
     let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
@@ -1295,7 +1300,7 @@ fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
     view.commands
         .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "favourite".to_owned(),
-            track_id: Some(first.clone()),
+            with: Some(crate::NewTagContent::Track(first.clone())),
         }))
         .unwrap();
     let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
@@ -1461,7 +1466,7 @@ fn create_and_join(laptop: &TapeApp, phone: &TapeApp) -> (AppCommandView, AppCom
         .commands
         .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "jazz".to_owned(),
-            track_id: None,
+            with: None,
         }))
         .unwrap();
     wait_for(laptop_view.views.tags.updates.clone(), |tags| {
@@ -1618,7 +1623,7 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
         .commands
         .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "rock".to_owned(),
-            track_id: None,
+            with: None,
         }))
         .unwrap();
     wait_for(laptop_view.views.tags.updates.clone(), |tags| {
@@ -1807,7 +1812,7 @@ fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
         .commands
         .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "refused".to_owned(),
-            track_id: None,
+            with: None,
         }))
         .unwrap();
     wait_for(phone_view.views.tags.updates.clone(), |tags| {
@@ -1854,7 +1859,7 @@ fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
         .commands
         .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "back".to_owned(),
-            track_id: None,
+            with: None,
         }))
         .unwrap();
     wait_for(laptop_view.views.tags.updates.clone(), |tags| {
@@ -1864,7 +1869,7 @@ fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
         .commands
         .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "rock".to_owned(),
-            track_id: None,
+            with: None,
         }))
         .unwrap();
     wait_for(phone_view.views.tags.updates.clone(), |tags| {
@@ -1938,7 +1943,7 @@ fn offline_member_after_removal_finds_members_again_on_new_ports() {
         .commands
         .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "rock".to_owned(),
-            track_id: None,
+            with: None,
         }))
         .unwrap();
     wait_for(laptop_view.views.tags.updates.clone(), |tags| {
@@ -1984,7 +1989,7 @@ fn a_member_that_missed_an_addition_syncs_without_the_inviter() {
         .commands
         .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "without inviter".into(),
-            track_id: None,
+            with: None,
         }))
         .unwrap();
     wait_for(laptop_view.views.tags.updates.clone(), |tags| {
@@ -2044,7 +2049,7 @@ fn independently_paired_devices_find_each_other_without_knowing_eithers_key() {
         .commands
         .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "found".into(),
-            track_id: None,
+            with: None,
         }))
         .unwrap();
     wait_for(d_view.views.tags.updates.clone(), |tags| {
@@ -2250,7 +2255,7 @@ fn sync_now(view: &AppCommandView, tag: &str) {
     view.commands
         .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: tag.to_owned(),
-            track_id: None,
+            with: None,
         }))
         .unwrap();
 }
@@ -4408,7 +4413,7 @@ fn the_other_device_sees_the_one_that_left_as_removed() {
         .commands
         .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "last".to_owned(),
-            track_id: None,
+            with: None,
         }))
         .unwrap();
     leave(&phone, &phone_view);
@@ -5892,7 +5897,7 @@ fn adding_an_album_to_a_tag_adds_its_tracks() {
         &view,
         crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "mix".to_owned(),
-            track_id: None,
+            with: None,
         }),
     );
     let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
@@ -5904,6 +5909,33 @@ fn adding_an_album_to_a_tag_adds_its_tracks() {
             album_id: a,
         }),
     );
+    catalog_command(&view, crate::CatalogCommand::ShowTracks);
+    catalog_command(
+        &view,
+        crate::CatalogCommand::SetTagFilter {
+            tag_ids: Some(vec![tag]),
+        },
+    );
+    wait_for(view.views.catalog.updates.clone(), |shown| {
+        tracks_total(shown) == Some(2)
+    });
+}
+
+#[test]
+fn creating_a_tag_with_an_album_puts_its_tracks_in_it_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let (a, _) = two_albums(&app, &view);
+    dispatch(
+        &view,
+        crate::AppCommand::Tags(crate::TagCommand::CreateTag {
+            name: "mix".to_owned(),
+            with: Some(crate::NewTagContent::Album(a)),
+        }),
+    );
+    let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
+    let tag = tags.tags[0].id.clone();
     catalog_command(&view, crate::CatalogCommand::ShowTracks);
     catalog_command(
         &view,
@@ -6449,7 +6481,7 @@ fn catalog_playback_and_download_plans_share_the_tag_intersection() {
             &view,
             crate::AppCommand::Tags(crate::TagCommand::CreateTag {
                 name: name.into(),
-                track_id: Some(all[0].id.clone()),
+                with: Some(crate::NewTagContent::Track(all[0].id.clone())),
             }),
         );
     }
@@ -6877,7 +6909,7 @@ fn returning_to_a_listing_that_shrank_clamps_its_remembered_range() {
         &view,
         crate::AppCommand::Tags(TagCommand::CreateTag {
             name: "Short".into(),
-            track_id: None,
+            with: None,
         }),
     );
     let tag_id = wait_for(tags, |view| !view.tags.is_empty()).tags[0]
@@ -6966,7 +6998,7 @@ fn two_tags(view: &AppCommandView) -> (tape_core::TagId, tape_core::TagId) {
             view,
             crate::AppCommand::Tags(crate::TagCommand::CreateTag {
                 name: name.to_owned(),
-                track_id: Some(row.id.clone()),
+                with: Some(crate::NewTagContent::Track(row.id.clone())),
             }),
         );
     }
@@ -7265,7 +7297,7 @@ fn all_the_music_goes_back_to_the_albums_a_library_opened_on() {
         &view,
         crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "a".to_owned(),
-            track_id: None,
+            with: None,
         }),
     );
     let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
@@ -7387,7 +7419,7 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
         &view,
         crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "Road: trip".into(),
-            track_id: None,
+            with: None,
         }),
     );
     let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
@@ -7631,7 +7663,7 @@ fn exported_playlists_round_trip_tags_order_empty_tags_and_cached_sources() {
     assert_eq!(progress.problems.len(), 2);
 }
 
-// Automatic downloads by tag (ADR 0005, "Automatic downloads").
+// Automatic downloads (ADR 0005).
 
 /// The laptop has three tracks with real files ("Track 1" to "Track 3") and
 /// the tag "Mix" on the first; the phone joined and knows them all, with the
@@ -7717,6 +7749,22 @@ fn keep_tag(view: &AppCommandView, tag: &tape_core::TagId, keep: bool) {
     );
 }
 
+fn keep_library(view: &AppCommandView, keep: bool) {
+    dispatch(
+        view,
+        crate::AppCommand::Files(crate::FileCommand::SetAutoDownloadLibrary { keep }),
+    );
+}
+
+fn wait_for_kept_library(view: &AppCommandView, keep: bool) {
+    wait_for(view.views.settings.updates.clone(), |settings| {
+        settings
+            .auto_download_libraries
+            .contains(&view.views.library_info.view.library_id)
+            == keep
+    });
+}
+
 fn tag_is_kept(
     view: &AppCommandView,
     settings: &crate::DeviceSettings,
@@ -7786,6 +7834,65 @@ fn tagged_tracks_are_downloaded_by_themselves_and_the_others_are_not() {
             .auto_download_stopped,
         None
     );
+}
+
+#[test]
+fn keeping_the_whole_library_downloads_every_track_with_the_same_margin() {
+    let mixed = mixed_library();
+    set_margin(&mixed.phone_view, u64::MAX);
+    keep_library(&mixed.phone_view, true);
+    wait_for_kept_library(&mixed.phone_view, true);
+    wait_for(mixed.phone_view.views.downloads.updates.clone(), |view| {
+        view.auto_download_stopped == Some(3 * SONG_BYTES)
+    });
+    assert!((0..3).all(|index| !mixed.phone_has(index)));
+    assert!(
+        !mixed
+            .laptop_view
+            .views
+            .settings
+            .updates
+            .borrow()
+            .auto_download_libraries
+            .contains(&mixed.laptop_view.views.library_info.view.library_id)
+    );
+
+    set_margin(&mixed.phone_view, 0);
+    until_synced("all three audio files, including untagged tracks", || {
+        (0..3).all(|index| mixed.phone_has(index))
+    });
+    let plan = || {
+        mixed
+            .phone
+            .inner
+            .runtime
+            .block_on(mixed.phone.plan_removal(crate::DownloadScope::Library))
+            .unwrap()
+    };
+    until_synced("the local audio reports", || {
+        let plan = plan();
+        (plan.tracks, plan.auto_kept) == (0, 3)
+    });
+    dispatch(
+        &mixed.phone_view,
+        crate::AppCommand::Files(crate::FileCommand::DeleteFiles(
+            crate::DownloadScope::Library,
+        )),
+    );
+    wait_for(mixed.phone_view.views.downloads.updates.clone(), |view| {
+        view.message
+            .as_deref()
+            .is_some_and(|message| message.contains("Kept 3: automatic downloads keep them."))
+    });
+    assert!((0..3).all(|index| mixed.phone_has(index)));
+
+    keep_tag(&mixed.phone_view, &mixed.tag, true);
+    wait_for_kept_tag(&mixed.phone_view, &mixed.tag, true);
+    keep_library(&mixed.phone_view, false);
+    wait_for_kept_library(&mixed.phone_view, false);
+    let plan = plan();
+    assert_eq!((plan.tracks, plan.auto_kept), (2, 1));
+    assert!((0..3).all(|index| mixed.phone_has(index)));
 }
 
 #[test]
@@ -7874,6 +7981,8 @@ fn leaving_with_an_automatic_run_pending_keeps_the_device_queue_empty() {
     wait_for(queue.clone(), |queue| queue.remaining == 1);
     keep_tag(&mixed.phone_view, &mixed.tag, true);
     wait_for_kept_tag(&mixed.phone_view, &mixed.tag, true);
+    keep_library(&mixed.phone_view, true);
+    wait_for_kept_library(&mixed.phone_view, true);
     let crate::tape::TapeState::App(state) = mixed.phone.inner.state.current() else {
         panic!("expected the app");
     };
@@ -7881,9 +7990,12 @@ fn leaving_with_an_automatic_run_pending_keeps_the_device_queue_empty() {
     assert!(queue.borrow().is_idle());
     assert!(!mixed.phone_has(0));
 
-    // A tag edit from the old files worker must not recreate the settings.
+    // Edits from the old files worker must not recreate the settings.
     mixed.phone.inner.runtime.block_on(async {
         crate::files::auto_download::set_tag(&state, &mixed.tag, true)
+            .await
+            .unwrap();
+        crate::files::auto_download::set_library(&state, true)
             .await
             .unwrap();
         let settings = phone.store.device_settings().await;
@@ -7891,6 +8003,11 @@ fn leaving_with_an_automatic_run_pending_keeps_the_device_queue_empty() {
             !settings
                 .auto_download_tags
                 .contains_key(&state.library.info.library_id)
+        );
+        assert!(
+            !settings
+                .auto_download_libraries
+                .contains(&state.library.info.library_id)
         );
     });
 }
@@ -8046,7 +8163,7 @@ fn removing_an_albums_files_keeps_its_tagged_audio() {
     let message = deletion_message(&view);
     assert!(
         message.starts_with("Deleted 1 downloaded files")
-            && message.ends_with("Kept 1: an automatic-download tag keeps them."),
+            && message.ends_with("Kept 1: automatic downloads keep them."),
         "{message}"
     );
     let own = catalog.device_id();
@@ -8117,9 +8234,9 @@ fn removal_counts_untagged_tracks_sharing_audio_with_tagged_tracks() {
         &view,
         crate::AppCommand::Files(crate::FileCommand::DeleteFiles(scope)),
     );
-    until("the automatic-download tag reason", || {
+    until("the automatic downloads reason", || {
         last_error(&view).is_some_and(|error| {
-            error.contains("An automatic-download tag keeps this track on this device")
+            error.contains("Automatic downloads keep this track on this device")
         })
     });
     assert!(path.exists() && has_row(&app, 1));

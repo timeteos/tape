@@ -1,5 +1,5 @@
 use crate::state::onboarding::OnboardingState;
-use crate::{AppError, CreateLibraryInput, Library, StatusViewModel, TapeApp};
+use crate::{AppError, CreateLibraryInput, Library, TapeApp};
 
 pub(crate) async fn handle(
     app: &TapeApp,
@@ -10,8 +10,6 @@ pub(crate) async fn handle(
     if name.is_empty() {
         return Err(AppError::Invalid("library name cannot be empty".to_owned()));
     }
-    state.publish_status(StatusViewModel::default());
-
     log::debug!("onboarding create library requested name={name}");
     let library_id = tape_core::LibraryId(uuid::Uuid::new_v4().to_string());
     let this_device = &state.device;

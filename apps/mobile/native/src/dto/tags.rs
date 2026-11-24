@@ -1,21 +1,30 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
-use tape_app::{TagViewModel, TagsViewModel};
+use tape_app::{TagViewModel, TagsViewModel, TrackTagsViewModel};
 use tape_core::TagId;
 
 use crate::dto::CollectionFilesDto;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TagDto {
+pub struct TagSummaryDto {
     pub description: Option<String>,
     pub image_uri: Option<String>,
     pub id: String,
     pub name: String,
-    pub selected: bool,
     /// The tracks carrying it.
     pub files: CollectionFilesDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagDto {
+    #[serde(flatten)]
+    pub summary: TagSummaryDto,
+    pub selected: bool,
+    /// Whether this device automatically downloads tracks with this tag.
+    pub auto_download: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,28 +36,59 @@ pub struct TagsDto {
     pub library_files: CollectionFilesDto,
 }
 
-impl From<TagsViewModel> for TagsDto {
-    fn from(value: TagsViewModel) -> Self {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackTagsDto {
+    pub track_id: Option<String>,
+    pub tag_ids: Vec<String>,
+}
+
+impl From<TrackTagsViewModel> for TrackTagsDto {
+    fn from(value: TrackTagsViewModel) -> Self {
+        Self {
+            track_id: value.track_id.map(|id| id.0),
+            tag_ids: value.tag_ids.into_iter().map(|id| id.0).collect(),
+        }
+    }
+}
+
+impl TagsDto {
+    pub(crate) fn new(value: TagsViewModel, auto_download_tags: Option<&BTreeSet<TagId>>) -> Self {
+        let has_active_filter = value.selected_tags.is_some();
         let selected_tags = value
             .selected_tags
-            .clone()
             .map(|tags| tags.into_iter().collect::<HashSet<_>>());
 
         Self {
             tags: value
                 .tags
                 .into_iter()
-                .map(|tag| TagDto::new(tag, selected_tags.as_ref()))
+                .map(|tag| TagDto::new(tag, selected_tags.as_ref(), auto_download_tags))
                 .collect(),
-            has_active_filter: value.selected_tags.is_some(),
+            has_active_filter,
             library_files: value.library_files.into(),
         }
     }
 }
 
 impl TagDto {
-    fn new(value: TagViewModel, selected_tags: Option<&HashSet<TagId>>) -> Self {
+    fn new(
+        value: TagViewModel,
+        selected_tags: Option<&HashSet<TagId>>,
+        auto_download_tags: Option<&BTreeSet<TagId>>,
+    ) -> Self {
         let selected = selected_tags.is_some_and(|tags| tags.contains(&value.id));
+        let auto_download = auto_download_tags.is_some_and(|tags| tags.contains(&value.id));
+        Self {
+            summary: value.into(),
+            selected,
+            auto_download,
+        }
+    }
+}
+
+impl From<TagViewModel> for TagSummaryDto {
+    fn from(value: TagViewModel) -> Self {
         Self {
             id: value.id.0,
             description: value.description,
@@ -56,7 +96,6 @@ impl TagDto {
                 .image_path
                 .map(|path| format!("file://{}", path.display())),
             name: value.name,
-            selected,
             files: value.files.into(),
         }
     }

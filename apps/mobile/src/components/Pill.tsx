@@ -2,36 +2,25 @@ import { Pressable, StyleSheet, Text } from "react-native";
 import SharedIcon, { type SharedIconName } from "./SharedIcon";
 import { colors } from "./theme";
 
-/** A labelled button with an icon; `primary` fills it with the accent. */
+/** A labelled button with an icon. */
 export default function Pill({
   icon,
   label,
   onPress,
-  disabled = false,
-  primary = false,
 }: {
   icon: SharedIconName;
   label: string;
   onPress: () => void;
-  disabled?: boolean;
-  primary?: boolean;
 }) {
-  const tint = primary ? colors.onAccent : colors.text;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => [
-        styles.pill,
-        primary && styles.primary,
-        disabled && styles.disabled,
-        pressed && styles.pressed,
-      ]}
+      style={({ pressed }) => [styles.pill, pressed && styles.pressed]}
     >
-      <SharedIcon name={icon} size={16} color={tint} />
-      <Text style={[styles.text, { color: tint }]}>{label}</Text>
+      <SharedIcon name={icon} size={16} color={colors.text} />
+      <Text style={styles.text}>{label}</Text>
     </Pressable>
   );
 }
@@ -47,8 +36,6 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     backgroundColor: colors.raised,
   },
-  primary: { backgroundColor: colors.accent },
-  text: { fontSize: 14, fontWeight: "600" },
-  disabled: { opacity: 0.35 },
+  text: { color: colors.text, fontSize: 14, fontWeight: "600" },
   pressed: { opacity: 0.65 },
 });

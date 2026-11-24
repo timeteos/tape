@@ -1,5 +1,5 @@
 //! Calendar selection and on-demand, whole-library listening statistics.
-use crate::{AppResult, state::app::AppState};
+use crate::{AppError, AppResult, TapeApp, state::app::AppState};
 use chrono::{DateTime, Datelike, Duration, FixedOffset, Local, Months, NaiveDate, TimeZone};
 use tape_catalog::{ListeningStats, StatsBucket, StatsEntry};
 
@@ -74,6 +74,33 @@ fn midnight(date: NaiveDate, offset: FixedOffset) -> i64 {
 }
 
 pub(crate) async fn show(state: &AppState, period: StatsPeriod, back: u32) -> AppResult<()> {
+    state
+        .listening_stats
+        .publish(read(state, period, back).await?);
+    Ok(())
+}
+
+impl TapeApp {
+    /// Read listening statistics without publishing a view.
+    pub async fn listening_stats(
+        &self,
+        period: StatsPeriod,
+        back: u32,
+    ) -> AppResult<ListeningStatsViewModel> {
+        let state = self.app_state()?;
+        self.inner
+            .runtime
+            .spawn(async move { read(&state, period, back).await })
+            .await
+            .map_err(|error| AppError::Failed(error.to_string()))?
+    }
+}
+
+async fn read(
+    state: &AppState,
+    period: StatsPeriod,
+    back: u32,
+) -> AppResult<ListeningStatsViewModel> {
     let now = Local::now().fixed_offset();
     let offset = *now.offset();
     let catalog = &state.library.catalog;
@@ -89,7 +116,7 @@ pub(crate) async fn show(state: &AppState, period: StatsPeriod, back: u32) -> Ap
     };
     let selected = range(now.date_naive(), period, back);
     if selected.is_none() && period != StatsPeriod::AllTime {
-        return Err(crate::AppError::Invalid(
+        return Err(AppError::Invalid(
             "Listening period is outside the calendar range".into(),
         ));
     }
@@ -190,7 +217,7 @@ pub(crate) async fn show(state: &AppState, period: StatsPeriod, back: u32) -> Ap
         };
     }
     totals.buckets = buckets;
-    state.listening_stats.publish(ListeningStatsViewModel {
+    Ok(ListeningStatsViewModel {
         period,
         back,
         title,
@@ -199,8 +226,7 @@ pub(crate) async fn show(state: &AppState, period: StatsPeriod, back: u32) -> Ap
         previous_seconds,
         previous_label,
         days_in_period: selected.map(|r| (r.end - r.start).num_days()),
-    });
-    Ok(())
+    })
 }
 
 #[cfg(test)]

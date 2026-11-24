@@ -180,6 +180,8 @@ pub(crate) fn shown(
 
 pub(crate) const TRACK_ARTWORK_EDGE_PX: u32 = 64;
 pub(crate) const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
+/// An album page shows its cover large.
+const ALBUM_PAGE_ARTWORK_EDGE_PX: u32 = 512;
 
 /// The same tracks, whatever their order and the loaded page.
 pub(crate) fn same_listing(before: &CatalogState, after: &CatalogState) -> bool {
@@ -554,7 +556,7 @@ pub(crate) async fn album_view(
                 .artwork_path_for_view(
                     track.artwork_blob_id.as_ref(),
                     local.path(track.artwork_blob_id.as_ref()),
-                    ALBUM_ARTWORK_EDGE_PX,
+                    ALBUM_PAGE_ARTWORK_EDGE_PX,
                 )
                 .map(|path| (track.artwork_blob_id, path))
         })

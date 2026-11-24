@@ -1,14 +1,14 @@
-//! Desktop editing and library-care API. All mutations still use the replicated catalog.
+//! Metadata editing and library care. Mutations use the replicated catalog.
 use crate::{AppResult, TapeApp};
 use std::path::PathBuf;
-pub use tape_catalog::{EditResult, TrackEdit};
+pub use tape_catalog::{EditResult, Track, TrackEdit};
 use tape_core::TrackId;
 use tape_core::ops::BlobId;
 pub use tape_core::ops::{TrackField, TrackValue};
 
 #[derive(Debug, Clone)]
 pub struct TrackDetails {
-    pub track: tape_catalog::Track,
+    pub track: Track,
     pub artwork_path: Option<PathBuf>,
     pub local: bool,
     pub audio_properties: Option<tape_core::import::AudioProperties>,

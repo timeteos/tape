@@ -1,11 +1,15 @@
 pub mod app;
+pub mod home;
 pub mod library;
+pub mod listening_stats;
 pub mod player;
 pub mod search;
 pub mod tags;
 
-pub use app::{AppDto, AppStateDto, NotificationSettingsDto, OnboardingDto};
+pub use app::{AppDto, AppStateDto, NotificationSettingsDto, OnboardingDto, SetupActivityDto};
+pub use home::*;
 pub use library::*;
+pub use listening_stats::*;
 pub use player::*;
 pub use search::*;
 pub use tags::*;

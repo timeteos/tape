@@ -209,6 +209,24 @@ fn starts_or_queues(command: &Command) -> bool {
     )
 }
 
+/// Commands that only change the tracklist: they apply to a restored
+/// tracklist before any native player exists, and do not create one.
+fn edits_only(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::SwapPlaces(..)
+            | Command::Swap(..)
+            | Command::Remove(_)
+            | Command::SwapAdded(..)
+            | Command::RemoveAdded(_)
+            | Command::ClearAdded
+            | Command::Clear
+            | Command::Forget(_)
+            | Command::SetShuffle(_)
+            | Command::SetRepeat(_)
+    )
+}
+
 struct Inner {
     core: Mutex<Core>,
     state: watch::Sender<PlaybackState>,
@@ -874,9 +892,7 @@ impl Inner {
     }
 
     async fn run(&self, core: &mut Core, command: Command) {
-        if core.closed
-            || (core.player.is_none() && !matches!(command, Command::Clear | Command::ClearAdded))
-        {
+        if core.closed || (core.player.is_none() && !edits_only(&command)) {
             return;
         }
         match command {

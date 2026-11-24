@@ -2,12 +2,14 @@ use std::collections::HashSet;
 
 use tape_catalog::Tag;
 use tape_core::ops::{MAX_TAG_NAME_CHARS, TagField, TagValue};
-use tape_core::{TagId, TrackId};
+use tape_core::{AlbumId, TagId, TrackId};
 
 use crate::state::app::AppState;
 use crate::state::catalog_state::sorted_tags;
 use crate::store::Library;
-use crate::{AppError, AppResult, TagCommand, TagViewModel, TagsViewModel, TrackTagsViewModel};
+use crate::{
+    AppError, AppResult, NewTagContent, TagCommand, TagViewModel, TagsViewModel, TrackTagsViewModel,
+};
 
 pub(crate) async fn handle(
     app: &crate::TapeApp,
@@ -36,22 +38,15 @@ pub(crate) async fn handle(
         TagCommand::ToggleTrackTag { track_id, tag_id } => {
             toggle_track_tag(state, track_id, tag_id).await
         }
-        TagCommand::CreateTag { name, track_id } => create(state, name, track_id).await,
+        TagCommand::CreateTag { name, with } => create(state, name, with).await,
         TagCommand::RenameTag { tag_id, name } => rename(state, tag_id, name).await,
         TagCommand::DeleteTag { tag_id } => delete(state, tag_id).await,
         TagCommand::AddTracksToTag { tag_id, track_ids } => {
             add_tracks(state, tag_id, track_ids).await
         }
         TagCommand::AddAlbumToTag { tag_id, album_id } => {
-            let rows = (state.library.catalog)
-                .track_view_rows(super::album_tracks(&album_id))
-                .await?;
-            add_tracks(
-                state,
-                tag_id,
-                rows.into_iter().map(|row| row.track_id).collect(),
-            )
-            .await
+            let track_ids = album_track_ids(state, &album_id).await?;
+            add_tracks(state, tag_id, track_ids).await
         }
         TagCommand::MoveTracks {
             tag_id,
@@ -96,20 +91,34 @@ pub(crate) async fn toggle_track_tag(
     Ok(())
 }
 
+async fn album_track_ids(state: &AppState, album_id: &AlbumId) -> AppResult<Vec<TrackId>> {
+    let rows = (state.library.catalog)
+        .track_view_rows(super::album_tracks(album_id))
+        .await?;
+    Ok(rows.into_iter().map(|row| row.track_id).collect())
+}
+
+/// Create the tag and put its first content in it. The content is read
+/// before the tag exists, so a failure there leaves no empty tag behind.
 pub(crate) async fn create(
     state: &AppState,
     name: String,
-    track_id: Option<TrackId>,
+    with: Option<NewTagContent>,
 ) -> Result<(), AppError> {
     let name = tag_name(name)?;
+    let track_ids = match with {
+        Some(NewTagContent::Track(track_id)) => vec![track_id],
+        Some(NewTagContent::Album(album_id)) => album_track_ids(state, &album_id).await?,
+        None => Vec::new(),
+    };
 
     let tag_id = state.library.catalog.create_tag(name).await?;
 
-    if let Some(track_id) = track_id {
+    if !track_ids.is_empty() {
         state
             .library
             .catalog
-            .add_tag_to_tracks(&tag_id, &[track_id])
+            .add_tag_to_tracks(&tag_id, &track_ids)
             .await?;
     }
 

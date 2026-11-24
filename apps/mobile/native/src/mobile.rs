@@ -3,8 +3,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use tape_app::TapeAppConfig;
+use tape_player::Place;
 
 use crate::commands::{MobileLibraryGroupBy, parse_collection_kind, parse_scope};
+use crate::dto::StatsPeriodDto;
 use crate::{MobileBridge, MobileBridgeError, MobileBridgeResult, open_android_app_shell};
 
 static BRIDGE: OnceLock<Mutex<Option<Arc<MobileBridge>>>> = OnceLock::new();
@@ -130,8 +132,108 @@ pub fn native_set_selected_tags(tag_ids_json: Option<String>) -> MobileBridgeRes
 }
 
 #[uniffi::export]
+pub fn native_set_local_only(local_only: bool) -> MobileBridgeResult<()> {
+    run_catching("nativeSetLocalOnly", || {
+        with_bridge(|bridge| bridge.set_local_only(local_only))
+    })
+}
+
+#[uniffi::export]
+pub fn native_create_tag(
+    name: String,
+    content_kind: Option<String>,
+    content_id: Option<String>,
+) -> MobileBridgeResult<()> {
+    run_catching("nativeCreateTag", || {
+        with_bridge(|bridge| bridge.create_tag(name, content_kind, content_id))
+    })
+}
+
+#[uniffi::export]
+pub fn native_rename_tag(tag_id: String, name: String) -> MobileBridgeResult<()> {
+    run_catching("nativeRenameTag", || {
+        with_bridge(|bridge| bridge.rename_tag(tag_id, name))
+    })
+}
+
+#[uniffi::export]
+pub fn native_delete_tag(tag_id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeDeleteTag", || {
+        with_bridge(|bridge| bridge.delete_tag(tag_id))
+    })
+}
+
+#[uniffi::export]
+pub fn native_set_tag_description(
+    tag_id: String,
+    description: Option<String>,
+) -> MobileBridgeResult<()> {
+    run_catching("nativeSetTagDescription", || {
+        with_bridge(|bridge| bridge.set_tag_description(tag_id, description))
+    })
+}
+
+#[uniffi::export]
+pub fn native_load_track_tags(track_id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeLoadTrackTags", || {
+        with_bridge(|bridge| bridge.load_track_tags(track_id))
+    })
+}
+
+#[uniffi::export]
+pub fn native_toggle_track_tag(track_id: String, tag_id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeToggleTrackTag", || {
+        with_bridge(|bridge| bridge.toggle_track_tag(track_id, tag_id))
+    })
+}
+
+#[uniffi::export]
+pub fn native_add_album_to_tag(tag_id: String, album_id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeAddAlbumToTag", || {
+        with_bridge(|bridge| bridge.add_album_to_tag(tag_id, album_id))
+    })
+}
+
+#[uniffi::export]
+pub fn native_add_tracks_to_tag(tag_id: String, track_ids_json: String) -> MobileBridgeResult<()> {
+    run_catching("nativeAddTracksToTag", || {
+        let track_ids = serde_json::from_str::<Vec<String>>(&track_ids_json)
+            .map_err(|error| MobileBridgeError::new(format!("parse track ids failed: {error}")))?;
+        with_bridge(|bridge| bridge.add_tracks_to_tag(tag_id, track_ids))
+    })
+}
+
+#[uniffi::export]
+pub fn native_move_tracks_in_tag(
+    tag_id: String,
+    track_ids_json: String,
+    side: String,
+    anchor_track_id: String,
+) -> MobileBridgeResult<()> {
+    run_catching("nativeMoveTracksInTag", || {
+        let track_ids = serde_json::from_str::<Vec<String>>(&track_ids_json)
+            .map_err(|error| MobileBridgeError::new(format!("parse track ids failed: {error}")))?;
+        with_bridge(|bridge| bridge.move_tracks_in_tag(tag_id, track_ids, &side, anchor_track_id))
+    })
+}
+
+#[uniffi::export]
 pub fn native_search(text: String) -> MobileBridgeResult<()> {
     run_catching("nativeSearch", || with_bridge(|bridge| bridge.search(text)))
+}
+
+#[uniffi::export]
+pub fn native_show_home() -> MobileBridgeResult<()> {
+    run_catching("nativeShowHome", || {
+        with_bridge(|bridge| bridge.show_home())
+    })
+}
+
+#[uniffi::export]
+pub fn native_hide_home() -> MobileBridgeResult<()> {
+    run_catching("nativeHideHome", || {
+        with_bridge(|bridge| bridge.hide_home())
+    })
 }
 
 #[uniffi::export]
@@ -149,13 +251,6 @@ pub fn native_show_artist(artist_id: String) -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
-pub fn native_create_library(name: String) -> MobileBridgeResult<()> {
-    run_catching("nativeCreateLibrary", || {
-        with_bridge(|bridge| bridge.create_library(name))
-    })
-}
-
-#[uniffi::export]
 pub fn native_join_library(code: String) -> MobileBridgeResult<()> {
     run_catching("nativeJoinLibrary", || {
         with_bridge(|bridge| bridge.join_library(code))
@@ -163,23 +258,9 @@ pub fn native_join_library(code: String) -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
-pub fn native_invite_device() -> MobileBridgeResult<()> {
-    run_catching("nativeInviteDevice", || {
-        with_bridge(|bridge| bridge.invite_device())
-    })
-}
-
-#[uniffi::export]
-pub fn native_cancel_invitation() -> MobileBridgeResult<()> {
-    run_catching("nativeCancelInvitation", || {
-        with_bridge(|bridge| bridge.cancel_invitation())
-    })
-}
-
-#[uniffi::export]
-pub fn native_remove_device(device_id: String) -> MobileBridgeResult<()> {
-    run_catching("nativeRemoveDevice", || {
-        with_bridge(|bridge| bridge.remove_device(device_id))
+pub fn native_leave_library() -> MobileBridgeResult<()> {
+    run_catching("nativeLeaveLibrary", || {
+        with_bridge(|bridge| bridge.leave_library())
     })
 }
 
@@ -198,6 +279,13 @@ pub fn native_play_view(random: bool) -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
+pub fn native_play_collection(kind: String, id: String, random: bool) -> MobileBridgeResult<()> {
+    run_catching("nativePlayCollection", || {
+        with_bridge(|bridge| bridge.play_collection(&kind, id, random))
+    })
+}
+
+#[uniffi::export]
 pub fn native_toggle_playback() -> MobileBridgeResult<()> {
     run_catching("nativeTogglePlayback", || {
         with_bridge(|bridge| bridge.toggle_playback())
@@ -212,6 +300,62 @@ pub fn native_seek_playback(position_ms: f64) -> MobileBridgeResult<()> {
     })
 }
 
+#[uniffi::export]
+pub fn native_read_tracklist_page(
+    tape_start: Option<f64>,
+    added_start: f64,
+) -> MobileBridgeResult<()> {
+    run_catching("nativeReadTracklistPage", || {
+        let tape_start = tape_start.map(checked_tracklist_index).transpose()?;
+        let added_start = checked_tracklist_index(added_start)?;
+        with_bridge(|bridge| bridge.read_tracklist_page(tape_start, added_start))
+    })
+}
+
+#[uniffi::export]
+pub fn native_activate_tracklist_entry(kind: String, index: f64) -> MobileBridgeResult<()> {
+    run_catching("nativeActivateTracklistEntry", || {
+        let place = tracklist_place(&kind, index)?;
+        with_bridge(|bridge| bridge.activate_tracklist_entry(place))
+    })
+}
+
+#[uniffi::export]
+pub fn native_swap_tracklist_places(
+    first_kind: String,
+    first_index: f64,
+    second_kind: String,
+    second_index: f64,
+) -> MobileBridgeResult<()> {
+    run_catching("nativeSwapTracklistPlaces", || {
+        let first = tracklist_place(&first_kind, first_index)?;
+        let second = tracklist_place(&second_kind, second_index)?;
+        with_bridge(|bridge| bridge.swap_tracklist_places(first, second))
+    })
+}
+
+#[uniffi::export]
+pub fn native_remove_queued_entry(index: f64) -> MobileBridgeResult<()> {
+    run_catching("nativeRemoveQueuedEntry", || {
+        let index = checked_tracklist_index(index)?;
+        with_bridge(|bridge| bridge.remove_queued_entry(index))
+    })
+}
+
+#[uniffi::export]
+pub fn native_clear_queue() -> MobileBridgeResult<()> {
+    run_catching("nativeClearQueue", || {
+        with_bridge(|bridge| bridge.clear_queue())
+    })
+}
+
+#[uniffi::export]
+pub fn native_clear_tracklist() -> MobileBridgeResult<()> {
+    run_catching("nativeClearTracklist", || {
+        with_bridge(|bridge| bridge.clear_tracklist())
+    })
+}
+
 // Downloads. A scope is its kind and an id (see `commands::parse_scope`).
 
 #[uniffi::export]
@@ -219,6 +363,33 @@ pub fn native_download(scope: String, id: String) -> MobileBridgeResult<()> {
     run_catching("nativeDownload", || {
         let scope = parse_scope(&scope, id)?;
         with_bridge(|bridge| bridge.download(scope))
+    })
+}
+
+#[uniffi::export]
+pub fn native_set_auto_download_library(keep: bool) -> MobileBridgeResult<()> {
+    run_catching("nativeSetAutoDownloadLibrary", || {
+        with_bridge(|bridge| bridge.set_auto_download_library(keep))
+    })
+}
+
+#[uniffi::export]
+pub fn native_set_auto_download_tag(tag_id: String, keep: bool) -> MobileBridgeResult<()> {
+    run_catching("nativeSetAutoDownloadTag", || {
+        with_bridge(|bridge| bridge.set_auto_download_tag(tag_id, keep))
+    })
+}
+
+#[uniffi::export]
+pub fn native_set_auto_download_margin(bytes: f64) -> MobileBridgeResult<()> {
+    run_catching("nativeSetAutoDownloadMargin", || {
+        const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+        if !(0.0..=MAX_SAFE_INTEGER).contains(&bytes) || bytes.fract() != 0.0 {
+            return Err(MobileBridgeError::new(format!(
+                "invalid automatic download margin in bytes: {bytes}"
+            )));
+        }
+        with_bridge(|bridge| bridge.set_auto_download_margin(bytes as u64))
     })
 }
 
@@ -279,6 +450,17 @@ pub fn native_storage(kind: String) -> MobileBridgeResult<String> {
         let kind = parse_collection_kind(&kind)?;
         let bridge = cloned_bridge()?;
         to_json(&bridge.storage(kind)?)
+    })
+}
+
+#[uniffi::export]
+pub fn native_listening_stats(period: String, back: f64) -> MobileBridgeResult<String> {
+    run_catching("nativeListeningStats", || {
+        let period = StatsPeriodDto::parse(&period)?;
+        if !(0.0..=f64::from(u32::MAX)).contains(&back) || back.fract() != 0.0 {
+            return Err(MobileBridgeError::new("Invalid listening period offset"));
+        }
+        to_json(&cloned_bridge()?.listening_stats(period, back as u32)?)
     })
 }
 
@@ -413,6 +595,26 @@ fn checked_millis(value: f64) -> MobileBridgeResult<u64> {
     }
 
     Ok(value.round() as u64)
+}
+
+fn checked_tracklist_index(value: f64) -> MobileBridgeResult<usize> {
+    if !(0.0..=f64::from(u32::MAX)).contains(&value) || value.fract() != 0.0 {
+        return Err(MobileBridgeError::new(format!(
+            "invalid tracklist index: {value}"
+        )));
+    }
+    Ok(value as usize)
+}
+
+fn tracklist_place(kind: &str, index: f64) -> MobileBridgeResult<Place> {
+    let index = checked_tracklist_index(index)?;
+    match kind {
+        "tape" => Ok(Place::Tape(index)),
+        "added" => Ok(Place::Added(index)),
+        _ => Err(MobileBridgeError::new(format!(
+            "unknown tracklist place: {kind}"
+        ))),
+    }
 }
 
 fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {

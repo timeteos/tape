@@ -49,7 +49,37 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("setSelectedTags") { selectedTagIdsJson: String? ->
             bridge { ensureOpen(); nativeSetSelectedTags(selectedTagIdsJson) }
         }
+        AsyncFunction("setLocalOnly") { localOnly: Boolean -> bridge { ensureOpen(); nativeSetLocalOnly(localOnly) } }
+        AsyncFunction("createTag") { name: String, contentKind: String?, contentId: String? ->
+            bridge { ensureOpen(); nativeCreateTag(name, contentKind, contentId) }
+        }
+        AsyncFunction("renameTag") { tagId: String, name: String ->
+            bridge { ensureOpen(); nativeRenameTag(tagId, name) }
+        }
+        AsyncFunction("deleteTag") { tagId: String ->
+            bridge { ensureOpen(); nativeDeleteTag(tagId) }
+        }
+        AsyncFunction("setTagDescription") { tagId: String, description: String? ->
+            bridge { ensureOpen(); nativeSetTagDescription(tagId, description) }
+        }
+        AsyncFunction("loadTrackTags") { trackId: String ->
+            bridge { ensureOpen(); nativeLoadTrackTags(trackId) }
+        }
+        AsyncFunction("toggleTrackTag") { trackId: String, tagId: String ->
+            bridge { ensureOpen(); nativeToggleTrackTag(trackId, tagId) }
+        }
+        AsyncFunction("addAlbumToTag") { tagId: String, albumId: String ->
+            bridge { ensureOpen(); nativeAddAlbumToTag(tagId, albumId) }
+        }
+        AsyncFunction("addTracksToTag") { tagId: String, trackIdsJson: String ->
+            bridge { ensureOpen(); nativeAddTracksToTag(tagId, trackIdsJson) }
+        }
+        AsyncFunction("moveTracksInTag") { tagId: String, trackIdsJson: String, side: String, anchorTrackId: String ->
+            bridge { ensureOpen(); nativeMoveTracksInTag(tagId, trackIdsJson, side, anchorTrackId) }
+        }
         AsyncFunction("search") { text: String -> bridge { ensureOpen(); nativeSearch(text) } }
+        AsyncFunction("showHome") { bridge { ensureOpen(); nativeShowHome() } }
+        AsyncFunction("hideHome") { bridge { ensureOpen(); nativeHideHome() } }
         AsyncFunction("showAlbum") { albumId: String -> bridge { ensureOpen(); nativeShowAlbum(albumId) } }
         AsyncFunction("showArtist") { artistId: String -> bridge { ensureOpen(); nativeShowArtist(artistId) } }
         AsyncFunction("playTrack") { trackId: String -> bridge { ensureOpen(); nativePlayTrack(trackId) } }
@@ -62,10 +92,33 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("playView") { random: Boolean ->
             bridge { ensureOpen(); nativePlayView(random) }
         }
+        AsyncFunction("playCollection") { kind: String, id: String, random: Boolean ->
+            bridge { ensureOpen(); nativePlayCollection(kind, id, random) }
+        }
         AsyncFunction("togglePlayback") { bridge { ensureOpen(); nativeTogglePlayback() } }
         AsyncFunction("seekPlayback") { positionMs: Double -> bridge { ensureOpen(); nativeSeekPlayback(positionMs) } }
+        AsyncFunction("readTracklistPage") { tapeStart: Double?, addedStart: Double ->
+            bridge { ensureOpen(); nativeReadTracklistPage(tapeStart, addedStart) }
+        }
+        AsyncFunction("activateTracklistEntry") { kind: String, index: Double ->
+            bridge { ensureOpen(); nativeActivateTracklistEntry(kind, index) }
+        }
+        AsyncFunction("swapTracklistPlaces") { firstKind: String, firstIndex: Double, secondKind: String, secondIndex: Double ->
+            bridge { ensureOpen(); nativeSwapTracklistPlaces(firstKind, firstIndex, secondKind, secondIndex) }
+        }
+        AsyncFunction("removeQueuedEntry") { index: Double -> bridge { ensureOpen(); nativeRemoveQueuedEntry(index) } }
+        AsyncFunction("clearQueue") { bridge { ensureOpen(); nativeClearQueue() } }
+        AsyncFunction("clearTracklist") { bridge { ensureOpen(); nativeClearTracklist() } }
         AsyncFunction("joinLibrary") { code: String -> bridge { ensureOpen(); nativeJoinLibrary(code) } }
+        AsyncFunction("leaveLibrary") { bridge { ensureOpen(); nativeLeaveLibrary() } }
         AsyncFunction("download") { scope: String, id: String -> bridge { ensureOpen(); nativeDownload(scope, id) } }
+        AsyncFunction("setAutoDownloadLibrary") { keep: Boolean ->
+            bridge { ensureOpen(); nativeSetAutoDownloadLibrary(keep) }
+        }
+        AsyncFunction("setAutoDownloadTag") { tagId: String, keep: Boolean ->
+            bridge { ensureOpen(); nativeSetAutoDownloadTag(tagId, keep) }
+        }
+        AsyncFunction("setAutoDownloadMargin") { bytes: Double -> bridge { ensureOpen(); nativeSetAutoDownloadMargin(bytes) } }
         AsyncFunction("cancelDownloads") { scope: String, id: String -> bridge { ensureOpen(); nativeCancelDownloads(scope, id) } }
         AsyncFunction("cancelAllDownloads") { bridge { ensureOpen(); nativeCancelAllDownloads() } }
         AsyncFunction("clearDownloadFailures") { bridge { ensureOpen(); nativeClearDownloadFailures() } }
@@ -73,6 +126,9 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("planDownload") { scope: String, id: String -> bridge { ensureOpen(); nativePlanDownload(scope, id) } }
         AsyncFunction("planRemoval") { scope: String, id: String -> bridge { ensureOpen(); nativePlanRemoval(scope, id) } }
         AsyncFunction("storage") { kind: String -> bridge { ensureOpen(); nativeStorage(kind) } }
+        AsyncFunction("listeningStats") { period: String, back: Double ->
+            bridge { ensureOpen(); nativeListeningStats(period, back) }
+        }
         AsyncFunction("requestNotificationPermission") { bridge { ensureOpen(); nativeRequestNotificationPermission() } }
         AsyncFunction("refreshNotificationPermission") { bridge { ensureOpen(); nativeRefreshNotificationPermission() } }
         AsyncFunction("setNotificationPreferences") { downloadErrors: Boolean?, nowPlaying: Boolean? ->

@@ -27,7 +27,7 @@ struct RemovalText {
     body: String,
     /// The last copies the removal deletes.
     warning: Option<String>,
-    /// The tracks kept by an automatic-download tag.
+    /// The tracks kept by automatic downloads.
     auto_kept: Option<String>,
     /// The track playing, kept.
     playing: Option<String>,
@@ -63,8 +63,8 @@ fn removal_text(plan: &RemovalPlan, playing_title: Option<&str>) -> RemovalText 
             ("stay", "them")
         };
         format!(
-            "{} {verb} on this device: an automatic-download tag keeps {pronoun}. \
-             Turn off the tag in Settings to remove {pronoun}.",
+            "{} {verb} on this device because automatic downloads keep {pronoun}. \
+             Change your Downloads settings to remove {pronoun}.",
             tracks_text(plan.auto_kept as usize),
         )
     });

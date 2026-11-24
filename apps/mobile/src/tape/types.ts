@@ -1,3 +1,41 @@
+import type { TracklistPlace } from "tape-mobile-bridge";
+
+export type StatsPeriodDto = "week" | "month" | "year" | "allTime";
+
+export type StatsEntryDto = {
+  name: string;
+  detail: string;
+  /** Listens for artists/albums/tracks, seconds for buckets/devices. */
+  value: number;
+};
+
+export type ListeningStatsTotalsDto = {
+  seconds: number;
+  listens: number;
+  tracks: number;
+  days: number;
+  libraryTracks: number;
+  buckets: StatsEntryDto[];
+  artists: StatsEntryDto[];
+  albums: StatsEntryDto[];
+  topTracks: StatsEntryDto[];
+  /** Seconds at weekday * 24 + hour, with Monday at index 0. */
+  hours: number[];
+  devices: StatsEntryDto[];
+};
+
+export type ListeningStatsDto = {
+  period: StatsPeriodDto;
+  /** Number of periods before the current one, always 0 for allTime. */
+  back: number;
+  title: string;
+  canGoForward: boolean;
+  previousSeconds: number | null;
+  previousLabel: string;
+  daysInPeriod: number | null;
+  totals: ListeningStatsTotalsDto;
+};
+
 export type PlaybackStatusDto = "stopped" | "playing" | "paused";
 
 export type PlayerDto = {
@@ -13,6 +51,8 @@ export type PlayerDto = {
   positionMoving: boolean;
   durationMs: number | null;
   artworkPath: string | null;
+  /** The cover's original file, when it is on this phone: sharp across the screen. */
+  coverPath: string | null;
 };
 
 export type LibraryGroupByDto = "track" | "album" | "artist";
@@ -29,8 +69,6 @@ export type LibraryHeaderDto = {
   downloadedBytes: number;
 };
 
-export type EmptyLibraryDto = Record<string, never>;
-
 export type LibraryErrorDto = {
   title: string;
   message: string;
@@ -39,10 +77,12 @@ export type LibraryErrorDto = {
 /** A track's audio file on this device; the desktop's vocabulary. */
 export type FileStatusDto = "local" | "downloading" | "failed" | "remote" | "missing";
 
-export type TrackSortAttributeDto = "title" | "album" | "artist" | "year" | "duration";
+export type TrackSortAttributeDto = "tagOrder" | "title" | "album" | "artist" | "year" | "duration";
 
 export type TrackRowDto = {
   id: string;
+  /** Its number on its album (on its disc), when tagged. */
+  trackNumber: number | null;
   title: string;
   album: string;
   artist: string;
@@ -72,11 +112,21 @@ export type CollectionFilesDto = {
     | { kind: "partial"; missingTracks: number; missingBytes: number };
 };
 
+/**
+ * What lies along a whole listing (ADR 0012): tick `i` stands for row
+ * `i * step`, and `ticks[i]` is the text of the first sort key there, or null.
+ */
+export type RailDto = {
+  step: number;
+  ticks: (string | null)[];
+};
+
 export type TrackDataDto = {
   totalCount: number;
   visibleStart: number;
   visibleEnd: number;
   rows: TrackRowDto[];
+  rail: RailDto;
   sortAttribute: TrackSortAttributeDto;
   sortAscending: boolean;
 };
@@ -96,6 +146,7 @@ export type AlbumDataDto = {
   visibleStart: number;
   visibleEnd: number;
   rows: AlbumRowDto[];
+  rail: RailDto;
   sortAttribute: AlbumSortAttributeDto;
   sortAscending: boolean;
 };
@@ -103,6 +154,9 @@ export type AlbumDataDto = {
 export type AlbumDetailDto = {
   albumId: string | null;
   album: AlbumRowDto | null;
+  year: number | null;
+  /** The tracks' length together, as "1 h 13 min" or "42 min". */
+  lengthLabel: string;
   tracks: TrackRowDto[];
 };
 
@@ -118,6 +172,7 @@ export type ArtistDataDto = {
   visibleStart: number;
   visibleEnd: number;
   rows: ArtistRowDto[];
+  rail: RailDto;
 };
 
 export type ArtistAlbumDto = {
@@ -137,7 +192,6 @@ export type ArtistDetailDto = {
 };
 
 export type LibraryDataDto =
-  | ({ kind: "empty" } & EmptyLibraryDto)
   | ({ kind: "error" } & LibraryErrorDto)
   | ({ kind: "track" } & TrackDataDto)
   | ({ kind: "album" } & AlbumDataDto)
@@ -148,6 +202,7 @@ export type LibraryDataDto =
 export type LibraryViewDto = {
   header: LibraryHeaderDto;
   selectedTrackId: string | null;
+  localOnly: boolean;
   data: LibraryDataDto;
 };
 
@@ -162,23 +217,38 @@ export type LibraryInfoDto = {
   databasePath: string;
   filesPath: string;
   devices: DeviceDto[];
-  invitationCode: string | null;
   devicesMessage: string | null;
 };
+
+/** Linux, macOS and Windows are computers. Android and iOS are phones. */
+export type DevicePlatformDto = "linux" | "macOs" | "windows" | "android" | "ios";
 
 export type DeviceDto = {
   id: string;
   name: string;
   thisDevice: boolean;
-  sync: {
-    progress: unknown | null;
-    lastSyncedAtMs: number | null;
-    canProvideFiles: boolean;
-    /** "unreachable", "interrupted", "libraryNotOpen", "clockAhead" or "failed". */
-    problem: string | null;
-    message: string | null;
-  };
+  platform: DevicePlatformDto | null;
+  sync: DeviceSyncDto;
 };
+
+export type DeviceSyncDto = {
+  progress: SyncProgressDto | null;
+  /** When the last successful sync ended, in milliseconds since the Unix epoch. */
+  lastSyncedAtMs: number | null;
+  canProvideFiles: boolean;
+  problem: SyncProblemDto | null;
+  /** The reason when the problem is "failed". */
+  message: string | null;
+};
+
+export type SyncProgressDto = {
+  received: number;
+  toReceive: number;
+  sent: number;
+  toSend: number;
+};
+
+export type SyncProblemDto = "unreachable" | "interrupted" | "libraryNotOpen" | "clockAhead" | "failed";
 
 /** The downloads, for the top bars and their overview. */
 export type DownloadsDto = {
@@ -194,17 +264,21 @@ export type DownloadsDto = {
   paused: string | null;
   /** About the last request or removal. */
   message: string | null;
+  /** Bytes still wanted after automatic downloads reached the free-space margin. */
+  autoDownloadStopped: number | null;
 };
 
 /** What downloading a scope would fetch. */
 export type DownloadPlanDto = { tracks: number; bytes: number; freeBytes: number | null };
 
-/** What removing a scope's files would delete. */
+/** Counts for local file removal. */
 export type RemovalPlanDto = {
   tracks: number;
   bytes: number;
   /** Files no other device reported having: deleted all the same. */
   lastCopies: number;
+  /** Local tracks kept by automatic downloads. */
+  autoKept: number;
   /** The track playing, kept. */
   playing: string | null;
 };
@@ -217,41 +291,50 @@ export type StorageDto = {
   collections: { id: string; name: string; files: CollectionFilesDto }[];
 };
 
-export type TracklistEntryKindDto =
-  | "current"
-  | "history"
-  | "manual"
-  | "generated";
-export type TracklistPositionAtDto = "history" | "added" | "generated";
-
-export type TracklistPositionDto = {
-  at: TracklistPositionAtDto;
-  index: number;
-};
-
 export type TracklistEntryDto = {
+  /** Catalog track ID. Multiple entries can have the same ID. */
   id: string;
   title: string;
   artist: string;
-  kind: TracklistEntryKindDto;
-  position: TracklistPositionDto | null;
+  artworkPath: string | null;
+  durationMs: number | null;
+  file: FileStatusDto;
+  place: TracklistPlace;
 };
 
 export type TracklistDto = {
   replacement: string | null;
+  /** Total tape length, including history and the current track. */
   totalCount: number;
+  /** Half-open range of absolute tape indices in rows. */
   visibleStart: number;
   visibleEnd: number;
   rows: TracklistEntryDto[];
+  /**
+   * Absolute tape index of the current track, which can be outside this page.
+   * Earlier tape entries are history. Later ones are Next up.
+   */
+  head: number | null;
+  addedCount: number;
+  /** Half-open range of absolute queue indices in added. */
+  addedStart: number;
+  addedEnd: number;
+  /** Added queue in play order. It plays before Next up. */
+  added: TracklistEntryDto[];
 };
 
-export type TagDto = {
+export type TagSummaryDto = {
   description: string | null;
   imageUri: string | null;
   id: string;
   name: string;
-  selected: boolean;
   files: CollectionFilesDto;
+};
+
+export type TagDto = TagSummaryDto & {
+  selected: boolean;
+  /** Whether this device automatically downloads tracks with this tag. */
+  autoDownload: boolean;
 };
 
 export type TagsDto = {
@@ -259,6 +342,12 @@ export type TagsDto = {
   hasActiveFilter: boolean;
   /** The whole library's. */
   libraryFiles: CollectionFilesDto;
+};
+
+/** The last loaded track's tag IDs, refreshed when the catalog changes. */
+export type TrackTagsDto = {
+  trackId: string | null;
+  tagIds: string[];
 };
 
 export type NotificationSettingsDto = {
@@ -298,13 +387,51 @@ export type SearchDto = {
   tracks: SearchTrackDto[];
 };
 
+export type PlayedArtistDto = {
+  artistId: string;
+  artistName: string;
+  artworkPath: string | null;
+  files: CollectionFilesDto;
+};
+
+export type PlayedItemDto =
+  | { kind: "album"; album: AlbumRowDto }
+  | { kind: "artist"; artist: PlayedArtistDto }
+  | { kind: "tag"; tag: TagSummaryDto };
+
+export type PlayedDto = {
+  /** When playback was started, in ms since the Unix epoch. */
+  atMs: number;
+  item: PlayedItemDto;
+};
+
+export type DatedAlbumDto = {
+  /** First import in `added`, last play in `forgotten`, in ms since the Unix epoch. */
+  atMs: number;
+  album: AlbumRowDto;
+};
+
+export type HomeDto = {
+  played: PlayedDto[];
+  added: DatedAlbumDto[];
+  forgotten: DatedAlbumDto[];
+  /** Most recently added to, first. */
+  tags: TagSummaryDto[];
+  libraryIsEmpty: boolean;
+};
+
 export type AppDto = {
   notificationSettings: NotificationSettingsDto;
+  autoDownloadLibrary: boolean;
+  /** Free space automatic downloads leave, in bytes. */
+  autoDownloadMarginBytes: number;
   player: PlayerDto | null;
+  home: HomeDto | null;
   library: LibraryViewDto;
   tracklist: TracklistDto;
   search: SearchDto;
   tags: TagsDto;
+  trackTags: TrackTagsDto;
   libraryInfo: LibraryInfoDto;
   downloads: DownloadsDto;
   status: StatusDto;
@@ -314,7 +441,15 @@ export type SetupDto = {
   deviceName: string;
   deviceId: string;
   status: StatusDto;
+  activity: SetupActivityDto;
 };
+
+export type SetupActivityDto =
+  | { kind: "idle" }
+  | { kind: "pairing" }
+  | { kind: "syncing"; received: number; toReceive: number }
+  | { kind: "synced" }
+  | { kind: "opening" };
 
 export type AppStateDto =
   | { state: "loading" }

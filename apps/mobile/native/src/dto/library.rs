@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use tape_app::{
     AlbumRowViewModel, AlbumViewModel, ArtistRowViewModel, ArtistViewModel, CatalogViewModel,
-    CollectionAvailability, CollectionState, FileStatus, LibraryInfoViewModel, StatusViewModel,
-    TrackRowViewModel, TracklistViewModel,
+    CollectionAvailability, CollectionState, DevicePlatform, FileStatus, LibraryInfoViewModel,
+    ListingRail, SortValue, StatusViewModel, TrackRowViewModel, TracklistViewModel,
 };
 use tape_core::{AlbumSort, TrackSort};
 
@@ -35,7 +35,6 @@ pub struct LibraryHeaderDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum LibraryDataDto {
-    Empty {},
     Error { title: String, message: String },
     Track(TrackDataDto),
     Album(AlbumDataDto),
@@ -49,6 +48,7 @@ pub enum LibraryDataDto {
 pub struct LibraryViewDto {
     pub header: LibraryHeaderDto,
     pub selected_track_id: Option<String>,
+    pub local_only: bool,
     pub data: LibraryDataDto,
 }
 
@@ -125,6 +125,7 @@ impl From<tape_app::CollectionFiles> for CollectionFilesDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TrackSortAttributeDto {
+    TagOrder,
     Title,
     Album,
     Artist,
@@ -136,6 +137,8 @@ pub enum TrackSortAttributeDto {
 #[serde(rename_all = "camelCase")]
 pub struct TrackRowDto {
     pub id: String,
+    /// Its number on its album (on its disc), when tagged.
+    pub track_number: Option<u32>,
     pub title: String,
     pub album: String,
     pub artist: String,
@@ -150,6 +153,47 @@ pub struct TrackRowDto {
     pub reported_on: Vec<String>,
 }
 
+/// `tape_app::ListingRail` (ADR 0012): tick `i` stands for row `i * step`
+/// of the listing, whose first sort key it reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RailDto {
+    pub step: u32,
+    /// What the card shows for each tick, formatted as the desktop's:
+    /// `null` for a tick without a value.
+    pub ticks: Vec<Option<String>>,
+}
+
+impl TryFrom<&ListingRail> for RailDto {
+    type Error = crate::MobileBridgeError;
+
+    fn try_from(value: &ListingRail) -> MobileBridgeResult<Self> {
+        Ok(Self {
+            step: u32::try_from(value.step)?,
+            ticks: (value.ticks.iter())
+                .map(|tick| tick.as_ref().map(tick_label))
+                .collect(),
+        })
+    }
+}
+
+/// A tick's value as text, as the desktop's card shows it: durations read
+/// `mm:ss` (`h:mm:ss` from an hour), years and names as they are.
+fn tick_label(value: &SortValue) -> String {
+    match value {
+        SortValue::Text(text) => text.clone(),
+        SortValue::Year(year) => year.to_string(),
+        SortValue::Seconds(seconds) => {
+            let (hours, minutes, seconds) = (seconds / 3_600, seconds / 60 % 60, seconds % 60);
+            if hours > 0 {
+                format!("{hours}:{minutes:02}:{seconds:02}")
+            } else {
+                format!("{minutes:02}:{seconds:02}")
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackDataDto {
@@ -157,6 +201,7 @@ pub struct TrackDataDto {
     pub visible_start: u32,
     pub visible_end: u32,
     pub rows: Vec<TrackRowDto>,
+    pub rail: RailDto,
     pub sort_attribute: TrackSortAttributeDto,
     pub sort_ascending: bool,
 }
@@ -187,6 +232,7 @@ pub struct AlbumDataDto {
     pub visible_start: u32,
     pub visible_end: u32,
     pub rows: Vec<AlbumRowDto>,
+    pub rail: RailDto,
     pub sort_attribute: AlbumSortAttributeDto,
     pub sort_ascending: bool,
 }
@@ -196,6 +242,9 @@ pub struct AlbumDataDto {
 pub struct AlbumDetailDto {
     pub album_id: Option<String>,
     pub album: Option<AlbumRowDto>,
+    pub year: Option<u32>,
+    /// The tracks' length together, as "1 h 13 min" or "42 min".
+    pub length_label: String,
     pub tracks: Vec<TrackRowDto>,
 }
 
@@ -216,6 +265,7 @@ pub struct ArtistDataDto {
     pub visible_start: u32,
     pub visible_end: u32,
     pub rows: Vec<ArtistRowDto>,
+    pub rail: RailDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,8 +305,6 @@ pub struct LibraryInfoDto {
     pub database_path: String,
     pub files_path: String,
     pub devices: Vec<DeviceDto>,
-    /// The pairing code to show while an invitation is open.
-    pub invitation_code: Option<String>,
     pub devices_message: Option<String>,
 }
 
@@ -277,6 +325,8 @@ pub struct DownloadsDto {
     pub paused: Option<String>,
     /// About the last request or removal.
     pub message: Option<String>,
+    /// Bytes still wanted after automatic downloads reached the free-space margin.
+    pub auto_download_stopped: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +371,7 @@ impl From<tape_app::DownloadsViewModel> for DownloadsDto {
                 .collect(),
             paused: value.paused,
             message: value.message,
+            auto_download_stopped: value.auto_download_stopped,
         }
     }
 }
@@ -344,7 +395,7 @@ impl From<tape_app::DownloadPlan> for DownloadPlanDto {
     }
 }
 
-/// `TapeApp::plan_removal`: what removing a scope's files would delete.
+/// `TapeApp::plan_removal`: counts for library deletion and local file removal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemovalPlanDto {
@@ -352,6 +403,8 @@ pub struct RemovalPlanDto {
     pub bytes: u64,
     /// Files no other member reported having: deleted all the same.
     pub last_copies: u32,
+    /// Local tracks in scope that automatic downloads keep.
+    pub auto_kept: u32,
     /// The track playing, kept, if it is in the scope.
     pub playing: Option<String>,
 }
@@ -362,6 +415,7 @@ impl From<tape_app::RemovalPlan> for RemovalPlanDto {
             tracks: value.tracks,
             bytes: value.bytes,
             last_copies: value.last_copies,
+            auto_kept: value.auto_kept,
             playing: value.playing.map(|track| track.0),
         }
     }
@@ -409,7 +463,30 @@ pub struct DeviceDto {
     pub id: String,
     pub name: String,
     pub this_device: bool,
+    pub platform: Option<DevicePlatformDto>,
     pub sync: DeviceSyncDto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DevicePlatformDto {
+    Linux,
+    MacOs,
+    Windows,
+    Android,
+    Ios,
+}
+
+impl From<DevicePlatform> for DevicePlatformDto {
+    fn from(value: DevicePlatform) -> Self {
+        match value {
+            DevicePlatform::Linux => Self::Linux,
+            DevicePlatform::MacOs => Self::MacOs,
+            DevicePlatform::Windows => Self::Windows,
+            DevicePlatform::Android => Self::Android,
+            DevicePlatform::Ios => Self::Ios,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -420,10 +497,19 @@ pub struct DeviceSyncDto {
     pub progress: Option<SyncProgressDto>,
     pub last_synced_at_ms: Option<u64>,
     pub can_provide_files: bool,
-    /// `unreachable`, `interrupted`, `libraryNotOpen`, `clockAhead` or
-    /// `failed` (then `message` says why).
-    pub problem: Option<String>,
+    pub problem: Option<SyncProblemDto>,
+    /// The reason when `problem` is `failed`.
     pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncProblemDto {
+    Unreachable,
+    Interrupted,
+    LibraryNotOpen,
+    ClockAhead,
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,11 +527,11 @@ impl From<tape_app::DeviceSyncViewModel> for DeviceSyncDto {
         let can_provide_files = sync.can_provide_files();
         let (problem, message) = match sync.problem {
             None => (None, None),
-            Some(SyncProblem::Unreachable) => (Some("unreachable"), None),
-            Some(SyncProblem::Interrupted) => (Some("interrupted"), None),
-            Some(SyncProblem::LibraryNotOpen) => (Some("libraryNotOpen"), None),
-            Some(SyncProblem::ClockAhead) => (Some("clockAhead"), None),
-            Some(SyncProblem::Failed(message)) => (Some("failed"), Some(message)),
+            Some(SyncProblem::Unreachable) => (Some(SyncProblemDto::Unreachable), None),
+            Some(SyncProblem::Interrupted) => (Some(SyncProblemDto::Interrupted), None),
+            Some(SyncProblem::LibraryNotOpen) => (Some(SyncProblemDto::LibraryNotOpen), None),
+            Some(SyncProblem::ClockAhead) => (Some(SyncProblemDto::ClockAhead), None),
+            Some(SyncProblem::Failed(message)) => (Some(SyncProblemDto::Failed), Some(message)),
         };
         Self {
             progress: sync.progress.map(|progress| SyncProgressDto {
@@ -456,33 +542,23 @@ impl From<tape_app::DeviceSyncViewModel> for DeviceSyncDto {
             }),
             last_synced_at_ms: sync.last_synced_at_ms,
             can_provide_files,
-            problem: problem.map(str::to_owned),
+            problem,
             message,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum TracklistEntryKindDto {
-    Current,
-    History,
-    Manual,
-    Generated,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TracklistPositionAtDto {
-    History,
+pub enum TracklistPlaceKindDto {
+    Tape,
     Added,
-    Generated,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TracklistPositionDto {
-    pub at: TracklistPositionAtDto,
+pub struct TracklistPlaceDto {
+    pub kind: TracklistPlaceKindDto,
     pub index: u32,
 }
 
@@ -492,8 +568,10 @@ pub struct TracklistEntryDto {
     pub id: String,
     pub title: String,
     pub artist: String,
-    pub kind: TracklistEntryKindDto,
-    pub position: Option<TracklistPositionDto>,
+    pub artwork_path: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub file: FileStatusDto,
+    pub place: TracklistPlaceDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -504,27 +582,30 @@ pub struct TracklistDto {
     pub visible_start: u32,
     pub visible_end: u32,
     pub rows: Vec<TracklistEntryDto>,
+    pub head: Option<u32>,
+    pub added_count: u32,
+    pub added_start: u32,
+    pub added_end: u32,
+    pub added: Vec<TracklistEntryDto>,
 }
 
 fn range_bounds(range: std::ops::Range<usize>) -> MobileBridgeResult<(u32, u32)> {
     Ok((u32::try_from(range.start)?, u32::try_from(range.end)?))
 }
 
-impl TryFrom<CatalogViewModel> for LibraryViewDto {
-    type Error = crate::MobileBridgeError;
-
-    fn try_from(value: CatalogViewModel) -> MobileBridgeResult<Self> {
+impl LibraryViewDto {
+    pub(crate) fn new(value: CatalogViewModel, local_only: bool) -> MobileBridgeResult<Self> {
         let group = catalog_group(&value);
-        let totals = value
-            .listing()
-            .map(|listing| listing.totals)
-            .unwrap_or_default();
+        let listing = value.listing();
+        let totals = listing.map(|listing| listing.totals).unwrap_or_default();
+        let local_only = listing.map_or(local_only, |listing| listing.filter.local_only);
         let mut header = header_for(group);
         header.duration_seconds = totals.duration_seconds;
         header.downloaded_bytes = totals.downloaded_bytes;
         Ok(Self {
             header,
             selected_track_id: None,
+            local_only,
             data: value.try_into()?,
         })
     }
@@ -548,6 +629,7 @@ impl From<TrackRowViewModel> for TrackRowDto {
     fn from(value: TrackRowViewModel) -> Self {
         Self {
             id: value.id.0,
+            track_number: value.track_number,
             title: value.title,
             album: value.album.unwrap_or_default(),
             artist: value.artist,
@@ -595,6 +677,7 @@ impl TryFrom<tape_app::TracksViewModel> for TrackDataDto {
                 .cloned()
                 .map(TrackRowDto::from)
                 .collect(),
+            rail: (&value.window.metadata.rail).try_into()?,
             sort_attribute: first_sort.sort.into(),
             sort_ascending: first_sort.ascending,
         })
@@ -604,8 +687,8 @@ impl TryFrom<tape_app::TracksViewModel> for TrackDataDto {
 impl From<TrackSort> for TrackSortAttributeDto {
     fn from(value: TrackSort) -> Self {
         match value {
-            // The mobile app never sets it.
-            TrackSort::TagOrder | TrackSort::Title => Self::Title,
+            TrackSort::TagOrder => Self::TagOrder,
+            TrackSort::Title => Self::Title,
             TrackSort::Artist => Self::Artist,
             TrackSort::Duration => Self::Duration,
             TrackSort::Year => Self::Year,
@@ -614,17 +697,15 @@ impl From<TrackSort> for TrackSortAttributeDto {
     }
 }
 
-impl TryFrom<AlbumRowViewModel> for AlbumRowDto {
-    type Error = crate::MobileBridgeError;
-
-    fn try_from(value: AlbumRowViewModel) -> MobileBridgeResult<Self> {
-        Ok(Self {
+impl From<AlbumRowViewModel> for AlbumRowDto {
+    fn from(value: AlbumRowViewModel) -> Self {
+        Self {
             album_id: value.id.0,
             album_title: value.title,
             artist_name: value.artist,
             artwork_path: value.artwork_path.map(|path| path.display().to_string()),
             files: value.files.into(),
-        })
+        }
     }
 }
 
@@ -643,8 +724,9 @@ impl TryFrom<tape_app::AlbumsViewModel> for AlbumDataDto {
                 .rows
                 .iter()
                 .cloned()
-                .map(AlbumRowDto::try_from)
-                .collect::<Result<_, _>>()?,
+                .map(AlbumRowDto::from)
+                .collect(),
+            rail: (&value.window.metadata.rail).try_into()?,
             sort_attribute: first_sort.sort.into(),
             sort_ascending: first_sort.ascending,
         })
@@ -665,12 +747,28 @@ impl TryFrom<AlbumViewModel> for AlbumDetailDto {
     type Error = crate::MobileBridgeError;
 
     fn try_from(value: AlbumViewModel) -> MobileBridgeResult<Self> {
+        let year = value.year;
+        let length_ms = (value.tracks.iter())
+            .filter_map(|track| track.duration_ms)
+            .sum();
         let (album, tracks) = album_and_tracks(value);
         Ok(Self {
             album_id: Some(album.album_id.clone()),
             album: Some(album),
+            year,
+            length_label: length_label(length_ms),
             tracks,
         })
+    }
+}
+
+/// A length of minutes: "1 h 13 min", "42 min".
+fn length_label(ms: u64) -> String {
+    let minutes = (ms + 30_000) / 60_000;
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
     }
 }
 
@@ -715,6 +813,7 @@ impl TryFrom<tape_app::ArtistsViewModel> for ArtistDataDto {
                 .cloned()
                 .map(ArtistRowDto::try_from)
                 .collect::<Result<_, _>>()?,
+            rail: (&value.window.metadata.rail).try_into()?,
         })
     }
 }
@@ -772,10 +871,10 @@ impl TryFrom<LibraryInfoViewModel> for LibraryInfoDto {
                     id: device.id,
                     name: device.name,
                     this_device: device.this_device,
+                    platform: device.platform.map(DevicePlatformDto::from),
                     sync: device.sync.into(),
                 })
                 .collect(),
-            invitation_code: value.invitation_code,
             devices_message: value.devices_message,
         })
     }
@@ -786,24 +885,47 @@ impl TryFrom<TracklistViewModel> for TracklistDto {
 
     fn try_from(value: TracklistViewModel) -> MobileBridgeResult<Self> {
         let (visible_start, visible_end) = range_bounds(value.visible_range)?;
+        let (added_start, added_end) = range_bounds(value.added_range)?;
         Ok(Self {
             replacement: value.replacement.map(|id| id.to_string()),
             total_count: u32::try_from(value.total_count)?,
             visible_start,
             visible_end,
-            rows: value
-                .rows
-                .into_iter()
-                .map(|track| TracklistEntryDto {
-                    id: track.id.0,
-                    title: track.title,
-                    artist: track.artist,
-                    kind: TracklistEntryKindDto::Manual,
-                    position: None,
-                })
-                .collect(),
+            rows: tracklist_entries(
+                value.rows,
+                visible_start..visible_end,
+                TracklistPlaceKindDto::Tape,
+            ),
+            head: value.head.map(u32::try_from).transpose()?,
+            added_count: u32::try_from(value.added_count)?,
+            added_start,
+            added_end,
+            added: tracklist_entries(
+                value.added,
+                added_start..added_end,
+                TracklistPlaceKindDto::Added,
+            ),
         })
     }
+}
+
+fn tracklist_entries(
+    rows: Vec<TrackRowViewModel>,
+    positions: std::ops::Range<u32>,
+    kind: TracklistPlaceKindDto,
+) -> Vec<TracklistEntryDto> {
+    rows.into_iter()
+        .zip(positions)
+        .map(|(track, index)| TracklistEntryDto {
+            id: track.id.0,
+            title: track.title,
+            artist: track.artist,
+            artwork_path: track.artwork_path.map(|path| path.display().to_string()),
+            duration_ms: track.duration_ms,
+            file: (&track.file).into(),
+            place: TracklistPlaceDto { kind, index },
+        })
+        .collect()
 }
 
 fn header_for(selected: LibraryGroupByDto) -> LibraryHeaderDto {
@@ -842,3 +964,6 @@ fn duration_label(duration_ms: Option<u64>) -> String {
     let seconds = total_seconds % 60;
     format!("{minutes}:{seconds:02}")
 }
+
+#[cfg(test)]
+mod tests;

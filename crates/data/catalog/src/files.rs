@@ -200,15 +200,15 @@ impl Catalog {
         Ok(files)
     }
 
-    /// Removal counts from this catalog's file reports, with chosen tags and
+    /// Removal counts from this catalog's file reports, with automatic downloads and
     /// playback protecting every scoped track that shares the same audio.
     pub async fn removal_counts(
         &self,
         scope: &TrackFilter,
-        tags: Vec<TagId>,
+        wanted: Option<&TrackFilter>,
         playing: Option<&TrackId>,
     ) -> Result<RemovalCounts, CatalogError> {
-        let kept = kept_blobs(tags)?;
+        let kept = kept_blobs(wanted.unwrap_or(&TrackFilter::Ids(Vec::new())))?;
         let scoped = query_sql::tracks_where(
             "SELECT tracks.blob_id, COUNT(*) AS scope_tracks,
                     COUNT(CASE WHEN tracks.availability = 'local' THEN 1 END) AS local_tracks,
@@ -222,21 +222,21 @@ impl Catalog {
                   scoped AS ({} GROUP BY tracks.blob_id),
                   classified AS (
                       SELECT *,
-                             blob_id IN (SELECT blob_id FROM kept_blobs) AS by_tag,
+                             blob_id IN (SELECT blob_id FROM kept_blobs) AS auto_kept,
                              blob_id IS (SELECT blob_id FROM tracks WHERE id = ?) AS by_playback
                       FROM scoped
                   )
              SELECT SUM(scope_tracks),
-                    SUM(CASE WHEN NOT by_tag AND NOT by_playback THEN local_tracks END),
-                    SUM(CASE WHEN NOT by_tag AND NOT by_playback THEN size END),
-                    SUM(CASE WHEN local_tracks > 0 AND NOT by_tag AND NOT by_playback
+                    SUM(CASE WHEN NOT auto_kept AND NOT by_playback THEN local_tracks END),
+                    SUM(CASE WHEN NOT auto_kept AND NOT by_playback THEN size END),
+                    SUM(CASE WHEN local_tracks > 0 AND NOT auto_kept AND NOT by_playback
                              AND NOT EXISTS (
                                  SELECT 1 FROM remote_storage
                                  JOIN devices ON devices.id = remote_storage.device
                                  WHERE remote_storage.blob_id = classified.blob_id
                                    AND devices.local = 0 AND devices.removed = 0
                              ) THEN local_tracks END),
-                    SUM(CASE WHEN by_tag THEN local_tracks END),
+                    SUM(CASE WHEN auto_kept THEN local_tracks END),
                     SUM(CASE WHEN by_playback THEN local_tracks END)
              FROM classified",
             kept.sql, scoped.sql,
@@ -264,17 +264,13 @@ impl Catalog {
         })
     }
 
-    /// Audio blobs in the scope that a chosen tag keeps, including when the
-    /// tag is on another track with the same blob.
-    pub async fn audio_kept_by_tags(
+    /// Audio blobs in the scope used by any track wanted for automatic download.
+    pub async fn audio_kept_for_download(
         &self,
         scope: &TrackFilter,
-        tags: Vec<TagId>,
+        wanted: &TrackFilter,
     ) -> Result<HashSet<BlobId>, CatalogError> {
-        if tags.is_empty() {
-            return Ok(HashSet::new());
-        }
-        let kept = kept_blobs(tags)?;
+        let kept = kept_blobs(wanted)?;
         let scoped = query_sql::tracks_where(
             "SELECT DISTINCT tracks.blob_id FROM tracks",
             scope,
@@ -413,12 +409,8 @@ impl Catalog {
     }
 }
 
-fn kept_blobs(tags: Vec<TagId>) -> Result<query_sql::SqlQuery, CatalogError> {
-    query_sql::tracks_where(
-        "SELECT tracks.blob_id FROM tracks",
-        &TrackFilter::has_any_tag(tags),
-        &[],
-    )
+fn kept_blobs(wanted: &TrackFilter) -> Result<query_sql::SqlQuery, CatalogError> {
+    query_sql::tracks_where("SELECT tracks.blob_id FROM tracks", wanted, &[])
 }
 
 /// `CollectionFiles` from the columns `FILES_COLUMNS`, from `first` on. Sums

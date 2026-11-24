@@ -1,6 +1,8 @@
-import { Tabs } from "expo-router";
+import { BottomTabBar, Tabs, type BottomTabBarProps } from "expo-router/js-tabs";
+import { View } from "react-native";
 import type { ColorValue } from "react-native";
 import Svg, { Path } from "react-native-svg";
+import PlayerBar from "@/src/components/PlayerBar";
 import SharedIcon from "@/src/components/SharedIcon";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -17,12 +19,23 @@ function HomeIcon({ color, size }: { color: ColorValue; size: number }) {
   );
 }
 
+/** The tab bar, with the player above it on every tab. */
+function TabBar(props: BottomTabBarProps) {
+  return (
+    <View>
+      <PlayerBar />
+      <BottomTabBar {...props} />
+    </View>
+  );
+}
+
 export const unstable_settings = { initialRouteName: "index" };
 
 export default function TabLayout() {
   const insets = useSafeAreaInsets();
   return (
     <Tabs
+      tabBar={(props) => <TabBar {...props} />}
       screenOptions={{
         headerShown: false,
         tabBarStyle: {
@@ -41,9 +54,8 @@ export default function TabLayout() {
         },
       }}
     >
-      <Tabs.Screen name="index" options={{ href: null }} />
       <Tabs.Screen
-        name="home"
+        name="index"
         options={{
           title: "Home",
           tabBarIcon: ({ color }) => <HomeIcon color={color} size={22} />,
@@ -55,15 +67,6 @@ export default function TabLayout() {
           title: "Library",
           tabBarIcon: ({ color }) => (
             <SharedIcon name="library" color={color} size={22} />
-          ),
-        }}
-      />
-      <Tabs.Screen
-        name="settings"
-        options={{
-          title: "Settings",
-          tabBarIcon: ({ color }) => (
-            <SharedIcon name="settings" color={color} size={22} />
           ),
         }}
       />

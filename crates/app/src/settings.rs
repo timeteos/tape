@@ -7,7 +7,7 @@ use tape_core::{LibraryId, SortOrder, TagId, TrackSort};
 
 use crate::{AlbumSortSpec, TrackSortSpec};
 
-const SETTINGS_VERSION: u32 = 5;
+const SETTINGS_VERSION: u32 = 6;
 
 #[derive(Serialize, Deserialize)]
 struct SettingsEnvelope<T> {
@@ -35,6 +35,7 @@ pub struct DeviceSettings {
     pub auto_download_margin_bytes: u64,
     pub listings: BTreeMap<TagSelection, ListingView>,
     pub auto_download_tags: BTreeMap<LibraryId, BTreeSet<TagId>>,
+    pub auto_download_libraries: BTreeSet<LibraryId>,
 }
 
 impl Default for DeviceSettings {
@@ -53,6 +54,7 @@ impl Default for DeviceSettings {
             auto_download_margin_bytes: 5_000_000_000,
             listings: BTreeMap::new(),
             auto_download_tags: BTreeMap::new(),
+            auto_download_libraries: BTreeSet::new(),
         }
     }
 }
@@ -233,8 +235,17 @@ impl DeviceSettings {
         }
     }
 
+    pub(crate) fn set_auto_download_library(&mut self, library: &LibraryId, keep: bool) {
+        if keep {
+            self.auto_download_libraries.insert(library.clone());
+        } else {
+            self.auto_download_libraries.remove(library);
+        }
+    }
+
     pub(crate) fn forget_library(&mut self, library: &LibraryId) {
         self.auto_download_tags.remove(library);
+        self.auto_download_libraries.remove(library);
     }
 }
 

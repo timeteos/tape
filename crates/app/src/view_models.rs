@@ -94,6 +94,9 @@ pub struct PlayerViewModel {
     pub position: Position,
     pub duration_ms: Option<u64>,
     pub artwork_path: Option<PathBuf>,
+    /// The cover's original file, when it is on this device: for a cover
+    /// shown larger than its thumbnails.
+    pub cover_path: Option<PathBuf>,
     /// The audio file's properties, when this device can read them.
     pub audio: Option<tape_core::import::AudioProperties>,
 }
@@ -172,6 +175,8 @@ pub struct PlayedArtistViewModel {
     pub name: String,
     /// The cover of the artist's most recent album.
     pub artwork_path: Option<PathBuf>,
+    /// The audio files of the artist's tracks.
+    pub files: CollectionFiles,
 }
 
 /// An album and the time that put it on the home page.
@@ -616,7 +621,7 @@ pub struct RemovalPlan {
     pub bytes: u64,
     /// Removed tracks whose audio no other member reported having.
     pub last_copies: u32,
-    /// Local tracks in scope whose audio is kept by an automatic-download tag.
+    /// Local tracks in scope whose audio is kept by automatic downloads.
     pub auto_kept: u32,
     /// The track playing, if its file is kept in this scope.
     pub playing: Option<TrackId>,
@@ -648,12 +653,11 @@ pub struct DeviceViewModel {
     pub sync: DeviceSyncViewModel,
 }
 
-/// How joining a library stands, in onboarding: pairing with the device
-/// that invited, then the first sync with it. The library opens once that
-/// sync is done and the user has finished the onboarding screens.
+/// How joining a library stands in onboarding. Joining pairs with the inviter
+/// and syncs with it before opening the library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum JoiningViewModel {
-    /// Not joining.
+    /// Setup is ready for a command.
     #[default]
     Idle,
     Pairing,

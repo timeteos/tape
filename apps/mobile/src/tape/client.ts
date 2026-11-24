@@ -1,5 +1,14 @@
-import type { AppStateDto, DownloadPlanDto, RemovalPlanDto, StorageDto } from "./types";
+import type {
+  AppStateDto,
+  DownloadPlanDto,
+  ListeningStatsDto,
+  RemovalPlanDto,
+  StatsPeriodDto,
+  StorageDto,
+} from "./types";
 import * as bridge from "tape-mobile-bridge";
+
+export type { TracklistPlace } from "tape-mobile-bridge";
 
 /** What a download or a removal is about: a kind and an id ("" for the library). */
 export type Scope = {
@@ -25,5 +34,8 @@ export const tapeMobileClient = {
   },
   async storage(kind: StorageKind): Promise<StorageDto> {
     return JSON.parse(await bridge.storageJson(kind)) as StorageDto;
+  },
+  async listeningStats(period: StatsPeriodDto, back: number): Promise<ListeningStatsDto> {
+    return JSON.parse(await bridge.listeningStatsJson(period, back)) as ListeningStatsDto;
   },
 };

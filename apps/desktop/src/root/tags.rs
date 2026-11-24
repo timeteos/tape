@@ -2,7 +2,7 @@
 //! header that edits the selected tag.
 
 use gpui::Pixels;
-use tape_app::{AppCommand, CatalogCommand, TagCommand};
+use tape_app::{AppCommand, CatalogCommand, NewTagContent, TagCommand};
 use tape_core::ops::MAX_TAG_NAME_CHARS;
 use tape_core::{TagId, TrackId};
 
@@ -266,8 +266,8 @@ impl TapeRoot {
             self.local_error = Some("Tag name cannot be empty.".to_owned());
             return;
         }
-        let track_id = new_tag.track_id.clone();
-        self.dispatch(AppCommand::Tags(TagCommand::CreateTag { name, track_id }));
+        let with = new_tag.track_id.clone().map(NewTagContent::Track);
+        self.dispatch(AppCommand::Tags(TagCommand::CreateTag { name, with }));
         self.close_overlay(window, cx);
     }
 
@@ -281,6 +281,7 @@ impl TapeRoot {
         self.tags_view.selected_tags = selected_tags
             .as_ref()
             .map(|tags| tags.iter().cloned().collect());
+        self.dispatch(AppCommand::HideHome);
         self.dispatch(AppCommand::Catalog(CatalogCommand::SetTagFilter {
             tag_ids: selected_tags.map(|tags| tags.into_iter().collect()),
         }));

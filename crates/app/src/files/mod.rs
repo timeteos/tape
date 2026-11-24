@@ -30,5 +30,8 @@ pub(crate) async fn handle(state: &AppState, command: FileCommand) -> AppResult<
         FileCommand::SetAutoDownloadTag { tag, keep } => {
             auto_download::set_tag(state, &tag, keep).await
         }
+        FileCommand::SetAutoDownloadLibrary { keep } => {
+            auto_download::set_library(state, keep).await
+        }
     }
 }

@@ -27,10 +27,14 @@ const FORGOTTEN_AFTER_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// plays of the whole album: an album played once is not listened a lot.
 const FORGOTTEN_MIN_PLAYS: i64 = 2;
 
-/// `ShowHome`: the home page is shown, and computed.
+/// `ShowHome`: the home page is shown, and computed unless it already is.
 pub(crate) fn show(state: &AppState) {
+    // A page already shown with its view has nothing to compute again.
+    let was_shown = state.home_shown.current();
     state.home_shown.publish(true);
-    state.projections().home_changed();
+    if !was_shown || state.home.current().is_none() {
+        state.projections().home_changed();
+    }
 }
 
 /// Home is left: the flag goes down and the view goes at once, so no view
@@ -130,7 +134,9 @@ async fn played(library: &Library) -> AppResult<Vec<PlayedViewModel>> {
                 Some(artist) => {
                     let cover = catalog.artist_cover(&id).await?;
                     let local = library.local_files(cover.iter()).await?;
+                    let files = catalog.artist_files(std::slice::from_ref(&id)).await?;
                     Some(PlayedItem::Artist(PlayedArtistViewModel {
+                        files: files.get(&id).copied().unwrap_or_default(),
                         artwork_path: library.artwork_path_for_view(
                             cover.as_ref(),
                             local.path(cover.as_ref()),

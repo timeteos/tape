@@ -175,6 +175,7 @@ impl TapeRoot {
                                 .child(div().flex_1().min_w_0().truncate().child(label))
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
+                                        this.dispatch(AppCommand::HideHome);
                                         this.dispatch(show());
                                         cx.notify();
                                     },

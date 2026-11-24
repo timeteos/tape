@@ -117,6 +117,10 @@ missed response. Ticket connections have separate concurrency and write limits.
 
 ### 4. Pairing
 
+On desktop, users can create libraries and invite or remove members. On mobile,
+users join with a code from desktop, view members and their sync status, and
+leave the library.
+
 The invitation code is 12 Crockford Base32 characters, displayed
 `XXXX-XXXX-XXXX`: 25 bits of private IPv4 address, 16 bits of nonzero listening
 port and 19 random token bits. The three RFC 1918 ranges are concatenated to
