@@ -1,13 +1,14 @@
 import { useState, type ReactNode } from "react";
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
-import { CollectionBadge, FileActions, type ActionsTarget } from "./Downloads";
+import { CollectionBadge, useFileActions, type ActionsTarget } from "./Downloads";
 import { SheetFrame, SheetTitle } from "./Sheet";
 import SharedIcon from "./SharedIcon";
-import { NewTagSheet } from "./TagSheets";
+import { TextEntryView } from "./TagSheets";
 import { colors } from "./theme";
-import { tagScope } from "@/src/tape/client";
+import { tagScope, tapeMobileClient } from "@/src/tape/client";
 import { plural } from "@/src/tape/format";
+import { MAX_TAG_NAME_CHARS, showFailure } from "@/src/tape/tags";
 import { imageUri } from "@/src/tape/useAppSnapshot";
 import type { TagDto, TagsDto } from "@/src/tape/types";
 
@@ -22,6 +23,17 @@ export function currentChoice(tags: TagsDto): TagChoice {
   return tags.hasActiveFilter
     ? tags.tags.filter((tag) => tag.selected).map((tag) => tag.id)
     : null;
+}
+
+/**
+ * `choice` as the tags that are there now: a tag deleted since it was checked
+ * (here or by a sync) is dropped, and a choice left with none of its tags is
+ * all the music, not the songs without a tag, which only `[]` chose.
+ */
+function pruned(choice: TagChoice, tags: TagDto[]): TagChoice {
+  if (choice == null || choice.length === 0) return choice;
+  const kept = choice.filter((id) => tags.some((tag) => tag.id === id));
+  return kept.length > 0 ? kept : null;
 }
 
 /** `choice` with `id` added, or removed when it is there: no tag left is all the music. */
@@ -39,8 +51,9 @@ const sameChoice = (a: TagChoice, b: TagChoice) =>
  * The sheet of the Library's title, "Show": all the music, the songs without
  * a tag, or the songs with tags to combine. Its checks are a draft: Done
  * applies it with `onApply`, and closing the sheet any other way changes
- * nothing. A long press on a tag opens its actions; "New tag" asks for a
- * name. Mount it again (a new `key`) for each opening, so that the draft
+ * nothing. A long press on a tag turns the sheet to its actions, and "New
+ * tag" to a name: pages of this sheet, since a modal is never opened over a
+ * modal. Mount it again (a new `key`) for each opening, so that the draft
  * starts from the selection then.
  */
 export default function TagFilterSheet({
@@ -54,20 +67,56 @@ export default function TagFilterSheet({
   onClose: () => void;
   onApply: (choice: TagChoice) => void;
 }) {
-  const [initial] = useState(() => currentChoice(tags));
-  const [draft, setDraft] = useState(initial);
+  const [draft, setDraft] = useState(() => currentChoice(tags));
   const [actions, setActions] = useState<ActionsTarget | null>(null);
   const [newTag, setNewTag] = useState(false);
+  const closeActions = () => setActions(null);
+  const tagActions = useFileActions(actions, closeActions);
+
+  // What the checks show and Done applies: the draft over the tags there are now.
+  const choice = pruned(draft, tags.tags);
   const done = () => {
-    if (!sameChoice(draft, initial)) onApply(draft);
+    if (!sameChoice(choice, currentChoice(tags))) onApply(choice);
     onClose();
   };
+
+  if (actions != null) {
+    return (
+      <SheetFrame
+        visible={visible}
+        ownScroll={tagActions.ownScroll}
+        onClose={closeActions}
+        onBack={tagActions.onBack ?? closeActions}
+      >
+        {tagActions.content}
+      </SheetFrame>
+    );
+  }
+  if (newTag) {
+    const back = () => setNewTag(false);
+    return (
+      <SheetFrame visible={visible} onClose={back}>
+        <TextEntryView
+          title="New tag"
+          placeholder="Tag name"
+          submitLabel="Create"
+          maxLength={MAX_TAG_NAME_CHARS}
+          onBack={back}
+          onSubmit={(name) => {
+            tapeMobileClient.createTag(name).catch(showFailure);
+            back();
+          }}
+        />
+      </SheetFrame>
+    );
+  }
   return (
     <SheetFrame visible={visible} ownScroll onClose={onClose}>
       <SheetTitle>Show</SheetTitle>
       <ScrollView keyboardShouldPersistTaps="handled">
         <ChoiceRow
-          checked={draft == null}
+          role="radio"
+          checked={choice == null}
           title="All music"
           detail={plural(tags.libraryFiles.tracks, "song")}
           tile={<SharedIcon name="music" size={16} color={colors.secondary} />}
@@ -76,7 +125,8 @@ export default function TagFilterSheet({
         {tags.tags.map((tag) => (
           <ChoiceRow
             key={tag.id}
-            checked={draft?.includes(tag.id) ?? false}
+            role="checkbox"
+            checked={choice?.includes(tag.id) ?? false}
             title={tag.name}
             detail={plural(tag.files.tracks, "song")}
             tile={<TagTile tag={tag} />}
@@ -91,15 +141,14 @@ export default function TagFilterSheet({
                 )}
               </>
             }
-            hint={tag.autoDownload ? "Kept on this phone" : undefined}
-            onPress={() => setDraft(toggled(draft, tag.id))}
-            onLongPress={() =>
-              setActions({ scope: tagScope(tag.id), name: tag.name, tag })
-            }
+            note={tag.autoDownload ? "kept on this phone" : undefined}
+            onPress={() => setDraft(toggled(choice, tag.id))}
+            onActions={() => setActions({ scope: tagScope(tag.id), name: tag.name, tag })}
           />
         ))}
         <ChoiceRow
-          checked={draft != null && draft.length === 0}
+          role="radio"
+          checked={choice != null && choice.length === 0}
           title="Untagged"
           tile={<SharedIcon name="tag" size={16} color={colors.muted} />}
           onPress={() => setDraft([])}
@@ -125,39 +174,46 @@ export default function TagFilterSheet({
       >
         <Text style={styles.doneText}>Done</Text>
       </Pressable>
-      {/* Inside the sheet: a modal opens over the one it is in. */}
-      <FileActions target={actions} onClose={() => setActions(null)} />
-      <NewTagSheet visible={newTag} onClose={() => setNewTag(false)} />
     </SheetFrame>
   );
 }
 
 function ChoiceRow({
+  role,
   checked,
   title,
   detail,
   tile,
   trailing,
-  hint,
+  note,
   onPress,
-  onLongPress,
+  onActions,
 }: {
+  /** A radio: one choice that excludes the tags. A checkbox: a tag to combine. */
+  role: "radio" | "checkbox";
   checked: boolean;
   title: string;
   detail?: string;
   tile: ReactNode;
   trailing?: ReactNode;
-  hint?: string;
+  /** More the screen reader says after the count. */
+  note?: string;
   onPress: () => void;
-  onLongPress?: () => void;
+  /** The long press: the tag's actions. */
+  onActions?: () => void;
 }) {
   return (
     <Pressable
-      accessibilityRole="checkbox"
-      accessibilityLabel={hint ? `${title}, ${hint}` : title}
+      accessibilityRole={role}
+      accessibilityLabel={[title, detail, note].filter(Boolean).join(", ")}
       accessibilityState={{ checked }}
+      accessibilityHint={onActions ? "Long press for the tag's actions" : undefined}
+      accessibilityActions={onActions ? [{ name: "longpress", label: "Tag actions" }] : undefined}
+      onAccessibilityAction={(event) => {
+        if (event.nativeEvent.actionName === "longpress") onActions?.();
+      }}
       onPress={onPress}
-      onLongPress={onLongPress}
+      onLongPress={onActions}
       style={({ pressed }) => [styles.row, pressed && styles.pressed]}
     >
       <View style={[styles.check, checked && styles.checkOn]}>

@@ -45,7 +45,7 @@ apps/mobile/
     setup.tsx             # Join a library with a pairing code
     (tabs)/               # Tab screens
       index.tsx           # Home
-      library.tsx         # Library: Tags / Songs / Albums / Artists
+      library.tsx         # Library: its title picks the tags to show; Songs / Albums / Artists
       search.tsx          # Search
   src/
     components/
@@ -281,10 +281,14 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    several tags to combine them (the songs with all of them, as on desktop),
    **All music** or **Untagged** to leave them; **Done** applies it
    (`setSelectedTags`), and closing the sheet any other way changes nothing. A
-   long press on a tag opens its actions. With a selection, a back arrow
+   long press on a tag turns the sheet to its actions, and **New tag** to a name
+   (pages of the sheet: a modal is never opened over a modal). With a
+   selection, a back arrow
    before the title returns to All music, as the desktop's does, and the
-   header names the selection (**Untagged** for none). Home's tag cards open
-   the Library on that tag.
+   header names the selection (**Untagged** for none); on Android the system's
+   Back does the same. Home's tag cards open the Library on that tag. The tab
+   follows the listing the core shows for a new selection; a tab you picked
+   holds for that selection only, and an album or artist page is not a tab.
 6. Each catalog listing shows its full count, duration and downloaded size.
    Play and Shuffle queue local files across the full selection, including
    rows not loaded on screen. Long-press a track, album, artist or tag for file

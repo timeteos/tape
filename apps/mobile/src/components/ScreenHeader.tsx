@@ -50,7 +50,8 @@ export default function ScreenHeader({
       {onTitlePress ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`${title}. ${titleLabel ?? "Menu"}`}
+          accessibilityLabel={title}
+          accessibilityHint={titleLabel ?? "Opens a menu"}
           onPress={onTitlePress}
           style={({ pressed }) => [styles.titleButton, pressed && styles.pressed]}
         >

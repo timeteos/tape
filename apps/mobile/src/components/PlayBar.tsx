@@ -4,7 +4,7 @@ import { GUTTER } from "./ScreenHeader";
 import { colors } from "./theme";
 
 /** The height of the bar: the same on every view that lists tracks. */
-export const PLAY_BAR_HEIGHT = 68;
+const PLAY_BAR_HEIGHT = 68;
 
 /**
  * Play and Shuffle, side by side across the screen. Every view that lists

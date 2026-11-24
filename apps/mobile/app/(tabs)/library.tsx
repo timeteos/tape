@@ -93,7 +93,6 @@ export default function LibraryScreen() {
       ? data
       : null;
   const [actionError, setActionError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<LibraryTab>("track");
   // The scroll offset of each list: the one shown moves the heading and the
   // Play bar up with its rows.
   const songsY = useSharedValue(0);
@@ -107,8 +106,6 @@ export default function LibraryScreen() {
   // Where each listing was left: coming back to it (another tag selection,
   // another tab) puts it there.
   const [scrollMemory] = useState(() => new ScrollMemory());
-  // The tab shows the listing the core has, until the user picks a tab.
-  const followCore = useRef(true);
   // Whoever changes the selected tags or the "Only on this phone" filter, the
   // listings kept for the other pages of the old selection are not shown under
   // the new one. A snapshot is kept under the filter it carries.
@@ -148,52 +145,59 @@ export default function LibraryScreen() {
     if (!artistsLoaded) artistsY.set(0);
   }, [songsLoaded, albumsLoaded, artistsLoaded, songsY, albumsY, artistsY]);
   const [actions, setActions] = useState<ActionsTarget | null>(null);
-  // The sheet of the title is mounted again for each opening: its draft
-  // starts from the selection then.
   // What the top of the Library has over the lists, above its tab row: it
   // changes with the selection (a tag's picture and description), so it is
-  // measured. The first guess is a heading of facts and the Play bar.
-  const [headingHeight, setHeadingHeight] = useState(GUESSED_HEADING_HEIGHT);
-  const topInset = headingHeight + TAB_BAR_HEIGHT;
+  // measured, for the heading it was measured for. The first guess is a
+  // heading of facts and the Play bar.
+  const [measured, setMeasured] = useState<{ key: string | null; height: number }>({
+    key: null,
+    height: GUESSED_HEADING_HEIGHT,
+  });
+  const topInset = measured.height + TAB_BAR_HEIGHT;
+  // The sheet of the title is mounted again for each opening: its draft
+  // starts from the selection then.
   const [tagSheet, setTagSheet] = useState({ open: false, opening: 0 });
   const [page, setPage] = useState<CatalogPageTarget | null>(null);
-  const currentGroup =
-    snapshot?.library.header.groups.find((g) => g.selected)?.kind ?? "track";
-  // After a new selection the core restores the listing that selection last
-  // showed, and the tab follows it; the user's own tab choice turns following off.
-  useEffect(() => {
-    if (followCore.current) setActiveTab(currentGroup);
-  }, [currentGroup, activeTab]);
-  // Home sends a tag here: its listing is shown, whichever tab was open, and
-  // the tab follows the core from then on, as after a new selection.
-  const browsed = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (browse == null || browse === browsed.current) return;
-    browsed.current = browse;
-    followCore.current = true;
-    setActiveTab(currentGroup);
-  }, [browse, currentGroup]);
+  // The tab is the group of the listing the core shows, which the core
+  // restores for each selection; a tab the user picked holds for the selection
+  // it was picked under, and a new selection (here, or by the core itself when
+  // a selected tag is deleted) is followed again. Not the group of an album or
+  // artist page (opened here, or from Home or Search): a page is not a tab, and
+  // the tab is then the last one a listing had.
+  const dataKind = data?.kind;
+  const coreGroup =
+    dataKind === "albumDetail" || dataKind === "artistDetail"
+      ? null
+      : (snapshot?.library.header.groups.find((g) => g.selected)?.kind ?? null);
+  const [lastGroup, setLastGroup] = useState<LibraryTab>("track");
+  if (coreGroup != null && coreGroup !== lastGroup) setLastGroup(coreGroup);
+  const [userTab, setUserTab] = useState<{ tab: LibraryTab; key: string } | null>(null);
+  // Home sends a tag here (`browse`): its listing is shown, whichever tab was open.
+  const [seenBrowse, setSeenBrowse] = useState(browse);
+  if (browse !== seenBrowse) {
+    setSeenBrowse(browse);
+    setUserTab(null);
+  }
+  const activeTab = userTab?.key === cacheKey ? userTab.tab : (coreGroup ?? lastGroup);
   const runAction = useCallback((action: () => Promise<void>) => {
     setActionError(null);
     action().catch((e) => setActionError(errorMessage(e)));
   }, []);
   const chooseTab = useCallback(
     (tab: LibraryTab) => {
-      followCore.current = false;
-      setActiveTab(tab);
+      setUserTab({ tab, key: cacheKey });
       runAction(() => tapeMobileClient.setLibraryGroupBy(tab));
     },
-    [runAction],
+    [runAction, cacheKey],
   );
   const swipeTab = useCallback(
     (index: number) => chooseTab(GROUPS[index].kind),
     [chooseTab],
   );
-  // The tabs follow the listing the new selection last showed.
-  const selectTags = useCallback((choice: TagChoice) => {
-    followCore.current = true;
-    runAction(() => tapeMobileClient.setSelectedTags(choice));
-  }, [runAction]);
+  const selectTags = useCallback(
+    (choice: TagChoice) => runAction(() => tapeMobileClient.setSelectedTags(choice)),
+    [runAction],
+  );
   const toggleLocalOnly = useCallback(async (localOnly: boolean) => {
     setActionError(null);
     try {
@@ -257,14 +261,18 @@ export default function LibraryScreen() {
     if (pageRef.current) closePage();
   });
   const focused = focus === "here";
+  // The system's Back does what the screen's back button does: it closes a
+  // page, else leaves a tag selection for All music.
+  const selecting = snapshot?.tags.hasActiveFilter ?? false;
   useEffect(() => {
-    if (!focused || page == null) return;
+    if (!focused || (page == null && !selecting)) return;
     const back = BackHandler.addEventListener("hardwareBackPress", () => {
-      closePage();
+      if (page != null) closePage();
+      else selectTags(null);
       return true;
     });
     return () => back.remove();
-  }, [closePage, focused, page]);
+  }, [closePage, selectTags, focused, page, selecting]);
   const openAlbum = (album: AlbumRowDto) => {
     setPage({ kind: "album", id: album.albumId, title: album.albumTitle });
     runAction(() => tapeMobileClient.showAlbum(album.albumId));
@@ -316,6 +324,11 @@ export default function LibraryScreen() {
       ? selected.map((t) => t.name).join(" + ")
       : "Untagged"
     : "All music";
+  // The heading's height is that of one tag's page, or of the counts. After a
+  // change of selection the top of the Library is hidden until its new height
+  // is measured: it would be laid out for the old one for a frame.
+  const headingKey = selected.length === 1 ? selected[0].id : "plain";
+  const settled = measured.key === headingKey;
   const header = snapshot.library.header;
   const localOnly = snapshot.library.localOnly;
   const albumListing = data?.kind === "album" ? data : listings.album;
@@ -377,7 +390,7 @@ export default function LibraryScreen() {
           </>
         }
       />
-      <View style={styles.catalog}>
+      <View style={[styles.catalog, !settled && styles.unsettled]}>
         <CatalogPager
           index={GROUPS.findIndex((group) => group.kind === activeTab)}
           onChange={swipeTab}
@@ -453,8 +466,12 @@ export default function LibraryScreen() {
         <CollapsingCatalogTop
           offsets={[songsY, albumsY, artistsY]}
           page={pagerPage}
-          height={headingHeight}
-          onHeight={setHeadingHeight}
+          height={measured.height}
+          onHeight={(height) =>
+            setMeasured((was) =>
+              was.key === headingKey && was.height === height ? was : { key: headingKey, height },
+            )
+          }
           collapsing={
             <CatalogHeading
               facts={`${plural(count, noun)} · ${duration(header.durationSeconds)} · ${formatBytes(header.downloadedBytes)} on this phone`}
@@ -517,13 +534,15 @@ export default function LibraryScreen() {
         </OverPage>
       )}
       <FileActions target={actions} onClose={() => setActions(null)} />
-      <TagFilterSheet
-        key={tagSheet.opening}
-        visible={tagSheet.open}
-        tags={tags}
-        onClose={() => setTagSheet((sheet) => ({ ...sheet, open: false }))}
-        onApply={selectTags}
-      />
+      {tagSheet.opening > 0 && (
+        <TagFilterSheet
+          key={tagSheet.opening}
+          visible={tagSheet.open}
+          tags={tags}
+          onClose={() => setTagSheet((sheet) => ({ ...sheet, open: false }))}
+          onApply={selectTags}
+        />
+      )}
     </View>
   );
 }
@@ -661,6 +680,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   // It clips: the heading and the Play bar scroll up out of it, under the header.
   catalog: { flex: 1, minHeight: 0, overflow: "hidden" },
+  unsettled: { opacity: 0 },
   centered: {
     flex: 1,
     alignItems: "center",

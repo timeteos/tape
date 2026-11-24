@@ -73,9 +73,12 @@ function Description({ text }: { text: string }) {
   const [long, setLong] = useState(false);
   return (
     <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`Description: ${text}`}
-      accessibilityHint={open ? "Shows fewer lines" : "Shows the whole description"}
+      // A description that fits is only text; a cut one is a button.
+      accessible={long}
+      accessibilityRole={long ? "button" : undefined}
+      accessibilityLabel={long ? `Description: ${text}` : undefined}
+      accessibilityHint={long ? (open ? "Shows fewer lines" : "Shows the whole description") : undefined}
+      accessibilityState={long ? { expanded: open } : undefined}
       disabled={!long}
       onPress={() => setOpen((was) => !was)}
       style={styles.description}

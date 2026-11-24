@@ -13,15 +13,28 @@ import { TAB_BAR_HEIGHT, useOffsetScrollHandler } from "./CollapsingCatalog";
  * the rows it loads (ADR 0012, "The window"); this is the phone's side.
  */
 export class ScrollMemory {
-  private offsets = new Map<string, number>();
+  private offsets = new Map<string, { offset: number; inset: number }>();
 
-  /** Where `key` was left: the top for a listing not seen yet. */
-  get(key: string): number {
-    return this.offsets.get(key) ?? 0;
+  /**
+   * Where `key` was left, under a top of the Library of `inset` (which
+   * changes with what the heading shows): the top for a listing not seen yet.
+   * With rows under the heading, the distance into the list is kept, not the
+   * offset: a heading of another height moves the rows with it. While the
+   * heading was still partly in view the offset is kept, so that the heading
+   * is as far in view.
+   */
+  get(key: string, inset: number): number {
+    const kept = this.offsets.get(key);
+    if (kept == null) return 0;
+    if (kept.offset <= kept.inset - TAB_BAR_HEIGHT) {
+      return Math.min(kept.offset, inset - TAB_BAR_HEIGHT);
+    }
+    return kept.offset - kept.inset + inset;
   }
 
-  set(key: string, offset: number) {
-    this.offsets.set(key, offset);
+  /** `offset` is the list's, under a top of the Library of `inset`. */
+  set(key: string, offset: number, inset: number) {
+    this.offsets.set(key, { offset, inset });
   }
 }
 
@@ -83,9 +96,12 @@ export function useCatalogListScroll({
   const pending = useRef(false);
   // The listing a scroll started on: the end of a fling that began on another one is not kept.
   const scrolling = useRef<string | null>(null);
-  // The inset the offset was last put back under, and whether the user has scrolled since.
+  // The inset the offset was last put back under, whether the user has scrolled
+  // since, and the offset to hold until the list's content has the size it
+  // is put back for (it is laid out after the inset changes).
   const restoredInset = useRef(topInset);
   const touched = useRef(false);
+  const wanted = useRef<number | null>(null);
   useEffect(() => {
     if (restored.current !== scrollKey) {
       // A list that comes up is at the top, whatever the offset the Library kept for it.
@@ -94,26 +110,38 @@ export function useCatalogListScroll({
       pending.current = true;
       scrolling.current = null;
       touched.current = false;
-    } else if (restoredInset.current !== topInset && !touched.current) {
-      pending.current = true;
+      wanted.current = null;
+    } else if (restoredInset.current !== topInset) {
+      if (!touched.current) {
+        pending.current = true;
+      } else {
+        // The heading changed height under a list the user scrolled: past the
+        // heading, its rows stay where they are.
+        const offset = scrollY.get();
+        if (offset > restoredInset.current - TAB_BAR_HEIGHT) {
+          const next = offset + topInset - restoredInset.current;
+          list.current?.scrollToOffset({ offset: next, animated: false });
+          memory.set(scrollKey, next, topInset);
+        }
+      }
     }
     restoredInset.current = topInset;
     if (!pending.current) return;
-    const saved = memory.get(scrollKey);
-    list.current?.scrollToOffset({
-      offset: maxOffset == null ? saved : Math.min(saved, maxOffset),
-      animated: false,
-    });
+    const saved = memory.get(scrollKey, topInset);
+    const offset = maxOffset == null ? saved : Math.min(saved, maxOffset);
+    wanted.current = offset;
+    list.current?.scrollToOffset({ offset, animated: false });
     if (maxOffset != null) pending.current = false;
   }, [list, memory, scrollKey, scrollY, maxOffset, topInset]);
 
   const remember = useCallback(
-    (offset: number) => memory.set(scrollKey, offset),
-    [memory, scrollKey],
+    (offset: number) => memory.set(scrollKey, offset, topInset),
+    [memory, scrollKey, topInset],
   );
   const onScrollBegin = useCallback(() => {
     pending.current = false;
     touched.current = true;
+    wanted.current = null;
     scrolling.current = scrollKey;
   }, [scrollKey]);
   const onScrollEnd = useCallback(
@@ -127,9 +155,17 @@ export function useCatalogListScroll({
     (event: LayoutChangeEvent) => setViewport(event.nativeEvent.layout.height),
     [],
   );
+  // The content takes its new size after the inset changed: an offset put back
+  // before that was held within the old size, so it is put back again.
+  const onContentSizeChange = useCallback(() => {
+    if (wanted.current != null && !touched.current) {
+      list.current?.scrollToOffset({ offset: wanted.current, animated: false });
+    }
+  }, [list]);
   const onScrollTo = useCallback(
     (offset: number) => {
       touched.current = true;
+      wanted.current = null;
       remember(offset);
       list.current?.scrollToOffset({ offset, animated: false });
     },
@@ -144,6 +180,7 @@ export function useCatalogListScroll({
       onMomentumScrollBegin: onScrollBegin,
       onScrollEndDrag: onScrollEnd,
       onMomentumScrollEnd: onScrollEnd,
+      onContentSizeChange,
       showsVerticalScrollIndicator: false,
     },
     railProps: {
