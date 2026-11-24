@@ -23,13 +23,12 @@ import {
   FileActions,
   type ActionsTarget,
 } from "@/src/components/Downloads";
-import { NewTagSheet } from "@/src/components/TagSheets";
 import { OverPage, UnderPage } from "@/src/components/PageLayer";
 import { ScrollMemory } from "@/src/components/scrollMemory";
 import PlayBar from "@/src/components/PlayBar";
 import ScreenHeader from "@/src/components/ScreenHeader";
 import SharedIcon from "@/src/components/SharedIcon";
-import TagsList from "@/src/components/TagsList";
+import TagFilterSheet, { type TagChoice } from "@/src/components/TagFilterSheet";
 import CatalogHeading from "@/src/components/CatalogHeading";
 import CatalogPager from "@/src/components/CatalogPager";
 import {
@@ -39,7 +38,7 @@ import {
 } from "@/src/components/CollapsingCatalog";
 import { colors } from "@/src/components/theme";
 import VirtualizedTrackList from "@/src/components/VirtualizedTrackList";
-import { tagScope, tapeMobileClient } from "@/src/tape/client";
+import { tapeMobileClient } from "@/src/tape/client";
 import { useTabFocus } from "@/src/tape/useTabFocus";
 import { formatBytes } from "@/src/tape/downloads";
 import { plural } from "@/src/tape/format";
@@ -54,7 +53,6 @@ import type {
 } from "@/src/tape/types";
 
 const GROUPS = [
-  { kind: "tags", label: "Tags" },
   { kind: "track", label: "Songs" },
   { kind: "album", label: "Albums" },
   { kind: "artist", label: "Artists" },
@@ -95,10 +93,9 @@ export default function LibraryScreen() {
       ? data
       : null;
   const [actionError, setActionError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<LibraryTab>("tags");
+  const [activeTab, setActiveTab] = useState<LibraryTab>("track");
   // The scroll offset of each list: the one shown moves the heading and the
   // Play bar up with its rows.
-  const tagsY = useSharedValue(0);
   const songsY = useSharedValue(0);
   const albumsY = useSharedValue(0);
   const artistsY = useSharedValue(0);
@@ -110,14 +107,18 @@ export default function LibraryScreen() {
   // Where each listing was left: coming back to it (another tag selection,
   // another tab) puts it there.
   const [scrollMemory] = useState(() => new ScrollMemory());
-  const followCore = useRef(false);
+  // The tab shows the listing the core has, until the user picks a tab.
+  const followCore = useRef(true);
   // Whoever changes the selected tags or the "Only on this phone" filter, the
   // listings kept for the other pages of the old selection are not shown under
   // the new one. A snapshot is kept under the filter it carries.
-  const selectedTags = (snapshot?.tags.tags ?? [])
-    .filter((tag) => tag.selected)
-    .map((tag) => tag.id)
-    .join(",");
+  // "Untagged" (a selection of no tag) is not "All music" (no selection).
+  const selectedTags = snapshot?.tags.hasActiveFilter
+    ? `tags:${snapshot.tags.tags
+        .filter((tag) => tag.selected)
+        .map((tag) => tag.id)
+        .join(",")}`
+    : "all";
   const cacheKey = `${selectedTags}|${snapshot?.library.localOnly ?? false}`;
   const [kept, setListings] = useState<Listings>({ key: "" });
   const listings = kept.key === cacheKey ? kept : { key: cacheKey };
@@ -147,19 +148,19 @@ export default function LibraryScreen() {
     if (!artistsLoaded) artistsY.set(0);
   }, [songsLoaded, albumsLoaded, artistsLoaded, songsY, albumsY, artistsY]);
   const [actions, setActions] = useState<ActionsTarget | null>(null);
-  const [newTag, setNewTag] = useState(false);
+  // The sheet of the title is mounted again for each opening: its draft
+  // starts from the selection then.
+  const [tagSheet, setTagSheet] = useState({ open: false, opening: 0 });
   const [page, setPage] = useState<CatalogPageTarget | null>(null);
   const currentGroup =
     snapshot?.library.header.groups.find((g) => g.selected)?.kind ?? "track";
-  // After a tag tap the core restores the listing that selection last showed, and
-  // the tab follows it; the user's own tab choice turns following off.
+  // After a new selection the core restores the listing that selection last
+  // showed, and the tab follows it; the user's own tab choice turns following off.
   useEffect(() => {
-    if (followCore.current && activeTab !== "tags") {
-      setActiveTab(currentGroup);
-    }
+    if (followCore.current) setActiveTab(currentGroup);
   }, [currentGroup, activeTab]);
   // Home sends a tag here: its listing is shown, whichever tab was open, and
-  // the tab follows the core from then on, as after a tap on the Tags tab.
+  // the tab follows the core from then on, as after a new selection.
   const browsed = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (browse == null || browse === browsed.current) return;
@@ -175,9 +176,7 @@ export default function LibraryScreen() {
     (tab: LibraryTab) => {
       followCore.current = false;
       setActiveTab(tab);
-      if (tab !== "tags") {
-        runAction(() => tapeMobileClient.setLibraryGroupBy(tab));
-      }
+      runAction(() => tapeMobileClient.setLibraryGroupBy(tab));
     },
     [runAction],
   );
@@ -185,15 +184,11 @@ export default function LibraryScreen() {
     (index: number) => chooseTab(GROUPS[index].kind),
     [chooseTab],
   );
-  const selectTags = useCallback(async (ids: string[] | null) => {
-    setActionError(null);
-    try {
-      await tapeMobileClient.setSelectedTags(ids);
-    } catch (e) {
-      setActionError(errorMessage(e));
-      throw e;
-    }
-  }, []);
+  // The tabs follow the listing the new selection last showed.
+  const selectTags = useCallback((choice: TagChoice) => {
+    followCore.current = true;
+    runAction(() => tapeMobileClient.setSelectedTags(choice));
+  }, [runAction]);
   const toggleLocalOnly = useCallback(async (localOnly: boolean) => {
     setActionError(null);
     try {
@@ -309,8 +304,12 @@ export default function LibraryScreen() {
   const selected = tags.hasActiveFilter
     ? tags.tags.filter((t) => t.selected)
     : [];
-  const title = selected.length
-    ? selected.map((t) => t.name).join(" + ")
+  // As on the desktop: no selection is all the music, a selection of no tag
+  // the songs without one.
+  const title = tags.hasActiveFilter
+    ? selected.length
+      ? selected.map((t) => t.name).join(" + ")
+      : "Untagged"
     : "All music";
   const header = snapshot.library.header;
   const localOnly = snapshot.library.localOnly;
@@ -336,40 +335,40 @@ export default function LibraryScreen() {
         ? // The core lists albums in one direction only.
           { options: ALBUM_SORTS, attribute: albumListing.sortAttribute, ascending: null }
         : null;
-  const count =
-    activeTab === "tags" ? tags.tags.length : (shownListing?.totalCount ?? 0);
-  const noun =
-    activeTab === "track" ? "song" : activeTab === "tags" ? "tag" : activeTab;
+  const count = shownListing?.totalCount ?? 0;
+  const noun = activeTab === "track" ? "song" : activeTab;
   const playable = header.downloadedBytes > 0;
   return (
     <View style={styles.screen}>
       <UnderPage covered={page != null}>
       <ScreenHeader
         title={title}
+        titleLabel="Choose what to show"
+        onTitlePress={() => setTagSheet((sheet) => ({ open: true, opening: sheet.opening + 1 }))}
+        // A selection is left like the desktop's back arrow does.
+        onBack={tags.hasActiveFilter ? () => selectTags(null) : undefined}
+        backLabel="All music"
         trailing={
           <>
             {/* It shows only while downloads run, and keeps its sheet open after. */}
             <DownloadsButton />
-            {/* The tags have no sort or filter. */}
-            {activeTab !== "tags" && (
-              <SortFilterButton
-                sort={
-                  sortMenu && {
-                    ...sortMenu,
-                    onSort: (attribute, ascending) =>
-                      runAction(() =>
-                        tapeMobileClient.setLibrarySort(
-                          activeTab,
-                          attribute,
-                          ascending,
-                        ),
+            <SortFilterButton
+              sort={
+                sortMenu && {
+                  ...sortMenu,
+                  onSort: (attribute, ascending) =>
+                    runAction(() =>
+                      tapeMobileClient.setLibrarySort(
+                        activeTab,
+                        attribute,
+                        ascending,
                       ),
-                  }
+                    ),
                 }
-                localOnly={localOnly}
-                onLocalOnly={(next) => void toggleLocalOnly(next)}
-              />
-            )}
+              }
+              localOnly={localOnly}
+              onLocalOnly={(next) => void toggleLocalOnly(next)}
+            />
           </>
         }
       />
@@ -380,20 +379,6 @@ export default function LibraryScreen() {
           page={pagerPage}
           scrollEnabled={!scrubbing}
         >
-          <TagsList
-            tags={tags.tags}
-            onSelect={selectTags}
-            onOpenCatalog={() => {
-              followCore.current = true;
-              setActiveTab(currentGroup);
-            }}
-            onNewTag={() => setNewTag(true)}
-            topInset={CATALOG_TOP}
-            scrollY={tagsY}
-            onLongPress={(tag) =>
-              setActions({ scope: tagScope(tag.id), name: tag.name, tag })
-            }
-          />
           {songListing ? (
             <VirtualizedTrackList
               trackData={songListing}
@@ -460,31 +445,11 @@ export default function LibraryScreen() {
             <CatalogLoading />
           )}
         </CatalogPager>
-        <CollapsingCatalogTop offsets={[tagsY, songsY, albumsY, artistsY]} page={pagerPage}>
+        <CollapsingCatalogTop offsets={[songsY, albumsY, artistsY]} page={pagerPage}>
           <CatalogHeading
-            subtitle={
-              plural(count, noun) +
-              (activeTab !== "tags"
-                ? ` · ${duration(header.durationSeconds)} · ${formatBytes(header.downloadedBytes)} on this phone`
-                : "")
-            }
+            subtitle={`${plural(count, noun)} · ${duration(header.durationSeconds)} · ${formatBytes(header.downloadedBytes)} on this phone`}
             description={selected.length === 1 ? selected[0].description : null}
             artworkPath={selected.length === 1 ? selected[0].imageUri || undefined : undefined}
-            trailing={
-              selected.length > 0 && (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Clear tags"
-                  onPress={() => void selectTags(null).catch(() => {})}
-                  style={({ pressed }) => [
-                    styles.clearButton,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <SharedIcon name="close" size={14} color={colors.text} />
-                </Pressable>
-              )
-            }
           />
           <PlayBar
             disabled={!playable}
@@ -494,14 +459,10 @@ export default function LibraryScreen() {
           <View accessibilityRole="tablist" style={styles.tabs}>
             {GROUPS.map((g) => {
               const active = activeTab === g.kind;
-              const badge = g.kind === "tags" ? selected.length : 0;
               return (
                 <Pressable
                   key={g.kind}
                   accessibilityRole="tab"
-                  accessibilityLabel={
-                    badge ? `${g.label}, ${badge} selected` : g.label
-                  }
                   accessibilityState={{ selected: active }}
                   onPress={() => chooseTab(g.kind)}
                   style={styles.tab}
@@ -510,11 +471,6 @@ export default function LibraryScreen() {
                     <Text style={[styles.tabText, active && styles.activeText]}>
                       {g.label}
                     </Text>
-                    {badge > 0 && (
-                      <View style={styles.tabBadge}>
-                        <Text style={styles.tabBadgeText}>{badge}</Text>
-                      </View>
-                    )}
                     {active && <View style={styles.indicator} />}
                   </View>
                 </Pressable>
@@ -548,7 +504,13 @@ export default function LibraryScreen() {
         </OverPage>
       )}
       <FileActions target={actions} onClose={() => setActions(null)} />
-      <NewTagSheet visible={newTag} onClose={() => setNewTag(false)} />
+      <TagFilterSheet
+        key={tagSheet.opening}
+        visible={tagSheet.open}
+        tags={tags}
+        onClose={() => setTagSheet((sheet) => ({ ...sheet, open: false }))}
+        onApply={selectTags}
+      />
     </View>
   );
 }
@@ -693,14 +655,6 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   text: { color: colors.text },
-  clearButton: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: colors.raised,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   // Its rim on the gutter: the header leaves room for a borderless 44 button.
   roundButton: {
     marginRight: 10,
@@ -772,16 +726,6 @@ const styles = StyleSheet.create({
   },
   tabText: { fontSize: 14, fontWeight: "600", color: colors.muted },
   activeText: { color: colors.text },
-  tabBadge: {
-    minWidth: 18,
-    height: 18,
-    borderRadius: 9,
-    paddingHorizontal: 5,
-    backgroundColor: colors.accent,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  tabBadgeText: { color: colors.onAccent, fontSize: 11, fontWeight: "700" },
   indicator: {
     position: "absolute",
     left: 0,

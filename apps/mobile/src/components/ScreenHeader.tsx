@@ -12,16 +12,23 @@ export const GUTTER = 16;
  * The title of a screen, at the same place and size on every screen: the
  * title on the left, after a back button on a page over a tab, and optional
  * accessories (buttons) on the right. A long title shrinks to fit its line.
+ * With `onTitlePress` the title is a menu button, marked by a small chevron.
  */
 export default function ScreenHeader({
   title,
   trailing,
   onBack,
   backLabel,
+  onTitlePress,
+  titleLabel,
 }: {
   title: string;
   trailing?: ReactNode;
   onBack?: () => void;
+  /** Makes the title a button that opens a menu. */
+  onTitlePress?: () => void;
+  /** What the title button does, for a screen reader: "Choose what to show". */
+  titleLabel?: string;
   /** Where the back button goes: "Library", "Search". */
   backLabel?: string;
 }) {
@@ -40,15 +47,36 @@ export default function ScreenHeader({
           </View>
         </Pressable>
       ) : null}
-      <Text
-        accessibilityRole="header"
-        adjustsFontSizeToFit
-        minimumFontScale={0.7}
-        numberOfLines={1}
-        style={styles.title}
-      >
-        {title}
-      </Text>
+      {onTitlePress ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${title}. ${titleLabel ?? "Menu"}`}
+          onPress={onTitlePress}
+          style={({ pressed }) => [styles.titleButton, pressed && styles.pressed]}
+        >
+          <Text
+            adjustsFontSizeToFit
+            minimumFontScale={0.7}
+            numberOfLines={1}
+            style={[styles.title, styles.titleText]}
+          >
+            {title}
+          </Text>
+          <View style={styles.titleChevron}>
+            <SharedIcon name="chevron" size={16} color={colors.secondary} />
+          </View>
+        </Pressable>
+      ) : (
+        <Text
+          accessibilityRole="header"
+          adjustsFontSizeToFit
+          minimumFontScale={0.7}
+          numberOfLines={1}
+          style={styles.title}
+        >
+          {title}
+        </Text>
+      )}
       {trailing ? <View style={styles.trailing}>{trailing}</View> : null}
     </View>
   );
@@ -69,6 +97,10 @@ const styles = StyleSheet.create({
   backIcon: { transform: [{ rotate: "180deg" }] },
   trailing: { alignItems: "center", flexDirection: "row", gap: 4 },
   pressed: { opacity: 0.6 },
+  // The chevron follows the title; the button takes the room up to the accessories.
+  titleButton: { alignItems: "center", flex: 1, flexDirection: "row", gap: 4, height: HEADER_HEIGHT },
+  titleText: { flex: 0, flexShrink: 1 },
+  titleChevron: { transform: [{ rotate: "90deg" }] },
   title: {
     color: colors.text,
     flex: 1,

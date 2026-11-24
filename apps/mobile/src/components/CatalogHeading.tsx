@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { Alert, Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { GUTTER } from "./ScreenHeader";
 import { colors } from "./theme";
@@ -19,13 +18,11 @@ export default function CatalogHeading({
   subtitle,
   description,
   artworkPath,
-  trailing,
 }: {
   subtitle: string;
   description?: string | null;
   /** The picture: `undefined` has none, `null` an empty frame (no artwork yet). */
   artworkPath?: string | null;
-  trailing?: ReactNode;
 }) {
   return (
     <View style={styles.heading}>
@@ -52,7 +49,6 @@ export default function CatalogHeading({
           </Pressable>
         ) : null}
       </View>
-      {trailing}
     </View>
   );
 }

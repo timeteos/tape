@@ -59,8 +59,9 @@ apps/mobile/
       scrollMemory.ts     # The scroll of a Library list: its offset for the top of the Library, kept per tag selection and sort
       Rail.tsx            # The rail of the Songs, Albums and Artists lists (ADR 0012): ticks along the listing, a touch jumps
       CollapsingCatalog.tsx  # The Library's heading, Play bar and tabs over its lists: they scroll away with the active list
-      AlbumsList.tsx, ArtistsList.tsx, TagsList.tsx, VirtualizedTrackList.tsx, useWindowedRows.ts
+      AlbumsList.tsx, ArtistsList.tsx, VirtualizedTrackList.tsx, useWindowedRows.ts
                           # The Library's lists
+      TagFilterSheet.tsx  # The sheet of the Library's title: what to show (all music, tags, untagged)
       Downloads.tsx       # Download buttons and the file actions sheet
       Sheet.tsx           # The sheet frame and rows the action sheets share
       TagSheets.tsx       # The tag pages of those sheets: pick, create, rename, describe, delete
@@ -257,7 +258,7 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    a tap opens the album or artist page over the tab, or, for a tag, the
    Library tab on that tag's listing. The tab sends `ShowHome` while it is
    shown and `HideHome` when it is not.
-4. **Library** has **Tags / Songs / Albums / Artists** below the Play and
+4. **Library** has **Songs / Albums / Artists** below the Play and
    Shuffle bar, which sits at the same place on every view of tracks (the
    Library, a tag selection, an album or artist page): under the screen's
    header and a heading of fixed height. The header names what the tab shows
@@ -265,13 +266,18 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    place of the other tabs' titles. Tap a tab or swipe the catalog horizontally
    to switch (the pager is a native paging `ScrollView`).
    The player remains accessible. Vertical scrolling stays inside each list.
-5. In **Tags**, tap a name to select that tag alone and open the last catalog
-   tab (Songs initially). Its adjacent +/check toggles it without leaving
-   Tags, so several tags can be selected before swiping to the catalog.
-   Selection applies immediately and matches all selected tags, as on desktop;
-   there is no Apply step. The ✕ in the header (shown while tags are selected)
-   returns to All music. The Tags tab shows the number selected, and the header
-   names the active selection.
+5. The Library's title is a menu (a small chevron follows it): it opens the
+   **Show** sheet, the tag selection as on desktop. **All music** (no
+   selection), every tag (its picture or a tag glyph, its song count, "Kept"
+   when it is kept on this phone), **Untagged** (the songs without a tag, the
+   core's selection of no tag) and **New tag**. The check circles are a draft: tap
+   several tags to combine them (the songs with all of them, as on desktop),
+   **All music** or **Untagged** to leave them; **Done** applies it
+   (`setSelectedTags`), and closing the sheet any other way changes nothing. A
+   long press on a tag opens its actions. With a selection, a back arrow
+   before the title returns to All music, as the desktop's does, and the
+   header names the selection (**Untagged** for none). Home's tag cards open
+   the Library on that tag.
 6. Each catalog listing shows its full count, duration and downloaded size.
    Play and Shuffle queue local files across the full selection, including
    rows not loaded on screen. Long-press a track, album, artist or tag for file
@@ -280,14 +286,14 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    the listing and, under **Show**, lists **Only on this phone** (a dot on the
    button while it is on). A
    tag's long-press actions can **Keep on this phone** (marked "Kept" in the
-   Tags list): the core downloads its tracks automatically. Settings →
+   Show sheet): the core downloads its tracks automatically. Settings →
    Downloads has a **Whole library** switch (every track is kept, and the tags'
    switches hide), the tags with a switch each, and the free space to leave
    (1 to 20 GB); a note shows when automatic downloads stopped at that margin.
    The same sheets manage tags (`Sheet.tsx`, `TagSheets.tsx`). A track offers
    **Tags…** to toggle its tags or create one, and an album offers **Add to
    tag…** in its sheet and on its page. A tag offers **Rename…**, **Edit
-   description…** and **Delete tag…**. The Tags list ends with **New tag**.
+   description…** and **Delete tag…**. The Show sheet ends with **New tag**.
    With one tag selected, the Songs sort menu offers **Order** (the tag's own
    order) and each track's sheet offers **Move up** / **Move down** past its
    loaded neighbour.
