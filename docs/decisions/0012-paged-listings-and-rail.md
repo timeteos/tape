@@ -151,7 +151,9 @@ the Songs, Albums and Artists lists, whose native scroll indicator is hidden:
   from an hour), years, text.
 - **Place.** The Library's heading, Play bar and tab row cover the top of
   every list until it scrolls (the heading and the Play bar scroll away with
-  it). The rail's ticks cover 80% of the part of the list that shows under
+  it). On the phone the heading's height depends on the selection (a tag's
+  picture and description): it is measured, and the lists, the rail and the
+  scroll memory take that height as their top. The rail's ticks cover 80% of the part of the list that shows under
   them, centered: the rail grows as the heading and Play bar scroll away.
   While a finger is on it, it keeps its place, so that a jump does not move
   the ticks under the finger. It is not drawn when the list's content is not

@@ -1,74 +1,117 @@
-import { Alert, Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { useState, type ReactNode } from "react";
+import { Image, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { CollectionButton } from "./Downloads";
 import { GUTTER } from "./ScreenHeader";
+import SharedIcon from "./SharedIcon";
 import { colors } from "./theme";
+import { tagScope } from "@/src/tape/client";
 import { imageUri } from "@/src/tape/useAppSnapshot";
+import type { TagDto } from "@/src/tape/types";
 
-/** The height of the heading: the same on every view that lists tracks. */
-export const HEADING_HEIGHT = 64;
-const ARTWORK = 56;
+/** An album's or a tag's picture takes this share of the screen's width, centered. */
+export const COVER_SHARE = 0.6;
+/** The description shows this many lines until it is opened. */
+const DESCRIPTION_LINES = 4;
 
 /**
- * What a view of tracks is, under the screen's header that names it: an
- * album's or a tag's picture, its counts, a tag's description. Its height is
- * fixed, so the Play bar under it never moves: its lines have fixed heights
- * and do not grow with the system text size, and a description too long for
- * its line opens whole on a tap.
+ * What a listing of tracks is, under the screen's header that names it, in
+ * the style of an album's page: centered, with its picture at `COVER_SHARE`
+ * of the screen's width, then its facts. For one tag, its picture, its whole
+ * description (the first lines, then "more") and its download status
+ * (and "Kept" when the phone downloads it by itself); for All music or
+ * several tags, only the facts. `children` (the Play bar) goes under it.
+ *
+ * Its height depends on what it shows: whoever places it measures it.
  */
 export default function CatalogHeading({
-  subtitle,
-  description,
-  artworkPath,
+  facts,
+  tag,
+  children,
 }: {
-  subtitle: string;
-  description?: string | null;
-  /** The picture: `undefined` has none, `null` an empty frame (no artwork yet). */
-  artworkPath?: string | null;
+  /** The counts: "4905 songs · 344h 31m · 103 MB on this phone". */
+  facts: string;
+  /** The one tag the Library shows, when it shows only one. */
+  tag: TagDto | null;
+  children?: ReactNode;
 }) {
+  const { width } = useWindowDimensions();
+  const size = Math.round(width * COVER_SHARE);
   return (
-    <View style={styles.heading}>
-      {artworkPath !== undefined &&
-        (artworkPath ? (
-          <Image source={{ uri: imageUri(artworkPath) }} style={styles.artwork} />
-        ) : (
-          <View style={styles.artwork} />
-        ))}
-      <View style={styles.text}>
-        <Text maxFontSizeMultiplier={1} numberOfLines={1} style={styles.subtitle}>
-          {subtitle}
+    <View>
+      <View style={styles.top}>
+        {tag?.imageUri ? (
+          <Image
+            accessibilityIgnoresInvertColors
+            source={{ uri: imageUri(tag.imageUri) }}
+            style={[styles.picture, { width: size, height: size }]}
+          />
+        ) : null}
+        {tag?.description ? <Description key={tag.id} text={tag.description} /> : null}
+        <Text maxFontSizeMultiplier={1.3} style={styles.facts}>
+          {facts}
         </Text>
-        {description ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Description: ${description}`}
-            accessibilityHint="Shows the whole description"
-            onPress={() => Alert.alert("Description", description)}
-          >
-            <Text maxFontSizeMultiplier={1} numberOfLines={1} style={styles.description}>
-              {description}
-            </Text>
-          </Pressable>
+        {tag ? (
+          <View style={styles.download}>
+            <CollectionButton scope={tagScope(tag.id)} name={tag.name} files={tag.files} />
+            {tag.autoDownload ? (
+              <View style={styles.kept}>
+                <SharedIcon name="download" size={12} color={colors.accent} />
+                <Text style={styles.keptText}>Kept</Text>
+              </View>
+            ) : null}
+          </View>
         ) : null}
       </View>
+      {children}
     </View>
   );
 }
 
+/** A tag's description: all of it, wrapping, cut after a few lines with "more". */
+function Description({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const [long, setLong] = useState(false);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Description: ${text}`}
+      accessibilityHint={open ? "Shows fewer lines" : "Shows the whole description"}
+      disabled={!long}
+      onPress={() => setOpen((was) => !was)}
+      style={styles.description}
+    >
+      <Text
+        maxFontSizeMultiplier={1.3}
+        numberOfLines={open ? undefined : DESCRIPTION_LINES}
+        style={styles.descriptionText}
+      >
+        {text}
+      </Text>
+      {/* The same text uncut, unseen: a text that is cut reports only the lines it shows. */}
+      <Text
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        maxFontSizeMultiplier={1.3}
+        onTextLayout={(event) => setLong(event.nativeEvent.lines.length > DESCRIPTION_LINES)}
+        pointerEvents="none"
+        style={[styles.descriptionText, styles.measure]}
+      >
+        {text}
+      </Text>
+      {long ? <Text style={styles.more}>{open ? "less" : "more"}</Text> : null}
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
-  heading: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: 12,
-    height: HEADING_HEIGHT,
-    overflow: "hidden",
-    paddingHorizontal: GUTTER,
-  },
-  artwork: {
-    backgroundColor: colors.raised,
-    borderRadius: 8,
-    height: ARTWORK,
-    width: ARTWORK,
-  },
-  text: { flex: 1, gap: 2, minWidth: 0 },
-  subtitle: { color: colors.muted, fontSize: 13, lineHeight: 17 },
-  description: { color: colors.secondary, fontSize: 14, lineHeight: 19 },
+  top: { alignItems: "center", gap: 12, paddingBottom: 4, paddingHorizontal: GUTTER, paddingTop: 8 },
+  picture: { backgroundColor: colors.raised, borderRadius: 10 },
+  facts: { color: colors.secondary, fontSize: 13, textAlign: "center" },
+  description: { alignItems: "center", alignSelf: "stretch", gap: 2 },
+  measure: { left: 0, opacity: 0, position: "absolute", right: 0, top: 0 },
+  descriptionText: { color: colors.secondary, fontSize: 14, lineHeight: 19, textAlign: "center" },
+  more: { color: colors.accent, fontSize: 13, fontWeight: "600" },
+  download: { alignItems: "center", flexDirection: "row", gap: 14 },
+  kept: { alignItems: "center", flexDirection: "row", gap: 4 },
+  keptText: { color: colors.accent, fontSize: 12 },
 });

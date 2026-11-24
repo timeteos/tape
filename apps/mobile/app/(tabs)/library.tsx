@@ -32,7 +32,6 @@ import TagFilterSheet, { type TagChoice } from "@/src/components/TagFilterSheet"
 import CatalogHeading from "@/src/components/CatalogHeading";
 import CatalogPager from "@/src/components/CatalogPager";
 import {
-  CATALOG_TOP,
   CollapsingCatalogTop,
   TAB_BAR_HEIGHT,
 } from "@/src/components/CollapsingCatalog";
@@ -52,6 +51,7 @@ import type {
   TrackRowDto,
 } from "@/src/tape/types";
 
+const GUESSED_HEADING_HEIGHT = 100;
 const GROUPS = [
   { kind: "track", label: "Songs" },
   { kind: "album", label: "Albums" },
@@ -150,6 +150,11 @@ export default function LibraryScreen() {
   const [actions, setActions] = useState<ActionsTarget | null>(null);
   // The sheet of the title is mounted again for each opening: its draft
   // starts from the selection then.
+  // What the top of the Library has over the lists, above its tab row: it
+  // changes with the selection (a tag's picture and description), so it is
+  // measured. The first guess is a heading of facts and the Play bar.
+  const [headingHeight, setHeadingHeight] = useState(GUESSED_HEADING_HEIGHT);
+  const topInset = headingHeight + TAB_BAR_HEIGHT;
   const [tagSheet, setTagSheet] = useState({ open: false, opening: 0 });
   const [page, setPage] = useState<CatalogPageTarget | null>(null);
   const currentGroup =
@@ -387,7 +392,7 @@ export default function LibraryScreen() {
               localOnly={localOnly}
               currentTrackId={player?.trackId ?? null}
               onPlay={playTrack}
-              topInset={CATALOG_TOP}
+              topInset={topInset}
               scrollY={songsY}
               onScrub={setScrubbing}
               onLongPress={trackActions}
@@ -407,7 +412,7 @@ export default function LibraryScreen() {
               onVisibleRangeChange={(start, end) => {
                 if (activeTab === "album") requestRange(start, end);
               }}
-              topInset={CATALOG_TOP}
+              topInset={topInset}
               scrollY={albumsY}
               onScrub={setScrubbing}
               onOpen={openAlbum}
@@ -430,7 +435,7 @@ export default function LibraryScreen() {
               onVisibleRangeChange={(start, end) => {
                 if (activeTab === "artist") requestRange(start, end);
               }}
-              topInset={CATALOG_TOP}
+              topInset={topInset}
               scrollY={artistsY}
               onScrub={setScrubbing}
               onOpen={openArtist}
@@ -445,17 +450,24 @@ export default function LibraryScreen() {
             <CatalogLoading />
           )}
         </CatalogPager>
-        <CollapsingCatalogTop offsets={[songsY, albumsY, artistsY]} page={pagerPage}>
-          <CatalogHeading
-            subtitle={`${plural(count, noun)} · ${duration(header.durationSeconds)} · ${formatBytes(header.downloadedBytes)} on this phone`}
-            description={selected.length === 1 ? selected[0].description : null}
-            artworkPath={selected.length === 1 ? selected[0].imageUri || undefined : undefined}
-          />
-          <PlayBar
-            disabled={!playable}
-            onPlay={() => runAction(() => tapeMobileClient.playView(false))}
-            onShuffle={() => runAction(() => tapeMobileClient.playView(true))}
-          />
+        <CollapsingCatalogTop
+          offsets={[songsY, albumsY, artistsY]}
+          page={pagerPage}
+          height={headingHeight}
+          onHeight={setHeadingHeight}
+          collapsing={
+            <CatalogHeading
+              facts={`${plural(count, noun)} · ${duration(header.durationSeconds)} · ${formatBytes(header.downloadedBytes)} on this phone`}
+              tag={selected.length === 1 ? selected[0] : null}
+            >
+              <PlayBar
+                disabled={!playable}
+                onPlay={() => runAction(() => tapeMobileClient.playView(false))}
+                onShuffle={() => runAction(() => tapeMobileClient.playView(true))}
+              />
+            </CatalogHeading>
+          }
+          tabs={
           <View accessibilityRole="tablist" style={styles.tabs}>
             {GROUPS.map((g) => {
               const active = activeTab === g.kind;
@@ -477,7 +489,8 @@ export default function LibraryScreen() {
               );
             })}
           </View>
-        </CollapsingCatalogTop>
+          }
+        />
       </View>
       {error && (
         <Text accessibilityRole="alert" style={styles.error}>

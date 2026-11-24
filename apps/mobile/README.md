@@ -58,7 +58,8 @@ apps/mobile/
       PageLayer.tsx       # An album or artist page opens over its screen, which stays mounted under it
       scrollMemory.ts     # The scroll of a Library list: its offset for the top of the Library, kept per tag selection and sort
       Rail.tsx            # The rail of the Songs, Albums and Artists lists (ADR 0012): ticks along the listing, a touch jumps
-      CollapsingCatalog.tsx  # The Library's heading, Play bar and tabs over its lists: they scroll away with the active list
+      CatalogHeading.tsx  # The Library's heading: a tag's picture, description and download button, or the counts
+      CollapsingCatalog.tsx  # The Library's heading (measured), Play bar and tabs over its lists: the heading scrolls away with the active list
       AlbumsList.tsx, ArtistsList.tsx, VirtualizedTrackList.tsx, useWindowedRows.ts
                           # The Library's lists
       TagFilterSheet.tsx  # The sheet of the Library's title: what to show (all music, tags, untagged)
@@ -259,9 +260,15 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    Library tab on that tag's listing. The tab sends `ShowHome` while it is
    shown and `HideHome` when it is not.
 4. **Library** has **Songs / Albums / Artists** below the Play and
-   Shuffle bar, which sits at the same place on every view of tracks (the
-   Library, a tag selection, an album or artist page): under the screen's
-   header and a heading of fixed height. The header names what the tab shows
+   Shuffle bar, which sits under the screen's header and a heading on every
+   view of tracks (the Library, a tag selection, an album or artist page). The
+   Library's heading is in the style of an album page, centered: with one tag
+   selected, the tag's picture (60% of the screen's width), its description
+   (four lines, then **more**), its counts and its download button (with
+   **Kept** when the phone downloads it by itself); for All music, Untagged or
+   several tags, only the counts. Its height depends on that, so it is
+   measured (`CollapsingCatalog.tsx`) and the lists, the rail and the scroll
+   memory take it as their top. The header names what the tab shows
    (**All music**, the selected tags, or the album or artist open), at the
    place of the other tabs' titles. Tap a tab or swipe the catalog horizontally
    to switch (the pager is a native paging `ScrollView`).

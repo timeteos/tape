@@ -9,6 +9,7 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
+import { COVER_SHARE } from "./CatalogHeading";
 import PlayBar from "./PlayBar";
 import ScreenHeader, { GUTTER } from "./ScreenHeader";
 import SharedIcon from "./SharedIcon";
@@ -304,9 +305,6 @@ const TrackRow = React.memo(function TrackRow({
     </Pressable>
   );
 });
-
-/** An album's cover takes this share of the screen's width, centered. */
-const COVER_SHARE = 0.6;
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: "#101214" },

@@ -39,7 +39,10 @@ type Scrollable = {
  *
  * `scrollKey` names the listing the list shows: when it changes (another tag
  * selection, another sort) the list goes to the offset kept for the new one,
- * the top if there is none, never past the end of its content.
+ * the top if there is none, never past the end of its content. `topInset`
+ * changes when the top of the Library does (it is measured, and depends on the
+ * selection): the offsets kept count it, so a list the user has not scrolled
+ * since it came up is put back at its offset under the new inset.
  */
 export function useCatalogListScroll({
   list,
@@ -80,6 +83,9 @@ export function useCatalogListScroll({
   const pending = useRef(false);
   // The listing a scroll started on: the end of a fling that began on another one is not kept.
   const scrolling = useRef<string | null>(null);
+  // The inset the offset was last put back under, and whether the user has scrolled since.
+  const restoredInset = useRef(topInset);
+  const touched = useRef(false);
   useEffect(() => {
     if (restored.current !== scrollKey) {
       // A list that comes up is at the top, whatever the offset the Library kept for it.
@@ -87,7 +93,11 @@ export function useCatalogListScroll({
       restored.current = scrollKey;
       pending.current = true;
       scrolling.current = null;
+      touched.current = false;
+    } else if (restoredInset.current !== topInset && !touched.current) {
+      pending.current = true;
     }
+    restoredInset.current = topInset;
     if (!pending.current) return;
     const saved = memory.get(scrollKey);
     list.current?.scrollToOffset({
@@ -95,7 +105,7 @@ export function useCatalogListScroll({
       animated: false,
     });
     if (maxOffset != null) pending.current = false;
-  }, [list, memory, scrollKey, scrollY, maxOffset]);
+  }, [list, memory, scrollKey, scrollY, maxOffset, topInset]);
 
   const remember = useCallback(
     (offset: number) => memory.set(scrollKey, offset),
@@ -103,6 +113,7 @@ export function useCatalogListScroll({
   );
   const onScrollBegin = useCallback(() => {
     pending.current = false;
+    touched.current = true;
     scrolling.current = scrollKey;
   }, [scrollKey]);
   const onScrollEnd = useCallback(
@@ -118,6 +129,7 @@ export function useCatalogListScroll({
   );
   const onScrollTo = useCallback(
     (offset: number) => {
+      touched.current = true;
       remember(offset);
       list.current?.scrollToOffset({ offset, animated: false });
     },
