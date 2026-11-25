@@ -25,8 +25,8 @@ impl TapeRoot {
                 .is_some_and(|listing| listing.total_count == 0),
         };
         empty
-            && self.tags_view.request.request.selected_tags().is_none()
-            && !self.tags_view.request.local_only
+            && self.tags_view.request.selected_tags().is_none()
+            && !self.tags_view.local_only
     }
 
     pub(crate) fn render_empty_library(&self, cx: &mut Context<Self>) -> gpui::AnyElement {

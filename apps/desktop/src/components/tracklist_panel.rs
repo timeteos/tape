@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, Div, SharedString, div, px, rems};
-use tape_app::{AppCommand, PlaybackCommand, PlaybackState, TrackRowViewModel};
+use tape_app::{AppCommand, PlaybackCommand, PlaybackState, TrackRowViewModel, TracklistVersion};
 
 use crate::components::drag::DragPreview;
 use crate::components::scrollbar::Scrollbar;
@@ -19,9 +19,10 @@ const ARTWORK_SIZE: f32 = 36.;
 /// Left inset of the separator under a row: past the artwork.
 const SEPARATOR_INSET: f32 = 58.;
 
-/// What is carried while an upcoming row is dragged: its tape position.
+/// What is carried while an upcoming row is dragged: its tracklist version and place.
 #[derive(Clone)]
 pub(crate) struct TracklistDrag {
+    version: TracklistVersion,
     place: tape_player::Place,
     title: SharedString,
 }
@@ -329,6 +330,7 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
+        let version = self.tracklist_view.version;
         let head = self.tracklist_view.head;
         let tape_position = match kind {
             RowKind::Tape(position) => Some(position),
@@ -444,7 +446,10 @@ impl TapeRoot {
                             Icon::Close,
                             cx.listener(move |this, _, _, cx| {
                                 this.dispatch(AppCommand::Playback(
-                                    PlaybackCommand::RemoveQueuedEntry(queued),
+                                    PlaybackCommand::RemoveQueuedEntry {
+                                        version,
+                                        index: queued,
+                                    },
                                 ));
                                 cx.notify();
                             }),
@@ -480,6 +485,7 @@ impl TapeRoot {
                 };
                 this.on_drag(
                     TracklistDrag {
+                        version,
                         place,
                         title: title.clone(),
                     },
@@ -492,9 +498,13 @@ impl TapeRoot {
                 })
                 .on_drop(cx.listener(
                     move |this, dragged: &TracklistDrag, _, cx| {
-                        if dragged.place != place {
+                        if dragged.version == version && dragged.place != place {
                             this.dispatch(AppCommand::Playback(
-                                PlaybackCommand::SwapTracklistPlaces(dragged.place, place),
+                                PlaybackCommand::SwapTracklistPlaces {
+                                    version,
+                                    first: dragged.place,
+                                    second: place,
+                                },
                             ));
                         }
                         cx.notify();
@@ -505,13 +515,14 @@ impl TapeRoot {
                 match kind {
                     RowKind::Tape(position) => {
                         this.dispatch(AppCommand::Playback(
-                            PlaybackCommand::ActivateTracklistEntry(position),
+                            PlaybackCommand::ActivateTracklistEntry { version, position },
                         ));
                     }
                     RowKind::Queued(queued) => {
-                        this.dispatch(AppCommand::Playback(PlaybackCommand::ActivateQueuedEntry(
-                            queued,
-                        )));
+                        this.dispatch(AppCommand::Playback(PlaybackCommand::ActivateQueuedEntry {
+                            version,
+                            index: queued,
+                        }));
                     }
                 }
                 cx.notify();

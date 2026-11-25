@@ -26,8 +26,8 @@ use crate::files::importer::Importer;
 use crate::playback::source::LibraryTracks;
 use crate::state::app::AppState;
 use crate::{
-    AppError, Order, Page, PlaybackCommand, PlayerViewModel, QueueSource, TrackRowViewModel,
-    TracklistViewModel, duration_ms,
+    AppError, Order, Page, PlaybackCommand, PlayerVersion, PlayerViewModel, QueueSource,
+    TrackRowViewModel, TracklistVersion, TracklistViewModel, duration_ms,
 };
 
 const PLAYER_ARTWORK_EDGE_PX: u32 = 256;
@@ -59,33 +59,45 @@ pub(crate) enum PlaybackRequest {
         request_id: u64,
         replace: bool,
     },
+    Seek {
+        version: PlayerVersion,
+        position_ms: u64,
+    },
+    TracklistCommand {
+        version: TracklistVersion,
+        command: Command,
+    },
     Transport(Command),
 }
 
 impl PlaybackRequest {
     /// Called by the controller, before it handles subsequent navigation.
+    /// Returns `None` when a catalog-versioned command is stale.
     pub(crate) fn capture(
         state: &crate::state::catalog_state::CatalogState,
         command: PlaybackCommand,
-    ) -> Self {
+    ) -> Option<Self> {
         let command = match command {
-            PlaybackCommand::Play(order) => {
-                return Self::Play {
+            PlaybackCommand::Play { version, order } => {
+                if state.version != version {
+                    return None;
+                }
+                return Some(Self::Play {
                     source: crate::catalog::listing_tracks_query(state),
                     intent: play_intent(state, &order),
                     order,
-                };
+                });
             }
             PlaybackCommand::PlayCollection(page, order) => {
-                return Self::Play {
+                return Some(Self::Play {
                     source: crate::catalog::collection_tracks(&page),
                     intent: (!matches!(order, Order::StartingAt(_)))
                         .then(|| collection_intent(&page)),
                     order,
-                };
+                });
             }
             PlaybackCommand::PlayTag(tag, order) => {
-                return Self::Play {
+                return Some(Self::Play {
                     intent: (!matches!(order, Order::StartingAt(_)))
                         .then(|| tag_intent(&tag))
                         .flatten(),
@@ -93,46 +105,96 @@ impl PlaybackRequest {
                         .filter(TrackFilter::has_tag(tag))
                         .sort([TrackSort::TagOrder]),
                     order,
-                };
+                });
             }
-            PlaybackCommand::PlayNext(source) => return Self::PlayNext(source),
-            PlaybackCommand::PlayTrackNow(id) => return Self::PlayTrackNow(id),
-            PlaybackCommand::AddToQueue(source) => return Self::AddToQueue(source),
+            PlaybackCommand::PlayNext(source) => return Some(Self::PlayNext(source)),
+            PlaybackCommand::PlayTrackNow(id) => return Some(Self::PlayTrackNow(id)),
+            PlaybackCommand::AddToQueue(source) => return Some(Self::AddToQueue(source)),
             PlaybackCommand::ConfirmTracklistReplacement {
                 request_id,
                 replace,
             } => {
-                return Self::Confirm {
+                return Some(Self::Confirm {
                     request_id,
                     replace,
-                };
+                });
             }
             PlaybackCommand::ReadTracklistPage {
                 tape_start,
                 added_start,
             } => {
-                return Self::ReadPage {
+                return Some(Self::ReadPage {
                     tape_start,
                     added_start,
-                };
+                });
             }
-            PlaybackCommand::SwapTracklistPlaces(a, b) => Command::SwapPlaces(a, b),
+            PlaybackCommand::Seek {
+                version,
+                position_ms,
+            } => {
+                return Some(Self::Seek {
+                    version,
+                    position_ms,
+                });
+            }
+            PlaybackCommand::SwapTracklistPlaces {
+                version,
+                first,
+                second,
+            } => {
+                return Some(Self::TracklistCommand {
+                    version,
+                    command: Command::SwapPlaces(first, second),
+                });
+            }
+            PlaybackCommand::ActivateTracklistEntry { version, position } => {
+                return Some(Self::TracklistCommand {
+                    version,
+                    command: Command::Jump(position),
+                });
+            }
+            PlaybackCommand::SwapTracklistEntries {
+                version,
+                first,
+                second,
+            } => {
+                return Some(Self::TracklistCommand {
+                    version,
+                    command: Command::Swap(first, second),
+                });
+            }
+            PlaybackCommand::ActivateQueuedEntry { version, index } => {
+                return Some(Self::TracklistCommand {
+                    version,
+                    command: Command::JumpAdded(index),
+                });
+            }
+            PlaybackCommand::SwapQueuedEntries {
+                version,
+                first,
+                second,
+            } => {
+                return Some(Self::TracklistCommand {
+                    version,
+                    command: Command::SwapAdded(first, second),
+                });
+            }
+            PlaybackCommand::RemoveQueuedEntry { version, index } => {
+                return Some(Self::TracklistCommand {
+                    version,
+                    command: Command::RemoveAdded(index),
+                });
+            }
             PlaybackCommand::Resume => Command::Play,
             PlaybackCommand::Pause => Command::Pause,
             PlaybackCommand::Stop => Command::Stop,
             PlaybackCommand::TogglePlayback => Command::Toggle,
-            PlaybackCommand::Seek(position) => Command::Seek(position),
             PlaybackCommand::Previous => Command::Previous,
             PlaybackCommand::Skip => Command::Next,
-            PlaybackCommand::ActivateTracklistEntry(position) => Command::Jump(position),
-            PlaybackCommand::SwapTracklistEntries(a, b) => Command::Swap(a, b),
             PlaybackCommand::ClearTracklist => Command::Clear,
-            PlaybackCommand::ActivateQueuedEntry(index) => Command::JumpAdded(index),
-            PlaybackCommand::SwapQueuedEntries(a, b) => Command::SwapAdded(a, b),
-            PlaybackCommand::RemoveQueuedEntry(index) => Command::RemoveAdded(index),
             PlaybackCommand::ClearQueue => Command::ClearAdded,
         };
-        Self::Transport(command)
+        Some(Self::Transport(command))
     }
 }
 
@@ -174,12 +236,14 @@ pub(crate) async fn handle(state: &AppState, request: PlaybackRequest) -> Result
             tape_start,
             added_start,
         } => {
-            *state.tracklist_page.lock().unwrap() = (tape_start, added_start);
-            let next = tracklist_view_model(state).await?;
-            state.tracklist.update(|v| {
-                let replacement = v.replacement;
-                *v = next;
-                v.replacement = replacement;
+            state.tracklist_page.send_if_modified(|page| {
+                let next = (tape_start, added_start);
+                if *page == next {
+                    false
+                } else {
+                    *page = next;
+                    true
+                }
             });
         }
         PlaybackRequest::Play {
@@ -228,17 +292,34 @@ pub(crate) async fn handle(state: &AppState, request: PlaybackRequest) -> Result
             state.playback.command(Command::PlayTrack(track)).await;
         }
         PlaybackRequest::AddToQueue(source) => queue_source(state, source, false).await?,
-        PlaybackRequest::Transport(command) => {
-            if matches!(
+        PlaybackRequest::Seek {
+            version,
+            position_ms,
+        } => {
+            if let Some(occurrence) = state.player_versions.raw_for(version) {
+                state
+                    .playback
+                    .seek_occurrence(occurrence, position_ms)
+                    .await;
+            }
+        }
+        PlaybackRequest::TracklistCommand { version, command } => {
+            let Some(expected) = state.tracklist_versions.raw_for(version) else {
+                return Ok(());
+            };
+            let cancels_confirmation = matches!(
                 command,
-                Command::Clear
-                    | Command::ClearAdded
-                    | Command::Swap(..)
+                Command::Swap(..)
                     | Command::SwapAdded(..)
                     | Command::SwapPlaces(..)
-                    | Command::Remove(..)
                     | Command::RemoveAdded(..)
-            ) {
+            );
+            if state.playback.command_at_version(expected, command).await && cancels_confirmation {
+                cancel_confirmation(state);
+            }
+        }
+        PlaybackRequest::Transport(command) => {
+            if matches!(command, Command::Clear | Command::ClearAdded) {
                 cancel_confirmation(state);
             }
             transport(state, command).await;
@@ -313,7 +394,14 @@ async fn play_from_view(
     if source.is_empty() {
         return Ok(());
     }
-    *state.tracklist_page.lock().unwrap() = (None, 0);
+    state.tracklist_page.send_if_modified(|page| {
+        if *page == (None, 0) {
+            false
+        } else {
+            *page = (None, 0);
+            true
+        }
+    });
     state
         .playback
         .command(Command::PlaySource {
@@ -411,10 +499,18 @@ pub(crate) async fn publish_loop(
 ) {
     let mut operations = state.library.catalog.subscribe_operations();
     let mut files = state.device.row_changes.subscribe();
+    let mut pages = state.tracklist_page.subscribe();
     let mut cached: Option<CachedTrack> = None;
     let mut version = u64::MAX;
+    let mut page = *pages.borrow_and_update();
+    let mut tracklist_dirty = true;
     loop {
         let snapshot = states.borrow_and_update().clone();
+        let next_page = *pages.borrow_and_update();
+        if next_page != page {
+            page = next_page;
+            tracklist_dirty = true;
+        }
         match player_view_model(&state, &snapshot, &mut cached, importer.as_ref()).await {
             Ok(player) => state.publish_player(player),
             Err(error) => {
@@ -422,21 +518,24 @@ pub(crate) async fn publish_loop(
                 cached = None;
             }
         }
-        if version != snapshot.version {
-            match tracklist_view_model(&state).await {
-                Ok(tracklist) => {
+        if tracklist_dirty || version != snapshot.version {
+            match tracklist_view_model(&state, page).await {
+                Ok(Some((raw, tracklist))) => {
                     state.tracklist.update(|view| {
                         let replacement = view.replacement;
                         *view = tracklist;
                         view.replacement = replacement;
                     });
-                    version = snapshot.version;
+                    version = raw;
+                    tracklist_dirty = false;
                 }
+                Ok(None) => {}
                 Err(error) => state.publish_last_error(error),
             }
         }
         tokio::select! {
             changed = states.changed() => if changed.is_err() { return; },
+            changed = pages.changed() => if changed.is_err() { return; },
             changed = files.recv() => {
                 match changed {
                     Ok((blob, crate::files::downloads::RowChange::Finished)) => {
@@ -474,6 +573,9 @@ async fn player_view_model(
     cached: &mut Option<CachedTrack>,
     importer: Option<&Arc<dyn Importer>>,
 ) -> Result<Option<PlayerViewModel>, AppError> {
+    let version = state
+        .player_versions
+        .sync_optional(snapshot.current_occurrence);
     let Some(current) = snapshot.current else {
         *cached = None;
         return Ok(None);
@@ -483,12 +585,14 @@ async fn player_view_model(
         slot => {
             let Some(fresh) = current_track(state, current, importer).await? else {
                 *slot = None;
+                let _ = state.player_versions.sync_optional(None);
                 return Ok(None);
             };
             slot.insert(fresh)
         }
     };
     Ok(Some(PlayerViewModel {
+        version: version.unwrap_or_default(),
         track_id: Some(known.track_id.clone()),
         title: known.title.clone(),
         artist: known.artist.clone(),
@@ -560,9 +664,11 @@ fn playback_state(status: tape_player::PlayerState) -> crate::PlaybackState {
     }
 }
 
-async fn tracklist_view_model(state: &AppState) -> Result<TracklistViewModel, AppError> {
-    let (tape_page, added_page) = *state.tracklist_page.lock().unwrap();
-    let (total_count, head, start, ids, added_count, added_start, added_ids) = state
+async fn tracklist_view_model(
+    state: &AppState,
+    (tape_page, added_page): (Option<usize>, usize),
+) -> Result<Option<(u64, TracklistViewModel)>, AppError> {
+    let (raw_version, total_count, head, start, ids, added_count, added_start, added_ids) = state
         .playback
         .tracklist(|tracklist| {
             let start = tape_page
@@ -588,6 +694,7 @@ async fn tracklist_view_model(state: &AppState) -> Result<TracklistViewModel, Ap
                 .map(|entry| TrackId::from(entry.track))
                 .collect();
             (
+                tracklist.version(),
                 tracklist.len(),
                 tracklist.head(),
                 start,
@@ -598,18 +705,25 @@ async fn tracklist_view_model(state: &AppState) -> Result<TracklistViewModel, Ap
             )
         })
         .await;
+    let Some(version) = state.tracklist_versions.version_for_monotonic(raw_version) else {
+        return Ok(None);
+    };
     let rows = track_rows_for_queue(state, &ids).await?;
     let added = track_rows_for_queue(state, &added_ids).await?;
-    Ok(TracklistViewModel {
-        replacement: None,
-        total_count,
-        visible_range: start..start + rows.len(),
-        rows,
-        head,
-        added_range: added_start..added_start + added.len(),
-        added,
-        added_count,
-    })
+    Ok(Some((
+        raw_version,
+        TracklistViewModel {
+            version,
+            replacement: None,
+            total_count,
+            visible_range: start..start + rows.len(),
+            rows,
+            head,
+            added_range: added_start..added_start + added.len(),
+            added,
+            added_count,
+        },
+    )))
 }
 
 async fn track_rows_for_queue(
@@ -736,17 +850,44 @@ mod intent_tests {
         let page = Page::Artist(artist.clone());
         let mut state = CatalogState::default();
         state.open(Page::Album(AlbumId::from("other")));
-        let PlaybackRequest::Play {
+        let Some(PlaybackRequest::Play {
             source,
             order,
             intent,
-        } = PlaybackRequest::capture(&state, PlaybackCommand::PlayCollection(page, Order::Random))
+        }) = PlaybackRequest::capture(&state, PlaybackCommand::PlayCollection(page, Order::Random))
         else {
             panic!("expected a play request");
         };
         assert_eq!(source.filter, TrackFilter::artist(artist.clone()));
         assert!(matches!(order, Order::Random));
         assert_eq!(intent, Some(ops::PlaySource::Artist(artist)));
+    }
+
+    #[test]
+    fn play_drops_when_catalog_version_is_stale() {
+        let mut state = CatalogState::default();
+        let stale = state.version;
+        state.open(Page::Album(AlbumId::from("album")));
+        assert!(
+            PlaybackRequest::capture(
+                &state,
+                PlaybackCommand::Play {
+                    version: stale,
+                    order: Order::Canonic,
+                },
+            )
+            .is_none()
+        );
+        assert!(
+            PlaybackRequest::capture(
+                &state,
+                PlaybackCommand::Play {
+                    version: state.version,
+                    order: Order::Canonic,
+                },
+            )
+            .is_some()
+        );
     }
 
     #[test]

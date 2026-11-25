@@ -1,4 +1,12 @@
-import type { TracklistPlace } from "tape-mobile-bridge";
+import type {
+  AlbumSortAttributeDto,
+  CatalogVersion,
+  LibraryGroupByDto,
+  PlayerVersion,
+  TracklistPlace,
+  TracklistVersion,
+  TrackSortAttributeDto,
+} from "tape-mobile-bridge";
 
 export type StatsPeriodDto = "week" | "month" | "year" | "allTime";
 
@@ -39,6 +47,7 @@ export type ListeningStatsDto = {
 export type PlaybackStatusDto = "stopped" | "playing" | "paused";
 
 export type PlayerDto = {
+  version: PlayerVersion;
   trackId: string | null;
   title: string;
   artist: string;
@@ -54,8 +63,6 @@ export type PlayerDto = {
   /** The cover's original file, when it is on this phone: sharp across the screen. */
   coverPath: string | null;
 };
-
-export type LibraryGroupByDto = "track" | "album" | "artist";
 
 export type LibraryGroupOptionDto = {
   kind: LibraryGroupByDto;
@@ -77,7 +84,6 @@ export type LibraryErrorDto = {
 /** A track's audio file on this device; the desktop's vocabulary. */
 export type FileStatusDto = "local" | "downloading" | "failed" | "remote" | "missing";
 
-export type TrackSortAttributeDto = "tagOrder" | "title" | "album" | "artist" | "year" | "duration";
 
 export type TrackRowDto = {
   id: string;
@@ -131,7 +137,6 @@ export type TrackDataDto = {
   sortAscending: boolean;
 };
 
-export type AlbumSortAttributeDto = "title" | "artist" | "year";
 
 export type AlbumRowDto = {
   albumId: string;
@@ -200,6 +205,8 @@ export type LibraryDataDto =
   | ({ kind: "artistDetail" } & ArtistDetailDto);
 
 export type LibraryViewDto = {
+  version: CatalogVersion;
+  scrollKey: string | null;
   header: LibraryHeaderDto;
   /**
    * The tag selection the listing was read under (null: all the music, and a
@@ -309,6 +316,7 @@ export type TracklistEntryDto = {
 };
 
 export type TracklistDto = {
+  version: TracklistVersion;
   replacement: string | null;
   /** Total tape length, including history and the current track. */
   totalCount: number;

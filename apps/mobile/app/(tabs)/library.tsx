@@ -1,3 +1,4 @@
+import type { AlbumSortAttributeDto, CatalogVersion, TrackSortAttributeDto } from "tape-mobile-bridge";
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import { useLocalSearchParams } from "expo-router";
 import Animated, { SlideInRight, SlideOutRight, useSharedValue } from "react-native-reanimated";
@@ -40,15 +41,15 @@ type Group = (typeof GROUPS)[number]["kind"];
 type Destination = { kind: Group } | { kind: "tag"; id: string };
 
 /** A tag's own order of its songs: it has no direction. */
-const TAG_ORDER_SORT = { value: "tagOrder", label: "Order", directionless: true };
-const TRACK_SORTS = [
+const TAG_ORDER_SORT = { value: "tagOrder", label: "Order", directionless: true } as const;
+const TRACK_SORTS: SortOption<TrackSortAttributeDto>[] = [
   { value: "artist", label: "Artist" },
   { value: "title", label: "Title" },
   { value: "album", label: "Album" },
   { value: "year", label: "Year" },
   { value: "duration", label: "Duration" },
 ];
-const ALBUM_SORTS = [
+const ALBUM_SORTS: SortOption<AlbumSortAttributeDto>[] = [
   { value: "title", label: "Title" },
   { value: "artist", label: "Artist" },
   { value: "year", label: "Year" },
@@ -71,20 +72,32 @@ export default function LibraryScreen() {
     setActionError(null);
     action().catch((error) => setActionError(errorMessage(error)));
   }, []);
+  const ready = snapshot != null;
+  // No Library screen state outlives the library session.
+  if (!ready) {
+    if (destination != null) setDestination(null);
+    if (page != null) setPage(null);
+    if (actions != null) setActions(null);
+    if (newTag) setNewTag(false);
+    scrollMemory.clear();
+  }
+  const localOnly = snapshot?.library.localOnly ?? false;
+  const catalogVersion = snapshot?.library.version ?? null;
+  const scrollKey = snapshot?.library.scrollKey ?? null;
   const open = useCallback((next: Destination) => {
     setPage(null);
     setDestination(next);
-    runAction(() => next.kind === "tag"
-      ? tapeMobileClient.setSelectedTags([next.id])
-      : tapeMobileClient.setLibraryGroupBy(next.kind));
+    runAction(() => tapeMobileClient.dispatchLibrary(next.kind === "tag"
+      ? { kind: "showTag", tagId: next.id }
+      : { kind: "showGroup", group: next.kind }));
   }, [runAction]);
   const seenBrowse = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!browse || !tagId || browse === seenBrowse.current) return;
+    if (!ready || !browse || !tagId || browse === seenBrowse.current) return;
     seenBrowse.current = browse;
     // A Home shortcut opens the same destination as tapping the tile.
     open({ kind: "tag", id: tagId });
-  }, [browse, tagId, open]);
+  }, [ready, browse, tagId, open]);
   const closePage = useCallback(() => {
     setPage(null);
     runAction(() => tapeMobileClient.closePage());
@@ -117,7 +130,6 @@ export default function LibraryScreen() {
     ? data?.kind === "track" && listingTags?.length === 1 && listingTags[0] === destination.id
       ? data : null
     : destination && listingTags === null && data?.kind === destination.kind ? data : null;
-  const localOnly = snapshot?.library.localOnly ?? false;
   const destinationKey = destination?.kind === "tag" ? `tag:${destination.id}` : destination?.kind;
   const error = actionError ?? snapshot?.status.lastError ?? app.error;
   const player = snapshot?.player;
@@ -176,22 +188,28 @@ export default function LibraryScreen() {
           style={styles.routed}>
           <UnderPage covered={page != null}>
             <ScreenHeader title={title} onBack={back} backLabel="Library"
-              trailing={<><DownloadsButton />{listing && <SortFilterButton
-                sort={listing.kind !== "artist" ? {
-                  options: listing.kind === "album" ? ALBUM_SORTS : tag ? [TAG_ORDER_SORT, ...TRACK_SORTS] : TRACK_SORTS,
+              trailing={<><DownloadsButton />{listing && catalogVersion != null && <SortFilterButton
+                sort={listing.kind === "track" ? {
+                  options: bindSort(tag ? [TAG_ORDER_SORT, ...TRACK_SORTS] : TRACK_SORTS,
+                    (attribute, ascending) => runAction(() => tapeMobileClient.dispatchLibrary({ kind: "sortTracks", version: catalogVersion, attribute, ascending }))),
                   attribute: listing.sortAttribute,
                   ascending: listing.sortAscending,
-                  onSort: (attribute, ascending) => runAction(() =>
-                    tapeMobileClient.setLibrarySort(listing.kind, attribute, ascending)),
+                } : listing.kind === "album" ? {
+                  options: bindSort(ALBUM_SORTS, (attribute, ascending) =>
+                    runAction(() => tapeMobileClient.dispatchLibrary({ kind: "sortAlbums", version: catalogVersion, attribute, ascending }))),
+                  attribute: listing.sortAttribute,
+                  ascending: listing.sortAscending,
                 } : null}
                 localOnly={localOnly}
-                onLocalOnly={(next) => runAction(() => tapeMobileClient.setLocalOnly(next))}
+                onLocalOnly={(next) => runAction(() => tapeMobileClient.dispatchLibrary({ kind: "setLocalOnly", localOnly: next }))}
               />}</>}
             />
-            {listing && snapshot ? (
+            {listing && snapshot && catalogVersion != null && scrollKey != null ? (
               <LibraryListing
                 key={destinationKey}
                 listing={listing}
+                catalogVersion={catalogVersion}
+                scrollKey={scrollKey}
                 localOnly={localOnly}
                 header={snapshot.library.header}
                 tag={tag}
@@ -231,7 +249,11 @@ export default function LibraryScreen() {
                 backLabel={title}
                 onBack={closePage}
                 onPlay={playTrack}
-                onPlayAll={(shuffle) => runAction(() => tapeMobileClient.playView(shuffle))}
+                onPlayAll={(shuffle) => {
+                  if (catalogVersion != null) {
+                    runAction(() => tapeMobileClient.playView(catalogVersion, shuffle));
+                  }
+                }}
               />
             </OverPage>
           )}
@@ -256,10 +278,12 @@ export default function LibraryScreen() {
 }
 
 function LibraryListing({
-  listing, localOnly, header, tag, scrollMemory, covered, currentTrackId,
+  listing, catalogVersion, scrollKey, localOnly, header, tag, scrollMemory, covered, currentTrackId,
   onPlay, runAction, onOpen, onActions,
 }: {
   listing: Extract<LibraryDataDto, { kind: Group }>;
+  catalogVersion: CatalogVersion;
+  scrollKey: string;
   localOnly: boolean;
   header: LibraryViewDto["header"];
   tag: TagDto | undefined;
@@ -273,20 +297,18 @@ function LibraryListing({
 }) {
   const [height, setHeight] = useState(100);
   const offset = useSharedValue(0);
-  const sort = listing.kind === "artist" ? "" : `${listing.sortAttribute}:${listing.sortAscending}`;
-  const scrollKey = JSON.stringify([tag?.id, listing.kind, localOnly, sort]);
   const lastRange = useRef<string | null>(null);
   const requestRange = (start: number, end: number) => {
     start = Math.max(0, start);
     end = Math.min(end, listing.totalCount);
     if (covered || start >= end ||
       (start >= listing.visibleStart && end <= listing.visibleEnd)) return;
-    const key = `${scrollKey}:${listing.visibleStart}:${listing.visibleEnd}:${start}:${end}`;
+    const key = `${catalogVersion}:${listing.visibleStart}:${listing.visibleEnd}:${start}:${end}`;
     if (lastRange.current === key) return;
     lastRange.current = key;
     runAction(async () => {
       try {
-        await tapeMobileClient.setLibraryVisibleRange(start, end);
+        await tapeMobileClient.dispatchLibrary({ kind: "setRange", version: catalogVersion, start, end });
       } catch (error) {
         lastRange.current = null;
         throw error;
@@ -317,8 +339,8 @@ function LibraryListing({
           tag={tag ?? null}
         >
           <PlayBar disabled={header.downloadedBytes === 0}
-            onPlay={() => runAction(() => tapeMobileClient.playView(false))}
-            onShuffle={() => runAction(() => tapeMobileClient.playView(true))} />
+            onPlay={() => runAction(() => tapeMobileClient.playView(catalogVersion, false))}
+            onShuffle={() => runAction(() => tapeMobileClient.playView(catalogVersion, true))} />
         </CatalogHeading>
       </CollapsingCatalogTop>
     </View>
@@ -339,16 +361,31 @@ function duration(seconds: number) {
  * (`ascending` is null when the listing has no direction). "Show": the "only on
  * this phone" filter. `sort` is null for a listing that has no sort.
  */
+type SortOption<T extends string = string> = {
+  value: T;
+  label: string;
+  directionless?: boolean;
+};
+
+function bindSort<T extends string>(
+  options: SortOption<T>[],
+  apply: (attribute: T, ascending: boolean) => void,
+) {
+  return options.map((option) => ({
+    ...option,
+    apply: (ascending: boolean) => apply(option.value, ascending),
+  }));
+}
+
 function SortFilterButton({
   sort,
   localOnly,
   onLocalOnly,
 }: {
   sort: {
-    options: { value: string; label: string; directionless?: boolean }[];
+    options: (SortOption & { apply: (ascending: boolean) => void })[];
     attribute: string;
     ascending: boolean | null;
-    onSort: (attribute: string, ascending: boolean) => void;
   } | null;
   localOnly: boolean;
   onLocalOnly: (localOnly: boolean) => void;
@@ -399,9 +436,9 @@ function SortFilterButton({
                       accessibilityState={{ selected: active }}
                       onPress={() => {
                         setAnchor(null);
-                        if (!active) sort.onSort(option.value, true);
+                        if (!active) option.apply(true);
                         else if (sort.ascending != null && !option.directionless)
-                          sort.onSort(option.value, !sort.ascending);
+                          option.apply(!sort.ascending);
                       }}
                       style={({ pressed }) => [
                         styles.menuRow,

@@ -38,8 +38,22 @@ fn joining_with_an_invalid_code_exposes_the_app_error_in_the_onboarding_snapshot
     assert!(bridge.storage(CollectionKind::Album).is_err());
     assert!(bridge.listening_stats(StatsPeriodDto::Week, 0).is_err());
     assert!(bridge.play_track("1:1").is_err());
-    assert!(bridge.play_view(false).is_err());
-    assert!(bridge.play_view(true).is_err());
+    assert!(
+        bridge
+            .dispatch_playback(PlaybackBridgeCommand::PlayView {
+                version: CatalogVersion::default(),
+                random: false,
+            })
+            .is_err()
+    );
+    assert!(
+        bridge
+            .dispatch_playback(PlaybackBridgeCommand::PlayView {
+                version: CatalogVersion::default(),
+                random: true,
+            })
+            .is_err()
+    );
     assert!(bridge.show_home().is_err());
     assert!(bridge.hide_home().is_err());
     assert!(bridge.next_track().is_err());
@@ -249,9 +263,12 @@ fn import_tracks(dir: &std::path::Path, track_count: u32) -> MobileBridge {
 fn home_preserves_the_listing_and_its_cards_open_pages_and_play_tags() {
     let dir = tempfile::tempdir().unwrap();
     let bridge = import_large_artist(dir.path());
-    bridge
-        .set_library_group_by(MobileLibraryGroupBy::Track)
-        .unwrap();
+    dispatch_library(
+        &bridge,
+        LibraryCommand::ShowGroup {
+            group: LibraryGroupByDto::Track,
+        },
+    );
     bridge.search("Large").unwrap();
     let result = wait_for_snapshot(&bridge, "search and complete listing", |s| {
         matches!(s, AppStateDto::Home(a) if a.search.query == "Large"
@@ -349,7 +366,12 @@ fn home_preserves_the_listing_and_its_cards_open_pages_and_play_tags() {
     assert_eq!(played.library, artist.library);
     assert!(!played.tags.has_active_filter);
 
-    bridge.set_selected_tags(Some(vec![tag.clone()])).unwrap();
+    dispatch_library(
+        &bridge,
+        LibraryCommand::ShowTag {
+            tag_id: tag.clone(),
+        },
+    );
     wait_for_snapshot(&bridge, "tag filter with Home still shown", |s| {
         matches!(s, AppStateDto::Home(a)
             if a.home.is_some() && a.tags.tags.iter().any(|t| t.summary.id == tag && t.selected)
@@ -408,20 +430,22 @@ fn the_bridge_pages_and_edits_playback_by_absolute_tracklist_position() {
     };
     let album = results.search.albums[0].id.clone();
     bridge.show_album(album.clone()).unwrap();
-    let AppStateDto::Home(detail) = wait_for_snapshot(&bridge, "album", |s| {
+    let AppStateDto::Home(detail_app) = wait_for_snapshot(&bridge, "album", |s| {
         matches!(s, AppStateDto::Home(a)
             if matches!(&a.library.data, crate::dto::LibraryDataDto::AlbumDetail(d) if d.tracks.len() == 201))
     }) else {
         unreachable!()
     };
-    let crate::dto::LibraryDataDto::AlbumDetail(detail) = detail.library.data else {
+    let catalog_version = detail_app.library.version;
+    let crate::dto::LibraryDataDto::AlbumDetail(detail) = detail_app.library.data else {
         unreachable!()
     };
     let current = detail.tracks[60].id.clone();
     bridge
-        .dispatch_app(AppCommand::Playback(PlaybackCommand::Play(
-            Order::StartingAt(current.clone().into()),
-        )))
+        .dispatch_app(AppCommand::Playback(PlaybackCommand::Play {
+            version: catalog_version,
+            order: Order::StartingAt(current.clone().into()),
+        }))
         .unwrap();
     let wait_for_tracklist = |what, done: &dyn Fn(&crate::dto::TracklistDto) -> bool| {
         let AppStateDto::Home(app) = wait_for_snapshot(
@@ -439,39 +463,115 @@ fn the_bridge_pages_and_edits_playback_by_absolute_tracklist_position() {
     assert_eq!((followed.visible_start, followed.visible_end), (10, 111));
     assert_eq!(followed.rows[50].id, current);
 
-    bridge.seek_playback(600).unwrap();
+    let player_version = wait_for_snapshot(
+        &bridge,
+        "player loaded",
+        |s| matches!(s, AppStateDto::Home(a) if a.player.as_ref().is_some_and(|p| p.track_id.as_ref() == Some(&current))),
+    );
+    let AppStateDto::Home(player_app) = player_version else {
+        unreachable!()
+    };
+    let player_version = player_app.player.unwrap().version;
+    dispatch_playback(
+        &bridge,
+        PlaybackBridgeCommand::Seek {
+            version: player_version,
+            position_ms: 600,
+        },
+    );
     wait_for_snapshot(&bridge, "seek", |s| {
         matches!(s, AppStateDto::Home(a) if a.player.as_ref().is_some_and(
             |p| p.track_id.as_ref() == Some(&current) && p.position_ms == 600))
     });
+    // Stale PlayerVersion seek is ignored.
+    dispatch_playback(
+        &bridge,
+        PlaybackBridgeCommand::Seek {
+            version: PlayerVersion::default(),
+            position_ms: 100,
+        },
+    );
 
     bridge
         .queue_source("album".into(), album.clone(), false)
         .unwrap();
-    wait_for_tracklist("queued album", &|list| list.added_count == 201);
-    bridge.read_tracklist_page(Some(100), 150).unwrap();
+    let queued_list = wait_for_tracklist("queued album", &|list| list.added_count == 201);
+    let stale_tracklist_version = followed.version;
+    // Stale TracklistVersion edit is ignored.
+    dispatch_playback(
+        &bridge,
+        PlaybackBridgeCommand::RemoveQueuedEntry {
+            version: stale_tracklist_version,
+            index: 0,
+        },
+    );
+    dispatch_playback(
+        &bridge,
+        PlaybackBridgeCommand::ReadTracklistPage {
+            tape_start: Some(100),
+            added_start: 150,
+        },
+    );
     let page = wait_for_tracklist("independent pages", &|list| {
         list.visible_start == 100 && list.added_start == 150
     });
+    assert_eq!(page.version, queued_list.version);
     assert_eq!((page.visible_end, page.added_end), (150, 200));
     assert_eq!((page.rows.len(), page.added.len()), (50, 50));
     assert_eq!(page.head, Some(60));
     let next = page.rows[0].id.clone();
     let queued = page.added[0].id.clone();
-    bridge
-        .swap_tracklist_places(Place::Tape(100), Place::Added(150))
-        .unwrap();
-    wait_for_tracklist("cross-section swap", &|list| {
+    dispatch_playback(
+        &bridge,
+        PlaybackBridgeCommand::SwapTracklistPlaces {
+            version: page.version,
+            first: crate::dto::TracklistPlaceDto {
+                kind: crate::dto::TracklistPlaceKindDto::Tape,
+                index: 100,
+            },
+            second: crate::dto::TracklistPlaceDto {
+                kind: crate::dto::TracklistPlaceKindDto::Added,
+                index: 150,
+            },
+        },
+    );
+    let swapped = wait_for_tracklist("cross-section swap", &|list| {
         list.rows[0].id == queued && list.added[0].id == next
     });
-    bridge.remove_queued_entry(150).unwrap();
-    wait_for_tracklist("remove from a later page", &|list| {
+    assert_ne!(swapped.version, page.version);
+    dispatch_playback(
+        &bridge,
+        PlaybackBridgeCommand::RemoveQueuedEntry {
+            version: swapped.version,
+            index: 150,
+        },
+    );
+    let removed = wait_for_tracklist("remove from a later page", &|list| {
         list.added_count == 200 && list.added[0].id == page.added[1].id
     });
 
-    bridge.activate_tracklist_entry(Place::Tape(100)).unwrap();
-    wait_for_tracklist("activate the tape entry", &|list| list.head == Some(100));
-    bridge.activate_tracklist_entry(Place::Added(150)).unwrap();
+    dispatch_playback(
+        &bridge,
+        PlaybackBridgeCommand::ActivateTracklistEntry {
+            version: removed.version,
+            place: crate::dto::TracklistPlaceDto {
+                kind: crate::dto::TracklistPlaceKindDto::Tape,
+                index: 100,
+            },
+        },
+    );
+    let activated_tape =
+        wait_for_tracklist("activate the tape entry", &|list| list.head == Some(100));
+    dispatch_playback(
+        &bridge,
+        PlaybackBridgeCommand::ActivateTracklistEntry {
+            version: activated_tape.version,
+            place: crate::dto::TracklistPlaceDto {
+                kind: crate::dto::TracklistPlaceKindDto::Added,
+                index: 150,
+            },
+        },
+    );
     wait_for_tracklist("activate and consume queued entries", &|list| {
         list.head == Some(251) && list.added_count == 49
     });
@@ -482,7 +582,13 @@ fn the_bridge_pages_and_edits_playback_by_absolute_tracklist_position() {
     });
     bridge.queue_source("track".into(), current, true).unwrap();
     wait_for_tracklist("play next", &|list| list.added_count == 1);
-    bridge.read_tracklist_page(None, 0).unwrap();
+    dispatch_playback(
+        &bridge,
+        PlaybackBridgeCommand::ReadTracklistPage {
+            tape_start: None,
+            added_start: 0,
+        },
+    );
     wait_for_tracklist("follow the new head", &|list| list.visible_start == 201);
     bridge.clear_tracklist().unwrap();
     let cleared = wait_for_tracklist("clear upcoming and added entries", &|list| {
@@ -519,6 +625,7 @@ fn tag_management_changes_the_catalog() {
     ) else {
         unreachable!()
     };
+    let previous_version = app.library.version;
     let album_id = app.search.albums[0].id.clone();
     bridge.show_album(album_id.clone()).unwrap();
     let AppStateDto::Home(app) = wait_for_snapshot(
@@ -593,25 +700,48 @@ fn tag_management_changes_the_catalog() {
     bridge
         .add_album_to_tag(tag_id.clone(), album_id.clone())
         .unwrap();
-    bridge
-        .set_selected_tags(Some(vec![tag_id.clone()]))
-        .unwrap();
+    dispatch_library(
+        &bridge,
+        LibraryCommand::ShowTag {
+            tag_id: tag_id.clone(),
+        },
+    );
     wait_for_snapshot(
         &bridge,
         "tag tracks",
         |s| matches!(s, AppStateDto::Home(a) if matches!(&a.library.data, LibraryDataDto::Track(d) if d.total_count == 3)),
     );
-    bridge
-        .set_library_sort(MobileLibraryGroupBy::Track, "title", true)
-        .unwrap();
+    // A stale catalog version (from Albums before opening the tag) is ignored.
+    dispatch_library(
+        &bridge,
+        LibraryCommand::SortTracks {
+            version: previous_version,
+            attribute: TrackSortAttributeDto::Duration,
+            ascending: false,
+        },
+    );
+    dispatch_library(
+        &bridge,
+        LibraryCommand::SortTracks {
+            version: library_version(&bridge),
+            attribute: TrackSortAttributeDto::Title,
+            ascending: true,
+        },
+    );
     wait_for_snapshot(&bridge, "three tagged tracks sorted by title", |s| {
         matches!(s, AppStateDto::Home(a) if matches!(&a.library.data, LibraryDataDto::Track(d)
             if d.total_count == 3 && d.sort_attribute == TrackSortAttributeDto::Title)
+            && !a.library.local_only
             && a.tags.tags.iter().any(|tag| tag.summary.id == tag_id && tag.selected))
     });
-    bridge
-        .set_library_sort(MobileLibraryGroupBy::Track, "tagOrder", false)
-        .unwrap();
+    dispatch_library(
+        &bridge,
+        LibraryCommand::SortTracks {
+            version: library_version(&bridge),
+            attribute: TrackSortAttributeDto::TagOrder,
+            ascending: false,
+        },
+    );
     bridge
         .move_tracks_in_tag(tag_id.clone(), vec![third.clone()], "before", first.clone())
         .unwrap();
@@ -754,7 +884,7 @@ fn the_observer_pushes_the_state_then_only_what_changed() {
         m["patch"]["autoDownloadMarginBytes"] == 20_000_000_000_u64
     });
 
-    bridge.set_local_only(true).unwrap();
+    dispatch_library(&bridge, LibraryCommand::SetLocalOnly { local_only: true });
     received("the local-only filter", &|m| {
         m["patch"]["library"]["localOnly"] == true
     });
@@ -807,15 +937,60 @@ fn selected_tags_downloads_keep_the_whole_selection() {
     assert!(parse_scope("tags", "a,b".into()).is_err());
 }
 
+fn app_snapshot(bridge: &MobileBridge) -> Box<crate::dto::AppDto> {
+    let AppStateDto::Home(app) = bridge.snapshot().unwrap() else {
+        panic!("expected an open library");
+    };
+    app
+}
+
+fn library_version(bridge: &MobileBridge) -> CatalogVersion {
+    app_snapshot(bridge).library.version
+}
+
+fn dispatch_library(bridge: &MobileBridge, command: LibraryCommand) {
+    bridge
+        .dispatch_library(serde_json::from_str(&serde_json::to_string(&command).unwrap()).unwrap())
+        .unwrap();
+}
+
+fn dispatch_playback(bridge: &MobileBridge, command: PlaybackBridgeCommand) {
+    bridge
+        .dispatch_playback(serde_json::from_str(&serde_json::to_string(&command).unwrap()).unwrap())
+        .unwrap();
+}
+
 #[test]
-fn a_chosen_sort_attribute_has_its_order() {
-    assert_eq!(
-        parse_track_sort("year", false).unwrap(),
-        TrackSortOrder::new(TrackSort::Year, false)
+fn mobile_command_types_are_current() {
+    use ts_rs::{Config, TS};
+    let config = Config::default();
+    let mut types = String::from(
+        "// Generated by the tape-mobile mobile_command_types_are_current test.\n\
+         export type CatalogVersion = string & { readonly __brand: \"CatalogVersion\" };\n\
+         export type TracklistVersion = string & { readonly __brand: \"TracklistVersion\" };\n\
+         export type PlayerVersion = string & { readonly __brand: \"PlayerVersion\" };\n",
     );
-    assert_eq!(
-        parse_album_sort("artist", true).unwrap(),
-        AlbumSortOrder::new(AlbumSort::Artist, true)
-    );
-    assert!(parse_track_sort("name", true).is_err());
+    for declaration in [
+        LibraryGroupByDto::decl(&config),
+        TrackSortAttributeDto::decl(&config),
+        AlbumSortAttributeDto::decl(&config),
+        crate::dto::TracklistPlaceKindDto::decl(&config),
+        TracklistPlaceDto::decl(&config),
+        LibraryCommand::decl(&config),
+        PlaybackBridgeCommand::decl(&config),
+    ] {
+        types.push_str("export ");
+        types.push_str(&declaration);
+        types.push('\n');
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/library-command.ts");
+    if std::env::var_os("TAPE_GENERATE_MOBILE_TYPES").is_some() {
+        std::fs::write(path, types).unwrap();
+    } else {
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            types,
+            "regenerate with TAPE_GENERATE_MOBILE_TYPES=1 cargo test -p tape-mobile mobile_command_types_are_current"
+        );
+    }
 }

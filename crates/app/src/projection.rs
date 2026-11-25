@@ -107,7 +107,9 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
         return Ok(());
     }
     let catalog_changed = shown.as_ref().is_none_or(|shown| {
-        shown.catalog.page != wanted.page || shown.catalog.library != wanted.library
+        shown.catalog.version != wanted.version
+            || shown.catalog.page != wanted.page
+            || shown.catalog.library != wanted.library
     });
     let failures = if catalog_changed || panel_request.is_some() {
         crate::files::downloads::failures(state)
@@ -120,11 +122,7 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
         let known = shown
             .as_ref()
             .filter(|shown| catalog::same_listing(&shown.catalog, &wanted))
-            .and_then(|shown| {
-                state
-                    .catalog
-                    .read(|view| catalog::known_of(view, &shown.catalog.library.shown))
-            });
+            .and_then(|_| state.catalog.read(catalog::known_of));
         Some(catalog::catalog_view(&state.library, &wanted, &failures, known).await?)
     } else {
         None

@@ -10,10 +10,10 @@ use gpui::{
     relative, transparent_black,
 };
 use tape_app::{
-    AlbumRowViewModel, AppCommand, CatalogRequest, CatalogViewModel, CommandSender, DeviceSettings,
-    DownloadPlan, DownloadsViewModel, JoiningViewModel, LibraryInfoViewModel, OnboardingCommand,
-    Page, PlayerViewModel, RemovalPlan, StatusViewModel, TagViewModel, TagsViewModel, TapeApp,
-    TapeMode, TrackTagsViewModel, TracklistViewModel,
+    AlbumRowViewModel, AppCommand, CatalogViewModel, CommandSender, DeviceSettings, DownloadPlan,
+    DownloadsViewModel, JoiningViewModel, LibraryInfoViewModel, OnboardingCommand, Page,
+    PlayerViewModel, RemovalPlan, RequestType, StatusViewModel, TagViewModel, TagsViewModel,
+    TapeApp, TapeMode, TrackTagsViewModel, TracklistViewModel,
 };
 
 use crate::components::metadata_editor::EditorOrigin;
@@ -97,7 +97,8 @@ pub(crate) struct TapeRoot {
     pub(crate) home_view: Option<tape_app::HomeViewModel>,
     pub(crate) tracklist_view: TracklistViewModel,
     pub(crate) tags_view: TagsViewModel,
-    pending_catalog: Option<CatalogRequest>,
+    pending_request: Option<RequestType>,
+    pending_local_only: Option<bool>,
     /// The tags of the track a tag menu shows: valid for it only when the
     /// `track_id` is the menu's.
     pub(crate) track_tags: TrackTagsViewModel,
@@ -193,6 +194,7 @@ pub(crate) struct TagPicker {
 pub(crate) struct TrackContextMenuContext {
     pub(crate) track_id: TrackId,
     pub(crate) panel_page: Option<Page>,
+    pub(crate) catalog_version: tape_app::CatalogVersion,
     pub(crate) track_title: String,
     /// What downloading and removing act on: the selection, if the row is
     /// in it, else the track.
@@ -243,7 +245,10 @@ pub(crate) enum ImportState {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ProgressInteractionState {
     Idle,
-    Dragging { ratio: f32 },
+    Dragging {
+        version: tape_app::PlayerVersion,
+        ratio: f32,
+    },
 }
 
 impl TapeRoot {
@@ -264,7 +269,8 @@ impl TapeRoot {
             home_view: None,
             tracklist_view: Default::default(),
             tags_view: Default::default(),
-            pending_catalog: None,
+            pending_request: None,
+            pending_local_only: None,
             track_tags: TrackTagsViewModel::default(),
             status_view: Default::default(),
             settings: Default::default(),
@@ -587,10 +593,10 @@ impl Render for TapeRoot {
                                                             DetailView::FullPanel,
                                                             cx,
                                                         ),
-                                                    CatalogViewModel::Album(_) => {
+                                                    CatalogViewModel::Album { .. } => {
                                                         self.render_album_detail(cx)
                                                     }
-                                                    CatalogViewModel::Artist(_) => {
+                                                    CatalogViewModel::Artist { .. } => {
                                                         self.render_artist_detail(cx)
                                                     }
                                                     // Under a page, home is not drawn.

@@ -114,7 +114,12 @@ impl TapeRoot {
         })
         .on_mouse_down(
             gpui::MouseButton::Right,
-            Self::track_context_menu_opener(track, panel_page.clone(), cx),
+            Self::track_context_menu_opener(
+                track,
+                panel_page.clone(),
+                self.catalog_view.version(),
+                cx,
+            ),
         )
         .when(
             in_panel && playable && self.tracklist_view.total_count > 0,
@@ -607,7 +612,7 @@ impl LoadTimes {
             CatalogViewModel::Tracks(_) => 0,
             CatalogViewModel::Albums(_) => 1,
             CatalogViewModel::Artists(_) => 2,
-            CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => return None,
+            CatalogViewModel::Album { .. } | CatalogViewModel::Artist { .. } => return None,
         };
         Some(&mut self.0[index])
     }
@@ -720,7 +725,7 @@ impl TapeRoot {
         let Some(listing) = self.catalog_view.listing() else {
             return;
         };
-        let place = listing.place.clone();
+        let version = listing.version;
         let loaded = &listing.visible_range;
         let total = listing.total_count;
         if !(loaded.start <= visible.start && visible.end <= loaded.end) {
@@ -732,7 +737,7 @@ impl TapeRoot {
             log::info!("asking for rows {window:?} (rows {visible:?} on screen)");
             // Recorded once sent: a window that was not sent is asked again.
             if self.dispatch(AppCommand::Catalog(CatalogCommand::SetRange {
-                listing: place,
+                version,
                 range: window.clone(),
             })) {
                 self.requested_rows = Some(PendingRows {

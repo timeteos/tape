@@ -2,16 +2,17 @@ use std::future::Future;
 use std::sync::Mutex;
 
 use tape_app::{
-    AppCommand, AppView, CatalogCommand, CatalogRequest, CollectionKind, CommandView,
+    AppCommand, AppView, CatalogCommand, CatalogVersion, CollectionKind, CommandView,
     DeviceSettingsChange, DownloadScope, FileCommand, GroupBy, NewTagContent, NotificationCommand,
-    OnboardingCommand, Order, Page, PlaybackCommand, RequestType, StateView, TagCommand,
-    TagSelection, TapeApp,
+    OnboardingCommand, Order, Page, PlaybackCommand, PlayerVersion, RequestType, StateView,
+    TagCommand, TagSelection, TapeApp, TracklistVersion,
 };
 use tape_core::{AlbumSort, AlbumSortOrder, Placement, TagId, TrackId, TrackSort, TrackSortOrder};
 use tape_player::Place;
 
 use crate::dto::{
-    AppStateDto, DownloadPlanDto, ListeningStatsDto, RemovalPlanDto, StatsPeriodDto, StorageDto,
+    AlbumSortAttributeDto, AppStateDto, DownloadPlanDto, LibraryGroupByDto, ListeningStatsDto,
+    RemovalPlanDto, StatsPeriodDto, StorageDto, TrackSortAttributeDto, TracklistPlaceDto,
 };
 use crate::observer::{ObserverHandle, SnapshotCallback};
 use crate::{MobileBridgeError, MobileBridgeResult};
@@ -64,42 +65,102 @@ fn wait<T>(read: impl Future<Output = T>) -> MobileBridgeResult<T> {
     Ok(runtime.block_on(read))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MobileLibraryGroupBy {
-    Track,
-    Album,
-    Artist,
+#[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize, ts_rs::TS))]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+pub enum LibraryCommand {
+    ShowGroup {
+        group: LibraryGroupByDto,
+    },
+    ShowTag {
+        tag_id: String,
+    },
+    SetLocalOnly {
+        local_only: bool,
+    },
+    SetRange {
+        #[cfg_attr(test, ts(type = "CatalogVersion"))]
+        version: CatalogVersion,
+        start: u32,
+        end: u32,
+    },
+    SortTracks {
+        #[cfg_attr(test, ts(type = "CatalogVersion"))]
+        version: CatalogVersion,
+        attribute: TrackSortAttributeDto,
+        ascending: bool,
+    },
+    SortAlbums {
+        #[cfg_attr(test, ts(type = "CatalogVersion"))]
+        version: CatalogVersion,
+        attribute: AlbumSortAttributeDto,
+        ascending: bool,
+    },
 }
 
-fn parse_track_sort(name: &str, ascending: bool) -> MobileBridgeResult<TrackSortOrder> {
-    let key = match name {
-        "tagOrder" => TrackSort::TagOrder,
-        "artist" => TrackSort::Artist,
-        "title" => TrackSort::Title,
-        "album" => TrackSort::Album,
-        "year" => TrackSort::Year,
-        "duration" => TrackSort::Duration,
-        other => {
-            return Err(MobileBridgeError::new(format!(
-                "unknown track sort: {other}"
-            )));
-        }
-    };
-    Ok(TrackSortOrder::new(key, ascending))
+#[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize, ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "PlaybackCommand"))]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+pub enum PlaybackBridgeCommand {
+    PlayView {
+        #[cfg_attr(test, ts(type = "CatalogVersion"))]
+        version: CatalogVersion,
+        random: bool,
+    },
+    Seek {
+        #[cfg_attr(test, ts(type = "PlayerVersion"))]
+        version: PlayerVersion,
+        #[cfg_attr(test, ts(type = "number"))]
+        position_ms: u64,
+    },
+    ReadTracklistPage {
+        tape_start: Option<u32>,
+        added_start: u32,
+    },
+    ActivateTracklistEntry {
+        #[cfg_attr(test, ts(type = "TracklistVersion"))]
+        version: TracklistVersion,
+        place: TracklistPlaceDto,
+    },
+    SwapTracklistPlaces {
+        #[cfg_attr(test, ts(type = "TracklistVersion"))]
+        version: TracklistVersion,
+        first: TracklistPlaceDto,
+        second: TracklistPlaceDto,
+    },
+    RemoveQueuedEntry {
+        #[cfg_attr(test, ts(type = "TracklistVersion"))]
+        version: TracklistVersion,
+        index: u32,
+    },
 }
 
-fn parse_album_sort(name: &str, ascending: bool) -> MobileBridgeResult<AlbumSortOrder> {
-    let key = match name {
-        "title" => AlbumSort::Title,
-        "artist" => AlbumSort::Artist,
-        "year" => AlbumSort::Year,
-        other => {
-            return Err(MobileBridgeError::new(format!(
-                "unknown album sort: {other}"
-            )));
-        }
-    };
-    Ok(AlbumSortOrder::new(key, ascending))
+fn track_sort(attribute: TrackSortAttributeDto) -> TrackSort {
+    match attribute {
+        TrackSortAttributeDto::TagOrder => TrackSort::TagOrder,
+        TrackSortAttributeDto::Title => TrackSort::Title,
+        TrackSortAttributeDto::Artist => TrackSort::Artist,
+        TrackSortAttributeDto::Album => TrackSort::Album,
+        TrackSortAttributeDto::Year => TrackSort::Year,
+        TrackSortAttributeDto::Duration => TrackSort::Duration,
+    }
+}
+
+fn album_sort(attribute: AlbumSortAttributeDto) -> AlbumSort {
+    match attribute {
+        AlbumSortAttributeDto::Title => AlbumSort::Title,
+        AlbumSortAttributeDto::Artist => AlbumSort::Artist,
+        AlbumSortAttributeDto::Year => AlbumSort::Year,
+    }
 }
 
 fn playback_order(random: bool) -> Order {
@@ -184,101 +245,98 @@ impl MobileBridge {
         AppStateDto::try_from(self.shell.view_state())
     }
 
-    /// Show a listing of the library, in the order the app remembers for it.
-    /// Closes any page.
-    pub fn set_library_group_by(&self, group_by: MobileLibraryGroupBy) -> MobileBridgeResult<()> {
-        let group = match group_by {
-            MobileLibraryGroupBy::Track => GroupBy::Track,
-            MobileLibraryGroupBy::Album => GroupBy::Album,
-            MobileLibraryGroupBy::Artist => GroupBy::Artist,
+    /// Translate a typed mobile Library command directly into a core command.
+    pub fn dispatch_library(&self, command: LibraryCommand) -> MobileBridgeResult<()> {
+        use LibraryCommand::*;
+
+        let command = match command {
+            ShowGroup { group } => CatalogCommand::Show(RequestType::FullLibrary(match group {
+                LibraryGroupByDto::Track => GroupBy::Track,
+                LibraryGroupByDto::Album => GroupBy::Album,
+                LibraryGroupByDto::Artist => GroupBy::Artist,
+            })),
+            ShowTag { tag_id } => {
+                CatalogCommand::Show(RequestType::TagView(TagSelection::new(vec![tag_id.into()])))
+            }
+            SetLocalOnly { local_only } => CatalogCommand::SetLocalOnly(local_only),
+            SetRange {
+                version,
+                start,
+                end,
+            } if end >= start => CatalogCommand::SetRange {
+                version,
+                range: start as usize..end as usize,
+            },
+            SetRange { .. } => return Err(MobileBridgeError::new("invalid listing range")),
+            SortTracks {
+                version,
+                attribute,
+                ascending,
+            } => CatalogCommand::SortTracks {
+                version,
+                first: TrackSortOrder::new(track_sort(attribute), ascending),
+            },
+            SortAlbums {
+                version,
+                attribute,
+                ascending,
+            } => CatalogCommand::SortAlbums {
+                version,
+                first: AlbumSortOrder::new(album_sort(attribute), ascending),
+            },
         };
-        let app = self.app_command_view()?;
-        let mut request = app.views.tags.view.request;
-        request.request = RequestType::FullLibrary(group);
-        app.commands
-            .dispatch(AppCommand::Catalog(CatalogCommand::Show(request)))?;
-        Ok(())
+        self.dispatch_app(AppCommand::Catalog(command))
     }
 
-    /// Sort the `group_by` listing (tracks or albums), which must be the one
-    /// shown, by this attribute first, the previous order breaking ties.
-    pub fn set_library_sort(
-        &self,
-        group_by: MobileLibraryGroupBy,
-        attribute: &str,
-        ascending: bool,
-    ) -> MobileBridgeResult<()> {
-        let app = self.app_command_view()?;
-        let sort = match group_by {
-            MobileLibraryGroupBy::Track => {
-                let Some(listing) = app.views.catalog.view.listing() else {
-                    return Ok(());
-                };
-                CatalogCommand::SetTrackSort {
-                    view: listing.place.request.clone(),
-                    first: parse_track_sort(attribute, ascending)?,
+    /// Translate a typed, state-versioned mobile Playback command directly into a core command.
+    pub fn dispatch_playback(&self, command: PlaybackBridgeCommand) -> MobileBridgeResult<()> {
+        use PlaybackBridgeCommand::*;
+
+        let command = match command {
+            PlayView { version, random } => PlaybackCommand::Play {
+                version,
+                order: playback_order(random),
+            },
+            Seek {
+                version,
+                position_ms,
+            } => PlaybackCommand::Seek {
+                version,
+                position_ms,
+            },
+            ReadTracklistPage {
+                tape_start,
+                added_start,
+            } => PlaybackCommand::ReadTracklistPage {
+                tape_start: tape_start.map(|index| index as usize),
+                added_start: added_start as usize,
+            },
+            ActivateTracklistEntry { version, place } => match Place::from(place) {
+                Place::Tape(position) => {
+                    PlaybackCommand::ActivateTracklistEntry { version, position }
                 }
-            }
-            MobileLibraryGroupBy::Album => {
-                CatalogCommand::SetAlbumSort(parse_album_sort(attribute, ascending)?)
-            }
-            MobileLibraryGroupBy::Artist => {
-                return Err(MobileBridgeError::new("artists have no sort"));
-            }
+                Place::Added(index) => PlaybackCommand::ActivateQueuedEntry { version, index },
+            },
+            SwapTracklistPlaces {
+                version,
+                first,
+                second,
+            } => PlaybackCommand::SwapTracklistPlaces {
+                version,
+                first: Place::from(first),
+                second: Place::from(second),
+            },
+            RemoveQueuedEntry { version, index } => PlaybackCommand::RemoveQueuedEntry {
+                version,
+                index: index as usize,
+            },
         };
-        app.commands.dispatch(AppCommand::Catalog(sort))?;
-        Ok(())
+        self.dispatch_app(AppCommand::Playback(command))
     }
 
     /// Go back from an album or artist page to the listing.
     pub fn close_page(&self) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::Catalog(CatalogCommand::ClosePage))
-    }
-
-    /// Ask for other rows of the listing shown.
-    pub fn set_library_visible_range(&self, start: u32, end: u32) -> MobileBridgeResult<()> {
-        let StateView::App(app) = self.shell.view_state() else {
-            return Ok(());
-        };
-        let Some(listing) = app
-            .views
-            .catalog
-            .view
-            .listing()
-            .map(|listing| listing.place.clone())
-        else {
-            return Ok(());
-        };
-        self.dispatch_app(AppCommand::Catalog(CatalogCommand::SetRange {
-            listing,
-            range: start as usize..end as usize,
-        }))
-    }
-
-    pub fn set_selected_tags(&self, tag_ids: Option<Vec<String>>) -> MobileBridgeResult<()> {
-        let app = self.app_command_view()?;
-        let request = match tag_ids {
-            Some(ids) => RequestType::TagView(TagSelection::new(
-                ids.into_iter().map(TagId::from).collect(),
-            )),
-            None => RequestType::FullLibrary(app.views.settings.view.all_music_group_by),
-        };
-        let request = CatalogRequest {
-            request,
-            local_only: app.views.tags.view.request.local_only,
-        };
-        app.commands
-            .dispatch(AppCommand::Catalog(CatalogCommand::Show(request)))?;
-        Ok(())
-    }
-
-    pub fn set_local_only(&self, local_only: bool) -> MobileBridgeResult<()> {
-        let app = self.app_command_view()?;
-        let mut request = app.views.tags.view.request;
-        request.local_only = local_only;
-        app.commands
-            .dispatch(AppCommand::Catalog(CatalogCommand::Show(request)))?;
-        Ok(())
     }
 
     /// Create a tag with its first content in one command: `content_kind`
@@ -432,12 +490,6 @@ impl MobileBridge {
         )))
     }
 
-    pub fn play_view(&self, random: bool) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Playback(PlaybackCommand::Play(playback_order(
-            random,
-        ))))
-    }
-
     pub fn play_collection(&self, kind: &str, id: String, random: bool) -> MobileBridgeResult<()> {
         let order = playback_order(random);
         let command = match parse_collection_kind(kind)? {
@@ -523,40 +575,6 @@ impl MobileBridge {
 
     pub fn toggle_playback(&self) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::Playback(PlaybackCommand::TogglePlayback))
-    }
-
-    pub fn seek_playback(&self, position_ms: u64) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Playback(PlaybackCommand::Seek(position_ms)))
-    }
-
-    pub fn read_tracklist_page(
-        &self,
-        tape_start: Option<usize>,
-        added_start: usize,
-    ) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Playback(PlaybackCommand::ReadTracklistPage {
-            tape_start,
-            added_start,
-        }))
-    }
-
-    pub fn activate_tracklist_entry(&self, place: Place) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Playback(match place {
-            Place::Tape(index) => PlaybackCommand::ActivateTracklistEntry(index),
-            Place::Added(index) => PlaybackCommand::ActivateQueuedEntry(index),
-        }))
-    }
-
-    pub fn swap_tracklist_places(&self, first: Place, second: Place) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Playback(PlaybackCommand::SwapTracklistPlaces(
-            first, second,
-        )))
-    }
-
-    pub fn remove_queued_entry(&self, index: usize) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Playback(PlaybackCommand::RemoveQueuedEntry(
-            index,
-        )))
     }
 
     pub fn clear_queue(&self) -> MobileBridgeResult<()> {

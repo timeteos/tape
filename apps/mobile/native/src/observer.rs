@@ -249,8 +249,8 @@ impl AppViews {
         });
         if let Some(catalog) = catalog {
             let local_only = tags.as_ref().map_or_else(
-                || self.tags.borrow().request.local_only,
-                |tags| tags.request.local_only,
+                || self.tags.borrow().local_only,
+                |tags| tags.local_only,
             );
             fields.insert("library", json(LibraryViewDto::new(catalog, local_only)));
         }

@@ -423,9 +423,9 @@ impl TapeApp {
                 crate::RequestType::FullLibrary(settings.all_music_group_by),
             )
         });
-        state
-            .catalog_state
-            .update(|catalog| catalog.show(shown, false));
+        state.catalog_state.update(|catalog| {
+            catalog.show(shown, false);
+        });
         crate::projection::compute_library(&state)
             .await
             .map_err(|error| AppError::Failed(format!("failed to load the library: {error}")))?;

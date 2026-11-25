@@ -3,9 +3,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use tape_app::TapeAppConfig;
-use tape_player::Place;
 
-use crate::commands::{MobileLibraryGroupBy, parse_collection_kind, parse_scope};
+use crate::commands::{parse_collection_kind, parse_scope};
 use crate::dto::StatsPeriodDto;
 use crate::{MobileBridge, MobileBridgeError, MobileBridgeResult, open_android_app_shell};
 
@@ -81,22 +80,21 @@ pub fn native_get_snapshot() -> MobileBridgeResult<String> {
 }
 
 #[uniffi::export]
-pub fn native_set_library_group_by(group_by: String) -> MobileBridgeResult<()> {
-    run_catching("nativeSetLibraryGroupBy", || {
-        let group_by = parse_group_by(group_by)?;
-        with_bridge(|bridge| bridge.set_library_group_by(group_by))
+pub fn native_dispatch_library(json: String) -> MobileBridgeResult<()> {
+    run_catching("nativeDispatchLibrary", || {
+        let command = serde_json::from_str(&json)
+            .map_err(|error| MobileBridgeError::new(format!("invalid library command: {error}")))?;
+        with_bridge(|bridge| bridge.dispatch_library(command))
     })
 }
 
 #[uniffi::export]
-pub fn native_set_library_sort(
-    group_by: String,
-    attribute: String,
-    ascending: bool,
-) -> MobileBridgeResult<()> {
-    run_catching("nativeSetLibrarySort", || {
-        let group_by = parse_group_by(group_by)?;
-        with_bridge(|bridge| bridge.set_library_sort(group_by, &attribute, ascending))
+pub fn native_dispatch_playback(json: String) -> MobileBridgeResult<()> {
+    run_catching("nativeDispatchPlayback", || {
+        let command = serde_json::from_str(&json).map_err(|error| {
+            MobileBridgeError::new(format!("invalid playback command: {error}"))
+        })?;
+        with_bridge(|bridge| bridge.dispatch_playback(command))
     })
 }
 
@@ -104,37 +102,6 @@ pub fn native_set_library_sort(
 pub fn native_close_page() -> MobileBridgeResult<()> {
     run_catching("nativeClosePage", || {
         with_bridge(|bridge| bridge.close_page())
-    })
-}
-
-#[uniffi::export]
-pub fn native_set_library_visible_range(start: i32, end: i32) -> MobileBridgeResult<()> {
-    run_catching("nativeSetLibraryVisibleRange", || {
-        let (start, end) = checked_range(start, end)?;
-        with_bridge(|bridge| bridge.set_library_visible_range(start, end))
-    })
-}
-
-#[uniffi::export]
-pub fn native_set_selected_tags(tag_ids_json: Option<String>) -> MobileBridgeResult<()> {
-    run_catching("nativeSetSelectedTags", || {
-        let tag_ids = tag_ids_json.map(|json| {
-            serde_json::from_str::<Vec<String>>(&json).map_err(|error| {
-                MobileBridgeError::new(format!("parse selected tag ids failed: {error}"))
-            })
-        });
-        let tag_ids = match tag_ids {
-            Some(result) => Some(result?),
-            None => None,
-        };
-        with_bridge(|bridge| bridge.set_selected_tags(tag_ids))
-    })
-}
-
-#[uniffi::export]
-pub fn native_set_local_only(local_only: bool) -> MobileBridgeResult<()> {
-    run_catching("nativeSetLocalOnly", || {
-        with_bridge(|bridge| bridge.set_local_only(local_only))
     })
 }
 
@@ -272,13 +239,6 @@ pub fn native_play_track(track_id: String) -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
-pub fn native_play_view(random: bool) -> MobileBridgeResult<()> {
-    run_catching("nativePlayView", || {
-        with_bridge(|bridge| bridge.play_view(random))
-    })
-}
-
-#[uniffi::export]
 pub fn native_play_collection(kind: String, id: String, random: bool) -> MobileBridgeResult<()> {
     run_catching("nativePlayCollection", || {
         with_bridge(|bridge| bridge.play_collection(&kind, id, random))
@@ -289,56 +249,6 @@ pub fn native_play_collection(kind: String, id: String, random: bool) -> MobileB
 pub fn native_toggle_playback() -> MobileBridgeResult<()> {
     run_catching("nativeTogglePlayback", || {
         with_bridge(|bridge| bridge.toggle_playback())
-    })
-}
-
-#[uniffi::export]
-pub fn native_seek_playback(position_ms: f64) -> MobileBridgeResult<()> {
-    run_catching("nativeSeekPlayback", || {
-        let position_ms = checked_millis(position_ms)?;
-        with_bridge(|bridge| bridge.seek_playback(position_ms))
-    })
-}
-
-#[uniffi::export]
-pub fn native_read_tracklist_page(
-    tape_start: Option<f64>,
-    added_start: f64,
-) -> MobileBridgeResult<()> {
-    run_catching("nativeReadTracklistPage", || {
-        let tape_start = tape_start.map(checked_tracklist_index).transpose()?;
-        let added_start = checked_tracklist_index(added_start)?;
-        with_bridge(|bridge| bridge.read_tracklist_page(tape_start, added_start))
-    })
-}
-
-#[uniffi::export]
-pub fn native_activate_tracklist_entry(kind: String, index: f64) -> MobileBridgeResult<()> {
-    run_catching("nativeActivateTracklistEntry", || {
-        let place = tracklist_place(&kind, index)?;
-        with_bridge(|bridge| bridge.activate_tracklist_entry(place))
-    })
-}
-
-#[uniffi::export]
-pub fn native_swap_tracklist_places(
-    first_kind: String,
-    first_index: f64,
-    second_kind: String,
-    second_index: f64,
-) -> MobileBridgeResult<()> {
-    run_catching("nativeSwapTracklistPlaces", || {
-        let first = tracklist_place(&first_kind, first_index)?;
-        let second = tracklist_place(&second_kind, second_index)?;
-        with_bridge(|bridge| bridge.swap_tracklist_places(first, second))
-    })
-}
-
-#[uniffi::export]
-pub fn native_remove_queued_entry(index: f64) -> MobileBridgeResult<()> {
-    run_catching("nativeRemoveQueuedEntry", || {
-        let index = checked_tracklist_index(index)?;
-        with_bridge(|bridge| bridge.remove_queued_entry(index))
     })
 }
 
@@ -563,57 +473,6 @@ fn run_catching<T>(
                 "panic in {label}: {reason}"
             )))
         }
-    }
-}
-
-fn parse_group_by(value: String) -> MobileBridgeResult<MobileLibraryGroupBy> {
-    match value.as_str() {
-        "track" => Ok(MobileLibraryGroupBy::Track),
-        "album" => Ok(MobileLibraryGroupBy::Album),
-        "artist" => Ok(MobileLibraryGroupBy::Artist),
-        other => Err(MobileBridgeError::new(format!(
-            "unknown library group: {other}"
-        ))),
-    }
-}
-
-fn checked_range(start: i32, end: i32) -> MobileBridgeResult<(u32, u32)> {
-    if start < 0 || end < 0 || end < start {
-        return Err(MobileBridgeError::new(format!(
-            "invalid visible range {start}..{end}"
-        )));
-    }
-
-    Ok((start as u32, end as u32))
-}
-
-fn checked_millis(value: f64) -> MobileBridgeResult<u64> {
-    if !value.is_finite() || value < 0.0 {
-        return Err(MobileBridgeError::new(format!(
-            "invalid playback position: {value}"
-        )));
-    }
-
-    Ok(value.round() as u64)
-}
-
-fn checked_tracklist_index(value: f64) -> MobileBridgeResult<usize> {
-    if !(0.0..=f64::from(u32::MAX)).contains(&value) || value.fract() != 0.0 {
-        return Err(MobileBridgeError::new(format!(
-            "invalid tracklist index: {value}"
-        )));
-    }
-    Ok(value as usize)
-}
-
-fn tracklist_place(kind: &str, index: f64) -> MobileBridgeResult<Place> {
-    let index = checked_tracklist_index(index)?;
-    match kind {
-        "tape" => Ok(Place::Tape(index)),
-        "added" => Ok(Place::Added(index)),
-        _ => Err(MobileBridgeError::new(format!(
-            "unknown tracklist place: {kind}"
-        ))),
     }
 }
 

@@ -26,7 +26,7 @@ const TEXT_MIN_WIDTH: f32 = 172.;
 impl TapeRoot {
     pub(crate) fn render_album_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let album = match &self.catalog_view {
-            CatalogViewModel::Album(album) => album,
+            CatalogViewModel::Album { album, .. } => album,
             _ => return div().into_any_element(),
         };
         self.render_album(album, DetailView::Page, cx)

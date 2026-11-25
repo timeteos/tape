@@ -1,8 +1,8 @@
 use super::*;
 use gpui::{point, px, size};
 use tape_app::{
-    AlbumViewModel, AlbumsViewModel, ListingMetadata, ListingWindow, TracksViewModel,
-    default_album_sort, default_track_sort,
+    AlbumViewModel, AlbumsViewModel, CatalogVersion, ListingMetadata, ListingWindow, TagSelection,
+    TracksViewModel, default_album_sort, default_track_sort,
 };
 use tape_core::TagId;
 
@@ -10,55 +10,58 @@ fn at(y: f32) -> Point<Pixels> {
     point(px(0.), px(y))
 }
 
-fn place(tags: Option<&[&str]>, group: GroupBy, epoch: u64) -> ListingPlace {
+fn tracks(tags: Option<&[&str]>, local_only: bool) -> CatalogViewModel {
     let request = match tags {
-        Some(ids) => RequestType::TagView(tape_app::TagSelection::new(
+        Some(ids) => RequestType::TagView(TagSelection::new(
             ids.iter().map(|id| TagId::from(*id)).collect(),
         )),
-        None => RequestType::FullLibrary(group),
+        None => RequestType::FullLibrary(GroupBy::Track),
     };
-    ListingPlace { request, epoch }
-}
-
-fn tracks(tags: Option<&[&str]>, epoch: u64) -> CatalogViewModel {
+    let sort = default_track_sort();
     CatalogViewModel::Tracks(TracksViewModel {
         window: ListingWindow {
             metadata: ListingMetadata {
-                place: place(tags, GroupBy::Track, epoch),
+                request,
+                local_only,
                 ..Default::default()
             },
             ..Default::default()
         },
-        sort: default_track_sort(),
+        sort,
     })
 }
 
-fn albums(tags: Option<&[&str]>, epoch: u64) -> CatalogViewModel {
+fn albums(local_only: bool) -> CatalogViewModel {
+    let sort = default_album_sort();
     CatalogViewModel::Albums(AlbumsViewModel {
         window: ListingWindow {
             metadata: ListingMetadata {
-                place: place(tags, GroupBy::Album, epoch),
+                request: RequestType::FullLibrary(GroupBy::Album),
+                local_only,
                 ..Default::default()
             },
             ..Default::default()
         },
-        sort: default_album_sort(),
+        sort,
         ..Default::default()
     })
 }
 
 fn album_page() -> CatalogViewModel {
-    CatalogViewModel::Album(AlbumViewModel {
-        id: AlbumId::from("album"),
-        name: String::new(),
-        artist_name: String::new(),
-        year: None,
-        artwork_path: None,
-        cover: None,
-        files: Default::default(),
-        tracks: Vec::new(),
-        discs: Vec::new(),
-    })
+    CatalogViewModel::Album {
+        version: CatalogVersion::default(),
+        album: AlbumViewModel {
+            id: AlbumId::from("album"),
+            name: String::new(),
+            artist_name: String::new(),
+            year: None,
+            artwork_path: None,
+            cover: None,
+            files: Default::default(),
+            tracks: Vec::new(),
+            discs: Vec::new(),
+        },
+    }
 }
 
 fn list_geometry(row_height: f32) -> ScrollGeometry {
@@ -99,8 +102,8 @@ fn sync_grid(
 fn a_tag_selection_keeps_its_own_position() {
     let mut scroll = ListingScroll::default();
     let geometry = list_geometry(40.);
-    let library = tracks(None, 0);
-    let selected = tracks(Some(&["1"]), 1);
+    let library = tracks(None, false);
+    let selected = tracks(Some(&["1"]), false);
 
     scroll.show(&library);
     sync_grid(&scroll.tracks, 0., geometry, 100, 400.);
@@ -127,19 +130,19 @@ fn a_tag_selection_keeps_its_own_position() {
 }
 
 #[test]
-fn another_epoch_goes_to_the_top_and_new_rows_stay() {
+fn another_listing_key_goes_to_the_top_and_new_rows_stay() {
     let mut scroll = ListingScroll::default();
     let geometry = list_geometry(40.);
-    scroll.show(&tracks(None, 0));
+    scroll.show(&tracks(None, false));
     sync_grid(&scroll.tracks, 0., geometry, 100, 400.);
     sync_grid(&scroll.tracks, -500., geometry, 100, 400.);
 
-    // Same place (same epoch): stays put.
-    assert!(!scroll.show(&tracks(None, 0)));
+    // Same view: stays put.
+    assert!(!scroll.show(&tracks(None, false)));
     assert_eq!(scroll.tracks.base_offset_y(), px(-500.));
 
-    // New epoch (sort or local_only changed): returns to the top.
-    assert!(scroll.show(&tracks(None, 1)));
+    // Different view (sort or local_only changed): returns to the top.
+    assert!(scroll.show(&tracks(None, true)));
     assert_eq!(
         sync_grid(&scroll.tracks, -500., geometry, 100, 400.),
         px(0.)
@@ -150,14 +153,14 @@ fn another_epoch_goes_to_the_top_and_new_rows_stay() {
 fn a_page_leaves_the_listing_where_it_was() {
     let mut scroll = ListingScroll::default();
     let geometry = grid_geometry(4, 240., 12.);
-    scroll.show(&albums(None, 0));
+    scroll.show(&albums(false));
     sync_grid(&scroll.albums, 0., geometry, 200, 600.);
     sync_grid(&scroll.albums, -300., geometry, 200, 600.);
 
     scroll.show(&album_page());
     assert_eq!(scroll.page.offset(), at(0.));
 
-    scroll.show(&albums(None, 0));
+    scroll.show(&albums(false));
     assert_eq!(
         sync_grid(&scroll.albums, -300., geometry, 200, 600.),
         px(-300.)
@@ -165,15 +168,15 @@ fn a_page_leaves_the_listing_where_it_was() {
 }
 
 #[test]
-fn a_dormant_position_under_an_older_epoch_is_dropped() {
+fn a_dormant_position_under_another_listing_key_is_dropped() {
     let mut scroll = ListingScroll::default();
     let geometry = list_geometry(40.);
-    scroll.show(&tracks(None, 0));
+    scroll.show(&tracks(None, false));
     sync_grid(&scroll.tracks, 0., geometry, 100, 400.);
     sync_grid(&scroll.tracks, -500., geometry, 100, 400.);
 
-    scroll.show(&tracks(Some(&["1"]), 1));
-    scroll.show(&tracks(None, 2));
+    scroll.show(&tracks(Some(&["1"]), false));
+    scroll.show(&tracks(None, true));
     assert_eq!(
         sync_grid(&scroll.tracks, -500., geometry, 100, 400.),
         px(0.)
@@ -183,11 +186,11 @@ fn a_dormant_position_under_an_older_epoch_is_dropped() {
 #[test]
 fn show_says_whether_the_rows_shown_changed() {
     let mut scroll = ListingScroll::default();
-    let library = tracks(None, 0);
+    let library = tracks(None, false);
     assert!(scroll.show(&library));
     assert!(!scroll.show(&library));
-    assert!(scroll.show(&tracks(None, 1)));
-    assert!(scroll.show(&tracks(Some(&["1"]), 2)));
+    assert!(scroll.show(&tracks(None, true)));
+    assert!(scroll.show(&tracks(Some(&["1"]), true)));
     assert!(scroll.show(&album_page()));
     assert!(!scroll.show(&album_page()));
 }

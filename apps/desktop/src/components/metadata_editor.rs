@@ -711,7 +711,10 @@ impl TapeRoot {
                         albums.push(album);
                     }
                 }
-                let page_open = matches!(&self.catalog_view, tape_app::CatalogViewModel::Album(a) if a.id == old);
+                let page_open = matches!(
+                    &self.catalog_view,
+                    tape_app::CatalogViewModel::Album { album: a, .. } if a.id == old
+                );
                 // The projection can already have closed the old page
                 // after the edit moved its tracks to the new album.
                 let still_open = page_open || self.catalog_view.listing().is_some();
@@ -737,8 +740,10 @@ impl TapeRoot {
                     if self.side_panel_page() == Some(Page::Artist(id)) {
                         self.close_side_panel(cx);
                     }
-                } else if matches!(&self.catalog_view, tape_app::CatalogViewModel::Artist(artist) if artist.id == id)
-                {
+                } else if matches!(
+                    &self.catalog_view,
+                    tape_app::CatalogViewModel::Artist { artist, .. } if artist.id == id
+                ) {
                     self.dispatch(AppCommand::Catalog(CatalogCommand::ClosePage));
                 }
             }

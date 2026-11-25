@@ -23,6 +23,7 @@ fn tracklist_pages_serialize_rows_with_metadata_and_absolute_places() {
         reported_on: Vec::new(),
     };
     let dto = TracklistDto::try_from(tape_app::TracklistViewModel {
+        version: Default::default(),
         replacement: Some(u64::MAX),
         total_count: 25,
         visible_range: 9..12,
@@ -228,6 +229,7 @@ fn library_header_carries_full_listing_totals_without_loaded_rows() {
     let view = tape_app::CatalogViewModel::Tracks(tape_app::TracksViewModel {
         window: tape_app::ListingWindow {
             metadata: tape_app::ListingMetadata {
+                request: tape_app::RequestType::FullLibrary(tape_app::GroupBy::Track),
                 local_only: true,
                 total_count: 400,
                 totals: tape_app::ListingTotals {
@@ -251,16 +253,15 @@ fn library_header_carries_full_listing_totals_without_loaded_rows() {
 #[test]
 fn library_view_names_the_tags_its_listing_was_read_under() {
     let listing = |tags: Option<Vec<tape_core::TagId>>| {
+        let request = match tags {
+            Some(ids) => tape_app::RequestType::TagView(tape_app::TagSelection::new(ids)),
+            None => tape_app::RequestType::FullLibrary(tape_app::GroupBy::Track),
+        };
         let view = tape_app::CatalogViewModel::Tracks(tape_app::TracksViewModel {
             window: tape_app::ListingWindow {
                 metadata: tape_app::ListingMetadata {
-                    place: tape_app::ListingPlace {
-                        request: tags.map_or(
-                            tape_app::RequestType::FullLibrary(tape_app::GroupBy::Track),
-                            |ids| tape_app::RequestType::TagView(tape_app::TagSelection::new(ids)),
-                        ),
-                        ..Default::default()
-                    },
+                    request,
+                    local_only: false,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -277,6 +278,11 @@ fn library_view_names_the_tags_its_listing_was_read_under() {
     assert_eq!(
         listing(Some(vec![tape_core::TagId("a".into())]))["listingTags"],
         serde_json::json!(["a"])
+    );
+    // Scroll key distinguishes all-tracks from untagged tracks.
+    assert_ne!(
+        listing(None)["scrollKey"],
+        listing(Some(Vec::new()))["scrollKey"]
     );
 }
 

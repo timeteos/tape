@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{Pixels, Point, ScrollHandle, Size, point, px};
-use tape_app::{CatalogViewModel, GroupBy, ListingPlace, RequestType};
+use tape_app::{AlbumSortSpec, CatalogViewModel, GroupBy, RequestType, TrackSortSpec};
 use tape_core::{AlbumId, ArtistId};
 
 /// Logical position in a uniform list or grid: independent of column count,
@@ -268,13 +268,39 @@ pub(crate) struct ListingScroll {
     /// The home page: it keeps its place while a page is open over it.
     pub home: ScrollHandle,
     shown: Option<Shown>,
-    /// Where each listing was when it was left, with the ordering epoch it had.
-    left: HashMap<RequestType, (u64, ScrollAnchor)>,
+    /// Where each listing was when it was left, with the structural key it had.
+    left: HashMap<RequestType, (ScrollKey, ScrollAnchor)>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum ScrollKey {
+    Tracks {
+        request: RequestType,
+        sort: TrackSortSpec,
+        local_only: bool,
+    },
+    Albums {
+        sort: AlbumSortSpec,
+        local_only: bool,
+    },
+    Artists {
+        local_only: bool,
+    },
+}
+
+impl ScrollKey {
+    fn request(&self) -> RequestType {
+        match self {
+            Self::Tracks { request, .. } => request.clone(),
+            Self::Albums { .. } => RequestType::FullLibrary(GroupBy::Album),
+            Self::Artists { .. } => RequestType::FullLibrary(GroupBy::Artist),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
 enum Shown {
-    Listing(ListingPlace),
+    Listing(ScrollKey),
     Album(AlbumId),
     Artist(ArtistId),
 }
@@ -282,11 +308,20 @@ enum Shown {
 impl Shown {
     fn of(view: &CatalogViewModel) -> Self {
         match view {
-            CatalogViewModel::Tracks(v) => Self::Listing(v.window.metadata.place.clone()),
-            CatalogViewModel::Albums(v) => Self::Listing(v.window.metadata.place.clone()),
-            CatalogViewModel::Artists(v) => Self::Listing(v.window.metadata.place.clone()),
-            CatalogViewModel::Album(v) => Self::Album(v.id.clone()),
-            CatalogViewModel::Artist(v) => Self::Artist(v.id.clone()),
+            CatalogViewModel::Tracks(v) => Self::Listing(ScrollKey::Tracks {
+                request: v.window.metadata.request.clone(),
+                sort: v.sort,
+                local_only: v.window.metadata.local_only,
+            }),
+            CatalogViewModel::Albums(v) => Self::Listing(ScrollKey::Albums {
+                sort: v.sort,
+                local_only: v.window.metadata.local_only,
+            }),
+            CatalogViewModel::Artists(v) => Self::Listing(ScrollKey::Artists {
+                local_only: v.window.metadata.local_only,
+            }),
+            CatalogViewModel::Album { album, .. } => Self::Album(album.id.clone()),
+            CatalogViewModel::Artist { artist, .. } => Self::Artist(artist.id.clone()),
         }
     }
 }
@@ -294,28 +329,27 @@ impl Shown {
 impl ListingScroll {
     /// The catalog shows `view`. Another view than the one shown: the anchor of
     /// the listing left is remembered, and the new one goes back to its own if
-    /// its ordering epoch still matches, or to the top otherwise. Detail pages
-    /// open at the top and stay put across refreshes of the same page. Returns
-    /// whether the rows shown changed (another view or another order).
+    /// its structural scroll key still matches, or to the top otherwise. Detail
+    /// pages open at the top and stay put across refreshes of the same page.
+    /// Returns whether the rows shown changed (another view, sort, or filter).
     pub(crate) fn show(&mut self, view: &CatalogViewModel) -> bool {
         let next = Shown::of(view);
         if self.shown.as_ref() == Some(&next) {
             return false;
         }
         if let Some(Shown::Listing(prev)) = self.shown.take() {
-            let anchor = self
-                .listing_handle(prev.request.group_by())
-                .current_anchor();
-            self.left.insert(prev.request, (prev.epoch, anchor));
+            let view_req = prev.request();
+            let anchor = self.listing_handle(view_req.group_by()).current_anchor();
+            self.left.insert(view_req, (prev, anchor));
         }
         match &next {
-            Shown::Listing(place) => {
-                let anchor = match self.left.remove(&place.request) {
-                    Some((epoch, anchor)) if epoch == place.epoch => anchor,
+            Shown::Listing(key) => {
+                let view_req = key.request();
+                let anchor = match self.left.remove(&view_req) {
+                    Some((saved_key, anchor)) if saved_key == *key => anchor,
                     _ => ScrollAnchor::default(),
                 };
-                self.listing_handle(place.request.group_by())
-                    .jump_to(anchor);
+                self.listing_handle(view_req.group_by()).jump_to(anchor);
             }
             Shown::Album(_) | Shown::Artist(_) => {
                 self.page.set_offset(Point::default());

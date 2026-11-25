@@ -145,7 +145,7 @@ impl TryFrom<AppView> for AppDto {
             auto_download_margin_bytes: settings.auto_download_margin_bytes,
             player: value.player.view.map(PlayerDto::from),
             home: value.home.view.map(HomeDto::from),
-            library: LibraryViewDto::new(value.catalog.view, value.tags.view.request.local_only)?,
+            library: LibraryViewDto::new(value.catalog.view, value.tags.view.local_only)?,
             tracklist: value.tracklist.view.try_into()?,
             search: value.search_palette.view.into(),
             tags: TagsDto::new(

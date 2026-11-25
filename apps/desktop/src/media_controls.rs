@@ -116,7 +116,7 @@ async fn publish(interface: &InterfaceRef<Player>, next: Player) -> zbus::Result
                 } else {
                     0
                 });
-                old.track_id == new.track_id
+                old.version == new.version
                     && old.position != new.position
                     && expected.abs_diff(new.position.ms) > 100
             })
@@ -196,11 +196,10 @@ impl Player {
     fn track_path(&self) -> ObjectPath<'static> {
         self.track
             .as_ref()
-            .and_then(|track| track.track_id.as_ref())
-            .map(|id| {
-                let hash = blake3::hash(id.0.as_bytes()).to_hex();
-                ObjectPath::try_from(format!("/com/timo_obrecht/tape/track/{hash}"))
-                    .expect("hex is a valid D-Bus path component")
+            .filter(|track| track.track_id.is_some())
+            .map(|track| {
+                ObjectPath::try_from(format!("/com/timo_obrecht/tape/track/{}", track.version))
+                    .expect("decimal version is a valid D-Bus path component")
             })
             .unwrap_or_else(|| {
                 ObjectPath::from_static_str_unchecked("/org/mpris/MediaPlayer2/TrackList/NoTrack")
@@ -245,22 +244,27 @@ impl Player {
             {
                 self.next();
             } else {
-                self.dispatch(PlaybackCommand::Seek(position as u64 / 1_000));
+                self.dispatch(PlaybackCommand::Seek {
+                    version: track.version,
+                    position_ms: position as u64 / 1_000,
+                });
             }
         }
     }
 
     fn set_position(&self, track_id: ObjectPath<'_>, position: i64) {
-        if self.can_seek()
+        if let Some(track) = &self.track
+            && self.can_seek()
             && track_id == self.track_path()
             && position >= 0
-            && self
-                .track
-                .as_ref()
-                .and_then(|track| track.duration_ms)
+            && track
+                .duration_ms
                 .is_none_or(|length| position <= micros(length))
         {
-            self.dispatch(PlaybackCommand::Seek(position as u64 / 1_000));
+            self.dispatch(PlaybackCommand::Seek {
+                version: track.version,
+                position_ms: position as u64 / 1_000,
+            });
         }
     }
 

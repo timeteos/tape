@@ -221,7 +221,9 @@ export default function HomeScreen() {
               tapeMobileClient.playTrack(track.id).catch((failure) => setError(errorMessage(failure)));
             }}
             onPlayAll={(shuffled) =>
-              tapeMobileClient.playView(shuffled).catch((failure) => setError(errorMessage(failure)))
+              tapeMobileClient
+                .playView(app.library.version, shuffled)
+                .catch((failure) => setError(errorMessage(failure)))
             }
           />
         </OverPage>

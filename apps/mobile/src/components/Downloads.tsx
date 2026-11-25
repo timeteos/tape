@@ -349,10 +349,13 @@ export function useFileActions(target: ActionsTarget | null, onClose: () => void
   const order = trackId != null ? tagOrderNeighbours(app, trackId) : null;
   const wantedStart = order?.wanted?.start;
   const wantedEnd = order?.wanted?.end;
+  const catalogVersion = app?.library.version;
   useEffect(() => {
-    if (wantedStart == null || wantedEnd == null) return;
-    act(() => tapeMobileClient.setLibraryVisibleRange(wantedStart, wantedEnd));
-  }, [wantedStart, wantedEnd]);
+    if (catalogVersion == null || wantedStart == null || wantedEnd == null) return;
+    act(() => tapeMobileClient.dispatchLibrary({
+      kind: "setRange", version: catalogVersion, start: wantedStart, end: wantedEnd,
+    }));
+  }, [catalogVersion, wantedStart, wantedEnd]);
 
   // Back a page; from the page the sheet opened on, it closes.
   const goBack = () => {

@@ -71,25 +71,14 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("getSnapshot") { () throws -> String in
       try self.bridge { try nativeGetSnapshot() }
     }
-    AsyncFunction("setLibraryGroupBy") { (groupBy: String) throws in
-      try self.bridge { try nativeSetLibraryGroupBy(groupBy: groupBy) }
+    AsyncFunction("dispatchLibrary") { (json: String) throws in
+      try self.bridge { try nativeDispatchLibrary(json: json) }
     }
-    AsyncFunction("setLibrarySort") { (groupBy: String, attribute: String, ascending: Bool) throws in
-      try self.bridge {
-        try nativeSetLibrarySort(groupBy: groupBy, attribute: attribute, ascending: ascending)
-      }
+    AsyncFunction("dispatchPlayback") { (json: String) throws in
+      try self.bridge { try nativeDispatchPlayback(json: json) }
     }
     AsyncFunction("closePage") { () throws in
       try self.bridge { try nativeClosePage() }
-    }
-    AsyncFunction("setLibraryVisibleRange") { (start: Int32, end: Int32) throws in
-      try self.bridge { try nativeSetLibraryVisibleRange(start: start, end: end) }
-    }
-    AsyncFunction("setSelectedTags") { (json: String?) throws in
-      try self.bridge { try nativeSetSelectedTags(tagIdsJson: json) }
-    }
-    AsyncFunction("setLocalOnly") { (localOnly: Bool) throws in
-      try self.bridge { try nativeSetLocalOnly(localOnly: localOnly) }
     }
     AsyncFunction("createTag") { (name: String, contentKind: String?, contentId: String?) throws in
       try self.bridge {
@@ -144,31 +133,11 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("confirmTracklistReplacement") { (requestId: String, replace: Bool) throws in
       try self.bridge { try nativeConfirmTracklistReplacement(requestId: requestId, replace: replace) }
     }
-    AsyncFunction("playView") { (random: Bool) throws in
-      try self.bridge { try nativePlayView(random: random) }
-    }
     AsyncFunction("playCollection") { (kind: String, id: String, random: Bool) throws in
       try self.bridge { try nativePlayCollection(kind: kind, id: id, random: random) }
     }
     AsyncFunction("togglePlayback") { () throws in
       try self.bridge { try nativeTogglePlayback() }
-    }
-    AsyncFunction("seekPlayback") { (positionMs: Double) throws in
-      try self.bridge { try nativeSeekPlayback(positionMs: positionMs) }
-    }
-    AsyncFunction("readTracklistPage") { (tapeStart: Double?, addedStart: Double) throws in
-      try self.bridge { try nativeReadTracklistPage(tapeStart: tapeStart, addedStart: addedStart) }
-    }
-    AsyncFunction("activateTracklistEntry") { (kind: String, index: Double) throws in
-      try self.bridge { try nativeActivateTracklistEntry(kind: kind, index: index) }
-    }
-    AsyncFunction("swapTracklistPlaces") { (firstKind: String, firstIndex: Double, secondKind: String, secondIndex: Double) throws in
-      try self.bridge {
-        try nativeSwapTracklistPlaces(firstKind: firstKind, firstIndex: firstIndex, secondKind: secondKind, secondIndex: secondIndex)
-      }
-    }
-    AsyncFunction("removeQueuedEntry") { (index: Double) throws in
-      try self.bridge { try nativeRemoveQueuedEntry(index: index) }
     }
     AsyncFunction("clearQueue") { () throws in
       try self.bridge { try nativeClearQueue() }

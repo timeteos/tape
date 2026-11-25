@@ -287,9 +287,9 @@ impl TapeRoot {
 
     pub(crate) fn render_sort_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
-        let sort = match &self.catalog_view {
-            CatalogViewModel::Tracks(data) => data.sort,
-            _ => default_track_sort(),
+        let (sort, version) = match &self.catalog_view {
+            CatalogViewModel::Tracks(data) => (data.sort, Some(data.window.metadata.version)),
+            _ => (default_track_sort(), None),
         };
         // A column of the sort: its click builds the sort it asks for.
         let column = |index: usize, key: TrackSort| {
@@ -299,8 +299,10 @@ impl TapeRoot {
                 track_sort_label(key),
                 sort_mark(&sort, key),
                 cx.listener(move |this, _, _, cx| {
-                    this.update_sort(next);
-                    cx.notify();
+                    if let Some(version) = version {
+                        this.update_sort(version, next);
+                        cx.notify();
+                    }
                 }),
             )
         };
@@ -322,8 +324,11 @@ impl TapeRoot {
                         "#",
                         mark,
                         cx.listener(move |this, _, _, cx| {
-                            if !first {
-                                this.update_sort(TrackSortOrder::new(TrackSort::TagOrder, true));
+                            if !first && let Some(version) = version {
+                                this.update_sort(
+                                    version,
+                                    TrackSortOrder::new(TrackSort::TagOrder, true),
+                                );
                                 cx.notify();
                             }
                         }),
@@ -366,6 +371,7 @@ impl TapeRoot {
         panel_page: Option<&Page>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let version = self.catalog_view.version();
         key_strip(
             StripForm::Bordered,
             [
@@ -383,7 +389,7 @@ impl TapeRoot {
                             } else {
                                 Order::Canonic
                             };
-                            this.play(order, panel_page.as_ref());
+                            this.play(order, panel_page.as_ref(), version);
                             cx.notify();
                         }))
                     }),

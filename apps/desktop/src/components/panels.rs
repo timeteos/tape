@@ -30,12 +30,7 @@ impl TapeRoot {
         let tags = self.tags_view.tags.clone();
         // Home is not a listing: no row of the sidebar but its own is lit.
         let home = self.home_view.is_some();
-        let selected = self
-            .tags_view
-            .request
-            .request
-            .selected_tags()
-            .filter(|_| !home);
+        let selected = self.tags_view.request.selected_tags().filter(|_| !home);
         let has_active_filter = selected.is_some();
         let show_points = selected.is_some_and(|ids| !ids.is_empty());
 
@@ -133,8 +128,7 @@ impl TapeRoot {
                         .children(library_rows.into_iter().enumerate().map(
                             |(index, (label, row_icon, group))| {
                                 let request = RequestType::FullLibrary(group);
-                                let is_selected =
-                                    !home && self.tags_view.request.request == request;
+                                let is_selected = !home && self.tags_view.request == request;
                                 sidebar_row(
                                     ("library-row", index),
                                     is_selected,
@@ -148,10 +142,7 @@ impl TapeRoot {
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         this.dispatch(AppCommand::HideHome);
-                                        this.show_catalog(
-                                            request.clone(),
-                                            this.requested_catalog().local_only,
-                                        );
+                                        this.show_catalog(request.clone());
                                         cx.notify();
                                     },
                                 ))
@@ -223,7 +214,7 @@ impl TapeRoot {
                                             if let Some(next) = next_tag_filter(
                                                 TagClickField::Text,
                                                 tag_id.clone(),
-                                                this.requested_catalog().request.selected_tags(),
+                                                this.requested_view().selected_tags(),
                                             ) {
                                                 this.set_tag_filter(next);
                                             }
@@ -265,9 +256,7 @@ impl TapeRoot {
                                                     if let Some(next) = next_tag_filter(
                                                         TagClickField::PointIndicator,
                                                         point_tag_id.clone(),
-                                                        this.requested_catalog()
-                                                            .request
-                                                            .selected_tags(),
+                                                        this.requested_view().selected_tags(),
                                                     ) {
                                                         this.set_tag_filter(next);
                                                     }
@@ -300,7 +289,7 @@ impl TapeRoot {
     /// are shown.
     fn render_local_only_toggle(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
-        let local_only = self.requested_catalog().local_only;
+        let local_only = self.requested_local_only();
         h_flex()
             .id("local-only")
             .w_full()
@@ -329,8 +318,7 @@ impl TapeRoot {
                     .bg(if local_only { t.accent } else { t.text_faint }),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                let current = this.requested_catalog();
-                this.show_catalog(current.request.clone(), !current.local_only);
+                this.set_local_only(!this.requested_local_only());
                 cx.notify();
             }))
             .into_any_element()
@@ -396,7 +384,7 @@ impl TapeRoot {
             CatalogViewModel::Tracks(_) => ("track", "tracks"),
             CatalogViewModel::Albums(_) => ("album", "albums"),
             CatalogViewModel::Artists(_) => ("artist", "artists"),
-            CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => return None,
+            CatalogViewModel::Album { .. } | CatalogViewModel::Artist { .. } => return None,
         };
         let mut parts = vec![format!("{count} {}", if count == 1 { one } else { many })];
         if totals.duration_seconds > 0 {

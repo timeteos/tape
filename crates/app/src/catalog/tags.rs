@@ -167,6 +167,7 @@ pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
     Ok(TagsViewModel {
         tags,
         request: Default::default(),
+        local_only: false,
         library_files,
     })
 }
@@ -211,7 +212,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
     // Keep the remaining tags, or return to All Music if the last one was deleted.
     let request = state
         .catalog_state
-        .read(|catalog| catalog.library.shown.request());
+        .read(|catalog| catalog.library.request());
     let group = state
         .device
         .settings
@@ -226,8 +227,9 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
             .read(|settings| super::shown(settings, resolved));
         // The current projection will read the updated listing directly.
         state.catalog_state.update(|catalog| {
-            if catalog.library.shown.request() == request {
-                catalog.show(shown, catalog.library.local_only);
+            if catalog.library.request() == request {
+                let local_only = catalog.library.local_only;
+                catalog.show(shown, local_only);
             }
         });
     }

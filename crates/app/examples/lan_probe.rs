@@ -231,10 +231,7 @@ fn join(dir: &Path, code: &str, download: bool) -> Result<(), String> {
     let view = app_view(&app)?;
     view.commands
         .dispatch(AppCommand::Catalog(CatalogCommand::Show(
-            tape_app::CatalogRequest {
-                request: tape_app::RequestType::FullLibrary(tape_app::GroupBy::Track),
-                local_only: false,
-            },
+            tape_app::RequestType::FullLibrary(tape_app::GroupBy::Track),
         )))
         .map_err(|error| error.to_string())?;
     let catalog = wait(

@@ -54,7 +54,7 @@ impl From<TrackTagsViewModel> for TrackTagsDto {
 
 impl TagsDto {
     pub(crate) fn new(value: TagsViewModel, auto_download_tags: Option<&BTreeSet<TagId>>) -> Self {
-        let selected = value.request.request.selected_tags();
+        let selected = value.request.selected_tags();
         let has_active_filter = selected.is_some();
         let selected_tags = selected.map(|tags| tags.iter().cloned().collect::<HashSet<_>>());
 

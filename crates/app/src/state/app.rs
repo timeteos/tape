@@ -41,7 +41,9 @@ pub(crate) struct AppState {
     pub(crate) home: RuntimeNode<Option<crate::HomeViewModel>>,
     pub(crate) library: Library,
     pub(crate) playback: tape_player::Playback,
-    pub(crate) tracklist_page: Arc<Mutex<(Option<usize>, usize)>>,
+    pub(crate) tracklist_versions: crate::version::VersionMap<crate::Tracklist>,
+    pub(crate) player_versions: crate::version::VersionMap<crate::Player>,
+    pub(crate) tracklist_page: watch::Sender<(Option<usize>, usize)>,
     pub(crate) play_confirmation: Arc<Mutex<crate::playback::PlayConfirmation>>,
     pub(crate) notifications: Arc<crate::notifications::AppNotifications>,
     /// What the catalog should show. Source of truth for the catalog query
@@ -106,8 +108,10 @@ impl AppState {
             file_inbox: Arc::new(Mutex::new(Some(file_receiver))),
             library: active_library,
             playback,
+            tracklist_versions: crate::version::VersionMap::default(),
+            player_versions: crate::version::VersionMap::default(),
             play_confirmation: Arc::default(),
-            tracklist_page: Arc::default(),
+            tracklist_page: watch::channel((None, 0)).0,
             catalog_state: RuntimeNode::named("app.catalog_state", CatalogState::default()),
             player: RuntimeNode::named("app.player", None),
             catalog: RuntimeNode::named("app.catalog", CatalogViewModel::default()),
@@ -432,8 +436,10 @@ impl AppState {
             }
             if let Some(view) = view {
                 self.catalog.publish(view);
-                self.tags
-                    .update(|tags| tags.request = current.library.request());
+                self.tags.update(|tags| {
+                    tags.request = current.library.request();
+                    tags.local_only = current.library.local_only;
+                });
             }
             if let Some(panel) = panel {
                 self.panel.publish(panel);

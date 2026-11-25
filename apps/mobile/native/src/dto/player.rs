@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use tape_app::{PlaybackState, PlayerViewModel};
+use tape_app::{PlaybackState, PlayerVersion, PlayerViewModel};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,6 +12,7 @@ pub enum PlaybackStatusDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerDto {
+    pub version: PlayerVersion,
     pub track_id: Option<String>,
     pub title: String,
     pub artist: String,
@@ -32,6 +33,7 @@ pub struct PlayerDto {
 impl From<PlayerViewModel> for PlayerDto {
     fn from(value: PlayerViewModel) -> Self {
         Self {
+            version: value.version,
             track_id: value.track_id.map(|id| id.0),
             title: value.title,
             artist: value.artist,

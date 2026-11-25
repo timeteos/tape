@@ -100,6 +100,13 @@ pub enum PlayerEvent {
     /// and the pauses the system imposes (audio focus lost is
     /// `Command(Pause)`). [`Playback`] treats it as the app's own.
     Command(Command),
+    /// A lock-screen or media-control seek targeting item `id` of `generation`.
+    /// Ignored if [`Playback`] has moved to another generation or item.
+    Seek {
+        id: u64,
+        generation: u64,
+        position_ms: u64,
+    },
     /// The system temporarily silences playback. User intent is unchanged.
     Interrupted(bool),
 }

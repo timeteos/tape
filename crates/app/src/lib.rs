@@ -31,12 +31,13 @@ mod store;
 mod tape;
 #[cfg(test)]
 mod tests;
+mod version;
 mod view_models;
 
 pub use commands::{
-    AppCommand, CatalogCommand, CatalogRequest, DeviceCommand, DownloadScope, FileCommand, GroupBy,
-    ImportCommand, NewTagContent, NotificationCommand, OnboardingCommand, Order, Page,
-    PlaybackCommand, QueueSource, RequestType, TagCommand, TagSelection,
+    AppCommand, CatalogCommand, DeviceCommand, DownloadScope, FileCommand, GroupBy, ImportCommand,
+    NewTagContent, NotificationCommand, OnboardingCommand, Order, Page, PlaybackCommand,
+    QueueSource, RequestType, TagCommand, TagSelection,
 };
 pub use devices::replication::CatalogLog;
 pub use error::{AppError, AppResult};
@@ -56,6 +57,9 @@ pub use store::library_storage::{ArtworkImageFormat, ArtworkThumbnailSpec, Libra
 pub use store::{CreateLibraryInput, Library, LibraryInfo};
 pub use tape::{
     PlayerFactory, Session, StateView, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
+};
+pub use version::{
+    Catalog, CatalogVersion, Player, PlayerVersion, Tracklist, TracklistVersion, Version,
 };
 pub use view_models::*;
 

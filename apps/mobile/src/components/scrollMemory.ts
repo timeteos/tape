@@ -36,6 +36,10 @@ export class ScrollMemory {
   set(key: string, offset: number, inset: number) {
     this.offsets.set(key, { offset, inset });
   }
+
+  clear() {
+    this.offsets.clear();
+  }
 }
 
 type Scrollable = {

@@ -2,10 +2,7 @@
 //! header that edits the selected tag.
 
 use gpui::Pixels;
-use tape_app::{
-    AppCommand, CatalogCommand, CatalogRequest, NewTagContent, RequestType, TagCommand,
-    TagSelection,
-};
+use tape_app::{AppCommand, CatalogCommand, NewTagContent, RequestType, TagCommand, TagSelection};
 use tape_core::ops::MAX_TAG_NAME_CHARS;
 use tape_core::{TagId, TrackId};
 
@@ -280,22 +277,30 @@ impl TapeRoot {
             None => RequestType::FullLibrary(self.settings.all_music_group_by),
         };
         self.dispatch(AppCommand::HideHome);
-        self.show_catalog(request, self.requested_catalog().local_only);
+        self.show_catalog(request);
     }
 
-    pub(crate) fn show_catalog(&mut self, request: RequestType, local_only: bool) {
-        let request = CatalogRequest {
-            request,
-            local_only,
-        };
+    pub(crate) fn show_catalog(&mut self, request: RequestType) {
         if self.dispatch(AppCommand::Catalog(CatalogCommand::Show(request.clone()))) {
-            self.pending_catalog = Some(request);
+            self.pending_request = Some(request);
         }
     }
 
-    pub(crate) fn requested_catalog(&self) -> &CatalogRequest {
-        self.pending_catalog
+    pub(crate) fn set_local_only(&mut self, local_only: bool) {
+        if self.dispatch(AppCommand::Catalog(CatalogCommand::SetLocalOnly(
+            local_only,
+        ))) {
+            self.pending_local_only = Some(local_only);
+        }
+    }
+
+    pub(crate) fn requested_view(&self) -> &RequestType {
+        self.pending_request
             .as_ref()
             .unwrap_or(&self.tags_view.request)
+    }
+
+    pub(crate) fn requested_local_only(&self) -> bool {
+        self.pending_local_only.unwrap_or(self.tags_view.local_only)
     }
 }

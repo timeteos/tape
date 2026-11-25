@@ -1,4 +1,12 @@
 import { requireNativeModule } from "expo";
+import type {
+  CatalogVersion,
+  LibraryCommand,
+  PlaybackCommand,
+  PlayerVersion,
+  TracklistPlace,
+  TracklistVersion,
+} from "./library-command";
 
 const TapeMobileBridgeModule = requireNativeModule("TapeMobileBridge");
 
@@ -12,41 +20,29 @@ export async function getSnapshotJson(): Promise<string> {
   return TapeMobileBridgeModule.getSnapshot();
 }
 
-export async function setLibraryGroupBy(groupBy: string): Promise<void> {
-  await TapeMobileBridgeModule.setLibraryGroupBy(groupBy);
+export type {
+  CatalogVersion,
+  TracklistVersion,
+  PlayerVersion,
+  TracklistPlace,
+  LibraryGroupByDto,
+  TrackSortAttributeDto,
+  AlbumSortAttributeDto,
+  LibraryCommand,
+  PlaybackCommand,
+} from "./library-command";
+
+export async function dispatchLibrary(command: LibraryCommand): Promise<void> {
+  await TapeMobileBridgeModule.dispatchLibrary(JSON.stringify(command));
 }
 
-/** Sort the listing by `attribute` first. "tagOrder" applies to tracks of one selected tag. */
-export async function setLibrarySort(
-  groupBy: string,
-  attribute: string,
-  ascending: boolean,
-): Promise<void> {
-  await TapeMobileBridgeModule.setLibrarySort(groupBy, attribute, ascending);
+export async function dispatchPlayback(command: PlaybackCommand): Promise<void> {
+  await TapeMobileBridgeModule.dispatchPlayback(JSON.stringify(command));
 }
 
 /** Close the album or artist page open over the listing. */
 export async function closePage(): Promise<void> {
   await TapeMobileBridgeModule.closePage();
-}
-
-export async function setLibraryVisibleRange(
-  start: number,
-  end: number,
-): Promise<void> {
-  await TapeMobileBridgeModule.setLibraryVisibleRange(start, end);
-}
-
-export async function setLocalOnly(localOnly: boolean): Promise<void> {
-  await TapeMobileBridgeModule.setLocalOnly(localOnly);
-}
-
-export async function setSelectedTags(
-  selectedTagIds: string[] | null,
-): Promise<void> {
-  await TapeMobileBridgeModule.setSelectedTags(
-    selectedTagIds == null ? null : JSON.stringify(selectedTagIds),
-  );
 }
 
 /** What a new tag starts with: a track, or the tracks of an album in its order. */
@@ -125,9 +121,9 @@ export async function playTrack(trackId: string): Promise<void> {
   await TapeMobileBridgeModule.playTrack(trackId);
 }
 
-/** Play the complete current view; Rust supplies its source and starting track. */
-export async function playView(random: boolean): Promise<void> {
-  await TapeMobileBridgeModule.playView(random);
+/** Play the complete catalog view at `version`; Rust verifies `version` and supplies its source. */
+export async function playView(version: CatalogVersion, random: boolean): Promise<void> {
+  await dispatchPlayback({ kind: "playView", version, random });
 }
 
 /** Play the local tracks in a collection independently of the current view. */
@@ -143,42 +139,42 @@ export async function togglePlayback(): Promise<void> {
   await TapeMobileBridgeModule.togglePlayback();
 }
 
-/** Seek within the current track, in milliseconds. */
-export async function seekPlayback(positionMs: number): Promise<void> {
-  await TapeMobileBridgeModule.seekPlayback(positionMs);
+/** Seek within the current track occurrence at `version`, in milliseconds. */
+export async function seekPlayback(version: PlayerVersion, positionMs: number): Promise<void> {
+  await dispatchPlayback({ kind: "seek", version, positionMs: Math.max(0, Math.round(positionMs)) });
 }
 
 /**
- * An absolute, zero-based index in the tape (history, current and Next up)
- * or the added queue. Indices are unsigned 32-bit integers. Use places from
- * the latest snapshot since edits and playback can change which entry occupies an index.
+ * Request bounded pages starting at the given indices.
+ * Pass null for tapeStart to follow the current track. The pages arrive in the snapshot.
  */
-export type TracklistPlace = {
-  kind: "tape" | "added";
-  index: number;
-};
-
-/**
- * Request bounded pages starting at the given indices. Pass null for
- * tapeStart to follow the current track. The pages arrive in the snapshot.
- */
-export async function readTracklistPage(tapeStart: number | null, addedStart: number): Promise<void> {
-  await TapeMobileBridgeModule.readTracklistPage(tapeStart, addedStart);
+export async function readTracklistPage(
+  tapeStart: number | null,
+  addedStart: number,
+): Promise<void> {
+  await dispatchPlayback({ kind: "readTracklistPage", tapeStart, addedStart });
 }
 
-/** Play a tape or queued entry. Activating a queued entry consumes it and earlier queued entries. */
-export async function activateTracklistEntry(place: TracklistPlace): Promise<void> {
-  await TapeMobileBridgeModule.activateTracklistEntry(place.kind, place.index);
+/** Play a tape or queued entry at `version`. Activating a queued entry consumes it and earlier queued entries. */
+export async function activateTracklistEntry(
+  version: TracklistVersion,
+  place: TracklistPlace,
+): Promise<void> {
+  await dispatchPlayback({ kind: "activateTracklistEntry", version, place });
 }
 
-/** Exchange two entries, including across the tape and queue. The current entry cannot be swapped. */
-export async function swapTracklistPlaces(first: TracklistPlace, second: TracklistPlace): Promise<void> {
-  await TapeMobileBridgeModule.swapTracklistPlaces(first.kind, first.index, second.kind, second.index);
+/** Exchange two entries at `version`, including across the tape and queue. The current entry cannot be swapped. */
+export async function swapTracklistPlaces(
+  version: TracklistVersion,
+  first: TracklistPlace,
+  second: TracklistPlace,
+): Promise<void> {
+  await dispatchPlayback({ kind: "swapTracklistPlaces", version, first, second });
 }
 
-/** Remove an entry at its absolute index in the added queue. */
-export async function removeQueuedEntry(index: number): Promise<void> {
-  await TapeMobileBridgeModule.removeQueuedEntry(index);
+/** Remove an entry at its absolute index in the added queue at `version`. */
+export async function removeQueuedEntry(version: TracklistVersion, index: number): Promise<void> {
+  await dispatchPlayback({ kind: "removeQueuedEntry", version, index });
 }
 
 /** Remove all added entries. */

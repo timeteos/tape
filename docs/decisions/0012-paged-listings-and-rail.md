@@ -42,7 +42,7 @@ sequenceDiagram
     participant A as App (catalog projection)
     participant C as Catalog (SQL)
 
-    U->>A: Show(CatalogRequest) / SetAlbumSort
+    U->>A: Show(RequestType) / SortAlbums
     A->>C: count rows and totals
     A->>C: rail query (one ordered pass, keeps 1 row in step)
     A->>C: window query (LIMIT 1024 OFFSET 0)
@@ -55,15 +55,17 @@ sequenceDiagram
 
 ### The window
 
-- `SetRange { listing, range }` asks for other rows of `listing`
-  (`ListingPlace`: an All Music grouping or tag selection, plus an ordering epoch).
-  `CatalogState` remembers the last range asked for each view in the session.
-  `Show(CatalogRequest)` restores the requested listing's last range (or starts at row 0 with the last window length when
-  seen for the first time), so returning to a scrolled listing loads the right
-  window on the first query. Changing a listing's sort drops its remembered
-  range and bumps its epoch; changing `local_only` drops all remembered
-  ranges and bumps the epoch. A `SetRange` whose `listing` does not match the
-  active listing (or arrives while a page is open) is dropped.
+- `SetRange { version, range }` asks for other rows of the listing identified by
+  `version` (`CatalogVersion`, see ADR 0015). `CatalogState` remembers the last
+  `Listing` (its structural spec and `range`) when leaving each view in the
+  session. `Show(RequestType)` restores the requested view's last range if its
+  spec (view, sort, and `local_only`) still matches (or starts at row 0 with the
+  last window length when seen for the first time or when its sort/`local_only`
+  changed), so returning to a scrolled listing loads the right window on the
+  first query. Changing a listing's sort or `local_only` bumps `CatalogVersion`
+  and restarts at row 0. A `SetRange` (or `SortTracks` / `SortAlbums`) whose
+  `version` does not match the active `CatalogState`'s version (or arrives while
+  a page is open) is dropped.
 - The UI asks for a window around the rows on screen, and does not ask again
   while those rows are inside the window it last asked for. It draws a
   placeholder for a row that is not loaded.
