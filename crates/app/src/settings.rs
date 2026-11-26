@@ -7,7 +7,7 @@ use tape_core::{LibraryId, SortOrder, TagId, TrackSort};
 
 use crate::{AlbumSortSpec, GroupBy, TagSelection, TrackSortSpec};
 
-const SETTINGS_VERSION: u32 = 7;
+const SETTINGS_VERSION: u32 = 8;
 
 #[derive(Serialize, Deserialize)]
 struct SettingsEnvelope<T> {
@@ -57,7 +57,7 @@ impl Default for DeviceSettings {
             rail_side: RailSide::default(),
             sidebar_width: 240,
             player_file_info: true,
-            side_panel: false,
+            side_panel: true,
             side_panel_width: 420,
             notifications: NotificationPreferences::default(),
             auto_download_margin_bytes: 5_000_000_000,
@@ -100,21 +100,24 @@ impl DeviceSettings {
     }
 }
 
-fn deserialize_sort<'de, D, K>(deserializer: D) -> Result<Option<[SortOrder<K>; 3]>, D::Error>
+fn deserialize_sort<'de, D, K, const N: usize>(
+    deserializer: D,
+) -> Result<Option<[SortOrder<K>; N]>, D::Error>
 where
     D: Deserializer<'de>,
-    K: DeserializeOwned + PartialEq,
+    K: PartialEq,
+    [SortOrder<K>; N]: DeserializeOwned,
 {
     let value = serde_json::Value::deserialize(deserializer)?;
-    let sort: [SortOrder<K>; 3] = match serde_json::from_value(value) {
+    let sort: [SortOrder<K>; N] = match serde_json::from_value(value) {
         Ok(sort) => sort,
         Err(_) => return Ok(None),
     };
-    let [first, second, third] = &sort;
-    Ok(
-        (first.sort != second.sort && first.sort != third.sort && second.sort != third.sort)
-            .then_some(sort),
-    )
+    let unique = sort
+        .iter()
+        .enumerate()
+        .all(|(index, order)| sort[..index].iter().all(|other| other.sort != order.sort));
+    Ok(unique.then_some(sort))
 }
 
 fn deserialize_track_sort<'de, D: Deserializer<'de>>(
@@ -314,7 +317,7 @@ impl Default for NotificationPreferences {
     fn default() -> Self {
         Self {
             download_errors: true,
-            now_playing: false,
+            now_playing: true,
         }
     }
 }

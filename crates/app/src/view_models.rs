@@ -13,8 +13,8 @@ use tape_core::{
 /// tape-player for it.
 pub use tape_player::Position;
 
-/// A sort: three keys, none repeated; each breaks the ties of those before.
-pub type TrackSortSpec = [TrackSortOrder; 3];
+/// Track sort keys, each breaking ties left by the preceding keys.
+pub type TrackSortSpec = [TrackSortOrder; 4];
 pub type AlbumSortSpec = [AlbumSortOrder; 3];
 
 /// Flip the direction of the first key on a repeat click. New keys ascend.
@@ -27,26 +27,24 @@ pub fn clicked_sort<K: Copy + PartialEq>(sort: &[SortOrder<K>], key: K) -> SortO
     )
 }
 
-fn ascending<K>(keys: [K; 3]) -> [SortOrder<K>; 3] {
+fn ascending<K, const N: usize>(keys: [K; N]) -> [SortOrder<K>; N] {
     keys.map(|key| SortOrder::new(key, true))
 }
 
-/// The tracks of an album then come in their order: the listing ends every
-/// sort by the track number.
 pub fn default_track_sort() -> TrackSortSpec {
     use TrackSort::*;
-    ascending([Artist, Year, Album])
+    ascending([Artist, AlbumYear, Album, TrackNumber])
 }
 
 /// What a selection of one tag shows when it never showed tracks before.
 pub fn tag_track_sort() -> TrackSortSpec {
     use TrackSort::*;
-    ascending([TagOrder, Artist, Year])
+    ascending([TagOrder, Artist, Year, TrackNumber])
 }
 
 pub fn default_album_sort() -> AlbumSortSpec {
     use AlbumSort::*;
-    ascending([Artist, Year, Title])
+    ascending([Artist, Year, ArtistName])
 }
 
 /// The most rows one view holds, whatever range is asked.
@@ -57,18 +55,29 @@ pub const RAIL_TICKS: usize = 64;
 
 /// `sort`, with `first` ahead of it: its key leaves the place it had, or the
 /// last key goes. The previous order breaks ties.
-pub(crate) fn sort_first<K: Copy + PartialEq>(
+pub(crate) fn sort_first<K: Copy + PartialEq, const N: usize>(
     first: SortOrder<K>,
-    sort: &[SortOrder<K>; 3],
-) -> [SortOrder<K>; 3] {
+    sort: &[SortOrder<K>; N],
+) -> [SortOrder<K>; N] {
     let mut sort = *sort;
     let at = sort
         .iter()
         .position(|by| by.sort == first.sort)
-        .unwrap_or(2);
+        .unwrap_or(N - 1);
     sort[..=at].rotate_right(1);
     sort[0] = first;
     sort
+}
+
+/// Keep track number available to break ties when choosing a new sort key.
+pub(crate) fn track_sort_first(first: TrackSortOrder, sort: &TrackSortSpec) -> TrackSortSpec {
+    let [a, b, c, last] = *sort;
+    if last.sort == TrackSort::TrackNumber && first.sort != last.sort {
+        let [a, b, c] = sort_first(first, &[a, b, c]);
+        [a, b, c, last]
+    } else {
+        sort_first(first, sort)
+    }
 }
 
 /// A catalog length in seconds, as view models show it: milliseconds.

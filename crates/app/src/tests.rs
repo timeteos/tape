@@ -7069,7 +7069,7 @@ fn two_tags(view: &AppCommandView) -> (tape_core::TagId, tape_core::TagId) {
 
 #[test]
 fn each_listing_view_remembers_its_sort_across_views_and_restarts() {
-    use crate::view_models::sort_first;
+    use crate::view_models::{sort_first, track_sort_first};
     use crate::{CatalogCommand, default_album_sort, default_track_sort};
     use tape_core::{AlbumSort, AlbumSortOrder, TrackSort, TrackSortOrder};
     let (dir, app, view) = app_with_two_local_tracks();
@@ -7099,8 +7099,10 @@ fn each_listing_view_remembers_its_sort_across_views_and_restarts() {
 
     catalog_command(&view, full_library(GroupBy::Track, false));
     wait_for(catalog.clone(), |shown| {
-        tracks_sort_and_total(shown)
-            .is_some_and(|(sort, _)| sort == sort_first(by_duration, &default_track_sort()))
+        tracks_sort_and_total(shown).is_some_and(|(sort, _)| {
+            sort == track_sort_first(by_duration, &default_track_sort())
+                && sort[3].sort == TrackSort::TrackNumber
+        })
     });
 
     drop(catalog);
@@ -7208,7 +7210,7 @@ fn each_tag_selection_has_its_own_sort() {
 
 #[test]
 fn a_tag_order_is_only_for_a_selection_of_one_tag() {
-    use crate::view_models::sort_first;
+    use crate::view_models::track_sort_first;
     use crate::{default_track_sort, tag_track_sort};
     use tape_core::{TrackSort, TrackSortOrder};
     let (_dir, _app, view) = app_with_two_local_tracks();
@@ -7236,7 +7238,7 @@ fn a_tag_order_is_only_for_a_selection_of_one_tag() {
         sort_tracks(&view, by_title);
         wait_for(catalog.clone(), |shown| {
             tracks_sort_and_total(shown)
-                .is_some_and(|(sort, _)| sort == sort_first(by_title, &default_track_sort()))
+                .is_some_and(|(sort, _)| sort == track_sort_first(by_title, &default_track_sort()))
         });
     }
 
@@ -7249,13 +7251,13 @@ fn a_tag_order_is_only_for_a_selection_of_one_tag() {
     sort_tracks(&view, by_title);
     wait_for(catalog.clone(), |shown| {
         tracks_sort_and_total(shown)
-            .is_some_and(|(sort, _)| sort == sort_first(by_title, &tag_track_sort()))
+            .is_some_and(|(sort, _)| sort == track_sort_first(by_title, &tag_track_sort()))
     });
     sort_tracks(&view, by_tag);
     // The tag's order was already in the sort: it moves up, not twice.
     wait_for(catalog, |shown| {
         tracks_sort_and_total(shown).is_some_and(|(sort, _)| {
-            sort == sort_first(by_tag, &sort_first(by_title, &tag_track_sort()))
+            sort == track_sort_first(by_tag, &track_sort_first(by_title, &tag_track_sort()))
         })
     });
 }

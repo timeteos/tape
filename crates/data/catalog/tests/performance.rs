@@ -163,7 +163,7 @@ async fn measure(size: usize) {
         .sort_orders(
             [
                 TrackSort::Artist,
-                TrackSort::Year,
+                TrackSort::AlbumYear,
                 TrackSort::Album,
                 TrackSort::TrackNumber,
             ]

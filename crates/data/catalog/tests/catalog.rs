@@ -3475,7 +3475,7 @@ async fn names_sort_without_their_article_and_the_the_is_ordinary() {
     );
 }
 
-/// Seven tracks on four albums by five artists; the first three have a tag,
+/// The first three tracks have a tag,
 /// two are on this device.
 async fn catalog_to_rail() -> (Catalog, tape_core::TagId) {
     let catalog = memory_catalog(LAPTOP).await;
@@ -3494,6 +3494,7 @@ async fn catalog_to_rail() -> (Catalog, tape_core::TagId) {
             named("Émile", "abba", "Cats", Some(1980), 5),
             named("(intro)", "Cat Power", "Cats", Some(2001), 6),
             named("Zed", "Zaz", "Zed", Some(2010), 7),
+            named("Encore", "The Cure", "Wish", Some(2002), 8),
         ])
         .await
         .unwrap();
@@ -3521,6 +3522,7 @@ async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
             3,
         ),
         (TrackFilter::All, vec![up(TrackSort::Artist)], 1),
+        (TrackFilter::All, vec![up(TrackSort::AlbumYear)], 1),
         (
             TrackFilter::has_tag(tag.clone()),
             vec![down(TrackSort::Title)],
@@ -3548,6 +3550,12 @@ async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
                 TrackSort::Artist => Some(Text(row.artist.clone())),
                 TrackSort::Album => row.album.clone().map(Text),
                 TrackSort::Year => row.year.map(Year),
+                TrackSort::AlbumYear => catalog
+                    .album(&row.album_id)
+                    .await
+                    .unwrap()
+                    .and_then(|album| album.year)
+                    .map(|year| Year(year as u32)),
                 TrackSort::Duration => Some(Seconds(row.duration_seconds)),
                 TrackSort::TagOrder => None,
                 TrackSort::TrackNumber => unreachable!(),
@@ -3591,6 +3599,7 @@ async fn album_and_artist_rail_ticks_are_the_rows_at_multiples_of_the_step() {
     ] {
         for sort in [
             vec![AlbumSortOrder::new(AlbumSort::Artist, true)],
+            vec![AlbumSortOrder::new(AlbumSort::ArtistName, true)],
             vec![
                 AlbumSortOrder::new(AlbumSort::Year, false),
                 AlbumSortOrder::new(AlbumSort::Title, true),
@@ -3615,7 +3624,9 @@ async fn album_and_artist_rail_ticks_are_the_rows_at_multiples_of_the_step() {
                 for (i, tick) in ticks.iter().enumerate() {
                     let row = &rows[i * step];
                     let value = match sort[0].sort {
-                        AlbumSort::Artist => row.artist_name.clone().map(Text),
+                        AlbumSort::Artist | AlbumSort::ArtistName => {
+                            row.artist_name.clone().map(Text)
+                        }
                         AlbumSort::Year => row.year.map(|year| Year(year as u32)),
                         AlbumSort::Title => Some(Text(row.title.clone())),
                     };

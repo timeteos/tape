@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tape_catalog::CatalogTrackRow;
 use tape_core::{
     AlbumGroup, AlbumGroupQuery, AlbumId, ArtistId, ArtistQuery, ArtistSort, BlobId, TagId,
-    TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
+    TrackFilter, TrackQuery, TrackSort,
 };
 
 use crate::files::downloads::Failures;
@@ -16,7 +16,7 @@ use crate::state::app::AppState;
 use crate::state::catalog_state::{CatalogState, Listing, Shown};
 use crate::store::Library;
 use crate::store::library::LocalFiles;
-use crate::view_models::sort_first;
+use crate::view_models::{sort_first, track_sort_first};
 use crate::{
     AlbumDiscViewModel, AlbumRowViewModel, AlbumViewModel, AlbumsViewModel, AppResult,
     ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogVersion, CatalogViewModel,
@@ -61,7 +61,7 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
                 }
                 Some((
                     selection.clone(),
-                    sort_first(first, sort),
+                    track_sort_first(first, sort),
                     catalog.library.local_only,
                 ))
             });
@@ -292,13 +292,6 @@ fn library_tracks(listing: &Listing, sort: &crate::TrackSortSpec) -> TrackQuery 
     let one_tag = is_one_tag(listing.selected_tags());
     let mut orders = sort.to_vec();
     orders.retain(|order| one_tag || order.sort != TrackSort::TagOrder);
-    // After the sort's three keys, an album's tracks come in their order.
-    if !orders
-        .iter()
-        .any(|order| order.sort == TrackSort::TrackNumber)
-    {
-        orders.push(TrackSortOrder::new(TrackSort::TrackNumber, true));
-    }
     TrackQuery::new()
         .filter(track_filter(listing.selected_tags(), listing.local_only))
         .sort_orders(orders)

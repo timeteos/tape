@@ -412,6 +412,7 @@ fn track_sort_label(key: TrackSort) -> &'static str {
         TrackSort::Title => "Title",
         TrackSort::Album => "Album",
         TrackSort::Year => "Year",
+        TrackSort::AlbumYear => "Album year",
         TrackSort::Artist => "Artist",
         TrackSort::TrackNumber => "#",
         TrackSort::Duration => "Duration",

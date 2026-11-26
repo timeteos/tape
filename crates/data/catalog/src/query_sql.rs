@@ -264,7 +264,7 @@ pub fn track_rail_query(
     };
     let mut builder = SqlBuilder::new();
     let from = tracks_from(&query, &mut builder.params)?;
-    let mut from_where = from.to_owned();
+    let mut from_where = from;
     if let Some(where_sql) = builder.track_filter(filter, "tracks")? {
         from_where.push_str(" WHERE ");
         from_where.push_str(&where_sql);
@@ -277,6 +277,7 @@ pub fn track_rail_query(
             TrackSort::Album => (&album_label, text),
             TrackSort::Artist => (&artist_label, text),
             TrackSort::Year => ("tracks.year", year),
+            TrackSort::AlbumYear => ("sort_album.year", year),
             TrackSort::Duration => ("tracks.duration_seconds", seconds),
             TrackSort::TrackNumber | TrackSort::TagOrder => ("NULL", text),
         };
@@ -303,7 +304,7 @@ pub fn album_rail_query(
     };
     let (value, number): (&str, TickNumber) =
         match sort.first().map_or(AlbumSort::Artist, |order| order.sort) {
-            AlbumSort::Artist => ("albums.artist", text),
+            AlbumSort::Artist | AlbumSort::ArtistName => ("albums.artist", text),
             AlbumSort::Title => ("albums.title", text),
             AlbumSort::Year => ("albums.year", year),
         };
@@ -501,6 +502,7 @@ fn track_order_fields(sort: &[TrackSortOrder]) -> String {
             // An album's title is its tracks' `album`.
             TrackSort::Album => fields.push(format!("tracks.album COLLATE NOCASE {direction}")),
             TrackSort::Year => fields.push(format!("tracks.year {direction}")),
+            TrackSort::AlbumYear => fields.push(format!("sort_album.year {direction}")),
             TrackSort::Artist => fields.push(format!("tracks.artist_sort {direction}")),
             TrackSort::Duration => fields.push(format!("tracks.duration_seconds {direction}")),
             TrackSort::TrackNumber => {
@@ -527,6 +529,7 @@ fn album_order_fields(sort: &[AlbumSortOrder]) -> String {
         let direction = if sort.ascending { "ASC" } else { "DESC" };
         let column = match sort.sort {
             AlbumSort::Artist => "albums.artist_sort",
+            AlbumSort::ArtistName => "albums.artist COLLATE NOCASE",
             AlbumSort::Year => "albums.year",
             AlbumSort::Title => "albums.title COLLATE NOCASE",
         };
@@ -536,7 +539,7 @@ fn album_order_fields(sort: &[AlbumSortOrder]) -> String {
     if fields.is_empty() {
         fields.push("albums.artist_sort ASC".to_owned());
         fields.push("albums.year ASC".to_owned());
-        fields.push("albums.title COLLATE NOCASE ASC".to_owned());
+        fields.push("albums.artist COLLATE NOCASE ASC".to_owned());
     }
     fields.push("albums.id ASC".to_owned());
 
@@ -563,12 +566,24 @@ fn append_pagination(
     }
 }
 /// What a track query reads: `tracks`, joined to the positions of the
-/// filter's tag when sorted by `TagOrder` (ADR 0001, "Positions in a tag").
-/// Called before the filter, as its parameter comes first.
-fn tracks_from(query: &TrackQuery, params: &mut Vec<Value>) -> Result<&'static str, CatalogError> {
-    if !query.sort.iter().any(|s| s.sort == TrackSort::TagOrder) {
-        return Ok("tracks");
+/// filter's tag for `TagOrder` (ADR 0001) and to albums for `AlbumYear`.
+/// Called before the filter, as the tag parameter comes first.
+fn tracks_from(query: &TrackQuery, params: &mut Vec<Value>) -> Result<String, CatalogError> {
+    let mut from = if query.sort.iter().any(|s| s.sort == TrackSort::TagOrder) {
+        tracks_with_tag_positions(&query.filter, params)?.to_owned()
+    } else {
+        "tracks".to_owned()
+    };
+    if query.sort.iter().any(|s| s.sort == TrackSort::AlbumYear) {
+        from.push_str(" LEFT JOIN albums AS sort_album ON sort_album.id = tracks.album_id");
     }
+    Ok(from)
+}
+
+fn tracks_with_tag_positions(
+    filter: &TrackFilter,
+    params: &mut Vec<Value>,
+) -> Result<&'static str, CatalogError> {
     // The tag: the one `HasTag` the filter requires, alone or in `And`s
     // (playback narrows a listing's filter by wrapping it).
     fn required_tags<'a>(filter: &'a TrackFilter, tags: &mut Vec<&'a TagId>) {
@@ -579,7 +594,7 @@ fn tracks_from(query: &TrackQuery, params: &mut Vec<Value>) -> Result<&'static s
         }
     }
     let mut tags = Vec::new();
-    required_tags(&query.filter, &mut tags);
+    required_tags(filter, &mut tags);
     let [tag] = tags[..] else {
         return Err(CatalogError::InvalidInput(
             "TagOrder requires exactly one HasTag filter, alone or in And".into(),

@@ -199,16 +199,18 @@ or page changes and preserved across paging and data refreshes.
   `version` matches `CatalogState::version` and no detail page is open.
 - `SortTracks { version, first }`, `SortAlbums { version, first }` put a key, in the
   given order, first in the listing's sort and remember it for the view: its key leaves the place it
-  had, or the last key goes; the others keep their order and break ties. A sort is three keys,
-  none twice. After them, the track listing
-  always ends by the track number, so an album's tracks come in their order. Default sorts are
-  `default_track_sort()` (artist, year, album), `tag_track_sort()` and `default_album_sort()`
-  (artist, year, title). Dropped unless `version` matches `CatalogState::version` with no page open.
+  had, or the last key goes; a trailing track number stays in place and the preceding
+  key goes instead. The other keys keep their order and break ties. Track sorts
+  have four distinct keys and album sorts have three. The default track sort is artist,
+  album year, album title, then disc and track number. The default album sort is artist
+  sort name, album year, then album artist name. Dropped unless `version` matches
+  `CatalogState::version` with no page open.
 - `TrackSort::TagOrder` is the order of a tag's tracks
   ([ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md), "Positions in a tag"),
   for a selection of exactly one tag. It has no direction: a reversed playlist means nothing to
   the user, and rows are dragged in its order. A selection of one tag never seen sorts by
-  `tag_track_sort()` (tag order, artist, year); every other keeps `default_track_sort()`.
+  `tag_track_sort()` (tag order, artist, track year, then disc and track number);
+  every other keeps `default_track_sort()`.
   `SortTracks` with `TagOrder` is dropped for any other selection, and a remembered `TagOrder` is
   left out of the query when the selection is not one tag. A selection of one tag filters with
   `has_tag`, the filter the catalog's tag order needs.

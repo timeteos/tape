@@ -204,6 +204,7 @@ pub(crate) fn album_card(
 fn album_sort_label(key: AlbumSort) -> &'static str {
     match key {
         AlbumSort::Title => "Title",
+        AlbumSort::ArtistName => "Album artist name",
         AlbumSort::Artist => "Artist",
         AlbumSort::Year => "Year",
     }

@@ -151,6 +151,7 @@ fn track_sort(attribute: TrackSortAttributeDto) -> TrackSort {
         TrackSortAttributeDto::Artist => TrackSort::Artist,
         TrackSortAttributeDto::Album => TrackSort::Album,
         TrackSortAttributeDto::Year => TrackSort::Year,
+        TrackSortAttributeDto::AlbumYear => TrackSort::AlbumYear,
         TrackSortAttributeDto::Duration => TrackSort::Duration,
     }
 }
@@ -159,6 +160,7 @@ fn album_sort(attribute: AlbumSortAttributeDto) -> AlbumSort {
     match attribute {
         AlbumSortAttributeDto::Title => AlbumSort::Title,
         AlbumSortAttributeDto::Artist => AlbumSort::Artist,
+        AlbumSortAttributeDto::ArtistName => AlbumSort::ArtistName,
         AlbumSortAttributeDto::Year => AlbumSort::Year,
     }
 }

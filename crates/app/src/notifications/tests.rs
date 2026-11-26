@@ -165,6 +165,7 @@ async fn active_window_suppresses_track_changes_without_replaying_them_on_blur()
 async fn pending_notifications_coalesce_and_disabled_categories_are_silent() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let settings = RuntimeNode::named("test.settings", DeviceSettings::default());
+    settings.update(|current| current.notifications.now_playing = false);
     let service = Arc::new(AppNotifications::new(
         Arc::new(Recorder(tx)),
         settings.clone(),

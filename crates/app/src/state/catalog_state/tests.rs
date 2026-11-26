@@ -1,5 +1,5 @@
 use super::*;
-use crate::view_models::sort_first;
+use crate::view_models::{sort_first, track_sort_first};
 use crate::{
     AlbumSortSpec, GroupBy, TagSelection, TrackSortSpec, default_album_sort, default_track_sort,
 };
@@ -24,7 +24,7 @@ fn by_year() -> AlbumSortSpec {
 /// The default sort, by duration first.
 fn by_duration() -> TrackSortSpec {
     let duration = TrackSortOrder::new(TrackSort::Duration, false);
-    sort_first(duration, &default_track_sort())
+    track_sort_first(duration, &default_track_sort())
 }
 
 #[test]

@@ -7,7 +7,7 @@ fn default_envelope_has_a_stable_json_format() {
     // Changing this string means bumping SETTINGS_VERSION.
     assert_eq!(
         DeviceSettings::default().encode().unwrap(),
-        r#"{"version":7,"settings":{"theme":"System","row_density":"Comfortable","text_size":"Default","columns":{"number":true,"artist":true,"album":true,"year":true,"duration":true},"rail_side":"Left","sidebar_width":240,"player_file_info":true,"side_panel":false,"side_panel_width":420,"notifications":{"download_errors":true,"now_playing":false},"auto_download_margin_bytes":5000000000,"all_music_group_by":"Album","all_music_track_sort":null,"all_music_album_sort":null,"tag_sorts":[],"auto_download_tags":{},"auto_download_libraries":[]}}"#
+        r#"{"version":8,"settings":{"theme":"System","row_density":"Comfortable","text_size":"Default","columns":{"number":true,"artist":true,"album":true,"year":true,"duration":true},"rail_side":"Left","sidebar_width":240,"player_file_info":true,"side_panel":true,"side_panel_width":420,"notifications":{"download_errors":true,"now_playing":true},"auto_download_margin_bytes":5000000000,"all_music_group_by":"Album","all_music_track_sort":null,"all_music_album_sort":null,"tag_sorts":[],"auto_download_tags":{},"auto_download_libraries":[]}}"#
     );
 }
 
@@ -23,16 +23,18 @@ fn invalid_stored_sorts_are_ignored_without_losing_other_preferences() {
     let json = settings.encode().unwrap();
     assert_eq!(DeviceSettings::decode(&json), settings);
 
-    let [first, second, third] = default_track_sort();
+    let [first, second, third, fourth] = default_track_sort();
     let [album, year, _] = default_album_sort();
     for invalid in [
         serde_json::json!([first]),
+        serde_json::json!([first, second, third]),
         serde_json::json!([first, second, third, first]),
         serde_json::json!([first, second, first]),
         serde_json::json!([
             TrackSortOrder::new(TrackSort::TagOrder, false),
             second,
-            third
+            third,
+            fourth
         ]),
         serde_json::json!("artist+,year+,album+"),
     ] {

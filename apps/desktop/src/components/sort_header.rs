@@ -27,7 +27,7 @@ pub(crate) fn track_column_visible(columns: TrackColumns, key: TrackSort) -> boo
         TrackSort::TagOrder | TrackSort::Title => true,
         TrackSort::Album => columns.album,
         TrackSort::Artist => columns.artist,
-        TrackSort::Year => columns.year,
+        TrackSort::Year | TrackSort::AlbumYear => columns.year,
         TrackSort::TrackNumber => columns.number,
         TrackSort::Duration => columns.duration,
     }

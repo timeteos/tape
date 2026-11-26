@@ -141,6 +141,7 @@ pub enum TrackSortAttributeDto {
     Album,
     Artist,
     Year,
+    AlbumYear,
     Duration,
 }
 
@@ -223,6 +224,7 @@ pub struct TrackDataDto {
 pub enum AlbumSortAttributeDto {
     Title,
     Artist,
+    ArtistName,
     Year,
 }
 
@@ -764,6 +766,7 @@ impl From<TrackSort> for TrackSortAttributeDto {
             TrackSort::Artist => Self::Artist,
             TrackSort::Duration => Self::Duration,
             TrackSort::Year => Self::Year,
+            TrackSort::AlbumYear => Self::AlbumYear,
             TrackSort::Album | TrackSort::TrackNumber => Self::Album,
         }
     }
@@ -809,6 +812,7 @@ impl From<AlbumSort> for AlbumSortAttributeDto {
     fn from(value: AlbumSort) -> Self {
         match value {
             AlbumSort::Artist => Self::Artist,
+            AlbumSort::ArtistName => Self::ArtistName,
             AlbumSort::Title => Self::Title,
             AlbumSort::Year => Self::Year,
         }

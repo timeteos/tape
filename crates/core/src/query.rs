@@ -81,6 +81,8 @@ pub enum TrackSort {
     Album,
     /// The track's own year, not its album's.
     Year,
+    /// The year of the album this track belongs to.
+    AlbumYear,
     Artist,
     Duration,
     TrackNumber,
