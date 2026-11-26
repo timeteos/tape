@@ -8,6 +8,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { RepeatDto } from "tape-mobile-bridge";
 import { act } from "@/src/components/Downloads";
+import { CatalogMenu, menuAt, type MenuTarget } from "./CatalogMenu";
+import type { CatalogPageTarget } from "./CatalogPage";
 import { tapeMobileClient } from "@/src/tape/client";
 import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
 import SeekBar from "./SeekBar";
@@ -29,16 +31,21 @@ const HOLD_MS = 2000;
  */
 type Held = { from: string; artwork: string | null };
 
-/** The Now playing page: the track, its seek bar and the transport. */
+/**
+ * The Now playing page: the track, its seek bar and the transport. Its
+ * artist and album open their pages; its tag button opens the track's tags.
+ */
 export default function NowPlaying({
   onClose,
   onDismissed,
   onOpenTracklist,
+  onOpenPage,
 }: {
   onClose: () => void;
   /** The page was swiped out of the screen: there is nothing left to animate. */
   onDismissed: () => void;
   onOpenTracklist: () => void;
+  onOpenPage: (page: CatalogPageTarget) => void;
 }) {
   const colors = useColors();
   const styles = useStyles();
@@ -53,6 +60,7 @@ export default function NowPlaying({
   const edges = Platform.OS === "ios" ? insets : { ...insets, top: 0, left: 0, right: 0 };
   const [pageHeight, setPageHeight] = useState<number | null>(null);
   const [held, setHeld] = useState<Held | null>(null);
+  const [menu, setMenu] = useState<MenuTarget | null>(null);
   const playing = player?.status === "playing";
   const hasTrack = player != null && player.trackId != null;
   const trackId = player?.trackId ?? null;
@@ -190,18 +198,65 @@ export default function NowPlaying({
 
         {hasTrack ? (
           <View style={styles.lower}>
-            <View style={styles.titles}>
-              <Text numberOfLines={2} style={styles.title}>
-                {player.title}
-              </Text>
-              <Text numberOfLines={1} style={styles.artist}>
-                {player.artist}
-              </Text>
-              {player.album ? (
-                <Text numberOfLines={1} style={styles.album}>
-                  {player.album}
+            <View style={styles.titleRow}>
+              <View style={styles.titles}>
+                <Text numberOfLines={2} style={styles.title}>
+                  {player.title}
                 </Text>
-              ) : null}
+                <PageLink
+                  text={player.artist}
+                  style={styles.artist}
+                  label="Go to artist"
+                  onPress={
+                    player.artistId != null
+                      ? () => onOpenPage({ kind: "artist", id: player.artistId!, title: player.artist })
+                      : null
+                  }
+                />
+                {player.album ? (
+                  <PageLink
+                    text={player.album}
+                    style={styles.album}
+                    label="Go to album"
+                    onPress={
+                      player.albumId != null
+                        ? () =>
+                            onOpenPage({
+                              kind: "album",
+                              id: player.albumId!,
+                              title: player.album!,
+                              highlightTrackId: player.trackId ?? undefined,
+                            })
+                        : null
+                    }
+                  />
+                ) : null}
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Tags"
+                onPress={(event) =>
+                  setMenu({
+                    ...menuAt(
+                      {
+                        kind: "track",
+                        id: player.trackId!,
+                        title: player.title,
+                        artist: player.artist,
+                        album: player.album ?? "",
+                        albumId: player.albumId,
+                        artistId: player.artistId,
+                        artworkPath: player.artworkPath,
+                      },
+                      event,
+                    ),
+                    start: "tags",
+                  })
+                }
+                style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}
+              >
+                <SharedIcon name="tag" size={22} />
+              </Pressable>
             </View>
 
             <SeekBar player={player} />
@@ -244,7 +299,40 @@ export default function NowPlaying({
           </View>
         )}
       </Animated.View>
+      <CatalogMenu target={menu} onOpen={onOpenPage} onClose={() => setMenu(null)} />
     </View>
+  );
+}
+
+/** The artist or the album: a tap opens its page, when it has one. */
+function PageLink({
+  text,
+  style,
+  label,
+  onPress,
+}: {
+  text: string;
+  style: object;
+  label: string;
+  onPress: (() => void) | null;
+}) {
+  const styles = useStyles();
+  return onPress ? (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={`${label}: ${text}`}
+      hitSlop={6}
+      onPress={onPress}
+      style={({ pressed }) => [styles.link, pressed && styles.pressed]}
+    >
+      <Text numberOfLines={1} style={style}>
+        {text}
+      </Text>
+    </Pressable>
+  ) : (
+    <Text numberOfLines={1} style={style}>
+      {text}
+    </Text>
   );
 }
 
@@ -335,7 +423,9 @@ const useStyles = makeStyles((colors) => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  titles: { gap: 4 },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  titles: { flex: 1, gap: 4 },
+  link: { alignSelf: "flex-start", maxWidth: "100%" },
   title: {
     color: colors.text,
     fontSize: 22,

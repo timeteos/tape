@@ -5,13 +5,13 @@ use gpui::{
     Animation, AnimationExt, Context, MouseButton, MouseDownEvent, ObjectFit, SharedString, canvas,
     div, ease_out_quint, px, relative, rems,
 };
-use tape_app::{PlaybackState, Repeat};
+use tape_app::{Page, PlaybackState, Repeat};
 
 use crate::components::track_list::artwork;
 use crate::components::ui::{FLUSH_KEY_SIZE, Key, StripForm, h_flex, key_strip, mono, v_flex};
 use crate::helpers::{format_audio_info, format_millis};
 use crate::icons::Icon;
-use crate::root::{ProgressInteractionState, TapeRoot};
+use crate::root::{ProgressInteractionState, TagTarget, TapeRoot};
 use crate::theme::theme;
 
 /// The progress bar's thickness at rest, and under the pointer.
@@ -29,19 +29,24 @@ impl TapeRoot {
             return div().into_any_element();
         };
 
+        // The artist and the album lead to their pages.
         let artist = self
             .current_track_artist()
-            .unwrap_or_else(|| SharedString::from(""));
-
+            .map(|name| (name, player.artist_id.clone().map(Page::Artist)));
         let album = self
             .current_track_album()
-            .unwrap_or_else(|| SharedString::from(""));
-
-        let artist_album = [artist, album]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(" — ");
+            .map(|title| (title, player.album_id.clone().map(Page::Album)));
+        let separator = artist.is_some() && album.is_some();
+        let artist_album = h_flex()
+            .flex_1()
+            .min_w_0()
+            .text_size(rems(13. / 16.))
+            .text_color(t.text_muted)
+            .children(artist.map(|(name, page)| player_link("player-artist", name, page, cx)))
+            .when(separator, |this| {
+                this.child(div().flex_none().whitespace_nowrap().child("\u{a0}—\u{a0}"))
+            })
+            .children(album.map(|(title, page)| player_link("player-album", title, page, cx)));
 
         let file_info = player
             .audio
@@ -137,15 +142,7 @@ impl TapeRoot {
                                     .truncate()
                                     .child(title),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(rems(13. / 16.))
-                                    .text_color(t.text_muted)
-                                    .truncate()
-                                    .child(artist_album),
-                            )
+                            .child(artist_album)
                             .children(file_info.map(|info| {
                                 mono(div())
                                     .flex_none()
@@ -165,6 +162,21 @@ impl TapeRoot {
                             .child(div().flex_none().child(remaining_label)),
                     ),
             )
+            // ── The track's tags, as a row's tag button ──
+            .children(player.track_id.clone().map(|track_id| {
+                div().flex_none().pr(px(8.)).child(Self::track_tag_button(
+                    "player-tags",
+                    self.tag_picker_on(&track_id),
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        this.open_tag_picker(
+                            TagTarget::Track(track_id.clone()),
+                            event.position(),
+                            window,
+                            cx,
+                        );
+                    }),
+                ))
+            }))
             // ── Repeat + Tracklist keys ──
             .child({
                 let repeat = self.tracklist_view.repeat;
@@ -285,4 +297,26 @@ impl TapeRoot {
             )
             .into_any_element()
     }
+}
+
+/// The artist or the album of the playing track: a click opens its page.
+fn player_link(
+    id: &'static str,
+    text: SharedString,
+    page: Option<Page>,
+    cx: &mut Context<TapeRoot>,
+) -> gpui::AnyElement {
+    div()
+        .id(id)
+        .min_w_0()
+        .truncate()
+        .child(text)
+        .when_some(page, |this, page| {
+            this.cursor_pointer()
+                .hover(|style| style.text_color(theme().text_primary))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_detail(page.clone(), cx);
+                }))
+        })
+        .into_any_element()
 }

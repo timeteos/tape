@@ -191,8 +191,6 @@ pub(crate) enum TagTarget {
 #[derive(Debug, Clone)]
 pub(crate) struct TagPicker {
     pub(crate) target: TagTarget,
-    /// What the menu is titled with: the track, `3 tracks`, the album.
-    pub(crate) title: String,
     pub(crate) position: gpui::Point<Pixels>,
 }
 

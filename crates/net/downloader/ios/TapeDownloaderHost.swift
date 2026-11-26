@@ -66,6 +66,17 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
     retry = timer
     timer.resume()
   }
+  // The journal keeps destinations relative to Application Support, as the
+  // bridge spells it (it gives Rust its files' folder from the same call):
+  // iOS moves the app's container when the app is installed again.
+  // URLSession's temporary files are absolute: they are never journaled.
+  private static let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].path + "/"
+  private static func relative(_ path: String) -> String? {
+    path.hasPrefix(root) ? String(path.dropFirst(root.count)) : nil
+  }
+  private static func absolute(_ path: String) -> String {
+    path.hasPrefix("/") ? path : root + path
+  }
   private func tag(_ task: URLSessionTask) -> String {
     task.taskDescription ?? "untagged:\(task.taskIdentifier)"
   }
@@ -91,11 +102,12 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
       case .cancel(let attempt):
         knownTasks.removeValue(forKey: attempt)?.cancel()
       case .delete(let path):
-        do { try FileManager.default.removeItem(atPath: path) }
+        do { try FileManager.default.removeItem(atPath: Self.absolute(path)) }
         catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError {}
         catch { NSLog("[tape-downloader] file removal failed: %@", String(describing: error)) }
-      case .move(let attempt, let temporary, let path):
+      case .move(let attempt, let temporary, let relative):
         do {
+          let path = Self.absolute(relative)
           let destination = URL(fileURLWithPath: path)
           try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
           if FileManager.default.fileExists(atPath: path) { try FileManager.default.removeItem(at: destination) }
@@ -185,7 +197,12 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
           failures.append(DownloadOutcome(id: job.id, success: false, reason: "Invalid download URL", kind: .peer))
           continue
         }
-        failures += execute(state.submit(id: job.id, destination: job.destination, size: job.size, url: job.url))
+        guard let destination = Self.relative(job.destination) else {
+          failures.append(DownloadOutcome(id: job.id, success: false,
+                                          reason: "Download destination outside the app", kind: .local))
+          continue
+        }
+        failures += execute(state.submit(id: job.id, destination: destination, size: job.size, url: job.url))
       }
       publishProgress()
       return failures

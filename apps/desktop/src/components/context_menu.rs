@@ -41,7 +41,6 @@ pub(crate) enum MenuAction {
     Edit(Vec<TrackId>),
     PickTag {
         target: TagTarget,
-        title: String,
         position: Point<Pixels>,
     },
     /// Delete from the library (asks first).
@@ -222,13 +221,12 @@ fn track_entries(menu: &TrackContextMenuContext, can_queue: bool, has_queue: boo
         true,
         MenuAction::DeleteTracks { scope, name },
     );
-    let pick_tag = |target, label: &str, title| {
+    let pick_tag = |target, label: &str| {
         Entry::item(
             label.to_owned(),
             true,
             MenuAction::PickTag {
                 target,
-                title,
                 position: menu.position,
             },
         )
@@ -245,7 +243,6 @@ fn track_entries(menu: &TrackContextMenuContext, can_queue: bool, has_queue: boo
             pick_tag(
                 TagTarget::Tracks(menu.tracks.clone()),
                 "Add to tag…",
-                format!("{count} tracks"),
             ),
             Entry::Separator,
         ]
@@ -290,7 +287,6 @@ fn track_entries(menu: &TrackContextMenuContext, can_queue: bool, has_queue: boo
             pick_tag(
                 TagTarget::Track(menu.track_id.clone()),
                 "Tags…",
-                menu.track_title.clone(),
             ),
             Entry::Separator,
             delete,
@@ -359,7 +355,6 @@ fn album_entries(menu: &AlbumContextMenu, can_queue: bool, has_queue: bool) -> V
             true,
             MenuAction::PickTag {
                 target: TagTarget::Album(album.id.clone()),
-                title: album.title.clone(),
                 position: menu.position,
             },
         ),
@@ -532,11 +527,9 @@ impl TapeRoot {
             MenuAction::Edit(tracks) => {
                 self.open_metadata_editor(tracks, EditorOrigin::Library, window, cx);
             }
-            MenuAction::PickTag {
-                target,
-                title,
-                position,
-            } => self.open_tag_picker(target, title, position, window, cx),
+            MenuAction::PickTag { target, position } => {
+                self.open_tag_picker(target, position, window, cx)
+            }
             MenuAction::DeleteTracks { scope, name } => {
                 self.open_delete_tracks_modal(scope, name, window, cx);
             }

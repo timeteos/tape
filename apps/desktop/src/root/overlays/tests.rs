@@ -5,7 +5,6 @@ use gpui::{point, px};
 fn menu() -> Overlay {
     Overlay::TagPicker(TagPicker {
         target: TagTarget::Track(TrackId("t".to_owned())),
-        title: "Title".to_owned(),
         position: point(px(0.), px(0.)),
     })
 }

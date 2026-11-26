@@ -51,7 +51,11 @@ export type PlayerDto = {
   trackId: string | null;
   title: string;
   artist: string;
+  /** The artist's page. */
+  artistId: string | null;
   album: string | null;
+  /** The album's page. */
+  albumId: string | null;
   status: PlaybackStatusDto;
   positionMs: number;
   /** When `positionMs` was true, in ms since the Unix epoch. */

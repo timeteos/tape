@@ -99,7 +99,11 @@ pub struct PlayerViewModel {
     pub track_id: Option<TrackId>,
     pub title: String,
     pub artist: String,
+    /// The artist's page.
+    pub artist_id: Option<ArtistId>,
     pub album: Option<String>,
+    /// The album's page.
+    pub album_id: Option<AlbumId>,
     pub state: PlaybackState,
     /// The position in the current track.
     pub position: Position,

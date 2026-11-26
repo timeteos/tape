@@ -67,8 +67,11 @@ export type MenuSubject =
   /** An artist's files only: the core queues no artist and tags none. */
   | { kind: "artist"; id: string; title: string; albumCount: number; artworkPath: null };
 
-/** A menu, where the long press was. */
-export type MenuTarget = { subject: MenuSubject; x: number; y: number };
+/**
+ * A menu, where the long press was. `start: "tags"` opens it on its tags
+ * (the player's tag button): going back from them closes it.
+ */
+export type MenuTarget = { subject: MenuSubject; x: number; y: number; start?: "tags" };
 
 /** The menu target of a long press on `subject`. */
 export function menuAt(subject: MenuSubject, event: GestureResponderEvent): MenuTarget {
@@ -176,8 +179,10 @@ export function CatalogMenu({
   const [view, setView] = useState<Page>("actions");
   if (target != null && target !== shown) {
     setShown(target);
-    setView("actions");
+    setView(target.start ?? "actions");
   }
+  // The page the menu opened on: back from it closes the menu.
+  const first: Page = shown?.start ?? "actions";
   // What a choice does once the menu is gone: an alert shows after it on
   // iOS, which shows nothing while a modal is going.
   const after = useRef<(() => void) | null>(null);
@@ -187,7 +192,12 @@ export function CatalogMenu({
   };
 
   useEffect(() => {
-    if (target != null) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    if (target == null) return;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    if (target.start === "tags" && target.subject.kind === "track") {
+      const trackId = target.subject.id;
+      act(() => tapeMobileClient.loadTrackTags(trackId));
+    }
   }, [target]);
 
   const dismissed = () => {
@@ -202,7 +212,7 @@ export function CatalogMenu({
   // The system's back button goes back a page, and from the actions closes.
   const back = () => {
     if (view === "newTag") setView("tags");
-    else if (view !== "actions") setView("actions");
+    else if (view !== first) setView("actions");
     else onClose();
   };
 
@@ -347,7 +357,13 @@ function MenuCard({
             if (subject.kind === "track") act(() => tapeMobileClient.loadTrackTags(subject.id));
           }} />
         ) : view === "tags" ? (
-          <Tags subject={subject} app={app} onBack={() => setView("actions")} onNew={() => setView("newTag")} />
+          <Tags
+            subject={subject}
+            app={app}
+            // Opened on its tags, the menu has no page to go back to.
+            onBack={target.start === "tags" ? null : () => setView("actions")}
+            onNew={() => setView("newTag")}
+          />
         ) : view === "newTag" ? (
           <NewTag subject={subject} onBack={() => setView("tags")} />
         ) : (
@@ -496,7 +512,8 @@ function Tags({
 }: {
   subject: MenuSubject;
   app: AppDto | null;
-  onBack: () => void;
+  /** `null`: the title is not a back button. */
+  onBack: (() => void) | null;
   onNew: () => void;
 }) {
   const styles = useStyles();
@@ -714,8 +731,17 @@ export function MoreButton({ label, onPress }: { label: string; onPress: (event:
 }
 
 /** A page's title, after the button back to the actions. */
-function Back({ title, onBack, trailing }: { title: string; onBack: () => void; trailing?: React.ReactNode }) {
+/** A page's title, a button back to the page before; only a title when `onBack` is `null`. */
+function Back({ title, onBack, trailing }: { title: string; onBack: (() => void) | null; trailing?: React.ReactNode }) {
   const styles = useStyles();
+  if (onBack == null) {
+    return (
+      <View style={styles.back}>
+        <Text accessibilityRole="header" style={[styles.itemText, styles.backTitle]}>{title}</Text>
+        {trailing}
+      </View>
+    );
+  }
   return (
     <Pressable
       accessibilityRole="button"

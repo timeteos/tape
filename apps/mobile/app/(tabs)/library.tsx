@@ -65,7 +65,14 @@ const ALBUM_SORTS: SortOption<AlbumSortAttributeDto>[] = [
 export default function LibraryScreen() {
   const colors = useColors();
   const styles = useStyles();
-  const { browse, tagId } = useLocalSearchParams<{ browse?: string; tagId?: string }>();
+  const { browse, tagId, pageKind, pageId, pageTitle, highlightTrackId } = useLocalSearchParams<{
+    browse?: string;
+    tagId?: string;
+    pageKind?: "album" | "artist";
+    pageId?: string;
+    pageTitle?: string;
+    highlightTrackId?: string;
+  }>();
   const app = useAppSnapshot();
   const snapshot = app.state?.state === "home" ? app.state.app : null;
   const [destination, setDestination] = useState<Destination | null>(null);
@@ -93,8 +100,9 @@ export default function LibraryScreen() {
   const localOnly = snapshot?.library.localOnly ?? false;
   const catalogVersion = snapshot?.library.version ?? null;
   const scrollKey = snapshot?.library.scrollKey ?? null;
-  const open = useCallback((next: Destination) => {
-    setPage(null);
+  /** Opens a listing, with `withPage` open over it. */
+  const open = useCallback((next: Destination, withPage: CatalogPageTarget | null = null) => {
+    setPage(withPage);
     setDestination(next);
     runAction(() => tapeMobileClient.dispatchLibrary(next.kind === "tag"
       ? { kind: "showTag", tagId: next.id }
@@ -102,11 +110,17 @@ export default function LibraryScreen() {
   }, [runAction]);
   const seenBrowse = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!ready || !browse || !tagId || browse === seenBrowse.current) return;
+    // A Home shortcut opens the same destination as tapping the tile; the
+    // player's artist or album, its page over the Albums or the Artists.
+    const request: [Destination, CatalogPageTarget | null] | null = tagId
+      ? [{ kind: "tag", id: tagId }, null]
+      : pageKind && pageId
+        ? [{ kind: pageKind }, { kind: pageKind, id: pageId, title: pageTitle ?? "", highlightTrackId: highlightTrackId || undefined }]
+        : null;
+    if (!ready || !browse || request == null || browse === seenBrowse.current) return;
     seenBrowse.current = browse;
-    // A Home shortcut opens the same destination as tapping the tile.
-    open({ kind: "tag", id: tagId });
-  }, [ready, browse, tagId, open]);
+    open(...request);
+  }, [ready, browse, tagId, pageKind, pageId, pageTitle, highlightTrackId, open]);
   const openPage = useCallback((next: CatalogPageTarget) => setPage(next), []);
   const closePage = useCallback(() => setPage(null), []);
   // The album open over an artist's page, for the page it was opened on.

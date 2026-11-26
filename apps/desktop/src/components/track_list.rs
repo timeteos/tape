@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{Context, Div, ObjectFit, Pixels, Stateful, div, img, point, px};
+use gpui::{Context, Div, ObjectFit, Pixels, Stateful, div, img, px, rems};
 use tape_app::{
     AppCommand, CatalogCommand, CatalogViewModel, MAX_ROWS, Page, PlaybackCommand, QueueSource,
     TagCommand, TrackRowViewModel, TracksViewModel,
@@ -20,7 +20,7 @@ use crate::components::sort_header::{
     ALBUM_BASIS, ARTIST_BASIS, NUMBER_WIDTH, TITLE_BASIS, YEAR_WIDTH, fixed, growing,
     track_column_visible,
 };
-use crate::components::ui::{anchored_menu, h_flex, header_button, icon, modal_card, mono, v_flex};
+use crate::components::ui::{anchored_menu, h_flex, icon, mono, v_flex};
 use crate::components::uniform_list::uniform_list;
 use crate::helpers::format_millis;
 use crate::icons::Icon;
@@ -161,7 +161,6 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let track_id = track.id.clone();
-        let title = track.title.clone();
         Self::track_tag_button(
             id,
             self.tag_picker_on(&track.id),
@@ -169,7 +168,6 @@ impl TapeRoot {
                 cx.stop_propagation();
                 this.open_tag_picker(
                     TagTarget::Track(track_id.clone()),
-                    title.clone(),
                     event.position(),
                     window,
                     cx,
@@ -457,6 +455,9 @@ impl TapeRoot {
             .into_any_element()
     }
 
+    /// The tags, as a context menu: a click checks or unchecks one on the
+    /// one track, or adds the tracks or the album to it. A new tag is made
+    /// for one track.
     pub(crate) fn render_tag_picker_overlay(
         &self,
         menu: &TagPicker,
@@ -476,76 +477,78 @@ impl TapeRoot {
             TagTarget::Tracks(_) | TagTarget::Album(_) => (Default::default(), None),
         };
         let tags = self.tags_view.tags.clone();
+        let row = |id: (&'static str, usize)| {
+            h_flex()
+                .id(id)
+                .h(px(24.))
+                .px(px(6.))
+                .gap(px(6.))
+                .rounded_sm()
+                .text_size(rems(13. / 16.))
+        };
+        let check_column = |checked: bool| {
+            h_flex()
+                .w(px(14.))
+                .flex_none()
+                .justify_center()
+                .when(checked, |this| this.child(icon(Icon::Check, 12., theme().accent)))
+        };
         anchored_menu(
-            menu.position + point(px(0.), px(8.)),
-            modal_card(260.)
-                .id("track-tag-menu")
-                .max_h(px(340.))
+            menu.position,
+            v_flex()
+                .id("tag-picker")
+                .min_w(px(180.))
+                .max_w(px(260.))
+                .max_h(px(320.))
                 .overflow_y_scroll()
-                .px(px(12.))
-                .py(px(12.))
-                .gap_2()
+                .p(px(4.))
+                .bg(t.bg_surface)
+                .border_1()
+                .border_color(t.border_modal)
+                .rounded_lg()
+                .shadow_lg()
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .truncate()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(menu.title.clone()),
-                        )
-                        // A new tag is made for one track.
-                        .children(new_tag_track.map(|track_id| {
-                            header_button(
-                                "new-tag-from-track-menu",
-                                "New",
-                                false,
-                                cx.listener(move |this, _, window, cx| {
-                                    this.open_new_tag_modal(Some(track_id.clone()), window, cx);
-                                }),
-                            )
-                        })),
-                )
                 .when(tags.is_empty(), |this| {
                     this.child(
-                        div()
-                            .text_sm()
+                        row(("tag-picker-empty", 0))
                             .text_color(t.text_muted)
-                            .child("No tags yet."),
+                            .child("No tags yet"),
                     )
                 })
                 .children(tags.into_iter().enumerate().map(|(index, tag)| {
                     let tag_id = tag.id.clone();
-                    let is_selected = checked.contains(&tag.id);
-                    h_flex()
-                        .id(("track-tag-menu-row", index))
-                        .px(px(8.))
-                        .py(px(8.))
-                        .rounded_sm()
+                    row(("tag-picker-row", index))
                         .cursor_pointer()
-                        .bg(if is_selected {
-                            t.bg_active
-                        } else {
-                            t.bg_surface
-                        })
-                        .hover(|style| style.bg(theme().bg_muted))
-                        .gap_2()
-                        .text_color(if is_selected {
-                            t.text_primary
-                        } else {
-                            t.text_muted
-                        })
-                        .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(if is_selected {
-                            t.accent
-                        } else {
-                            t.text_faint
-                        }))
-                        .child(div().truncate().child(tag.name))
+                        .text_color(t.text_primary)
+                        .hover(|style| style.bg(theme().ghost_hover))
+                        .active(|style| style.bg(theme().ghost_selected))
+                        .child(check_column(checked.contains(&tag.id)))
+                        .child(div().min_w_0().truncate().child(tag.name))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.pick_tag(tag_id.clone(), window, cx);
                         }))
+                }))
+                .children(new_tag_track.map(|track_id| {
+                    v_flex()
+                        .child(div().my_1().h(px(1.)).w_full().bg(t.divider))
+                        .child(
+                            row(("tag-picker-new", 0))
+                                .cursor_pointer()
+                                .text_color(t.text_primary)
+                                .hover(|style| style.bg(theme().ghost_hover))
+                                .active(|style| style.bg(theme().ghost_selected))
+                                .child(
+                                    h_flex()
+                                        .w(px(14.))
+                                        .flex_none()
+                                        .justify_center()
+                                        .child(icon(Icon::Plus, 12., t.icon_muted)),
+                                )
+                                .child("New tag…")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_new_tag_modal(Some(track_id.clone()), window, cx);
+                                })),
+                        )
                 })),
             cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
         )

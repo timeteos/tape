@@ -65,6 +65,23 @@ export default function NowPlayingScreen() {
       onClose={close}
       onDismissed={dismissed}
       onOpenTracklist={() => setTracklist(true)}
+      // The page opens in the Library, as on the desktop: the player closes
+      // as its down button closes it, then the tab opens as Home's shortcuts
+      // open it.
+      onOpenPage={(page) => {
+        close();
+        router.navigate({
+          pathname: "/(tabs)/library",
+          params: {
+            browse: String(Date.now()),
+            tagId: "",
+            pageKind: page.kind,
+            pageId: page.id,
+            pageTitle: page.title,
+            highlightTrackId: page.highlightTrackId ?? "",
+          },
+        });
+      }}
     />
   );
 }

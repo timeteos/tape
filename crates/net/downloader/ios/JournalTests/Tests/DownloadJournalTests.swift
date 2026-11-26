@@ -158,7 +158,7 @@ final class DownloadJournalTests: XCTestCase {
     XCTAssertEqual(h.outcomes.map(\.reason), ["offline", "offline"])
   }
   func testOldAndUnreadableJournalsAreRejected() {
-    for text in ["{}", "{\"version\":1,\"entries\":{}}", "garbage"] {
+    for text in ["{}", "{\"version\":2,\"entries\":{}}", "garbage"] {
       XCTAssertThrowsError(try DownloadJournal.restore(Data(text.utf8)))
     }
   }

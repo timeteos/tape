@@ -16,7 +16,11 @@ pub struct PlayerDto {
     pub track_id: Option<String>,
     pub title: String,
     pub artist: String,
+    /// The artist's page.
+    pub artist_id: Option<String>,
     pub album: Option<String>,
+    /// The album's page.
+    pub album_id: Option<String>,
     pub status: PlaybackStatusDto,
     pub position_ms: u64,
     /// When `position_ms` was true, in ms since the Unix epoch.
@@ -37,7 +41,9 @@ impl From<PlayerViewModel> for PlayerDto {
             track_id: value.track_id.map(|id| id.0),
             title: value.title,
             artist: value.artist,
+            artist_id: value.artist_id.map(|id| id.0),
             album: value.album,
+            album_id: value.album_id.map(|id| id.0),
             status: value.state.into(),
             position_ms: value.position.ms,
             position_at_ms: epoch_ms_of(value.position.at),

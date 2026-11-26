@@ -208,11 +208,10 @@ impl TapeRoot {
         self.open_overlay(Overlay::NewTag(NewTag { track_id, input }), window, cx);
     }
 
-    /// Opens the tag picker for `target`, titled `title`.
+    /// Opens the tag picker for `target`.
     pub(crate) fn open_tag_picker(
         &mut self,
         target: TagTarget,
-        title: String,
         position: gpui::Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -222,11 +221,7 @@ impl TapeRoot {
                 track_id.clone(),
             )));
         }
-        let menu = TagPicker {
-            target,
-            title,
-            position,
-        };
+        let menu = TagPicker { target, position };
         self.open_overlay(Overlay::TagPicker(menu), window, cx);
     }
 

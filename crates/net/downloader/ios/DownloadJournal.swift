@@ -7,6 +7,8 @@ struct DownloadJournal {
   struct Entry: Codable, Equatable {
     let id: String
     let attempt: String
+    // Relative to Application Support: iOS moves the app's container when the
+    // app is installed again, while the journal and its downloads carry on.
     let destination: String
     let size: UInt64
     let url: String
@@ -35,7 +37,7 @@ struct DownloadJournal {
 
   static func restore(_ data: Data) throws -> Self {
     let disk = try JSONDecoder().decode(Disk.self, from: data)
-    guard disk.version == 2 else {
+    guard disk.version == 3 else {
       throw NSError(domain: "TapeDownloadJournal", code: 1,
         userInfo: [NSLocalizedDescriptionKey: "Unsupported journal version"])
     }
@@ -54,7 +56,7 @@ struct DownloadJournal {
       next[entry.attempt] = entry
     }
     // All fields are JSON primitives; encoding cannot fail.
-    return try! JSONEncoder().encode(Disk(version: 2, entries: next))
+    return try! JSONEncoder().encode(Disk(version: 3, entries: next))
   }
   func submit(id: String, destination: String, size: UInt64, url: String) -> [Effect] {
     let entry = Entry(id: id, attempt: UUID().uuidString, destination: destination, size: size, url: url)
