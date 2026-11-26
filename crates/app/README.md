@@ -165,9 +165,9 @@ Search and catalog are different projections:
 `CatalogState` holds the listing and the details opened as a page or in the side panel:
 
 ```rust
-struct CatalogState { library: Listing, page: Option<Page>, panel: Option<Page> }
-struct Listing { shown: Shown, selected_tags: Option<Vec<TagId>>, local_only: bool, range: Range<usize> }
-enum Shown { Tracks { sort }, Albums { sort }, Artists }
+struct CatalogState { version: CatalogVersion, library: Listing, page: Option<Page>, panel: Option<Page> }
+struct Listing { shown: Shown, local_only: bool, range: Range<usize> }
+enum Shown { Tracks { selection: Option<TagSelection>, sort }, Albums { sort }, Artists }
 enum Page { Album(AlbumId), Artist(ArtistId) }
 ```
 
@@ -186,39 +186,30 @@ A page opens over the listing, which it leaves untouched. Each listing's view al
 at rows `0, step, 2*step, ...`, at most `RAIL_TICKS` of them, for a navigation rail
 (`Catalog::track_rail`, `album_rail`, `artist_rail`; none for a track number or a tag's order). It
 is kept, like the count and totals, while only the range changes, and read again when the sort (any of its
-keys) does (`catalog::Known`). Each listing's view also says what narrows it (`filter`: the
-sorted tag selection, `local_only`), so a frontend knows which view arrived. The UI sends only what changes:
+keys) does (`catalog::Known`). Every catalog view publishes a `CatalogVersion` token
+([ADR 0015](../../docs/decisions/0015-state-versioned-commands.md)), bumped on view, filter, sort,
+or page changes and preserved across paging and data refreshes.
 
-- `ShowTracks`, `ShowAlbums`, `ShowArtists` replace what the listing
-  shows, at the last range remembered for that `(tag selection, listing kind)`
-  in this session (or row 0 the first time), and close any page. The sort is not the UI's to choose: each tag selection remembers, in
-  the device settings, the listing it last showed and the sort
-  of each listing. `SetTagFilter` shows the new selection's listing at its
-  remembered range; a selection never seen keeps
-  the listing shown, in its default sort. Showing a selection, by either command, remembers its
-  listing.
-- `SetLocalOnly` (only what is on this device) narrows the listing, closes any
-  page, clears all remembered ranges and bumps the listing's ordering epoch.
-  `SetTrackSort` and `SetAlbumSort` clear the active listing's remembered range
-  and bump its epoch.
-- `SetRange { listing, range }` asks for other rows of `listing`
-  (`ListingPlace`: tag selection, listing kind, and ordering epoch). Sent for
-  another listing, an older epoch, or while a page is open, it is dropped.
-  Each listing's `ListingMetadata::place` publishes its `ListingPlace` so
-  frontends key scroll anchors and range requests on the same identity.
-- `SetTrackSort(TrackSortOrder)`, `SetAlbumSort(AlbumSortOrder)` put a key, in the
-  given order, first in the sort shown and remember it for the view: its key leaves the place it
+- `Show(RequestType)` selects an All Music grouping or a tag track list, keeping the current
+  `local_only` flag. It closes any detail page and restores the view's last window if its
+  `(shown, local_only)` spec still matches. Deleting the last selected tag returns to the last All Music grouping.
+- `SetLocalOnly(bool)` toggles the "only on this device" filter on the current listing and closes
+  any detail page.
+- `SetRange { version, range }` asks for other rows of the current listing. Applied only when
+  `version` matches `CatalogState::version` and no detail page is open.
+- `SortTracks { version, first }`, `SortAlbums { version, first }` put a key, in the
+  given order, first in the listing's sort and remember it for the view: its key leaves the place it
   had, or the last key goes; the others keep their order and break ties. A sort is three keys,
   none twice. After them, the track listing
   always ends by the track number, so an album's tracks come in their order. Default sorts are
   `default_track_sort()` (artist, year, album), `tag_track_sort()` and `default_album_sort()`
-  (artist, year, title). Dropped when that listing is not shown, or a page or home is.
+  (artist, year, title). Dropped unless `version` matches `CatalogState::version` with no page open.
 - `TrackSort::TagOrder` is the order of a tag's tracks
   ([ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md), "Positions in a tag"),
   for a selection of exactly one tag. It has no direction: a reversed playlist means nothing to
   the user, and rows are dragged in its order. A selection of one tag never seen sorts by
   `tag_track_sort()` (tag order, artist, year); every other keeps `default_track_sort()`.
-  `SetTrackSort(TagOrder)` is dropped for any other selection, and a remembered `TagOrder` is
+  `SortTracks` with `TagOrder` is dropped for any other selection, and a remembered `TagOrder` is
   left out of the query when the selection is not one tag. A selection of one tag filters with
   `has_tag`, the filter the catalog's tag order needs.
 - `AlbumViewModel::year` and `AlbumRowViewModel::year` are the album's year as the catalog's
@@ -435,11 +426,14 @@ the library opens.
 
 ## Playback
 
-The UI sends `PlaybackCommand::Play(Order)`, where `Order` is `Canonic`, `Random`, or
-`StartingAt(TrackId)`. The app adds its current view's complete query before queueing the request;
-the UI supplies no view state. Canonic starts at the beginning, Random traverses the source
-with a seeded Feistel permutation, and StartingAt continues in canonical order with the
-prefix available as history. Visible row ranges never restrict playback.
+The UI sends `PlaybackCommand::Play { version, order }`, where `version` is the rendered
+`CatalogVersion` (ADR 0015) and `order` is `Canonic`, `Random`, or `StartingAt(TrackId)`. If
+`version` still matches `CatalogState::version`, the app captures the current view's complete
+query before queueing the request; otherwise the command is dropped. The UI supplies no view
+state. Canonic starts at the beginning, Random traverses the source with a seeded Feistel
+permutation, and StartingAt continues in canonical order with the prefix available as history.
+Visible row ranges never restrict playback. Positional tracklist commands carry `TracklistVersion`
+and `Seek` carries `PlayerVersion`, checked atomically against `tape-player`.
 
 A plain catalog track click (desktop) or tap (mobile) sends `PlayTrackNow(TrackId)`.
 It inserts the local track immediately after the tape head, or starts an empty tape,

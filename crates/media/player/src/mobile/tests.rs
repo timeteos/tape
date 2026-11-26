@@ -41,6 +41,24 @@ fn ordered_events_are_token_scoped_and_closed_removes_the_sender() {
             generation: 7
         }
     );
+    player_event(
+        -1,
+        NativePlayerEvent::Command {
+            command: PlayerCommand::Seek {
+                id: u64::MAX,
+                generation: 7,
+                ms: 1234,
+            },
+        },
+    );
+    assert_eq!(
+        receiver.try_recv().unwrap(),
+        PlayerEvent::Seek {
+            id: u64::MAX,
+            generation: 7,
+            position_ms: 1234,
+        }
+    );
     player_event(-1, NativePlayerEvent::Closed);
     player_event(
         -1,

@@ -1,6 +1,6 @@
 use super::{ConfigStore, CreateLibraryInput, DEVICE_SETTINGS_KEY, LibraryRow, PeerId, SocketAddr};
 use crate::{
-    DeviceSettings, ListingKind, NotificationPreferences, RailSide, RowDensity, TapeAppConfig,
+    DeviceSettings, GroupBy, NotificationPreferences, RailSide, RowDensity, TapeAppConfig,
     TapeAppServices, TextSize, ThemeChoice, TrackColumns,
 };
 use tape_core::{LibraryId, TagId, ops::DeviceId};
@@ -75,7 +75,7 @@ async fn unreadable_device_settings_use_defaults() {
     envelope["settings"]
         .as_object_mut()
         .unwrap()
-        .remove("listings");
+        .remove("all_music_group_by");
     let incomplete = envelope.to_string();
     for json in [
         "{",
@@ -96,10 +96,9 @@ async fn overlapping_settings_edits_keep_both_changes() {
         .await
         .unwrap();
     let tag = TagId("tag".to_owned());
-    let selection = crate::TagSelection::from_sorted_tags(Some(std::slice::from_ref(&tag)));
     let library_id = LibraryId::from(ID);
     let listing = device.update_settings(|settings| {
-        settings.set_listing_kind(selection.clone(), ListingKind::Tracks);
+        settings.all_music_group_by = GroupBy::Track;
     });
     let download =
         device.update_settings(|settings| settings.set_auto_download_tag(&library_id, &tag, true));
@@ -120,10 +119,7 @@ async fn overlapping_settings_edits_keep_both_changes() {
     download.unwrap();
 
     let settings = device.store.device_settings().await;
-    assert_eq!(
-        settings.listings[&selection].kind,
-        Some(ListingKind::Tracks)
-    );
+    assert_eq!(settings.all_music_group_by, GroupBy::Track);
     assert_eq!(
         settings.auto_download_tags[&library_id],
         [tag.clone()].into()

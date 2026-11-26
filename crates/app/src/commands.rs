@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -41,6 +43,65 @@ pub enum NotificationCommand {
     RefreshNotificationPermission,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RequestType {
+    FullLibrary(GroupBy),
+    TagView(TagSelection),
+}
+
+impl Default for RequestType {
+    fn default() -> Self {
+        Self::FullLibrary(GroupBy::default())
+    }
+}
+
+impl RequestType {
+    pub fn group_by(&self) -> GroupBy {
+        match self {
+            Self::FullLibrary(group) => *group,
+            Self::TagView(_) => GroupBy::Track,
+        }
+    }
+
+    pub fn selected_tags(&self) -> Option<&[TagId]> {
+        match self {
+            Self::FullLibrary(_) => None,
+            Self::TagView(selection) => Some(selection.ids()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GroupBy {
+    Artist,
+    #[default]
+    Album,
+    Track,
+}
+
+/// A canonical set of tags. An empty set selects untagged tracks.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(from = "Vec<TagId>")]
+pub struct TagSelection(Vec<TagId>);
+
+impl TagSelection {
+    pub fn new(mut tags: Vec<TagId>) -> Self {
+        tags.sort();
+        tags.dedup();
+        Self(tags)
+    }
+
+    pub fn ids(&self) -> &[TagId] {
+        &self.0
+    }
+}
+
+impl From<Vec<TagId>> for TagSelection {
+    fn from(ids: Vec<TagId>) -> Self {
+        Self::new(ids)
+    }
+}
+
 #[derive(Debug)]
 pub enum CatalogCommand {
     /// Read whole-library statistics once, independently of the listing.
@@ -53,16 +114,12 @@ pub enum CatalogCommand {
     /// search palette node, with the text it answers. It changes no listing.
     SearchPalette(String),
 
-    // catalog: what it shows. The tag selection and the local filter stay
-    // until changed; an album or artist page opens over the listing.
-    /// List the library's tracks, in the order this view (the tag selection)
-    /// was last given on this device, at its last loaded window. Closes any page.
-    ShowTracks,
-    /// List the library's albums, in the order this view was last given on
-    /// this device, at its last loaded window. Closes any page.
-    ShowAlbums,
-    /// List the library's artists, at their last loaded window. Closes any page.
-    ShowArtists,
+    /// Show a catalog listing (with the current `local_only` filter and its
+    /// remembered sort) and close any detail page.
+    Show(RequestType),
+    /// Toggle the "only on this device" filter on the current listing, closing
+    /// any detail page.
+    SetLocalOnly(bool),
     /// Open an album or artist beside the listing.
     ShowInPanel(Page),
     /// Close the detail panel beside the listing.
@@ -71,21 +128,28 @@ pub enum CatalogCommand {
     OpenArtist(ArtistId),
     /// Back to the listing under the page, as it was.
     ClosePage,
-    /// Other rows of `listing`, at most `MAX_ROWS` of them. Dropped unless
-    /// `listing` is the one currently shown without a page open.
+    /// Other rows of the listing at `version`, at most `MAX_ROWS` of them.
+    /// Dropped unless `version` matches the active catalog state with no page open.
     SetRange {
-        listing: crate::ListingPlace,
+        version: crate::CatalogVersion,
         range: Range<usize>,
     },
-    /// Sort the tracks listed by this key first, in this order; the two
-    /// keys before it, without this one, break ties. Remembered for this view on
-    /// this device; the listing restarts at the first row. Dropped when
-    /// tracks are not shown, or a page is open;
-    /// `TagOrder` (always ascending) also unless exactly one tag is selected.
-    SetTrackSort(TrackSortOrder),
-    /// Sort the albums listed by this key first, as `SetTrackSort`. Dropped
-    /// when albums are not shown, or a page is open.
-    SetAlbumSort(AlbumSortOrder),
+    /// Sort the tracks of the listing at `version` by this key first, in this
+    /// order; the two keys before it, without this one, break ties. Remembered
+    /// for this view on this device; the listing restarts at the first row.
+    /// Dropped unless `version` matches the active catalog state with no page
+    /// open; `TagOrder` (always ascending) also requires exactly one tag selected.
+    SortTracks {
+        version: crate::CatalogVersion,
+        first: TrackSortOrder,
+    },
+    /// Sort the albums of the listing at `version` by this key first, as
+    /// `SortTracks`. Dropped unless `version` matches the active catalog state
+    /// with no page open.
+    SortAlbums {
+        version: crate::CatalogVersion,
+        first: AlbumSortOrder,
+    },
     /// Delete the tracks of this scope from the library, for every device:
     /// `DeleteTrack` operations, irreversible. Their downloads stop and
     /// their audio files are deleted from this device, the playing track's
@@ -93,15 +157,6 @@ pub enum CatalogCommand {
     /// track or library on the device uses (`plan_removal` counts them).
     /// Covers stay in the device storage.
     DeleteTracks(DownloadScope),
-    /// Show only the tracks, albums and artists that are on this device.
-    /// Closes any page; the tracks listed restart at the first row.
-    SetLocalOnly(bool),
-    /// List the tracks with all these tags (`Some(empty)`: those without
-    /// tags, `None`: all). Closes any page; the tracks listed restart at the
-    /// first row.
-    SetTagFilter {
-        tag_ids: Option<Vec<TagId>>,
-    },
     RefreshLibrary,
 }
 
@@ -132,8 +187,12 @@ pub enum QueueSource {
 
 #[derive(Debug)]
 pub enum PlaybackCommand {
-    /// Play the current view. The app captures its source before queueing work.
-    Play(Order),
+    /// Play the catalog view at `version`. The app verifies `version` and
+    /// captures its source before queueing work; stale commands are dropped.
+    Play {
+        version: crate::CatalogVersion,
+        order: Order,
+    },
     /// Play this album or artist independently of the current catalog view.
     PlayCollection(Page, Order),
     /// Play this tag in its track order or shuffled, independently of the current catalog view.
@@ -150,7 +209,11 @@ pub enum PlaybackCommand {
         replace: bool,
     },
     /// Swap entries across history, upcoming tape and the added queue.
-    SwapTracklistPlaces(tape_player::Place, tape_player::Place),
+    SwapTracklistPlaces {
+        version: crate::TracklistVersion,
+        first: tape_player::Place,
+        second: tape_player::Place,
+    },
     /// Read bounded tracklist pages; None follows the head.
     ReadTracklistPage {
         tape_start: Option<usize>,
@@ -160,24 +223,45 @@ pub enum PlaybackCommand {
     Pause,
     Stop,
     TogglePlayback,
-    Seek(u64),
+    /// Seek within the currently loaded track occurrence.
+    Seek {
+        version: crate::PlayerVersion,
+        position_ms: u64,
+    },
     Previous,
     Skip,
 
     // tracklist
     /// Play the track at this position of the tracklist's tape.
-    ActivateTracklistEntry(usize),
+    ActivateTracklistEntry {
+        version: crate::TracklistVersion,
+        position: usize,
+    },
     /// Swap two tape entries; neither may be current.
-    SwapTracklistEntries(usize, usize),
+    SwapTracklistEntries {
+        version: crate::TracklistVersion,
+        first: usize,
+        second: usize,
+    },
     /// Clear upcoming and added entries without stopping the current track.
     ClearTracklist,
     /// Play the i-th queued track (added with "play next" / "add to queue")
     /// now; it and those queued before it leave the queue.
-    ActivateQueuedEntry(usize),
+    ActivateQueuedEntry {
+        version: crate::TracklistVersion,
+        index: usize,
+    },
     /// Swap two queued tracks. Nothing happens if either does not exist.
-    SwapQueuedEntries(usize, usize),
+    SwapQueuedEntries {
+        version: crate::TracklistVersion,
+        first: usize,
+        second: usize,
+    },
     /// Remove the i-th queued track from the queue.
-    RemoveQueuedEntry(usize),
+    RemoveQueuedEntry {
+        version: crate::TracklistVersion,
+        index: usize,
+    },
     /// Remove all queued tracks that have not played.
     ClearQueue,
 }

@@ -25,6 +25,7 @@ fn track_menu(ids: &[&str], playable: bool) -> TrackContextMenuContext {
     TrackContextMenuContext {
         track_id: tracks[0].clone(),
         panel_page: None,
+        catalog_version: CatalogVersion::default(),
         track_title: "Sing".to_owned(),
         tracks,
         playable,
@@ -236,6 +237,7 @@ fn play_from_the_panel_keeps_the_artist_source() {
         MenuAction::Play {
             track: menu.track_id,
             panel_page: menu.panel_page,
+            catalog_version: menu.catalog_version,
         },
     )));
 }

@@ -299,10 +299,19 @@ final class TapePlayer {
     bind(center.nextTrackCommand) { _ in .next }
     bind(center.previousTrackCommand) { _ in .previous }
     bind(center.stopCommand) { _ in .stop }
-    bind(center.changePlaybackPositionCommand) { event in
-      guard let seconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime, seconds.isFinite else { return nil }
-      return .seek(ms: UInt64(max(0, min(seconds * 1000, Double(Int64.max)))))
+    center.changePlaybackPositionCommand.isEnabled = true
+    let seekTarget = center.changePlaybackPositionCommand.addTarget { [weak self] event in
+      guard let self, !self.released,
+            let seconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime,
+            seconds.isFinite else { return .commandFailed }
+      let ms = UInt64(max(0, min(seconds * 1000, Double(Int64.max))))
+      DispatchQueue.main.async { [weak self] in
+        guard let self, !self.released, let id = (self.current ?? self.last)?.id else { return }
+        self.emit(.command(command: .seek(id: id, generation: self.generation, ms: ms)))
+      }
+      return .success
     }
+    transports.append((center.changePlaybackPositionCommand, seekTarget))
   }
   func release() {
     guard !released else { return }

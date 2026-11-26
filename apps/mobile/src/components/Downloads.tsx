@@ -260,7 +260,7 @@ const NEIGHBOUR_WINDOW = 100;
  */
 function tagOrderNeighbours(app: AppDto | null, trackId: string) {
   const data = app?.library.data;
-  const selected = app?.tags.hasActiveFilter ? app.tags.tags.filter((tag) => tag.selected) : [];
+  const selected = app?.library.listingTags ?? [];
   if (data?.kind !== "track" || data.sortAttribute !== "tagOrder" || selected.length !== 1) return null;
   const index = data.rows.findIndex((row) => row.id === trackId);
   if (index < 0) return null;
@@ -269,7 +269,7 @@ function tagOrderNeighbours(app: AppDto | null, trackId: string) {
   const next = data.rows[index + 1] ?? null;
   const missing = (previous == null && position > 0) || (next == null && position < data.totalCount - 1);
   return {
-    tagId: selected[0].id,
+    tagId: selected[0],
     previous,
     next,
     wanted: missing
@@ -349,10 +349,13 @@ export function useFileActions(target: ActionsTarget | null, onClose: () => void
   const order = trackId != null ? tagOrderNeighbours(app, trackId) : null;
   const wantedStart = order?.wanted?.start;
   const wantedEnd = order?.wanted?.end;
+  const catalogVersion = app?.library.version;
   useEffect(() => {
-    if (wantedStart == null || wantedEnd == null) return;
-    act(() => tapeMobileClient.setLibraryVisibleRange(wantedStart, wantedEnd));
-  }, [wantedStart, wantedEnd]);
+    if (catalogVersion == null || wantedStart == null || wantedEnd == null) return;
+    act(() => tapeMobileClient.dispatchLibrary({
+      kind: "setRange", version: catalogVersion, start: wantedStart, end: wantedEnd,
+    }));
+  }, [catalogVersion, wantedStart, wantedEnd]);
 
   // Back a page; from the page the sheet opened on, it closes.
   const goBack = () => {

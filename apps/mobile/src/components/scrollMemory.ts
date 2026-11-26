@@ -5,7 +5,7 @@ import type {
   NativeSyntheticEvent,
 } from "react-native";
 import type { SharedValue } from "react-native-reanimated";
-import { TAB_BAR_HEIGHT, useOffsetScrollHandler } from "./CollapsingCatalog";
+import { useOffsetScrollHandler } from "./CollapsingCatalog";
 
 /**
  * Where each listing of the Library was scrolled to, in this session: one
@@ -26,8 +26,8 @@ export class ScrollMemory {
   get(key: string, inset: number): number {
     const kept = this.offsets.get(key);
     if (kept == null) return 0;
-    if (kept.offset <= kept.inset - TAB_BAR_HEIGHT) {
-      return Math.min(kept.offset, inset - TAB_BAR_HEIGHT);
+    if (kept.offset <= kept.inset) {
+      return Math.min(kept.offset, inset);
     }
     return kept.offset - kept.inset + inset;
   }
@@ -35,6 +35,10 @@ export class ScrollMemory {
   /** `offset` is the list's, under a top of the Library of `inset`. */
   set(key: string, offset: number, inset: number) {
     this.offsets.set(key, { offset, inset });
+  }
+
+  clear() {
+    this.offsets.clear();
   }
 }
 
@@ -68,7 +72,6 @@ export function useCatalogListScroll({
   columns,
   bottom,
   total,
-  onScrub,
 }: {
   list: RefObject<Scrollable | null>;
   scrollKey: string;
@@ -82,8 +85,6 @@ export function useCatalogListScroll({
   columns: number;
   bottom: number;
   total: number;
-  /** Told when the rail is being dragged. */
-  onScrub: (scrubbing: boolean) => void;
 }) {
   const [viewport, setViewport] = useState(0);
   const contentHeight = contentTop + Math.ceil(total / columns) * rowHeight + bottom;
@@ -118,7 +119,7 @@ export function useCatalogListScroll({
         // The heading changed height under a list the user scrolled: past the
         // heading, its rows stay where they are.
         const offset = scrollY.get();
-        if (offset > restoredInset.current - TAB_BAR_HEIGHT) {
+        if (offset > restoredInset.current) {
           const next = offset + topInset - restoredInset.current;
           list.current?.scrollToOffset({ offset: next, animated: false });
           memory.set(scrollKey, next, topInset);
@@ -190,11 +191,9 @@ export function useCatalogListScroll({
       columns,
       bottom,
       inset: topInset,
-      covered: TAB_BAR_HEIGHT,
       viewport,
       total,
       onScrollTo,
-      onScrub,
     },
   };
 }

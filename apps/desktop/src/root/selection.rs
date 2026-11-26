@@ -74,8 +74,10 @@ fn shown_tracks(view: &CatalogViewModel) -> (usize, Vec<TrackId>) {
             data.window.metadata.visible_range.start,
             data.window.rows.iter().map(|row| row.id.clone()).collect(),
         ),
-        CatalogViewModel::Album(album) => (0, album.tracks.iter().map(|t| t.id.clone()).collect()),
-        CatalogViewModel::Artist(artist) => (
+        CatalogViewModel::Album { album, .. } => {
+            (0, album.tracks.iter().map(|t| t.id.clone()).collect())
+        }
+        CatalogViewModel::Artist { artist, .. } => (
             0,
             artist
                 .albums

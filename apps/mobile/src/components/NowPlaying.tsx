@@ -54,6 +54,7 @@ export default function NowPlaying({
   const trackId = player?.trackId ?? null;
 
   // The tracklist's page follows the current track: its neighbours' covers come with it.
+  const tracklistVersion = tracklist?.version ?? null;
   useEffect(() => {
     act(() => tapeMobileClient.readTracklistPage(null, 0));
   }, []);
@@ -87,7 +88,7 @@ export default function NowPlaying({
 
   const onSwipe = (direction: SwipeDirection) => {
     const target = direction === "next" ? nextPlace : previousPlace;
-    if (target == null) {
+    if (target == null || tracklistVersion == null) {
       // The tracklist changed under the finger: the covers go back.
       dragX.set(0);
       return;
@@ -100,7 +101,7 @@ export default function NowPlaying({
     // plays it: never a restart, as the Previous button does past the first seconds.
     act(async () => {
       try {
-        await tapeMobileClient.activateTracklistEntry(target);
+        await tapeMobileClient.activateTracklistEntry(tracklistVersion, target);
       } catch (error) {
         setHeld(null);
         throw error;

@@ -74,7 +74,7 @@ pub enum PlayerCommand {
     Pause,
     Next,
     Previous,
-    Seek { ms: u64 },
+    Seek { id: u64, generation: u64, ms: u64 },
     Stop,
 }
 #[derive(Clone, Debug, uniffi::Enum)]
@@ -151,12 +151,19 @@ pub fn player_event(token: i64, event: NativePlayerEvent) {
             close(token);
             return;
         }
+        NativePlayerEvent::Command {
+            command: PlayerCommand::Seek { id, generation, ms },
+        } => PlayerEvent::Seek {
+            id,
+            generation,
+            position_ms: ms,
+        },
         NativePlayerEvent::Command { command } => PlayerEvent::Command(match command {
             PlayerCommand::Play => Command::Play,
             PlayerCommand::Pause => Command::Pause,
             PlayerCommand::Next => Command::Next,
             PlayerCommand::Previous => Command::Previous,
-            PlayerCommand::Seek { ms } => Command::Seek(ms),
+            PlayerCommand::Seek { .. } => unreachable!(),
             PlayerCommand::Stop => Command::Stop,
         }),
     };

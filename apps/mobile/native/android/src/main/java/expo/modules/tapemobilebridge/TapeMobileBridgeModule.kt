@@ -38,18 +38,13 @@ class TapeMobileBridgeModule : Module() {
         }
 
         AsyncFunction("getSnapshot") { bridge { ensureOpen(); nativeGetSnapshot() } }
-        AsyncFunction("setLibraryGroupBy") { groupBy: String -> bridge { ensureOpen(); nativeSetLibraryGroupBy(groupBy) } }
-        AsyncFunction("setLibrarySort") { groupBy: String, attribute: String, ascending: Boolean ->
-            bridge { ensureOpen(); nativeSetLibrarySort(groupBy, attribute, ascending) }
+        AsyncFunction("dispatchLibrary") { json: String ->
+            bridge { ensureOpen(); nativeDispatchLibrary(json) }
+        }
+        AsyncFunction("dispatchPlayback") { json: String ->
+            bridge { ensureOpen(); nativeDispatchPlayback(json) }
         }
         AsyncFunction("closePage") { bridge { ensureOpen(); nativeClosePage() } }
-        AsyncFunction("setLibraryVisibleRange") { start: Int, end: Int ->
-            bridge { ensureOpen(); nativeSetLibraryVisibleRange(start, end) }
-        }
-        AsyncFunction("setSelectedTags") { selectedTagIdsJson: String? ->
-            bridge { ensureOpen(); nativeSetSelectedTags(selectedTagIdsJson) }
-        }
-        AsyncFunction("setLocalOnly") { localOnly: Boolean -> bridge { ensureOpen(); nativeSetLocalOnly(localOnly) } }
         AsyncFunction("createTag") { name: String, contentKind: String?, contentId: String? ->
             bridge { ensureOpen(); nativeCreateTag(name, contentKind, contentId) }
         }
@@ -89,24 +84,10 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("confirmTracklistReplacement") { requestId: String, replace: Boolean ->
             bridge { ensureOpen(); nativeConfirmTracklistReplacement(requestId, replace) }
         }
-        AsyncFunction("playView") { random: Boolean ->
-            bridge { ensureOpen(); nativePlayView(random) }
-        }
         AsyncFunction("playCollection") { kind: String, id: String, random: Boolean ->
             bridge { ensureOpen(); nativePlayCollection(kind, id, random) }
         }
         AsyncFunction("togglePlayback") { bridge { ensureOpen(); nativeTogglePlayback() } }
-        AsyncFunction("seekPlayback") { positionMs: Double -> bridge { ensureOpen(); nativeSeekPlayback(positionMs) } }
-        AsyncFunction("readTracklistPage") { tapeStart: Double?, addedStart: Double ->
-            bridge { ensureOpen(); nativeReadTracklistPage(tapeStart, addedStart) }
-        }
-        AsyncFunction("activateTracklistEntry") { kind: String, index: Double ->
-            bridge { ensureOpen(); nativeActivateTracklistEntry(kind, index) }
-        }
-        AsyncFunction("swapTracklistPlaces") { firstKind: String, firstIndex: Double, secondKind: String, secondIndex: Double ->
-            bridge { ensureOpen(); nativeSwapTracklistPlaces(firstKind, firstIndex, secondKind, secondIndex) }
-        }
-        AsyncFunction("removeQueuedEntry") { index: Double -> bridge { ensureOpen(); nativeRemoveQueuedEntry(index) } }
         AsyncFunction("clearQueue") { bridge { ensureOpen(); nativeClearQueue() } }
         AsyncFunction("clearTracklist") { bridge { ensureOpen(); nativeClearTracklist() } }
         AsyncFunction("joinLibrary") { code: String -> bridge { ensureOpen(); nativeJoinLibrary(code) } }

@@ -113,11 +113,17 @@ fn a_page_numbers_its_rows_through_its_albums() {
         albums: vec![album(&["a", "b"]), album(&["c"])],
     };
     assert_eq!(
-        shown_tracks(&CatalogViewModel::Artist(artist)),
+        shown_tracks(&CatalogViewModel::Artist {
+            version: Default::default(),
+            artist,
+        }),
         (0, ids(&["a", "b", "c"]))
     );
     assert_eq!(
-        shown_tracks(&CatalogViewModel::Album(album(&["d"]))),
+        shown_tracks(&CatalogViewModel::Album {
+            version: Default::default(),
+            album: album(&["d"]),
+        }),
         (0, ids(&["d"]))
     );
 }

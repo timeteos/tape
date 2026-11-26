@@ -257,6 +257,9 @@ fn emit(events: &PlayerEvents, mut event: PlayerEvent, generation: u64) {
         }
         | PlayerEvent::Ended {
             generation: value, ..
+        }
+        | PlayerEvent::Seek {
+            generation: value, ..
         } => *value = generation,
         PlayerEvent::Command(_) | PlayerEvent::Window { .. } | PlayerEvent::Interrupted(_) => {}
     }

@@ -82,6 +82,10 @@ pub struct PlaybackState {
     /// Temporarily silenced by the system, independently of user intent.
     pub interrupted: bool,
     pub current: Option<TrackId>,
+    /// Monotonic revision of the current track occurrence in the tracklist,
+    /// if any. Bumps on every occurrence change, including revisiting an
+    /// earlier occurrence.
+    pub current_occurrence: Option<u64>,
     /// The tracklist's version: the UI reads the part it shows when it
     /// changes.
     pub version: u64,
@@ -162,9 +166,24 @@ struct Core {
     /// instead of reading the player, whose snapshot may not have caught
     /// up yet.
     pending_position: Option<u64>,
+    /// The occurrence id last observed as current, paired with a monotonic
+    /// revision that advances whenever `tracklist.current()` changes.
+    last_occurrence: Option<u64>,
+    occurrence_revision: u64,
 }
 
 impl Core {
+    /// Synchronizes `last_occurrence` and `occurrence_revision` with
+    /// `tracklist.current()`, returning the current revision if an occurrence
+    /// is loaded.
+    fn sync_occurrence_revision(&mut self) -> Option<u64> {
+        let current = self.tracklist.current().map(|o| o.id);
+        if current != self.last_occurrence {
+            self.last_occurrence = current;
+            self.occurrence_revision += 1;
+        }
+        current.map(|_| self.occurrence_revision)
+    }
     /// The entry `id`, as the newest window holding it has it.
     fn find(&self, id: u64) -> Option<Entry> {
         self.windows
@@ -258,8 +277,11 @@ impl Playback {
         tracks: Arc<dyn Tracks>,
         tracklist: Tracklist<Occurrence>,
     ) -> Self {
+        let initial_occurrence = tracklist.current().map(|o| o.id);
+        let initial_revision = u64::from(initial_occurrence.is_some());
         let initial = PlaybackState {
             current: tracklist.current().map(|o| o.track),
+            current_occurrence: initial_occurrence.map(|_| initial_revision),
             version: tracklist.version(),
             shuffled: tracklist.shuffled(),
             repeat: tracklist.repeat(),
@@ -281,6 +303,8 @@ impl Playback {
                 closed: false,
                 interrupted: false,
                 pending_position: None,
+                last_occurrence: initial_occurrence,
+                occurrence_revision: initial_revision,
             }),
             state: watch::channel(initial).0,
             events: std::sync::Mutex::new(Some(broadcast::channel(64).0)),
@@ -298,6 +322,35 @@ impl Playback {
     /// Ignored after close.
     pub async fn command(&self, command: Command) {
         let mut core = self.inner.core.lock().await;
+        self.execute_locked(&mut core, command).await;
+    }
+
+    /// Run `command` only if the tracklist is still at `expected_version` under
+    /// the core lock. Returns whether the command was accepted (false if stale
+    /// or closed).
+    pub async fn command_at_version(&self, expected_version: u64, command: Command) -> bool {
+        let mut core = self.inner.core.lock().await;
+        if core.closed || core.tracklist.version() != expected_version {
+            return false;
+        }
+        self.execute_locked(&mut core, command).await;
+        true
+    }
+
+    /// Seek only if the current track occurrence revision still equals
+    /// `expected_occurrence` under the core lock. Returns whether the seek was
+    /// accepted.
+    pub async fn seek_occurrence(&self, expected_occurrence: u64, position_ms: u64) -> bool {
+        let mut core = self.inner.core.lock().await;
+        if core.closed || core.sync_occurrence_revision() != Some(expected_occurrence) {
+            return false;
+        }
+        self.execute_locked(&mut core, Command::Seek(position_ms))
+            .await;
+        true
+    }
+
+    async fn execute_locked(&self, core: &mut Core, command: Command) {
         let mut closing = self.inner.closing.subscribe();
         if !*closing.borrow()
             && !core.closed
@@ -330,12 +383,12 @@ impl Playback {
         tokio::select! {
             biased;
             _ = closing.wait_for(|closed| *closed) => {},
-            _ = self.inner.run(&mut core, command) => {},
+            _ = self.inner.run(core, command) => {},
         }
         if *closing.borrow() {
-            self.inner.close_core(&mut core);
+            self.inner.close_core(core);
         }
-        self.inner.publish(&mut core);
+        self.inner.publish(core);
     }
 
     /// Stops for good. Subscribers receive what was queued, then a final
@@ -453,10 +506,12 @@ impl Inner {
             .pending_position
             .take()
             .or_else(|| core.player.as_ref().map(|player| player.position_ms()));
+        let current_occurrence = core.sync_occurrence_revision();
         let new = PlaybackState {
             status: core.status,
             interrupted: core.interrupted,
             current: core.tracklist.current().map(|o| o.track),
+            current_occurrence,
             version: core.tracklist.version(),
             shuffled: core.tracklist.shuffled(),
             repeat: core.tracklist.repeat(),
@@ -557,6 +612,15 @@ impl Inner {
                 self.run(core, command).await;
                 false
             }
+            PlayerEvent::Seek {
+                id,
+                generation,
+                position_ms,
+            } if generation == core.generation && core.playing == Some(id) => {
+                self.run(core, Command::Seek(position_ms)).await;
+                false
+            }
+            PlayerEvent::Seek { .. } => false,
         }
     }
 
@@ -666,6 +730,7 @@ impl Inner {
             }
         }
         core.playing = Some(entry.id);
+        let _ = core.sync_occurrence_revision();
     }
 
     fn stop_player(&self, core: &mut Core) {

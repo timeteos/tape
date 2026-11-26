@@ -85,6 +85,8 @@ pub enum PlaybackState {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PlayerViewModel {
+    /// Version of the loaded track occurrence (ADR 0015).
+    pub version: crate::PlayerVersion,
     pub track_id: Option<TrackId>,
     pub title: String,
     pub artist: String,
@@ -105,9 +107,15 @@ pub struct PlayerViewModel {
 pub enum CatalogViewModel {
     Tracks(TracksViewModel),
     Albums(AlbumsViewModel),
-    Album(AlbumViewModel),
+    Album {
+        version: crate::CatalogVersion,
+        album: AlbumViewModel,
+    },
     Artists(ArtistsViewModel),
-    Artist(ArtistViewModel),
+    Artist {
+        version: crate::CatalogVersion,
+        artist: ArtistViewModel,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,12 +202,22 @@ impl Default for CatalogViewModel {
 }
 
 impl CatalogViewModel {
+    /// Version of the catalog state that produced this view (ADR 0015).
+    pub fn version(&self) -> crate::CatalogVersion {
+        match self {
+            Self::Tracks(view) => view.window.metadata.version,
+            Self::Albums(view) => view.window.metadata.version,
+            Self::Artists(view) => view.window.metadata.version,
+            Self::Album { version, .. } | Self::Artist { version, .. } => *version,
+        }
+    }
+
     pub fn listing(&self) -> Option<&ListingMetadata> {
         match self {
             Self::Tracks(view) => Some(&view.window.metadata),
             Self::Albums(view) => Some(&view.window.metadata),
             Self::Artists(view) => Some(&view.window.metadata),
-            Self::Album(_) | Self::Artist(_) => None,
+            Self::Album { .. } | Self::Artist { .. } => None,
         }
     }
 }
@@ -225,28 +243,12 @@ impl Default for ListingRail {
     }
 }
 
-/// Which listing a view shows and which ordering of it. Any sort or
-/// `local_only` change bumps `epoch` so frontends can drop stale scroll
-/// anchors and `SetRange` requests from an earlier view or order.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-pub struct ListingPlace {
-    pub tags: crate::TagSelection,
-    pub kind: crate::ListingKind,
-    pub epoch: u64,
-}
-
-/// What narrows a listing. With its kind, it names the view shown.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ListingFilter {
-    /// The tag selection, sorted; `None`: the whole library.
-    pub tags: Option<Vec<TagId>>,
-    pub local_only: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListingMetadata {
-    pub place: ListingPlace,
-    pub filter: ListingFilter,
+    /// Version of the catalog state that produced this listing (ADR 0015).
+    pub version: crate::CatalogVersion,
+    pub request: crate::RequestType,
+    pub local_only: bool,
     pub total_count: usize,
     pub totals: ListingTotals,
     pub rail: ListingRail,
@@ -408,6 +410,8 @@ pub struct AlbumRowViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TracklistViewModel {
+    /// Version of the tracklist structure that produced this view (ADR 0015).
+    pub version: crate::TracklistVersion,
     /// A pending replacement; frontends must ask before sending its answer.
     pub replacement: Option<u64>,
     pub total_count: usize,
@@ -472,8 +476,7 @@ pub struct SearchTrackViewModel {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TagsViewModel {
     pub tags: Vec<TagViewModel>,
-    pub selected_tags: Option<Vec<TagId>>,
-    /// Whether the catalog shows only what is on this device.
+    pub request: crate::RequestType,
     pub local_only: bool,
     /// The audio files of the whole library.
     pub library_files: CollectionFiles,

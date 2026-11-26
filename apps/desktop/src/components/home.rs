@@ -2,14 +2,12 @@
 //! cards that fill the width, only whole lines of them; no shelf scrolls
 //! sideways.
 
-use std::collections::HashSet;
-
 use chrono::{DateTime, Local};
 use gpui::prelude::*;
 use gpui::{Context, Div, MouseButton, canvas, div, px, rems};
 use tape_app::{
     DatedAlbumViewModel, HomeViewModel, Page, PlayedArtistViewModel, PlayedItem, PlayedViewModel,
-    TagViewModel,
+    TagSelection, TagViewModel,
 };
 
 use crate::components::album_grid::{MIN_CARD_SIZE, album_card};
@@ -284,7 +282,7 @@ fn square(size: f32) -> impl Fn() -> Div + Clone + 'static {
 
 /// A picture's place when there is no picture: a box of the surface colour,
 /// outlined, with `mark` at its center.
-fn empty_picture(frame: Div, mark: gpui::AnyElement) -> gpui::AnyElement {
+pub(super) fn empty_picture(frame: Div, mark: gpui::AnyElement) -> gpui::AnyElement {
     let t = theme();
     frame
         .flex()
@@ -323,7 +321,7 @@ fn with_tag_actions(
     let drop_id = tag.id.clone();
     let element = element
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.set_tag_filter(Some(HashSet::from([id.clone()])));
+            this.set_tag_filter(Some(TagSelection::new(vec![id.clone()])));
             cx.notify();
         }))
         .on_mouse_down(MouseButton::Right, open_menu);

@@ -35,7 +35,7 @@ class TapePlayer(
         .setHandleAudioBecomingNoisy(true)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
         .build()
-    val controls = SessionControls(player) { command ->
+    val controls = SessionControls(player, { generation }) { command ->
         emit(NativePlayerEvent.Command(command))
     }
     val session: MediaSession = MediaSession.Builder(context, controls).apply {
@@ -217,7 +217,11 @@ class TapePlayer(
 }
 
 /** Every system transport entry point becomes a tracklist command. */
-class SessionControls(player: Player, private val command: (PlayerCommand) -> Unit) : ForwardingSimpleBasePlayer(player) {
+class SessionControls(
+    private val target: Player,
+    private val generation: () -> Long,
+    private val command: (PlayerCommand) -> Unit,
+) : ForwardingSimpleBasePlayer(target) {
     override fun getState(): State {
         val state = super.getState()
         val commands = Player.Commands.Builder().addAll(
@@ -245,7 +249,9 @@ class SessionControls(player: Player, private val command: (PlayerCommand) -> Un
             Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> command(PlayerCommand.Previous)
             Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, Player.COMMAND_SEEK_BACK,
             Player.COMMAND_SEEK_FORWARD, Player.COMMAND_SEEK_TO_DEFAULT_POSITION ->
-                command(PlayerCommand.Seek(positionMs.coerceAtLeast(0).toULong()))
+                target.currentMediaItem?.mediaId?.toULongOrNull()?.let { id ->
+                    command(PlayerCommand.Seek(id = id, generation = generation().toULong(), ms = positionMs.coerceAtLeast(0).toULong()))
+                }
         }
         return Futures.immediateVoidFuture()
     }

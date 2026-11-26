@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 use tape_core::{LibraryId, SortOrder, TagId, TrackSort};
 
-use crate::{AlbumSortSpec, TrackSortSpec};
+use crate::{AlbumSortSpec, GroupBy, TagSelection, TrackSortSpec};
 
-const SETTINGS_VERSION: u32 = 6;
+const SETTINGS_VERSION: u32 = 7;
 
 #[derive(Serialize, Deserialize)]
 struct SettingsEnvelope<T> {
@@ -33,7 +33,16 @@ pub struct DeviceSettings {
     pub notifications: NotificationPreferences,
     /// Auto-downloads stop before free space falls under this (5 GB by default).
     pub auto_download_margin_bytes: u64,
-    pub listings: BTreeMap<TagSelection, ListingView>,
+    pub all_music_group_by: GroupBy,
+    #[serde(deserialize_with = "deserialize_track_sort")]
+    pub all_music_track_sort: Option<TrackSortSpec>,
+    #[serde(deserialize_with = "deserialize_sort")]
+    pub all_music_album_sort: Option<AlbumSortSpec>,
+    #[serde(
+        serialize_with = "serialize_tag_sorts",
+        deserialize_with = "deserialize_tag_sorts"
+    )]
+    pub(crate) tag_sorts: BTreeMap<TagSelection, TrackSortSpec>,
     pub auto_download_tags: BTreeMap<LibraryId, BTreeSet<TagId>>,
     pub auto_download_libraries: BTreeSet<LibraryId>,
 }
@@ -52,7 +61,10 @@ impl Default for DeviceSettings {
             side_panel_width: 420,
             notifications: NotificationPreferences::default(),
             auto_download_margin_bytes: 5_000_000_000,
-            listings: BTreeMap::new(),
+            all_music_group_by: GroupBy::default(),
+            all_music_track_sort: None,
+            all_music_album_sort: None,
+            tag_sorts: BTreeMap::new(),
             auto_download_tags: BTreeMap::new(),
             auto_download_libraries: BTreeSet::new(),
         }
@@ -88,43 +100,6 @@ impl DeviceSettings {
     }
 }
 
-/// The key for a sorted tag selection. All music uses the empty string, and
-/// tracks without tags use `:`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct TagSelection(String);
-
-impl TagSelection {
-    pub fn from_sorted_tags(tags: Option<&[TagId]>) -> Self {
-        Self(match tags {
-            None => String::new(),
-            Some(tags) => {
-                let ids: Vec<_> = tags.iter().map(|tag| tag.0.as_str()).collect();
-                format!(":{}", ids.join(","))
-            }
-        })
-    }
-}
-
-/// What this device remembers of a tag selection's listing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ListingView {
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    pub kind: Option<ListingKind>,
-    #[serde(deserialize_with = "deserialize_track_sort")]
-    pub track_sort: Option<TrackSortSpec>,
-    #[serde(deserialize_with = "deserialize_sort")]
-    pub album_sort: Option<AlbumSortSpec>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ListingKind {
-    Tracks,
-    #[default]
-    Albums,
-    Artists,
-}
-
 fn deserialize_sort<'de, D, K>(deserializer: D) -> Result<Option<[SortOrder<K>; 3]>, D::Error>
 where
     D: Deserializer<'de>,
@@ -149,6 +124,29 @@ fn deserialize_track_sort<'de, D: Deserializer<'de>>(
         sort.iter()
             .all(|by| by.sort != TrackSort::TagOrder || by.ascending)
     }))
+}
+
+fn serialize_tag_sorts<S: Serializer>(
+    sorts: &BTreeMap<TagSelection, TrackSortSpec>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(sorts)
+}
+
+fn deserialize_tag_sorts<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<TagSelection, TrackSortSpec>, D::Error> {
+    Ok(
+        Vec::<(TagSelection, serde_json::Value)>::deserialize(deserializer)?
+            .into_iter()
+            .filter_map(|(key, value)| {
+                deserialize_track_sort(value)
+                    .ok()
+                    .flatten()
+                    .map(|sort| (key, sort))
+            })
+            .collect(),
+    )
 }
 
 /// An edit applied to the latest device settings.
@@ -209,16 +207,13 @@ impl DeviceSettings {
         }
     }
 
-    pub(crate) fn set_listing_kind(&mut self, selection: TagSelection, kind: ListingKind) {
-        self.listings.entry(selection).or_default().kind = Some(kind);
-    }
-
-    pub(crate) fn set_track_sort(&mut self, selection: TagSelection, sort: TrackSortSpec) {
-        self.listings.entry(selection).or_default().track_sort = Some(sort);
-    }
-
-    pub(crate) fn set_album_sort(&mut self, selection: TagSelection, sort: AlbumSortSpec) {
-        self.listings.entry(selection).or_default().album_sort = Some(sort);
+    pub(crate) fn set_track_sort(&mut self, selection: Option<TagSelection>, sort: TrackSortSpec) {
+        match selection {
+            Some(selection) => {
+                self.tag_sorts.insert(selection, sort);
+            }
+            None => self.all_music_track_sort = Some(sort),
+        }
     }
 
     pub(crate) fn set_auto_download_tag(&mut self, library: &LibraryId, tag: &TagId, keep: bool) {

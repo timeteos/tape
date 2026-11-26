@@ -14,6 +14,7 @@ import {
   type AccessibilityActionEvent,
 } from "react-native";
 
+import type { PlayerVersion } from "tape-mobile-bridge";
 import { tapeMobileClient } from "@/src/tape/client";
 import { formatTime } from "@/src/tape/format";
 import type { PlayerDto } from "@/src/tape/types";
@@ -36,14 +37,14 @@ export default function SeekBar({ player }: { player: PlayerDto }) {
   const duration = player.durationMs ?? 0;
   const enabled = duration > 0;
   const [width, setWidth] = useState(0);
-  // The ratio under the finger while it drags, on the track it started on.
-  const [drag, setDrag] = useState<{ ratio: number; trackId: string | null } | null>(
+  // The ratio under the finger while it drags, on the track occurrence it started on.
+  const [drag, setDrag] = useState<{ ratio: number; version: PlayerVersion } | null>(
     null,
   );
   // Where the last seek went, until Rust's position follows: `at` is the
   // position snapshot the seek was made on.
   const [held, setHeld] = useState<{
-    trackId: string | null;
+    version: PlayerVersion;
     ms: number;
     at: number;
   } | null>(null);
@@ -63,13 +64,14 @@ export default function SeekBar({ player }: { player: PlayerDto }) {
   );
 
   const positionAtMs = player.positionAtMs;
+  const version = player.version;
   const seek = useCallback(
     (ms: number) => {
       const target = Math.max(0, Math.min(duration, Math.round(ms)));
       const id = ++seekId.current;
       stopSettle();
-      setHeld({ trackId: player.trackId, ms: target, at: positionAtMs });
-      tapeMobileClient.seekPlayback(target).then(
+      setHeld({ version, ms: target, at: positionAtMs });
+      tapeMobileClient.seekPlayback(version, target).then(
         () => {
           if (seekId.current !== id) return;
           // A newer snapshot releases it sooner; this is the fallback.
@@ -82,16 +84,16 @@ export default function SeekBar({ player }: { player: PlayerDto }) {
         },
       );
     },
-    [duration, player.trackId, positionAtMs, stopSettle],
+    [duration, version, positionAtMs, stopSettle],
   );
 
   // The gesture's handlers are made once: they read the latest values here.
-  const latest = useRef({ width, duration, trackId: player.trackId, seek });
+  const latest = useRef({ width, duration, version, seek });
   useLayoutEffect(() => {
-    latest.current = { width, duration, trackId: player.trackId, seek };
+    latest.current = { width, duration, version, seek };
   });
   const startX = useRef(0);
-  const dragTrack = useRef<string | null>(null);
+  const dragVersion = useRef<PlayerVersion | null>(null);
   // The handlers only read the refs when a touch comes, never while rendering.
   // eslint-disable-next-line react-hooks/refs
   const [pan] = useState(() => {
@@ -106,23 +108,23 @@ export default function SeekBar({ player }: { player: PlayerDto }) {
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (event) => {
         startX.current = event.nativeEvent.locationX;
-        dragTrack.current = latest.current.trackId;
-        setDrag({ ratio: ratio(startX.current), trackId: dragTrack.current });
+        dragVersion.current = latest.current.version;
+        setDrag({ ratio: ratio(startX.current), version: dragVersion.current });
       },
       onPanResponderMove: (_, gesture) => {
         // The track changed under the finger: the drag was for the old one.
-        if (latest.current.trackId !== dragTrack.current) {
+        if (latest.current.version !== dragVersion.current || dragVersion.current == null) {
           setDrag(null);
           return;
         }
         setDrag({
           ratio: ratio(startX.current + gesture.dx),
-          trackId: dragTrack.current,
+          version: dragVersion.current,
         });
       },
       onPanResponderRelease: (_, gesture) => {
         setDrag(null);
-        if (latest.current.trackId !== dragTrack.current) return;
+        if (latest.current.version !== dragVersion.current) return;
         latest.current.seek(
           ratio(startX.current + gesture.dx) * latest.current.duration,
         );
@@ -131,10 +133,10 @@ export default function SeekBar({ player }: { player: PlayerDto }) {
     });
   });
 
-  const dragging = drag != null && drag.trackId === player.trackId;
+  const dragging = drag != null && drag.version === version;
   // The seek's target shows until a snapshot newer than the one it was made on.
   const holding =
-    held != null && held.trackId === player.trackId && held.at === positionAtMs;
+    held != null && held.version === version && held.at === positionAtMs;
   const shown = Math.max(
     0,
     Math.min(

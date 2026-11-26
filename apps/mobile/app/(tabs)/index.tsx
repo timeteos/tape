@@ -128,16 +128,10 @@ export default function HomeScreen() {
     (subject: Subject) => {
       setError(null);
       if (subject.kind === "tag") {
-        // A tag is browsed in the library, as when it is tapped there.
-        // The nonce makes the Library open the tag's listing, each time.
-        tapeMobileClient.setSelectedTags([subject.id]).then(
-          () =>
-            router.navigate({
-              pathname: "/(tabs)/library",
-              params: { browse: String(Date.now()) },
-            }),
-          (failure) => setError(errorMessage(failure)),
-        );
+        router.navigate({
+          pathname: "/(tabs)/library",
+          params: { browse: String(Date.now()), tagId: subject.id },
+        });
         return;
       }
       setPage({ kind: subject.kind, id: subject.id, title: subject.title });
@@ -227,7 +221,9 @@ export default function HomeScreen() {
               tapeMobileClient.playTrack(track.id).catch((failure) => setError(errorMessage(failure)));
             }}
             onPlayAll={(shuffled) =>
-              tapeMobileClient.playView(shuffled).catch((failure) => setError(errorMessage(failure)))
+              tapeMobileClient
+                .playView(app.library.version, shuffled)
+                .catch((failure) => setError(errorMessage(failure)))
             }
           />
         </OverPage>

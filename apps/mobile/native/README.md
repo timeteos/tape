@@ -40,8 +40,23 @@ The player and downloader install their own hosts before Rust opens the app.
 
 `src/mobile.rs` exports the app commands and JSON snapshots. Kotlin implements
 the `SnapshotObserver` foreign trait for change notifications; the Expo event
-and JavaScript JSON contract remain unchanged. Foreign callback exceptions
+carries full snapshots and JSON patches to JavaScript. Foreign callback exceptions
 become Rust errors rather than unwinding across the boundary.
+
+The Library browse, sort, filter and paging commands cross Kotlin and Swift
+through `dispatchLibrary(command)`, and versioned playback/tracklist commands
+cross through `dispatchPlayback(command)` ([ADR 0015](../../../docs/decisions/0015-state-versioned-commands.md)).
+Snapshots publish branded opaque version tokens (`library.version: CatalogVersion`,
+`tracklist.version: TracklistVersion`, `player.version: PlayerVersion`) so
+TypeScript cannot fabricate a token or mix state domains, and `tape-app` drops
+any command whose version no longer matches the active state.
+
+Rust defines the command payloads. To regenerate the checked-in TypeScript
+types, run this from the workspace root:
+
+```sh
+TAPE_GENERATE_MOBILE_TYPES=1 cargo test -p tape-mobile mobile_command_types_are_current
+```
 
 From the workspace root:
 
@@ -56,9 +71,10 @@ See [the mobile README](../README.md) for prebuild, Android builds and device se
 Android and iOS bindings use opt-in UniFFI 0.32 procedural macros.
 
 Playback uses `playTrack(trackId)` for a row click (canonical order starting at that track),
-and `playView(random)` for Play/Random buttons. The bridge maps these to `Play(Order)`;
-`tape-app` captures the source from its own state before queueing playback work. Neither
-JavaScript nor the bridge reconstructs a playback list from the visible rows.
+and `playView(version, random)` (via `dispatchPlayback`) for Play/Random buttons. The bridge
+maps `playView` to `Play { version, order }`; `tape-app` verifies `CatalogVersion` and captures
+the source from its own state before queueing playback work. Neither JavaScript nor the bridge
+reconstructs a playback list from the visible rows.
 
 Playback replacement prompts arrive as `tracklist.replacement` (a string request ID).
 The JavaScript client shows a Cancel / Erase and play alert and answers through

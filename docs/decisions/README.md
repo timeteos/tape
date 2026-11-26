@@ -24,6 +24,7 @@ yet says so in its status.
 | [0012](0012-paged-listings-and-rail.md) | Paged listings and their rail | Proposed; implemented; mobile draws no rail |
 | [0013](0013-device-settings.md) | Device settings: one versioned value per device | Proposed; implemented on desktop; mobile edits only notifications and automatic downloads |
 | [0014](0014-toasty-orm.md) | Toasty for database schemas and typed queries | Accepted, implemented |
+| [0015](0015-state-versioned-commands.md) | State-versioned commands | Accepted, implemented |
 
 ## Template
 

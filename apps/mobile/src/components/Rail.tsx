@@ -61,7 +61,6 @@ function magnification(distance: number) {
  * list's rows are `rowHeight` high, `columns` to a line, from `top` (where the
  * first row is in the list's content) to `bottom` from its end. The rail lives
  * under `inset`, the part of the list the top of the Library covers, of which
- * `covered` stays over the list when it is scrolled.
  *
  * A tap puts the nearest tick's row at the top. A drag along the rail does so
  * continuously, but only once it is vertical: a swipe that starts on the rail
@@ -77,10 +76,8 @@ export default function Rail({
   columns,
   bottom,
   inset,
-  covered,
   viewport,
   onScrollTo,
-  onScrub,
 }: {
   rail: RailDto;
   /** The rows of the listing. */
@@ -93,13 +90,11 @@ export default function Rail({
   bottom: number;
   inset: number;
   /** What stays over the top of the list when it is scrolled: the first row is the one under it. */
-  covered: number;
   /** The height of the list. */
   viewport: number;
   /** Puts `offset` at the top of the list. */
   onScrollTo: (offset: number) => void;
   /** Told when a drag along the rail starts and ends. */
-  onScrub: (scrubbing: boolean) => void;
 }) {
   const height = viewport;
   const [touched, setTouched] = useState<number | null>(null);
@@ -112,12 +107,12 @@ export default function Rail({
   // Not whether the top of the Library leaves room now: a tall one (a tag's
   // picture and description) covers the list until it scrolls away.
   const scrolls =
-    height > covered && contentHeight > height && ticks > 0 && total > 0;
+    height > 0 && contentHeight > height && ticks > 0 && total > 0;
 
   // Where the rail is: its share of the list under what covers it now.
   const placeOf = (offset: number) => {
     "worklet";
-    const over = inset - Math.min(Math.max(offset, 0), inset - covered);
+    const over = inset - Math.min(Math.max(offset, 0), inset);
     const room = Math.max(height - over, 0);
     const length = room * HEIGHT_SHARE;
     return { top: over + (room - length) / 2, length };
@@ -143,7 +138,7 @@ export default function Rail({
 
   // The tick of the first row on screen.
   const current = useDerivedValue(() => {
-    const line = Math.max(0, Math.floor((scrollY.get() + covered - top) / rowHeight));
+    const line = Math.max(0, Math.floor((scrollY.get() - top) / rowHeight));
     return Math.min(Math.floor((line * columns) / step), ticks - 1);
   });
 
@@ -151,7 +146,7 @@ export default function Rail({
     // The first tick is the top of the list. Another's row goes just under
     // what covers the top, not under it.
     const offset =
-      tick === 0 ? 0 : top + Math.floor((tick * step) / columns) * rowHeight - covered;
+      tick === 0 ? 0 : top + Math.floor((tick * step) / columns) * rowHeight;
     onScrollTo(Math.max(0, Math.min(offset, contentHeight - height)));
   };
   const select = (tick: number) => {
@@ -195,7 +190,6 @@ export default function Rail({
     },
     onActivate: (event) => {
       "worklet";
-      scheduleOnRN(onScrub, true);
       touch(event.y, true);
     },
     onUpdate: (event) => {
@@ -204,7 +198,6 @@ export default function Rail({
     },
     onFinalize: () => {
       "worklet";
-      scheduleOnRN(onScrub, false);
       end();
     },
   });

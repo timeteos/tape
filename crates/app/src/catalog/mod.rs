@@ -19,12 +19,12 @@ use crate::store::library::LocalFiles;
 use crate::view_models::sort_first;
 use crate::{
     AlbumDiscViewModel, AlbumRowViewModel, AlbumViewModel, AlbumsViewModel, AppResult,
-    ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogViewModel, FileHolder,
-    ListingFilter, ListingMetadata, ListingRail, ListingWindow, MAX_ROWS, Page, RAIL_TICKS,
+    ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogVersion, CatalogViewModel,
+    FileHolder, ListingMetadata, ListingRail, ListingWindow, MAX_ROWS, Page, RAIL_TICKS,
     TrackRowViewModel, TracksViewModel, default_album_sort, default_track_sort, duration_ms,
     tag_track_sort,
 };
-use crate::{CatalogCommand, ListingKind, ListingView, TagSelection};
+use crate::{CatalogCommand, DeviceSettings, GroupBy, RequestType, TagSelection};
 
 /// Listing/search commands say what to show; session projections compute them.
 /// Listening statistics are read once on request and published directly.
@@ -34,63 +34,72 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
             crate::listening_stats::show(state, period, back).await?
         }
         CatalogCommand::SearchPalette(text) => state.projections().search(text),
-        CatalogCommand::ShowTracks => show(state, ListingKind::Tracks).await?,
-        CatalogCommand::ShowAlbums => show(state, ListingKind::Albums).await?,
-        CatalogCommand::ShowArtists => show(state, ListingKind::Artists).await?,
+        CatalogCommand::Show(request) => show(state, request).await?,
+        CatalogCommand::SetLocalOnly(local_only) => {
+            state.update_catalog_state(|catalog| {
+                let shown = catalog.library.shown.clone();
+                catalog.show(shown, local_only);
+            });
+        }
         CatalogCommand::ShowInPanel(page) => {
             state.update_catalog_state(|catalog| catalog.show_in_panel(page));
         }
         CatalogCommand::HidePanel => state.update_catalog_state(CatalogState::hide_panel),
-        CatalogCommand::SetTrackSort(first) => {
-            // The tag's order is never reversed.
-            let first = TrackSortOrder::new(
-                first.sort,
-                first.sort == TrackSort::TagOrder || first.ascending,
-            );
-            let shown = state
-                .catalog_state
-                .read(|catalog| match &catalog.library.shown {
-                    Shown::Tracks { sort }
-                        if catalog.page.is_none()
-                            && (first.sort != TrackSort::TagOrder
-                                || is_one_tag(&catalog.library.selected_tags)) =>
-                    {
-                        Some((
-                            TagSelection::from_sorted_tags(
-                                catalog.library.selected_tags.as_deref(),
-                            ),
-                            sort_first(first, sort),
-                        ))
-                    }
-                    _ => None,
-                });
-            if let Some((selection, sort)) = shown {
+        CatalogCommand::SortTracks { version, mut first } => {
+            first.ascending |= first.sort == TrackSort::TagOrder;
+            let next = state.catalog_state.read(|catalog| {
+                if catalog.page.is_some() || catalog.version != version {
+                    return None;
+                }
+                let Shown::Tracks { selection, sort } = &catalog.library.shown else {
+                    return None;
+                };
+                if first.sort == TrackSort::TagOrder
+                    && !is_one_tag(selection.as_ref().map(TagSelection::ids))
+                {
+                    return None;
+                }
+                Some((
+                    selection.clone(),
+                    sort_first(first, sort),
+                    catalog.library.local_only,
+                ))
+            });
+            if let Some((selection, sort, local_only)) = next {
                 state
                     .device
-                    .update_settings(|settings| settings.set_track_sort(selection, sort))
+                    .update_settings(|settings| settings.set_track_sort(selection.clone(), sort))
                     .await?;
-                state.update_catalog_state(|catalog| catalog.set_track_sort(sort));
+                state.update_catalog_state(|catalog| {
+                    if catalog.page.is_none() && catalog.version == version {
+                        catalog.show(Shown::Tracks { selection, sort }, local_only);
+                    }
+                });
             }
         }
         CatalogCommand::DeleteTracks(scope) => {
             crate::files::cleanup::delete_tracks(state, scope).await?
         }
-        CatalogCommand::SetAlbumSort(first) => {
-            let shown = state
-                .catalog_state
-                .read(|catalog| match &catalog.library.shown {
-                    Shown::Albums { sort } if catalog.page.is_none() => Some((
-                        TagSelection::from_sorted_tags(catalog.library.selected_tags.as_deref()),
-                        sort_first(first, sort),
-                    )),
-                    _ => None,
-                });
-            if let Some((selection, sort)) = shown {
+        CatalogCommand::SortAlbums { version, first } => {
+            let next = state.catalog_state.read(|catalog| {
+                if catalog.page.is_some() || catalog.version != version {
+                    return None;
+                }
+                let Shown::Albums { sort } = &catalog.library.shown else {
+                    return None;
+                };
+                Some((sort_first(first, sort), catalog.library.local_only))
+            });
+            if let Some((sort, local_only)) = next {
                 state
                     .device
-                    .update_settings(|settings| settings.set_album_sort(selection, sort))
+                    .update_settings(|settings| settings.all_music_album_sort = Some(sort))
                     .await?;
-                state.update_catalog_state(|catalog| catalog.set_album_sort(sort));
+                state.update_catalog_state(|catalog| {
+                    if catalog.page.is_none() && catalog.version == version {
+                        catalog.show(Shown::Albums { sort }, local_only);
+                    }
+                });
             }
         }
         CatalogCommand::OpenAlbum(id) => {
@@ -100,13 +109,9 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
             state.update_catalog_state(|catalog| catalog.open(Page::Artist(id)));
         }
         CatalogCommand::ClosePage => state.update_catalog_state(CatalogState::close_page),
-        CatalogCommand::SetRange { listing, range } => {
-            state.update_catalog_state(|catalog| catalog.set_range(&listing, range));
+        CatalogCommand::SetRange { version, range } => {
+            state.update_catalog_state(|catalog| catalog.set_range(version, range));
         }
-        CatalogCommand::SetLocalOnly(local_only) => {
-            state.update_catalog_state(|catalog| catalog.set_local_only(local_only));
-        }
-        CatalogCommand::SetTagFilter { tag_ids } => return tags::set_filter(state, tag_ids).await,
         CatalogCommand::RefreshLibrary => state.data_changed(),
     }
     Ok(())
@@ -116,65 +121,81 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
 pub(crate) const FIRST_ROWS: Range<usize> = 0..MAX_ROWS;
 
 /// Whether the selection is exactly one tag: the only one a tag's order applies to.
-fn is_one_tag(selected_tags: &Option<Vec<TagId>>) -> bool {
-    matches!(selected_tags, Some(tags) if tags.len() == 1)
+fn is_one_tag(selected_tags: Option<&[TagId]>) -> bool {
+    matches!(selected_tags, Some([_]))
 }
 
-/// Show `kind` for the tag selection, in the sort this device remembers for
-/// it, and remember it as the selection's listing.
-async fn show(state: &AppState, kind: ListingKind) -> AppResult<()> {
-    let selected_tags = state
-        .catalog_state
-        .read(|catalog| catalog.library.selected_tags.clone());
-    let selection = TagSelection::from_sorted_tags(selected_tags.as_deref());
-    let row = state.device.listing_view(&selection);
-    let shown = shown(&row, &selected_tags, kind);
-    state
-        .device
-        .update_settings(|settings| settings.set_listing_kind(selection, kind))
-        .await?;
-    state.update_catalog_state(|catalog| catalog.show(shown));
+async fn show(state: &AppState, request: RequestType) -> AppResult<()> {
+    let settings = &state.device.settings;
+    let group = settings.read(|settings| settings.all_music_group_by);
+    let view = state
+        .tags
+        .read(|tags| resolve_tags(&request, &tags.tags, group))
+        .unwrap_or(request);
+    if let RequestType::FullLibrary(next) = view
+        && next != group
+    {
+        state
+            .device
+            .update_settings(|settings| settings.all_music_group_by = next)
+            .await?;
+    }
+    let shown = settings.read(|settings| shown(settings, view));
+    state.update_catalog_state(|catalog| {
+        let local_only = catalog.library.local_only;
+        catalog.show(shown, local_only);
+    });
     Ok(())
 }
 
-/// What a library opens on: the listing all the music last showed on this
-/// device, albums the first time.
-pub(crate) async fn first_listing(state: &AppState) -> Shown {
-    let selection = TagSelection::from_sorted_tags(None);
-    let row = state.device.listing_view(&selection);
-    let kind = row.kind.unwrap_or(ListingKind::Albums);
-    if row.kind.is_none()
-        && let Err(error) = state
-            .device
-            .update_settings(|settings| settings.set_listing_kind(selection, kind))
-            .await
-    {
-        log::warn!("cannot remember the opening listing: {error}");
+/// Resolve a selection whose tags have been removed.
+fn resolve_tags(
+    request: &RequestType,
+    tags: &[crate::TagViewModel],
+    group: GroupBy,
+) -> Option<RequestType> {
+    let RequestType::TagView(selection) = request else {
+        return None;
+    };
+    let mut ids = selection.ids().to_vec();
+    ids.retain(|id| tags.iter().any(|tag| &tag.id == id));
+    if ids.len() == selection.ids().len() {
+        None
+    } else if ids.is_empty() {
+        Some(RequestType::FullLibrary(group))
+    } else {
+        Some(RequestType::TagView(TagSelection::new(ids)))
     }
-    shown(&row, &None, kind)
 }
 
-/// The listing `kind` with the sort the view remembers for it, the default
-/// otherwise (the tag's order for one tag).
-pub(crate) fn shown(
-    row: &ListingView,
-    selected_tags: &Option<Vec<TagId>>,
-    kind: ListingKind,
-) -> Shown {
-    match kind {
-        ListingKind::Tracks => Shown::Tracks {
-            sort: row.track_sort.unwrap_or_else(|| {
-                if is_one_tag(selected_tags) {
-                    tag_track_sort()
-                } else {
-                    default_track_sort()
-                }
-            }),
+pub(crate) fn shown(settings: &DeviceSettings, request: RequestType) -> Shown {
+    match request {
+        RequestType::FullLibrary(GroupBy::Artist) => Shown::Artists,
+        RequestType::FullLibrary(GroupBy::Album) => Shown::Albums {
+            sort: settings
+                .all_music_album_sort
+                .unwrap_or_else(default_album_sort),
         },
-        ListingKind::Albums => Shown::Albums {
-            sort: row.album_sort.unwrap_or_else(default_album_sort),
+        RequestType::FullLibrary(GroupBy::Track) => Shown::Tracks {
+            selection: None,
+            sort: settings
+                .all_music_track_sort
+                .unwrap_or_else(default_track_sort),
         },
-        ListingKind::Artists => Shown::Artists,
+        RequestType::TagView(selection) => Shown::Tracks {
+            sort: settings
+                .tag_sorts
+                .get(&selection)
+                .copied()
+                .unwrap_or_else(|| {
+                    if is_one_tag(Some(selection.ids())) {
+                        tag_track_sort()
+                    } else {
+                        default_track_sort()
+                    }
+                }),
+            selection: Some(selection),
+        },
     }
 }
 
@@ -188,11 +209,9 @@ pub(crate) const TAG_ARTWORK_EDGE_PX: u32 = 512;
 
 /// The same tracks, whatever their order and the loaded page.
 pub(crate) fn same_listing(before: &CatalogState, after: &CatalogState) -> bool {
-    let (left, right) = (&before.library, &after.library);
     before.page == after.page
-        && left.selected_tags == right.selected_tags
-        && left.local_only == right.local_only
-        && std::mem::discriminant(&left.shown) == std::mem::discriminant(&right.shown)
+        && before.library.local_only == after.library.local_only
+        && before.library.request() == after.library.request()
 }
 
 /// What a listing's view has that its other views of the same tracks reuse.
@@ -200,15 +219,12 @@ pub(crate) fn same_listing(before: &CatalogState, after: &CatalogState) -> bool 
 pub(crate) struct Known {
     metadata: ListingMetadata,
     library_is_empty: bool,
-    /// The order the rail is for: any key of the sort changes it.
-    shown: Shown,
 }
 
-pub(crate) fn known_of(view: &CatalogViewModel, shown: &Shown) -> Option<Known> {
+pub(crate) fn known_of(view: &CatalogViewModel) -> Option<Known> {
     Some(Known {
         metadata: view.listing()?.clone(),
         library_is_empty: matches!(view, CatalogViewModel::Albums(view) if view.library_is_empty),
-        shown: shown.clone(),
     })
 }
 
@@ -218,12 +234,9 @@ pub(crate) fn known_of(view: &CatalogViewModel, shown: &Shown) -> Option<Known> 
 pub(crate) fn listing_tracks_query(state: &CatalogState) -> TrackQuery {
     match (&state.page, &state.library.shown) {
         (Some(page), _) => collection_tracks(page),
-        (None, Shown::Tracks { sort }) => library_tracks(&state.library, sort),
+        (None, Shown::Tracks { sort, .. }) => library_tracks(&state.library, sort),
         (None, Shown::Albums { .. } | Shown::Artists) => TrackQuery::new()
-            .filter(track_filter(
-                &state.library.selected_tags,
-                state.library.local_only,
-            ))
+            .filter(track_filter(None, state.library.local_only))
             .sort([
                 TrackSort::Artist,
                 TrackSort::Album,
@@ -276,7 +289,7 @@ fn artist_tracks(id: &ArtistId) -> TrackQuery {
 fn library_tracks(listing: &Listing, sort: &crate::TrackSortSpec) -> TrackQuery {
     // A remembered sort can outlive its tag, and the catalog refuses a
     // tag's order without exactly one tag.
-    let one_tag = is_one_tag(&listing.selected_tags);
+    let one_tag = is_one_tag(listing.selected_tags());
     let mut orders = sort.to_vec();
     orders.retain(|order| one_tag || order.sort != TrackSort::TagOrder);
     // After the sort's three keys, an album's tracks come in their order.
@@ -287,7 +300,7 @@ fn library_tracks(listing: &Listing, sort: &crate::TrackSortSpec) -> TrackQuery 
         orders.push(TrackSortOrder::new(TrackSort::TrackNumber, true));
     }
     TrackQuery::new()
-        .filter(track_filter(&listing.selected_tags, listing.local_only))
+        .filter(track_filter(listing.selected_tags(), listing.local_only))
         .sort_orders(orders)
 }
 
@@ -311,18 +324,23 @@ pub(crate) async fn catalog_view(
 ) -> AppResult<CatalogViewModel> {
     log::debug!("loading catalog view {state:?}");
     let listing = &state.library;
+    let version = state.version;
     let view = match (&state.page, &listing.shown) {
-        (Some(Page::Album(id)), _) => {
-            CatalogViewModel::Album(album_view(library, failures, id).await?)
+        (Some(Page::Album(id)), _) => CatalogViewModel::Album {
+            version,
+            album: album_view(library, failures, id).await?,
+        },
+        (Some(Page::Artist(id)), _) => CatalogViewModel::Artist {
+            version,
+            artist: artist_view(library, failures, id).await?,
+        },
+        (None, Shown::Tracks { sort, .. }) => {
+            track_list_view(library, failures, version, listing, sort, known).await?
         }
-        (Some(Page::Artist(id)), _) => {
-            CatalogViewModel::Artist(artist_view(library, failures, id).await?)
+        (None, Shown::Albums { sort }) => {
+            album_list_view(library, version, listing, sort, known).await?
         }
-        (None, Shown::Tracks { sort }) => {
-            track_list_view(library, failures, listing, sort, known).await?
-        }
-        (None, Shown::Albums { sort }) => album_list_view(library, listing, sort, known).await?,
-        (None, Shown::Artists) => artist_list_view(library, listing, known).await?,
+        (None, Shown::Artists) => artist_list_view(library, version, listing, known).await?,
     };
     log::debug!("catalog view loaded {}", catalog_view_summary(&view));
     Ok(view)
@@ -331,6 +349,7 @@ pub(crate) async fn catalog_view(
 /// Counts and totals depend on the filter; the rail also depends on the order.
 async fn listing_metadata<F>(
     library: &Library,
+    version: CatalogVersion,
     listing: &Listing,
     filter: &TrackFilter,
     count: impl Future<Output = Result<usize, tape_catalog::CatalogError>>,
@@ -341,13 +360,12 @@ where
     F: Future<Output = Result<Vec<Option<crate::SortValue>>, tape_catalog::CatalogError>>,
 {
     let (mut metadata, reuse_rail) = match known {
-        Some(known) => (known.metadata, known.shown == listing.shown),
+        Some(known) => {
+            let reuse = known.metadata.version == version;
+            (known.metadata, reuse)
+        }
         None => (
             ListingMetadata {
-                filter: ListingFilter {
-                    tags: listing.selected_tags.clone(),
-                    local_only: listing.local_only,
-                },
                 total_count: count.await?,
                 totals: library.catalog.listing_totals(filter).await?,
                 ..Default::default()
@@ -362,7 +380,9 @@ where
             ticks: read_rail(step).await?,
         };
     }
-    metadata.place = listing.place();
+    metadata.version = version;
+    metadata.request = listing.request();
+    metadata.local_only = listing.local_only;
     let limit = range_limit(&listing.range) as usize;
     let start = if metadata.total_count == 0 {
         0
@@ -383,6 +403,7 @@ fn listing_window<Row>(mut metadata: ListingMetadata, rows: Arc<[Row]>) -> Listi
 async fn track_list_view(
     library: &Library,
     failures: &Failures,
+    version: CatalogVersion,
     listing: &Listing,
     sort: &crate::TrackSortSpec,
     known: Option<Known>,
@@ -391,6 +412,7 @@ async fn track_list_view(
     let range = &listing.range;
     let metadata = listing_metadata(
         library,
+        version,
         listing,
         &query.filter,
         library.catalog.count_tracks(query.filter.clone()),
@@ -421,15 +443,17 @@ async fn track_list_view(
 
 async fn album_list_view(
     library: &Library,
+    version: CatalogVersion,
     listing: &Listing,
     sort: &crate::AlbumSortSpec,
     known: Option<Known>,
 ) -> AppResult<CatalogViewModel> {
-    let album_filter = track_filter(&listing.selected_tags, listing.local_only);
+    let album_filter = track_filter(None, listing.local_only);
     let range = &listing.range;
     let was_empty = known.as_ref().map(|known| known.library_is_empty);
     let metadata = listing_metadata(
         library,
+        version,
         listing,
         &album_filter,
         library.catalog.count_album_groups(&album_filter),
@@ -495,13 +519,15 @@ pub(crate) async fn album_rows(
 
 async fn artist_list_view(
     library: &Library,
+    version: CatalogVersion,
     listing: &Listing,
     known: Option<Known>,
 ) -> AppResult<CatalogViewModel> {
-    let filter = track_filter(&listing.selected_tags, listing.local_only);
+    let filter = track_filter(None, listing.local_only);
     let range = &listing.range;
     let metadata = listing_metadata(
         library,
+        version,
         listing,
         &filter,
         library.catalog.count_artists(&filter),
@@ -688,23 +714,17 @@ pub(crate) async fn artist_view(
 
 /// The tracks of a library listing: the tag selection, narrowed by what is
 /// on this device.
-fn track_filter(selected_tags: &Option<Vec<TagId>>, local_only: bool) -> TrackFilter {
-    // The selection is kept sorted and de-duplicated.
-    let mut parts = vec![match selected_tags {
+fn track_filter(selected_tags: Option<&[TagId]>, local_only: bool) -> TrackFilter {
+    let filter = match selected_tags {
         None => TrackFilter::All,
-        Some(tags) if tags.is_empty() => TrackFilter::has_no_tags(),
-        // Alone, it is what a tag's order sorts on.
-        Some(tags) if tags.len() == 1 => TrackFilter::has_tag(tags[0].clone()),
-        Some(tags) => TrackFilter::has_all_tags(tags.clone()),
-    }];
+        Some([]) => TrackFilter::has_no_tags(),
+        Some([tag]) => TrackFilter::has_tag(tag.clone()),
+        Some(tags) => TrackFilter::has_all_tags(tags.to_vec()),
+    };
     if local_only {
-        parts.push(TrackFilter::local());
-    }
-    parts.retain(|part| *part != TrackFilter::All);
-    match parts.len() {
-        0 => TrackFilter::All,
-        1 => parts.remove(0),
-        _ => TrackFilter::and(parts),
+        with_local(filter)
+    } else {
+        filter
     }
 }
 
@@ -809,11 +829,11 @@ fn catalog_view_summary(view: &CatalogViewModel) -> String {
     match view {
         CatalogViewModel::Tracks(view) => format!("tracks rows={}", view.window.rows.len()),
         CatalogViewModel::Albums(view) => format!("albums rows={}", view.window.rows.len()),
-        CatalogViewModel::Album(view) => format!("album tracks={}", view.tracks.len()),
+        CatalogViewModel::Album { album, .. } => format!("album tracks={}", album.tracks.len()),
         CatalogViewModel::Artists(view) => format!("artists rows={}", view.window.rows.len()),
-        CatalogViewModel::Artist(view) => {
-            let tracks: usize = view.albums.iter().map(|album| album.tracks.len()).sum();
-            format!("artist albums={} tracks={}", view.albums.len(), tracks)
+        CatalogViewModel::Artist { artist, .. } => {
+            let tracks: usize = artist.albums.iter().map(|album| album.tracks.len()).sum();
+            format!("artist albums={} tracks={}", artist.albums.len(), tracks)
         }
     }
 }
@@ -832,11 +852,11 @@ mod tests {
 
     #[test]
     fn local_only_combines_with_tags() {
-        assert_eq!(track_filter(&None, false), TrackFilter::All);
-        assert_eq!(track_filter(&None, true), TrackFilter::local());
+        assert_eq!(track_filter(None, false), TrackFilter::All);
+        assert_eq!(track_filter(None, true), TrackFilter::local());
         let tags = Some(vec![TagId::from("tag:jazz")]);
         assert_eq!(
-            track_filter(&tags, true),
+            track_filter(tags.as_deref(), true),
             TrackFilter::and(vec![
                 TrackFilter::has_tag(TagId::from("tag:jazz")),
                 TrackFilter::local(),
@@ -844,7 +864,7 @@ mod tests {
         );
         let tags = Some(vec![TagId::from("tag:jazz"), TagId::from("tag:rock")]);
         assert_eq!(
-            track_filter(&tags, false),
+            track_filter(tags.as_deref(), false),
             TrackFilter::has_all_tags(vec![TagId::from("tag:jazz"), TagId::from("tag:rock")])
         );
     }

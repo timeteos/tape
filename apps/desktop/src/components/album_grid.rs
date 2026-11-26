@@ -37,10 +37,10 @@ impl TapeRoot {
 
     /// The albums' sort keys, where the track list has its column header.
     fn render_album_sort_row(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let sort = self
-            .album_data()
-            .map(|data| data.sort)
-            .unwrap_or_else(default_album_sort);
+        let (sort, version) = match self.album_data() {
+            Some(data) => (data.sort, Some(data.window.metadata.version)),
+            None => (default_album_sort(), None),
+        };
 
         let row = sort_row().gap(px(14.)).children(
             [AlbumSort::Title, AlbumSort::Artist, AlbumSort::Year]
@@ -53,8 +53,13 @@ impl TapeRoot {
                         album_sort_label(key),
                         sort_mark(&sort, key),
                         cx.listener(move |this, _, _, cx| {
-                            this.dispatch(AppCommand::Catalog(CatalogCommand::SetAlbumSort(next)));
-                            cx.notify();
+                            if let Some(version) = version {
+                                this.dispatch(AppCommand::Catalog(CatalogCommand::SortAlbums {
+                                    version,
+                                    first: next,
+                                }));
+                                cx.notify();
+                            }
                         }),
                     )
                 }),

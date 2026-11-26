@@ -17,7 +17,9 @@ pub(crate) async fn handle(
             let request = state
                 .catalog_state
                 .read(|catalog| crate::playback::PlaybackRequest::capture(catalog, command));
-            state.queue_playback(request);
+            if let Some(request) = request {
+                state.queue_playback(request);
+            }
             Ok(())
         }
         AppCommand::Files(command) => {

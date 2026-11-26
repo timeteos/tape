@@ -1690,3 +1690,65 @@ async fn editing_a_restored_tracklist_does_not_create_a_native_player() {
         vec![t(1), t(2), t(3), t(5), t(4)]
     );
 }
+
+#[tokio::test]
+async fn command_at_version_applies_only_when_tracklist_version_matches() {
+    let rig = started(4).await;
+    rig.command(Command::AddToQueue(ts(21..=23))).await;
+    let version = rig.playback.state().borrow().version;
+
+    // Matching version applies and advances the tracklist version.
+    assert!(
+        rig.playback
+            .command_at_version(version, Command::RemoveAdded(0))
+            .await
+    );
+    // Replaying with the old version is atomically dropped.
+    assert!(
+        !rig.playback
+            .command_at_version(version, Command::RemoveAdded(0))
+            .await
+    );
+    assert_eq!(
+        rig.playback
+            .tracklist(|l| tracks_of(l.added_entries(0..l.added_len())))
+            .await,
+        vec![t(22), t(23)]
+    );
+}
+
+#[tokio::test]
+async fn seek_occurrence_drops_seeks_after_the_current_occurrence_changes() {
+    let rig = rig();
+    // Same track appears twice in a row with distinct occurrence ids.
+    rig.play_list(vec![t(1), t(1), t(2)], 0).await;
+    let first_occ = rig.playback.state().borrow().current_occurrence.unwrap();
+
+    assert!(rig.playback.seek_occurrence(first_occ, 450).await);
+    assert_eq!(rig.sim.position_ms(), 450);
+
+    // Advance to the second occurrence of the same track.
+    rig.command(Command::Next).await;
+    let second_occ = rig.playback.state().borrow().current_occurrence.unwrap();
+    assert_ne!(first_occ, second_occ);
+    assert_eq!(rig.sim.position_ms(), 0);
+
+    // A stale seek for the first occurrence is dropped even though TrackId matches.
+    assert!(!rig.playback.seek_occurrence(first_occ, 800).await);
+    assert_eq!(rig.sim.position_ms(), 0);
+
+    assert!(rig.playback.seek_occurrence(second_occ, 600).await);
+    assert_eq!(rig.sim.position_ms(), 600);
+
+    // Returning to the first occurrence via Previous assigns a new revision, so
+    // a seek carrying the first visit's revision is still rejected (ABA-safe).
+    rig.command(Command::Previous).await;
+    let revisited_occ = rig.playback.state().borrow().current_occurrence.unwrap();
+    assert_ne!(revisited_occ, first_occ);
+    assert_ne!(revisited_occ, second_occ);
+    assert_eq!(rig.sim.position_ms(), 0);
+    assert!(!rig.playback.seek_occurrence(first_occ, 700).await);
+    assert_eq!(rig.sim.position_ms(), 0);
+    assert!(rig.playback.seek_occurrence(revisited_occ, 350).await);
+    assert_eq!(rig.sim.position_ms(), 350);
+}

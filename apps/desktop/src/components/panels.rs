@@ -1,8 +1,6 @@
-use std::collections::HashSet;
-
 use gpui::prelude::*;
 use gpui::{Context, CursorStyle, MouseButton, MouseDownEvent, Pixels, div, px, rems};
-use tape_app::{AppCommand, CatalogCommand, CatalogViewModel};
+use tape_app::{AppCommand, CatalogViewModel, GroupBy, RequestType, TagSelection};
 use tape_core::TagId;
 
 use crate::components::drag;
@@ -18,8 +16,6 @@ use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
-type LibraryRow = (&'static str, Icon, bool, fn() -> AppCommand);
-
 /// Bounds of the sidebar's width, in pixels.
 const SIDEBAR_MIN_WIDTH: f32 = 180.;
 const SIDEBAR_MAX_WIDTH: f32 = 400.;
@@ -34,48 +30,16 @@ impl TapeRoot {
         let tags = self.tags_view.tags.clone();
         // Home is not a listing: no row of the sidebar but its own is lit.
         let home = self.home_view.is_some();
-        let selected: HashSet<_> = self
-            .tags_view
-            .selected_tags
-            .clone()
-            .filter(|_| !home)
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        let has_active_filter = self.tags_view.selected_tags.is_some() && !home;
-        let show_points = !selected.is_empty();
+        let selected = self.tags_view.request.selected_tags().filter(|_| !home);
+        let has_active_filter = selected.is_some();
+        let show_points = selected.is_some_and(|ids| !ids.is_empty());
 
         let library_collapsed = self.is_library_section_collapsed;
         let tags_collapsed = self.is_tags_section_collapsed;
-        // A page counts as the listing of its kind, unless it is over home.
-        let view = &self.catalog_view;
-        let library_rows: [LibraryRow; 3] = [
-            (
-                "Tracks",
-                Icon::AudioOn,
-                !home && matches!(view, CatalogViewModel::Tracks(_)),
-                || AppCommand::Catalog(CatalogCommand::ShowTracks),
-            ),
-            (
-                "Albums",
-                Icon::BookCopy,
-                !home
-                    && matches!(
-                        view,
-                        CatalogViewModel::Albums(_) | CatalogViewModel::Album(_)
-                    ),
-                || AppCommand::Catalog(CatalogCommand::ShowAlbums),
-            ),
-            (
-                "Artists",
-                Icon::Person,
-                !home
-                    && matches!(
-                        view,
-                        CatalogViewModel::Artists(_) | CatalogViewModel::Artist(_)
-                    ),
-                || AppCommand::Catalog(CatalogCommand::ShowArtists),
-            ),
+        let library_rows = [
+            ("Tracks", Icon::AudioOn, GroupBy::Track),
+            ("Albums", Icon::BookCopy, GroupBy::Album),
+            ("Artists", Icon::Person, GroupBy::Artist),
         ];
         let home_row = sidebar_row(
             "home-row",
@@ -148,7 +112,7 @@ impl TapeRoot {
             .child(Self::sidebar_divider())
             .child(Self::sidebar_section_header(
                 "library-section-header",
-                "Library",
+                "All Music",
                 true,
                 Self::disclosure_icon(library_collapsed),
                 None,
@@ -162,7 +126,9 @@ impl TapeRoot {
                     v_flex()
                         .px(px(4.))
                         .children(library_rows.into_iter().enumerate().map(
-                            |(index, (label, row_icon, is_selected, show))| {
+                            |(index, (label, row_icon, group))| {
+                                let request = RequestType::FullLibrary(group);
+                                let is_selected = !home && self.tags_view.request == request;
                                 sidebar_row(
                                     ("library-row", index),
                                     is_selected,
@@ -176,7 +142,7 @@ impl TapeRoot {
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         this.dispatch(AppCommand::HideHome);
-                                        this.dispatch(show());
+                                        this.show_catalog(request.clone());
                                         cx.notify();
                                     },
                                 ))
@@ -233,7 +199,8 @@ impl TapeRoot {
                                         let tag_id = tag.id.clone();
                                         let point_tag_id = tag.id.clone();
                                         let drop_tag_id = tag.id.clone();
-                                        let is_selected = selected.contains(&tag.id);
+                                        let is_selected =
+                                            selected.is_some_and(|ids| ids.contains(&tag.id));
                                         let open_menu = Self::tag_context_menu_opener(&tag, cx);
                                         let files = tag.files;
                                         sidebar_row(
@@ -247,7 +214,7 @@ impl TapeRoot {
                                             if let Some(next) = next_tag_filter(
                                                 TagClickField::Text,
                                                 tag_id.clone(),
-                                                this.tags_view.selected_tags.as_deref(),
+                                                this.requested_view().selected_tags(),
                                             ) {
                                                 this.set_tag_filter(next);
                                             }
@@ -289,7 +256,7 @@ impl TapeRoot {
                                                     if let Some(next) = next_tag_filter(
                                                         TagClickField::PointIndicator,
                                                         point_tag_id.clone(),
-                                                        this.tags_view.selected_tags.as_deref(),
+                                                        this.requested_view().selected_tags(),
                                                     ) {
                                                         this.set_tag_filter(next);
                                                     }
@@ -322,7 +289,7 @@ impl TapeRoot {
     /// are shown.
     fn render_local_only_toggle(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
-        let local_only = self.tags_view.local_only;
+        let local_only = self.requested_local_only();
         h_flex()
             .id("local-only")
             .w_full()
@@ -351,9 +318,7 @@ impl TapeRoot {
                     .bg(if local_only { t.accent } else { t.text_faint }),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.dispatch(AppCommand::Catalog(CatalogCommand::SetLocalOnly(
-                    !local_only,
-                )));
+                this.set_local_only(!this.requested_local_only());
                 cx.notify();
             }))
             .into_any_element()
@@ -419,7 +384,7 @@ impl TapeRoot {
             CatalogViewModel::Tracks(_) => ("track", "tracks"),
             CatalogViewModel::Albums(_) => ("album", "albums"),
             CatalogViewModel::Artists(_) => ("artist", "artists"),
-            CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => return None,
+            CatalogViewModel::Album { .. } | CatalogViewModel::Artist { .. } => return None,
         };
         let mut parts = vec![format!("{count} {}", if count == 1 { one } else { many })];
         if totals.duration_seconds > 0 {
@@ -507,31 +472,19 @@ fn next_tag_filter(
     field: TagClickField,
     clicked_tag_id: TagId,
     selected_tags: Option<&[TagId]>,
-) -> Option<Option<HashSet<TagId>>> {
+) -> Option<Option<TagSelection>> {
     let mut next = selected_tags.unwrap_or_default().to_vec();
     let is_selected = next.contains(&clicked_tag_id);
-    let len = next.len();
-
-    match (field, is_selected, len) {
-        (TagClickField::Text, false, 0 | 1) => Some(Some(HashSet::from([clicked_tag_id]))),
-        (TagClickField::Text, false, _) => {
-            next.push(clicked_tag_id);
-            Some(Some(next.into_iter().collect()))
-        }
-        (TagClickField::Text, true, 1) => Some(None),
-        (TagClickField::Text, true, _) => {
-            next.retain(|tag_id| *tag_id != clicked_tag_id);
-            Some(Some(next.into_iter().collect()))
-        }
-        (TagClickField::PointIndicator, _, 0) => None,
-        (TagClickField::PointIndicator, true, 1) => Some(Some(HashSet::new())),
-        (TagClickField::PointIndicator, true, _) => {
-            next.retain(|tag_id| *tag_id != clicked_tag_id);
-            Some(Some(next.into_iter().collect()))
-        }
-        (TagClickField::PointIndicator, false, _) => {
-            next.push(clicked_tag_id);
-            Some(Some(next.into_iter().collect()))
-        }
+    match (field, is_selected, next.len()) {
+        (TagClickField::PointIndicator, _, 0) => return None,
+        (TagClickField::Text, true, 1) => return Some(None),
+        (TagClickField::Text, false, 0 | 1) => next.clear(),
+        _ => {}
     }
+    if is_selected {
+        next.retain(|id| *id != clicked_tag_id);
+    } else {
+        next.push(clicked_tag_id);
+    }
+    Some(Some(TagSelection::new(next)))
 }

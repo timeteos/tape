@@ -17,8 +17,7 @@ export const CAPTION_HEIGHT = 8 + TITLE_LINE + 2 + SUBTITLE_LINE;
 export const COVER_RADIUS = 6;
 
 /**
- * The width of a cover in the Library's album grid, which the tag sheet's
- * tiles have as well. It is on whole pixels, so that a line is as high as the
+ * The width of a cover in the Library's album grid, shared by album cards and tag tiles. It is on whole pixels, so that a line is as high as the
  * offsets computed for it say, however many there are.
  */
 export function useCoverWidth() {

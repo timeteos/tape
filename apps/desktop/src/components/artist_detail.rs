@@ -19,7 +19,7 @@ use crate::theme::theme;
 impl TapeRoot {
     pub(crate) fn render_artist_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let artist = match &self.catalog_view {
-            CatalogViewModel::Artist(artist) => artist,
+            CatalogViewModel::Artist { artist, .. } => artist,
             _ => return div().into_any_element(),
         };
 

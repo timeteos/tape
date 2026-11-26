@@ -1,7 +1,9 @@
 //! Dispatch of commands to the app core, and the playback and tracklist commands built on it.
 
 use gpui::ScrollStrategy;
-use tape_app::{AppCommand, OnboardingCommand, Order, Page, PlaybackCommand};
+use tape_app::{
+    AppCommand, CatalogVersion, OnboardingCommand, Order, Page, PlaybackCommand, PlayerVersion,
+};
 
 use super::TapeRoot;
 
@@ -36,11 +38,16 @@ impl TapeRoot {
         }
     }
 
-    /// Plays the current catalog view or the collection in the side panel.
-    pub(crate) fn play(&mut self, order: Order, panel_page: Option<&Page>) {
+    /// Plays the catalog view at `version`, or the collection in the side panel.
+    pub(crate) fn play(
+        &mut self,
+        order: Order,
+        panel_page: Option<&Page>,
+        version: CatalogVersion,
+    ) {
         let command = match panel_page {
             Some(page) => PlaybackCommand::PlayCollection(page.clone(), order),
-            None => PlaybackCommand::Play(order),
+            None => PlaybackCommand::Play { version, order },
         };
         self.dispatch(AppCommand::Playback(command));
     }
@@ -49,8 +56,11 @@ impl TapeRoot {
         self.dispatch(AppCommand::Playback(PlaybackCommand::TogglePlayback));
     }
 
-    pub(crate) fn seek_to(&mut self, position_ms: u64) {
-        self.dispatch(AppCommand::Playback(PlaybackCommand::Seek(position_ms)));
+    pub(crate) fn seek_to(&mut self, version: PlayerVersion, position_ms: u64) {
+        self.dispatch(AppCommand::Playback(PlaybackCommand::Seek {
+            version,
+            position_ms,
+        }));
     }
 
     pub(crate) fn skip_forward(&mut self) {

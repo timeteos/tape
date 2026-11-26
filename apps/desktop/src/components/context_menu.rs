@@ -5,8 +5,9 @@ use gpui::{
     App, Context, Entity, MouseDownEvent, Pixels, Point, SharedString, Window, div, px, rems,
 };
 use tape_app::{
-    AlbumRowViewModel, AppCommand, CollectionFiles, DownloadPlan, DownloadScope, FileStatus, Order,
-    Page, PlaybackCommand, QueueSource, RemovalPlan, TagViewModel, TrackRowViewModel,
+    AlbumRowViewModel, AppCommand, CatalogVersion, CollectionFiles, DownloadPlan, DownloadScope,
+    FileStatus, Order, Page, PlaybackCommand, QueueSource, RemovalPlan, TagViewModel,
+    TrackRowViewModel,
 };
 use tape_core::{TagId, TrackId};
 
@@ -25,6 +26,7 @@ pub(crate) enum MenuAction {
     Play {
         track: TrackId,
         panel_page: Option<Page>,
+        catalog_version: CatalogVersion,
     },
     Queue {
         source: QueueSource,
@@ -268,6 +270,7 @@ fn track_entries(menu: &TrackContextMenuContext, can_queue: bool) -> Vec<Entry> 
                 MenuAction::Play {
                     track: menu.track_id.clone(),
                     panel_page: menu.panel_page.clone(),
+                    catalog_version: menu.catalog_version,
                 },
             ),
             queue("Play next", true),
@@ -394,6 +397,7 @@ impl TapeRoot {
     pub(crate) fn track_context_menu_opener(
         track: &TrackRowViewModel,
         panel_page: Option<Page>,
+        catalog_version: CatalogVersion,
         cx: &mut Context<Self>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
         let track_id = track.id.clone();
@@ -410,6 +414,7 @@ impl TapeRoot {
             let menu = TrackContextMenuContext {
                 track_id: track_id.clone(),
                 panel_page: panel_page.clone(),
+                catalog_version,
                 track_title: track_title.clone(),
                 tracks: tracks.clone(),
                 playable,
@@ -498,9 +503,15 @@ impl TapeRoot {
 
     fn run_menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            MenuAction::Play { track, panel_page } => {
-                self.play(Order::StartingAt(track), panel_page.as_ref())
-            }
+            MenuAction::Play {
+                track,
+                panel_page,
+                catalog_version,
+            } => self.play(
+                Order::StartingAt(track),
+                panel_page.as_ref(),
+                catalog_version,
+            ),
             MenuAction::Queue { source, next } => {
                 self.dispatch(AppCommand::Playback(if next {
                     PlaybackCommand::PlayNext(source)

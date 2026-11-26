@@ -151,6 +151,10 @@ impl TapeRoot {
         if !self.has_side_panel() {
             return None;
         }
+        Some(self.catalog_width(window).as_f32() - listing_space())
+    }
+
+    pub(super) fn catalog_width(&self, window: &Window) -> Pixels {
         let sidebar = if self.is_filter_panel_open {
             self.sidebar_width()
         } else {
@@ -162,8 +166,7 @@ impl TapeRoot {
             px(0.)
         };
         // Reserve room for the window's resize borders.
-        let available = (window.viewport_size().width - sidebar - queue - px(12.)).as_f32();
-        Some(available - listing_space())
+        window.viewport_size().width - sidebar - queue - px(12.)
     }
 
     /// Chooses between the panel beside the listing and the full view, once

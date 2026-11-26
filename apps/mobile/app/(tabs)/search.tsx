@@ -190,13 +190,15 @@ export default function SearchScreen() {
     tapeMobileClient.playTrack(track.id).catch((error) => setPageError(errorMessage(error)));
   }, []);
 
+  const catalogVersion = app?.library.version ?? null;
   const playAll = useCallback(
     (shuffled: boolean) => {
+      if (catalogVersion == null) return;
       tapeMobileClient
-        .playView(shuffled)
+        .playView(catalogVersion, shuffled)
         .catch((error) => setPageError(errorMessage(error)));
     },
-    [],
+    [catalogVersion],
   );
 
   // --- Rendering -----------------------------------------------------------
