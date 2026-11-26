@@ -6,7 +6,8 @@
 //
 // Run from the repo root after changing the drawing:
 //   node assets/brand/generate.mjs
-// The PNGs are rendered with headless Google Chrome (`google-chrome` on PATH).
+// The PNGs are rendered with headless Google Chrome: `google-chrome` on PATH,
+// the installed app on macOS, or the binary named by $CHROME.
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -103,6 +104,9 @@ const images = "apps/mobile/assets/images";
 const FILES = [
   // Linux: installed as the hicolor scalable icon by apps/desktop/scripts/install-linux.sh.
   { path: "assets/brand/tape.svg", svg: tile("light", 6) },
+  // macOS: the tile on Apple's grid (824 of 1024 px); apps/desktop/scripts/bundle-macos.sh
+  // makes the app's .icns from it.
+  { path: "assets/brand/tape-macos.png", size: 1024, svg: tile("light", 12) },
   // iOS: light, dark and tinted (grayscale, the system tints it) appearances.
   { path: `${images}/icon.png`, size: 1024, svg: square("light") },
   { path: `${images}/icon-dark.png`, size: 1024, svg: square("dark") },
@@ -119,6 +123,10 @@ const FILES = [
   { path: `${images}/favicon.png`, size: 48, svg: tile("light", 0) },
 ];
 
+const chrome = process.env.CHROME
+  || (process.platform === "darwin"
+    ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    : "google-chrome");
 const work = mkdtempSync(join(tmpdir(), "tape-icon-"));
 try {
   for (const file of FILES) {
@@ -129,7 +137,7 @@ try {
     const page = join(work, "icon.html");
     const sized = file.svg.replace("<svg ", `<svg width="${file.size}" height="${file.size}" `);
     writeFileSync(page, `<!doctype html><style>html,body{margin:0}svg{display:block}</style>${sized}`);
-    execFileSync("google-chrome", [
+    execFileSync(chrome, [
       "--headless=new", "--disable-gpu", "--hide-scrollbars",
       "--default-background-color=00000000",
       `--window-size=${file.size},${file.size}`,
