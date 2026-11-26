@@ -99,6 +99,7 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("setAutoDownloadTag") { tagId: String, keep: Boolean ->
             bridge { ensureOpen(); nativeSetAutoDownloadTag(tagId, keep) }
         }
+        AsyncFunction("setTheme") { theme: String -> bridge { ensureOpen(); nativeSetTheme(theme) } }
         AsyncFunction("setAutoDownloadMargin") { bytes: Double -> bridge { ensureOpen(); nativeSetAutoDownloadMargin(bytes) } }
         AsyncFunction("cancelDownloads") { scope: String, id: String -> bridge { ensureOpen(); nativeCancelDownloads(scope, id) } }
         AsyncFunction("cancelAllDownloads") { bridge { ensureOpen(); nativeCancelAllDownloads() } }

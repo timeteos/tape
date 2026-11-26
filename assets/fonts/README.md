@@ -16,5 +16,9 @@ come from the system's fallback fonts. Without a font of its own, GPUI looks up
 IBM Plex Sans on Linux, and on a system without it, it tries each fallback
 family for every text run it shapes.
 
+The mobile app links the same files into its native projects with the
+`expo-font` config plugin (`apps/mobile/app.json`), and names the families in
+`apps/mobile/src/components/theme.ts`.
+
 The licence must ship with the fonts: any package of the desktop app
 includes `LICENSE.txt` (the macOS bundle copies `assets/`).

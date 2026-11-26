@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "expo-router";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
+import { Text } from "@/src/components/Text";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSettingsSheet } from "@/src/components/SettingsSheet";
 
 import SharedIcon from "@/src/components/SharedIcon";
-import { colors } from "@/src/components/theme";
 import { tapeMobileClient } from "@/src/tape/client";
 import { plural } from "@/src/tape/format";
 import type { ListeningStatsDto, StatsEntryDto, StatsPeriodDto } from "@/src/tape/types";
 import { errorMessage } from "@/src/tape/useAppSnapshot";
+import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
 const PERIODS: { period: StatsPeriodDto; label: string }[] = [
   { period: "week", label: "Week" },
@@ -29,8 +31,11 @@ function duration(seconds: number) {
 
 /** What this phone's listening says for a period, from the library's play history. */
 export default function ListeningScreen() {
+  const colors = useColors();
+  const styles = useStyles();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const sheet = useSettingsSheet();
   const [period, setPeriod] = useState<StatsPeriodDto>("week");
   const [back, setBack] = useState(0);
   const [stats, setStats] = useState<ListeningStatsDto | null>(null);
@@ -78,7 +83,7 @@ export default function ListeningScreen() {
           <Text style={styles.backText}>Settings</Text>
         </Pressable>
       </View>
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 40 + insets.bottom }]}>
+      <ScrollView {...sheet.scroll} contentContainerStyle={[styles.content, { paddingBottom: 40 + insets.bottom }]}>
         <Text accessibilityRole="header" style={styles.title}>Listening</Text>
         <View accessibilityRole="tablist" style={styles.segments}>
           {PERIODS.map((option) => (
@@ -142,6 +147,7 @@ export default function ListeningScreen() {
 const periodNoun = (period: StatsPeriodDto) => (period === "allTime" ? "period" : period);
 
 function Statistics({ stats }: { stats: ListeningStatsDto }) {
+  const styles = useStyles();
   const { totals } = stats;
   if (totals.seconds === 0 && totals.listens === 0) {
     return <Text style={styles.muted}>No listening in this period.</Text>;
@@ -190,6 +196,7 @@ function Statistics({ stats }: { stats: ListeningStatsDto }) {
 }
 
 function BarChart({ title, buckets }: { title: string; buckets: StatsEntryDto[] }) {
+  const styles = useStyles();
   const [selected, setSelected] = useState<number | null>(null);
   const max = Math.max(1, ...buckets.map((bucket) => bucket.value));
   const every = Math.max(1, Math.ceil(buckets.length / 6));
@@ -254,6 +261,7 @@ function Ranking({
   time?: boolean;
   unit?: string;
 }) {
+  const styles = useStyles();
   const max = Math.max(1, ...entries.map((entry) => entry.value));
   return (
     <View style={styles.card}>
@@ -287,6 +295,8 @@ function Ranking({
 
 /** Seconds listened per weekday (Monday first) and hour. */
 function Heatmap({ hours }: { hours: number[] }) {
+  const colors = useColors();
+  const styles = useStyles();
   const [selected, setSelected] = useState<number | null>(null);
   const max = Math.max(1, ...hours);
   const busiest = useMemo(() => {
@@ -339,17 +349,17 @@ function Heatmap({ hours }: { hours: number[] }) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
-  topBar: { borderBottomColor: "#2C3440", borderBottomWidth: 1, paddingHorizontal: 10, paddingVertical: 8 },
+  topBar: { borderBottomColor: colors.line, borderBottomWidth: 1, paddingHorizontal: 10, paddingVertical: 8 },
   back: { alignSelf: "flex-start", alignItems: "center", flexDirection: "row", gap: 4, padding: 6 },
   backText: { color: colors.text, fontSize: 15, fontWeight: "600" },
   content: { gap: 14, padding: 16 },
   title: { color: colors.text, fontSize: 28, fontWeight: "700" },
-  segments: { borderColor: "#33405A", borderRadius: 8, borderWidth: 1, flexDirection: "row", overflow: "hidden" },
+  segments: { borderColor: colors.line, borderRadius: 8, borderWidth: 1, flexDirection: "row", overflow: "hidden" },
   segment: { alignItems: "center", flex: 1, paddingVertical: 8 },
-  segmentOn: { backgroundColor: "#2B3A57" },
-  segmentText: { color: "#8A95A8", fontSize: 14 },
+  segmentOn: { backgroundColor: colors.active },
+  segmentText: { color: colors.muted, fontSize: 14 },
   text: { color: colors.text },
   navigation: { alignItems: "center", flexDirection: "row", gap: 8, justifyContent: "center" },
   step: { alignItems: "center", height: 40, justifyContent: "center", width: 40 },
@@ -390,7 +400,7 @@ const styles = StyleSheet.create({
   entry: { gap: 4 },
   entryHead: { flexDirection: "row", gap: 8, justifyContent: "space-between" },
   entryName: { color: colors.text, flex: 1, fontSize: 14 },
-  entryValue: { color: colors.secondary, fontSize: 13, fontVariant: ["tabular-nums"] },
+  entryValue: { color: colors.secondary, fontSize: 13, fontFamily: fonts.mono, fontVariant: ["tabular-nums"] },
   track: { backgroundColor: colors.raised, height: 3 },
   fill: { backgroundColor: colors.accent, height: 3 },
   heat: { gap: 3 },
@@ -403,4 +413,4 @@ const styles = StyleSheet.create({
   stale: { opacity: 0.5 },
   disabled: { opacity: 0.3 },
   pressed: { opacity: 0.6 },
-});
+}));

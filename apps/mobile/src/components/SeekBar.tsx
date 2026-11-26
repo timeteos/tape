@@ -5,14 +5,8 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  Alert,
-  PanResponder,
-  StyleSheet,
-  Text,
-  View,
-  type AccessibilityActionEvent,
-} from "react-native";
+import { Alert, PanResponder, View, type AccessibilityActionEvent } from "react-native";
+import { Text } from "./Text";
 
 import type { PlayerVersion } from "tape-mobile-bridge";
 import { tapeMobileClient } from "@/src/tape/client";
@@ -20,7 +14,7 @@ import { formatTime } from "@/src/tape/format";
 import type { PlayerDto } from "@/src/tape/types";
 import { errorMessage } from "@/src/tape/useAppSnapshot";
 import { usePlayerPosition } from "@/src/tape/usePlayerPosition";
-import { colors } from "./theme";
+import { fonts, makeStyles } from "./theme";
 
 const THUMB = 14;
 /** What a screen reader's increment and decrement move by. */
@@ -33,6 +27,7 @@ const SETTLE_MS = 600;
 
 /** The playing track's seek bar, with its elapsed and remaining time. */
 export default function SeekBar({ player }: { player: PlayerDto }) {
+  const styles = useStyles();
   const position = usePlayerPosition(player, 250);
   const duration = player.durationMs ?? 0;
   const enabled = duration > 0;
@@ -205,7 +200,7 @@ export default function SeekBar({ player }: { player: PlayerDto }) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   touch: { height: 40, justifyContent: "center" },
   track: {
     height: 4,
@@ -226,6 +221,7 @@ const styles = StyleSheet.create({
   time: {
     color: colors.muted,
     fontSize: 12,
+    fontFamily: fonts.mono,
     fontVariant: ["tabular-nums"],
   },
-});
+}));

@@ -1,22 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  BackHandler,
-  Image,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { ActivityIndicator, BackHandler, Image, Pressable, ScrollView, View } from "react-native";
+import { Text } from "@/src/components/Text";
 import { useRouter } from "expo-router";
-import { useTabFocus } from "@/src/tape/useTabFocus";
+import { useTabFocus, useTabRoot } from "@/src/tape/useTabFocus";
 
-import CatalogPage, { type CatalogPageTarget } from "@/src/components/CatalogPage";
-import { OverPage, UnderPage } from "@/src/components/PageLayer";
+import { albumSubject, CatalogMenu, menuAt, type MenuTarget } from "@/src/components/CatalogMenu";
+import CatalogPage, { useShownPage, type CatalogPageTarget } from "@/src/components/CatalogPage";
+import { PageLayers } from "@/src/components/PageLayer";
 import ScreenHeader from "@/src/components/ScreenHeader";
 import SharedIcon from "@/src/components/SharedIcon";
-import { colors } from "@/src/components/theme";
 import { tapeMobileClient } from "@/src/tape/client";
 import { plural, timeAgo } from "@/src/tape/format";
 import type {
@@ -27,6 +19,7 @@ import type {
   TrackRowDto,
 } from "@/src/tape/types";
 import { errorMessage, imageUri, useAppSnapshot } from "@/src/tape/useAppSnapshot";
+import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
 const CARD_WIDTH = 144;
 const CARD_GAP = 12;
@@ -55,6 +48,8 @@ type CardData = {
 };
 
 export default function HomeScreen() {
+  const colors = useColors();
+  const styles = useStyles();
   const router = useRouter();
   const snapshot = useAppSnapshot();
   const app = snapshot.state?.state === "home" ? snapshot.state.app : null;
@@ -68,14 +63,18 @@ export default function HomeScreen() {
   const home = fresh ?? lastHome;
 
   const [page, setPage] = useState<CatalogPageTarget | null>(null);
+  const [menu, setMenu] = useState<MenuTarget | null>(null);
   const [error, setError] = useState<string | null>(null);
   // No page outlives the session.
   if (!ready && page != null) setPage(null);
 
-  // Home publishes while this tab is shown; the catalog is the Library tab's
-  // and a page of this tab, so switching tab closes the page (a screen over
-  // the tabs only covers it).
-  const focus = useTabFocus(() => setPage(null));
+  // The album open over an artist's page, for the page it was opened on.
+  const [opened, setOpened] = useState<{ on: CatalogPageTarget; album: CatalogPageTarget } | null>(null);
+  const album = opened != null && opened.on === page ? opened.album : null;
+  // Home publishes while this tab is shown. Its page stays while another tab
+  // is shown, and comes back with the tab; its button, pressed here, closes it.
+  const focus = useTabFocus();
+  useTabRoot(() => setPage(null));
   const focused = focus === "here";
   useEffect(() => {
     if (!focused || !ready) return;
@@ -86,30 +85,9 @@ export default function HomeScreen() {
     };
   }, [focused, ready]);
 
-  // The page the catalog shows for this tab; closing it brings back the
-  // library listing the Library tab showed before.
-  const shownPage = useRef<CatalogPageTarget | null>(null);
-  useEffect(() => {
-    if (!ready) {
-      shownPage.current = null;
-      return;
-    }
-    const was = shownPage.current;
-    if (page?.kind === was?.kind && page?.id === was?.id) return;
-    shownPage.current = page;
-    if (page == null) {
-      tapeMobileClient.closePage().catch((failure) => setError(errorMessage(failure)));
-      return;
-    }
-    const show = page.kind === "album" ? tapeMobileClient.showAlbum : tapeMobileClient.showArtist;
-    show(page.id).catch((failure) => setError(errorMessage(failure)));
-  }, [page, ready]);
-  useEffect(
-    () => () => {
-      if (shownPage.current != null) void tapeMobileClient.closePage().catch(() => {});
-    },
-    [],
-  );
+  // The catalog shows this tab's page while the tab is there; closing it
+  // brings back the library listing the Library tab showed before.
+  useShownPage(ready && focus === "here", album ?? page, app?.library.data, (failure) => setError(errorMessage(failure)));
 
   const closePage = useCallback(() => {
     setError(null);
@@ -117,12 +95,14 @@ export default function HomeScreen() {
   }, []);
   useEffect(() => {
     if (!focused || page == null) return;
+    // Back closes the album over an artist's page first, then the page.
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      closePage();
+      if (album != null) setOpened(null);
+      else closePage();
       return true;
     });
     return () => subscription.remove();
-  }, [closePage, focused, page]);
+  }, [closePage, focused, page, album]);
 
   const open = useCallback(
     (subject: Subject) => {
@@ -179,32 +159,36 @@ export default function HomeScreen() {
 
   return (
     <View style={styles.screen}>
-      <UnderPage covered={page != null}>
-        <HomeHeader onSettings={openSettings} />
-        {shownError != null ? (
-          <Text accessibilityRole="alert" style={[styles.error, styles.banner]}>{shownError}</Text>
-        ) : null}
-        {home == null ? (
-          <View style={styles.centered}>
-            {shownError == null ? (
-              <ActivityIndicator accessibilityLabel="Loading Home" color={colors.text} />
-            ) : null}
-          </View>
-        ) : home.libraryIsEmpty ? (
-          <View style={styles.centered}>
-            <SharedIcon name="music" size={32} color={colors.faint} />
-            <Text accessibilityRole="header" style={styles.heading}>Your library is empty</Text>
-            <Text style={styles.muted}>
-              Its tracks will appear here as they arrive from other devices.
-            </Text>
-          </View>
-        ) : (
-          <HomeSections home={home} onOpen={open} onPlay={play} />
-        )}
-      </UnderPage>
       {/* The page opens over Home, which keeps its scroll for the way back. */}
-      {page != null && (
-        <OverPage>
+      <PageLayers
+        onBack={closePage}
+        under={
+          <>
+            <HomeHeader onSettings={openSettings} />
+            {shownError != null ? (
+              <Text accessibilityRole="alert" style={[styles.error, styles.banner]}>{shownError}</Text>
+            ) : null}
+            {home == null ? (
+              <View style={styles.centered}>
+                {shownError == null ? (
+                  <ActivityIndicator accessibilityLabel="Loading Home" color={colors.text} />
+                ) : null}
+              </View>
+            ) : home.libraryIsEmpty ? (
+              <View style={styles.centered}>
+                <SharedIcon name="music" size={32} color={colors.faint} />
+                <Text accessibilityRole="header" style={styles.heading}>Your library is empty</Text>
+                <Text style={styles.muted}>
+                  Its tracks will appear here as they arrive from other devices.
+                </Text>
+              </View>
+            ) : (
+              <HomeSections home={home} onOpen={open} onPlay={play} onMenu={setMenu} />
+            )}
+          </>
+        }
+      >
+        {page != null ? (
           <CatalogPage
             key={`${page.kind}:${page.id}`}
             target={page}
@@ -212,9 +196,15 @@ export default function HomeScreen() {
             currentTrackId={player?.trackId ?? null}
             isPlaying={player?.status === "playing"}
             error={error}
-            covered={focus === "covered"}
+            covered={focus !== "here"}
             backLabel="Home"
             onBack={closePage}
+            album={album}
+            onAlbum={(next) => setOpened(next != null && page != null ? { on: page, album: next } : null)}
+            onOpen={(next) => {
+              setError(null);
+              setPage(next);
+            }}
             onPlay={(track: TrackRowDto) => {
               // Rows that are not on this phone have no play action (never streams).
               if (track.file !== "local") return;
@@ -226,14 +216,23 @@ export default function HomeScreen() {
                 .catch((failure) => setError(errorMessage(failure)))
             }
           />
-        </OverPage>
-      )}
+        ) : null}
+      </PageLayers>
+      <CatalogMenu
+        target={menu}
+        onOpen={(next) => {
+          setError(null);
+          setPage(next);
+        }}
+        onClose={() => setMenu(null)}
+      />
     </View>
   );
 }
 
 /** Settings is not a tab: it opens from the button at the right of Home's header. */
 function HomeHeader({ onSettings }: { onSettings: () => void }) {
+  const styles = useStyles();
   return (
     <ScreenHeader
       title="Home"
@@ -244,7 +243,7 @@ function HomeHeader({ onSettings }: { onSettings: () => void }) {
           onPress={onSettings}
           style={({ pressed }) => [styles.settingsButton, pressed && styles.pressed]}
         >
-          <SharedIcon name="settings" size={22} color={colors.text} />
+          <SharedIcon name="settings" size={22} />
         </Pressable>
       }
     />
@@ -255,11 +254,15 @@ function HomeSections({
   home,
   onOpen,
   onPlay,
+  onMenu,
 }: {
   home: HomeDto;
   onOpen: (subject: Subject) => void;
   onPlay: (subject: Subject) => void;
+  /** An album card's long press. */
+  onMenu: (menu: MenuTarget) => void;
 }) {
+  const styles = useStyles();
   const played = home.played.map((item) => playedCard(item));
   const added = home.added.map((item) => datedAlbumCard("added", item));
   const forgotten = home.forgotten.map((item) => datedAlbumCard("forgotten", item));
@@ -267,9 +270,9 @@ function HomeSections({
 
   return (
     <ScrollView contentContainerStyle={styles.content}>
-      <CardRow title="Recently played" cards={played} onOpen={onOpen} onPlay={onPlay} />
-      <CardRow title="Recently imported" cards={added} onOpen={onOpen} onPlay={onPlay} />
-      <CardRow title="Not played in a while" cards={forgotten} onOpen={onOpen} onPlay={onPlay} />
+      <CardRow title="Recently played" cards={played} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
+      <CardRow title="Recently imported" cards={added} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
+      <CardRow title="Not played in a while" cards={forgotten} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
       {tags.length > 0 ? (
         <View style={styles.section}>
           <Text accessibilityRole="header" style={styles.sectionTitle}>Recently updated tags</Text>
@@ -344,12 +347,15 @@ function CardRow({
   cards,
   onOpen,
   onPlay,
+  onMenu,
 }: {
   title: string;
   cards: CardData[];
   onOpen: (subject: Subject) => void;
   onPlay: (subject: Subject) => void;
+  onMenu: (menu: MenuTarget) => void;
 }) {
+  const styles = useStyles();
   if (cards.length === 0) return null;
   return (
     <View style={styles.section}>
@@ -361,7 +367,7 @@ function CardRow({
         accessibilityLabel={title}
       >
         {cards.map((card) => (
-          <Card key={card.key} card={card} onOpen={onOpen} onPlay={onPlay} />
+          <Card key={card.key} card={card} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
         ))}
       </ScrollView>
     </View>
@@ -372,11 +378,14 @@ function Card({
   card,
   onOpen,
   onPlay,
+  onMenu,
 }: {
   card: CardData;
   onOpen: (subject: Subject) => void;
   onPlay: (subject: Subject) => void;
+  onMenu: (menu: MenuTarget) => void;
 }) {
+  const styles = useStyles();
   const { subject } = card;
   const kind = subject.kind === "album" ? "Album" : subject.kind === "artist" ? "Artist" : "Tag";
   // What the card shows (a tag's # is decoration), as it is read out.
@@ -387,6 +396,12 @@ function Card({
         accessibilityRole="button"
         accessibilityLabel={`${kind} ${name}, ${card.subtitle}${card.caption ? `, ${card.caption}` : ""}`}
         onPress={() => onOpen(subject)}
+        // An album's menu; an artist and a tag have none.
+        onLongPress={
+          subject.kind === "album"
+            ? (event) => onMenu(menuAt(albumSubject(subject.id, subject.title, card.subtitle, card.artworkPath), event))
+            : undefined
+        }
         style={({ pressed }) => pressed && styles.pressed}
       >
         <Picture card={card} />
@@ -409,6 +424,8 @@ function Card({
 }
 
 function Picture({ card }: { card: CardData }) {
+  const colors = useColors();
+  const styles = useStyles();
   if (card.artworkPath != null) {
     return <Image source={{ uri: imageUri(card.artworkPath) }} style={styles.picture} />;
   }
@@ -433,6 +450,7 @@ function TagTile({
   onOpen: (subject: Subject) => void;
   onPlay: (subject: Subject) => void;
 }) {
+  const styles = useStyles();
   const subject: Subject = { kind: "tag", id: tag.id, title: tag.name };
   const tracks = plural(tag.files.tracks, "track");
   const name = tag.name || "Unknown";
@@ -477,6 +495,8 @@ function PlayButton({
   onPress: () => void;
   style: object;
 }) {
+  const colors = useColors();
+  const styles = useStyles();
   return (
     <Pressable
       accessibilityRole="button"
@@ -497,7 +517,7 @@ function PlayButton({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
   centered: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 24 },
   settingsButton: { alignItems: "center", height: 44, justifyContent: "center", width: 44 },
@@ -520,8 +540,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     justifyContent: "center",
   },
-  hash: { color: colors.faint, fontSize: 32, fontWeight: "600" },
-  hashSmall: { color: colors.faint, fontSize: 18, fontWeight: "600" },
+  // A tag without a picture: the desktop's "#", in its mono font.
+  hash: { color: colors.faint, fontFamily: fonts.mono, fontSize: 32 },
+  hashSmall: { color: colors.faint, fontFamily: fonts.mono, fontSize: 18 },
   caption: { gap: 2, paddingTop: 6 },
   cardTitle: { color: colors.text, fontSize: 14 },
   cardSubtitle: { color: colors.muted, fontSize: 12 },
@@ -565,4 +586,4 @@ const styles = StyleSheet.create({
   error: { color: colors.error, fontSize: 13 },
   disabled: { opacity: 0.35 },
   pressed: { opacity: 0.6 },
-});
+}));

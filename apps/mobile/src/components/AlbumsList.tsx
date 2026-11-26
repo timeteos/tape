@@ -1,5 +1,6 @@
 import { useRef } from "react";
-import { FlatList, Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { FlatList, View, type GestureResponderEvent } from "react-native";
+import { Text } from "./Text";
 import Animated, { type SharedValue } from "react-native-reanimated";
 import { TopInset } from "./CollapsingCatalog";
 import { useCatalogListScroll, type ScrollMemory } from "./scrollMemory";
@@ -11,16 +12,12 @@ import {
   GRID_GAP,
   GRID_GUTTER,
   GRID_ROW_GAP,
-  SUBTITLE_LINE,
-  TITLE_LINE,
   useCoverWidth,
 } from "./albumGrid";
-import SharedIcon from "./SharedIcon";
-import { CollectionBadge } from "./Downloads";
-import { colors } from "./theme";
-import { imageUri } from "@/src/tape/useAppSnapshot";
+import AlbumTile from "./AlbumTile";
 import type { AlbumDataDto, AlbumRowDto } from "@/src/tape/types";
 import { isPlaceholder, useViewableRange, useWindowedRows } from "./useWindowedRows";
+import { makeStyles } from "./theme";
 
 const LIST_PADDING_TOP = 14;
 const LIST_PADDING_BOTTOM = 24;
@@ -45,7 +42,8 @@ export default function AlbumsList({
   /** Whether only what is on this phone is listed: it changes the empty text, and the core starts the listing anew. */
   localOnly: boolean;
   onOpen: (album: AlbumRowDto) => void;
-  onLongPress: (album: AlbumRowDto) => void;
+  /** A long press: the album's menu opens where it was. */
+  onLongPress: (album: AlbumRowDto, event: GestureResponderEvent) => void;
   onVisibleRangeChange: (start: number, end: number) => void;
   /** The listing shown, and the offsets kept for the ones seen. */
   scrollKey: string;
@@ -55,6 +53,7 @@ export default function AlbumsList({
   /** Receives the list's scroll offset. */
   scrollY: SharedValue<number>;
 }) {
+  const styles = useStyles();
   const width = useCoverWidth();
   // A line is as high whatever its albums: the rail knows where a row is.
   const cell = { width, height: width + CAPTION_HEIGHT };
@@ -102,30 +101,15 @@ export default function AlbumsList({
             <View style={[styles.skeleton, { width: "40%", marginTop: 8 }]} />
           </View>
         ) : (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Open ${album.albumTitle}`}
+        <AlbumTile
+          title={album.albumTitle}
+          subtitle={album.artistName}
+          artworkPath={album.artworkPath}
+          files={album.files}
+          style={[styles.album, cell]}
           onPress={() => onOpen(album)}
-          onLongPress={() => onLongPress(album)}
-          style={({ pressed }) => [styles.album, cell, pressed && styles.pressed]}
-        >
-          {album.artworkPath ? (
-            <Image source={{ uri: imageUri(album.artworkPath) }} style={styles.art} />
-          ) : (
-            <View style={styles.art}>
-              <SharedIcon name="music" size={28} color={colors.faint} />
-            </View>
-          )}
-          <Text numberOfLines={1} style={styles.title}>
-            {album.albumTitle}
-          </Text>
-          <View style={styles.meta}>
-            <Text numberOfLines={1} style={styles.subtitle}>
-              {album.artistName}
-            </Text>
-            <CollectionBadge files={album.files} />
-          </View>
-        </Pressable>
+          onLongPress={(event) => onLongPress(album, event)}
+        />
         )
       }
       ListEmptyComponent={<Text style={styles.empty}>{localOnly ? "Nothing on this phone yet." : "No albums match this selection."}</Text>}
@@ -135,7 +119,7 @@ export default function AlbumsList({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   page: { flex: 1 },
   // The rail has the room on the right.
   list: { paddingLeft: GRID_GUTTER, paddingRight: RAIL_WIDTH, paddingTop: LIST_PADDING_TOP, paddingBottom: LIST_PADDING_BOTTOM },
@@ -149,10 +133,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  title: { color: colors.text, fontSize: 14, fontWeight: "500", lineHeight: TITLE_LINE, marginTop: 8 },
-  meta: { flexDirection: "row", alignItems: "center", gap: 6, height: SUBTITLE_LINE, marginTop: 2 },
-  subtitle: { color: colors.muted, fontSize: 12, lineHeight: SUBTITLE_LINE, flexShrink: 1 },
   empty: { color: colors.secondary, paddingVertical: 24, textAlign: "center" },
   skeleton: { height: 10, borderRadius: 5, backgroundColor: colors.surface },
-  pressed: { opacity: 0.65 },
-});
+}));

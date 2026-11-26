@@ -1,5 +1,6 @@
 //! The desktop view and its overlay stack, including focus-scoped reading text.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -119,6 +120,10 @@ pub(crate) struct TapeRoot {
     /// The library export: running, or what came of the last one.
     pub(crate) export: Option<crate::components::library_export::Export>,
     pub(crate) tag_header: Option<crate::root::tags::TagHeader>,
+    /// Whether a tag's header was folded at the last render, and whether
+    /// that state came by folding or opening it (which animates) rather than
+    /// with the view: `None` when no tag's header shows.
+    pub(crate) tag_header_fold: Cell<Option<crate::components::content::HeaderFold>>,
     /// Bumped by every opening of the editor, Library care or a cover
     /// search, and by a session change: an async answer counts only if its
     /// generation is still shown.
@@ -287,6 +292,7 @@ impl TapeRoot {
             is_leaving_library: false,
             export: None,
             tag_header: None,
+            tag_header_fold: Cell::new(None),
             ui_generation: 0,
             selection: selection::Selection::default(),
             is_filter_panel_open: true,

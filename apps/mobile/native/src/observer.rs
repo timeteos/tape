@@ -22,7 +22,7 @@ use tokio::sync::watch;
 
 use crate::dto::{
     AppStateDto, DownloadsDto, HomeDto, LibraryInfoDto, LibraryViewDto, NotificationSettingsDto,
-    PlayerDto, SearchDto, StatusDto, TagsDto, TrackTagsDto, TracklistDto,
+    PlayerDto, SearchDto, StatusDto, TagsDto, ThemeDto, TrackTagsDto, TracklistDto,
 };
 
 /// Called with each message, a JSON text.
@@ -248,10 +248,9 @@ impl AppViews {
             catalog.listing().is_none().then(|| catalog.clone())
         });
         if let Some(catalog) = catalog {
-            let local_only = tags.as_ref().map_or_else(
-                || self.tags.borrow().local_only,
-                |tags| tags.local_only,
-            );
+            let local_only = tags
+                .as_ref()
+                .map_or_else(|| self.tags.borrow().local_only, |tags| tags.local_only);
             fields.insert("library", json(LibraryViewDto::new(catalog, local_only)));
         }
         if let Some(player) = take(&mut self.player) {
@@ -283,6 +282,7 @@ impl AppViews {
                 "autoDownloadMarginBytes",
                 json(Ok(settings.auto_download_margin_bytes)),
             );
+            fields.insert("theme", json(Ok(ThemeDto::from(settings.theme))));
         }
         if let Some(status) = status {
             fields.insert("status", json(Ok(StatusDto::from(status))));

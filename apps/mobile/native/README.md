@@ -84,3 +84,5 @@ not reconstruct its source. Cancelling or answering an obsolete request erases n
 `setAutoDownloadLibrary(keep)` and `setAutoDownloadTag(tagId, keep)` update
 automatic downloads for the open library on this device. The snapshot and
 observer patches carry `autoDownloadLibrary`, `tags` and `autoDownloadMarginBytes`.
+`setTheme("system" | "light" | "dark")` sets the device's theme, the desktop's
+setting; the snapshot and patches carry it as `theme`.

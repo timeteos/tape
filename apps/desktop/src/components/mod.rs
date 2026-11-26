@@ -5,7 +5,7 @@ mod album_grid;
 mod artist_detail;
 mod artist_list;
 pub(crate) mod confirmation;
-mod content;
+pub(crate) mod content;
 pub(crate) mod context_menu;
 pub(crate) mod cover_search;
 pub(crate) mod cover_viewer;

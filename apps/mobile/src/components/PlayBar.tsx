@@ -1,7 +1,8 @@
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text } from "./Text";
 import SharedIcon, { type SharedIconName } from "./SharedIcon";
 import { GUTTER } from "./ScreenHeader";
-import { colors } from "./theme";
+import { makeStyles, useColors } from "./theme";
 
 /** The height of the bar: the same on every view that lists tracks. */
 const PLAY_BAR_HEIGHT = 68;
@@ -21,6 +22,7 @@ export default function PlayBar({
   onPlay: () => void;
   onShuffle: () => void;
 }) {
+  const styles = useStyles();
   return (
     <View pointerEvents="box-none" style={styles.bar}>
       <PlayBarButton icon="play" label="Play" primary disabled={disabled} onPress={onPlay} />
@@ -42,6 +44,8 @@ function PlayBarButton({
   disabled: boolean;
   onPress: () => void;
 }) {
+  const colors = useColors();
+  const styles = useStyles();
   const tint = primary ? colors.onAccent : colors.text;
   return (
     <Pressable
@@ -63,7 +67,7 @@ function PlayBarButton({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   bar: {
     alignItems: "center",
     flexDirection: "row",
@@ -85,4 +89,4 @@ const styles = StyleSheet.create({
   label: { fontSize: 15, fontWeight: "600" },
   disabled: { opacity: 0.35 },
   pressed: { opacity: 0.65 },
-});
+}));

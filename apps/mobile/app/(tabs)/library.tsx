@@ -1,42 +1,49 @@
 import type { AlbumSortAttributeDto, CatalogVersion, TrackSortAttributeDto } from "tape-mobile-bridge";
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import { useLocalSearchParams } from "expo-router";
-import Animated, { SlideInRight, SlideOutRight, useSharedValue } from "react-native-reanimated";
-import {
-  ActivityIndicator, BackHandler, Image, Modal, PixelRatio, Pressable, ScrollView, StyleSheet,
-  Text, useWindowDimensions, View,
-} from "react-native";
+import { useSharedValue } from "react-native-reanimated";
+import { ActivityIndicator, BackHandler, Image, Modal, PixelRatio, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
+import { Text } from "@/src/components/Text";
 
 import AlbumsList from "@/src/components/AlbumsList";
 import ArtistsList from "@/src/components/ArtistsList";
-import CatalogPage, { type CatalogPageTarget } from "@/src/components/CatalogPage";
-import { DownloadsButton, FileActions, type ActionsTarget } from "@/src/components/Downloads";
-import { OverPage, UnderPage } from "@/src/components/PageLayer";
+import CatalogPage, { useShownPage, type CatalogPageTarget } from "@/src/components/CatalogPage";
+import { DownloadsButton } from "@/src/components/Downloads";
+import { PageLayers, PageReady } from "@/src/components/PageLayer";
 import { ScrollMemory } from "@/src/components/scrollMemory";
 import PlayBar from "@/src/components/PlayBar";
 import ScreenHeader from "@/src/components/ScreenHeader";
-import SharedIcon from "@/src/components/SharedIcon";
+import SharedIcon, { type SharedIconName } from "@/src/components/SharedIcon";
 import CatalogHeading from "@/src/components/CatalogHeading";
 import { CollapsingCatalogTop } from "@/src/components/CollapsingCatalog";
 import { COVER_RADIUS, GRID_GAP, GRID_GUTTER } from "@/src/components/albumGrid";
 import { RAIL_WIDTH } from "@/src/components/Rail";
 import { SheetFrame } from "@/src/components/Sheet";
-import { TextEntryView } from "@/src/components/TagSheets";
-import { colors } from "@/src/components/theme";
+import { NewTagView } from "@/src/components/TagSheets";
+import {
+  albumSubject,
+  artistSubject,
+  CatalogMenu,
+  menuAt,
+  MoreButton,
+  tagSubject,
+  trackSubject,
+  type MenuTarget,
+} from "@/src/components/CatalogMenu";
 import VirtualizedTrackList from "@/src/components/VirtualizedTrackList";
-import { tagScope, tapeMobileClient } from "@/src/tape/client";
-import { useTabFocus } from "@/src/tape/useTabFocus";
+import { tapeMobileClient } from "@/src/tape/client";
+import { useTabFocus, useTabRoot } from "@/src/tape/useTabFocus";
 import { formatBytes } from "@/src/tape/downloads";
 import { plural } from "@/src/tape/format";
-import { MAX_TAG_NAME_CHARS } from "@/src/tape/tags";
 import { errorMessage, imageUri, useAppSnapshot } from "@/src/tape/useAppSnapshot";
 import type { LibraryDataDto, LibraryViewDto, TagDto, TrackRowDto } from "@/src/tape/types";
+import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
 const GROUPS = [
-  { kind: "track", label: "Tracks" },
-  { kind: "album", label: "Albums" },
-  { kind: "artist", label: "Artists" },
-] as const;
+  { kind: "track", label: "Tracks", icon: "playing" },
+  { kind: "album", label: "Albums", icon: "library" },
+  { kind: "artist", label: "Artists", icon: "person" },
+] as const satisfies readonly { kind: string; label: string; icon: SharedIconName }[];
 type Group = (typeof GROUPS)[number]["kind"];
 type Destination = { kind: Group } | { kind: "tag"; id: string };
 
@@ -56,12 +63,14 @@ const ALBUM_SORTS: SortOption<AlbumSortAttributeDto>[] = [
 ];
 
 export default function LibraryScreen() {
+  const colors = useColors();
+  const styles = useStyles();
   const { browse, tagId } = useLocalSearchParams<{ browse?: string; tagId?: string }>();
   const app = useAppSnapshot();
   const snapshot = app.state?.state === "home" ? app.state.app : null;
   const [destination, setDestination] = useState<Destination | null>(null);
   const [page, setPage] = useState<CatalogPageTarget | null>(null);
-  const [actions, setActions] = useState<ActionsTarget | null>(null);
+  const [menu, setMenu] = useState<MenuTarget | null>(null);
   const [newTag, setNewTag] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [scrollMemory] = useState(() => new ScrollMemory());
@@ -77,7 +86,7 @@ export default function LibraryScreen() {
   if (!ready) {
     if (destination != null) setDestination(null);
     if (page != null) setPage(null);
-    if (actions != null) setActions(null);
+    if (menu != null) setMenu(null);
     if (newTag) setNewTag(false);
     scrollMemory.clear();
   }
@@ -98,26 +107,34 @@ export default function LibraryScreen() {
     // A Home shortcut opens the same destination as tapping the tile.
     open({ kind: "tag", id: tagId });
   }, [ready, browse, tagId, open]);
-  const closePage = useCallback(() => {
-    setPage(null);
-    runAction(() => tapeMobileClient.closePage());
-  }, [runAction]);
-  const focus = useTabFocus(() => {
-    if (page) closePage();
-  });
+  const openPage = useCallback((next: CatalogPageTarget) => setPage(next), []);
+  const closePage = useCallback(() => setPage(null), []);
+  // The album open over an artist's page, for the page it was opened on.
+  const [opened, setOpened] = useState<{ on: CatalogPageTarget; album: CatalogPageTarget } | null>(null);
+  const album = opened != null && opened.on === page ? opened.album : null;
+  // The listing and its page stay while another tab is shown, and come back
+  // with the tab; its button, pressed here, brings back the Library's menu.
+  const focus = useTabFocus();
+  useShownPage(ready && focus === "here", album ?? page, snapshot?.library.data, (error) => setActionError(errorMessage(error)));
   const back = useCallback(() => {
     setDestination(null);
     setActionError(null);
   }, []);
+  useTabRoot(() => {
+    if (page) closePage();
+    back();
+  });
   useEffect(() => {
     if (focus !== "here" || !destination) return;
+    // Back closes the album over an artist's page, the page, then the listing.
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (page) closePage();
+      if (album != null) setOpened(null);
+      else if (page) closePage();
       else back();
       return true;
     });
     return () => subscription.remove();
-  }, [focus, destination, page, closePage, back]);
+  }, [focus, destination, page, album, closePage, back]);
 
   const data = snapshot?.library.data;
   const tags = snapshot?.tags.tags ?? [];
@@ -134,136 +151,150 @@ export default function LibraryScreen() {
   const error = actionError ?? snapshot?.status.lastError ?? app.error;
   const player = snapshot?.player;
   const playTrack = (track: TrackRowDto) => runAction(() => tapeMobileClient.playTrack(track.id));
-  const tagActions = (tag: TagDto) => setActions({ scope: tagScope(tag.id), name: tag.name, tag });
 
   return (
     <View style={styles.screen}>
-      <UnderPage covered={destination != null}>
-        <ScreenHeader title="Library" trailing={<DownloadsButton />} />
-        {snapshot ? (
-          <ScrollView contentContainerStyle={styles.home}>
-            <View>
-              {GROUPS.map((group) => (
-                <Pressable key={group.kind} accessibilityRole="button"
-                  onPress={() => open({ kind: group.kind })}
-                  style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
-                  <Text style={styles.rowLabel}>{group.label}</Text>
-                  <SharedIcon name="chevron" size={18} color={colors.secondary} />
-                </Pressable>
-              ))}
-            </View>
-            <View style={styles.section}>
-              <Text accessibilityRole="header" style={styles.rowLabel}>Tags</Text>
-              <Pressable accessibilityRole="button" onPress={() => setNewTag(true)}>
-                <Text style={styles.text}>New tag</Text>
-              </Pressable>
-            </View>
-            <View style={styles.grid} onLayout={(event) => setGridWidth(event.nativeEvent.layout.width)}>
-              {tileWidth > 0 && tags.map((tag) => {
-                const uri = tag.imageUri ? imageUri(tag.imageUri) : null;
-                return (
-                  <Pressable key={tag.id} accessibilityRole="button"
-                    accessibilityLabel={tag.name}
-                    onPress={() => open({ kind: "tag", id: tag.id })}
-                    onLongPress={() => tagActions(tag)}
-                    style={({ pressed }) => [{ width: tileWidth }, pressed && styles.pressed]}>
-                    <View style={styles.square}>
-                      {uri ? <Image source={{ uri }} style={StyleSheet.absoluteFill} /> :
-                        <Text style={styles.rowLabel}>#</Text>}
-                    </View>
-                    <Text numberOfLines={1} style={styles.tileName}>{tag.name}</Text>
-                    <Text numberOfLines={1} style={styles.tileDetail}>{plural(tag.files.tracks, "track")}</Text>
+      <PageLayers
+        onBack={back}
+        under={
+          <>
+            <ScreenHeader title="Library" trailing={<DownloadsButton />} />
+            {snapshot ? (
+              <ScrollView contentContainerStyle={styles.home}>
+                <View>
+                  {GROUPS.map((group) => (
+                    <Pressable key={group.kind} accessibilityRole="button"
+                      onPress={() => open({ kind: group.kind })}
+                      style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
+                      {/* The desktop sidebar's icons. */}
+                      <SharedIcon name={group.icon} size={20} color={colors.secondary} />
+                      <Text style={[styles.rowLabel, styles.rowGrow]}>{group.label}</Text>
+                      <SharedIcon name="chevron" size={18} color={colors.faint} />
+                    </Pressable>
+                  ))}
+                </View>
+                <View style={styles.section}>
+                  <Text accessibilityRole="header" style={styles.rowLabel}>Tags</Text>
+                  <Pressable accessibilityRole="button" onPress={() => setNewTag(true)}>
+                    <Text style={styles.text}>New tag</Text>
                   </Pressable>
-                );
-              })}
-            </View>
-          </ScrollView>
-        ) : error ? (
-          <Pressable onPress={app.refresh}><Text accessibilityRole="alert" style={styles.error}>{error}</Text></Pressable>
-        ) : <CatalogLoading />}
-      </UnderPage>
-
-      {destination && (
-        <Animated.View key={destinationKey} entering={SlideInRight.duration(240)} exiting={SlideOutRight.duration(200)}
-          style={styles.routed}>
-          <UnderPage covered={page != null}>
-            <ScreenHeader title={title} onBack={back} backLabel="Library"
-              trailing={<><DownloadsButton />{listing && catalogVersion != null && <SortFilterButton
-                sort={listing.kind === "track" ? {
-                  options: bindSort(tag ? [TAG_ORDER_SORT, ...TRACK_SORTS] : TRACK_SORTS,
-                    (attribute, ascending) => runAction(() => tapeMobileClient.dispatchLibrary({ kind: "sortTracks", version: catalogVersion, attribute, ascending }))),
-                  attribute: listing.sortAttribute,
-                  ascending: listing.sortAscending,
-                } : listing.kind === "album" ? {
-                  options: bindSort(ALBUM_SORTS, (attribute, ascending) =>
-                    runAction(() => tapeMobileClient.dispatchLibrary({ kind: "sortAlbums", version: catalogVersion, attribute, ascending }))),
-                  attribute: listing.sortAttribute,
-                  ascending: listing.sortAscending,
-                } : null}
-                localOnly={localOnly}
-                onLocalOnly={(next) => runAction(() => tapeMobileClient.dispatchLibrary({ kind: "setLocalOnly", localOnly: next }))}
-              />}</>}
-            />
-            {listing && snapshot && catalogVersion != null && scrollKey != null ? (
-              <LibraryListing
-                key={destinationKey}
-                listing={listing}
-                catalogVersion={catalogVersion}
-                scrollKey={scrollKey}
-                localOnly={localOnly}
-                header={snapshot.library.header}
-                tag={tag}
-                scrollMemory={scrollMemory}
-                covered={page != null || focus !== "here"}
-                currentTrackId={player?.trackId ?? null}
-                onPlay={playTrack}
-                runAction={runAction}
-                onOpen={(next) => {
-                  setPage(next);
-                  runAction(() => next.kind === "album" ? tapeMobileClient.showAlbum(next.id) : tapeMobileClient.showArtist(next.id));
-                }}
-                onActions={setActions}
-              />
-            ) : page ? null : actionError || (destination.kind === "tag" && snapshot && !tag) ? (
-              <View style={styles.centered}>
-                <Text accessibilityRole="alert" style={styles.error}>{actionError ?? "This tag is no longer available."}</Text>
-                {tag || destination.kind !== "tag" ? (
-                  <Pressable accessibilityRole="button" onPress={() => open(destination)}>
-                    <Text style={styles.text}>Try again</Text>
-                  </Pressable>
-                ) : null}
-              </View>
+                </View>
+                <View style={styles.grid} onLayout={(event) => setGridWidth(event.nativeEvent.layout.width)}>
+                  {tileWidth > 0 && tags.map((tag) => {
+                    const uri = tag.imageUri ? imageUri(tag.imageUri) : null;
+                    return (
+                      <Pressable key={tag.id} accessibilityRole="button"
+                        accessibilityLabel={tag.name}
+                        onPress={() => open({ kind: "tag", id: tag.id })}
+                        onLongPress={(event) => setMenu(menuAt(tagSubject(tag), event))}
+                        style={({ pressed }) => [{ width: tileWidth }, pressed && styles.pressed]}>
+                        <View style={styles.square}>
+                          {uri ? <Image source={{ uri }} style={StyleSheet.absoluteFill} /> :
+                            <Text style={styles.hash}>#</Text>}
+                        </View>
+                        <Text numberOfLines={1} style={styles.tileName}>{tag.name}</Text>
+                        <Text numberOfLines={1} style={styles.tileDetail}>{plural(tag.files.tracks, "track")}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </ScrollView>
+            ) : error ? (
+              <Pressable onPress={app.refresh}><Text accessibilityRole="alert" style={styles.error}>{error}</Text></Pressable>
             ) : <CatalogLoading />}
-            {listing && error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-          </UnderPage>
-          {page && (
-            <OverPage>
-              <CatalogPage
-                key={`${page.kind}:${page.id}`}
-                target={page}
-                data={data}
-                currentTrackId={player?.trackId ?? null}
-                isPlaying={player?.status === "playing"}
-                error={actionError}
-                covered={focus === "covered"}
-                backLabel={title}
-                onBack={closePage}
-                onPlay={playTrack}
-                onPlayAll={(shuffle) => {
-                  if (catalogVersion != null) {
-                    runAction(() => tapeMobileClient.playView(catalogVersion, shuffle));
-                  }
-                }}
-              />
-            </OverPage>
-          )}
-        </Animated.View>
-      )}
-      <FileActions target={actions} onClose={() => setActions(null)} />
+          </>
+        }
+      >
+        {destination ? (
+          <View key={destinationKey} style={styles.routed}>
+            {/* The listing slides in once its rows are there. */}
+            <PageReady ready={listing != null || actionError != null} />
+            <PageLayers
+              onBack={closePage}
+              under={
+                <>
+                  <ScreenHeader title={title} onBack={back} backLabel="Library"
+                    trailing={<><DownloadsButton />{listing && catalogVersion != null && <SortFilterButton
+                      sort={listing.kind === "track" ? {
+                        options: bindSort(tag ? [TAG_ORDER_SORT, ...TRACK_SORTS] : TRACK_SORTS,
+                          (attribute, ascending) => runAction(() => tapeMobileClient.dispatchLibrary({ kind: "sortTracks", version: catalogVersion, attribute, ascending }))),
+                        attribute: listing.sortAttribute,
+                        ascending: listing.sortAscending,
+                      } : listing.kind === "album" ? {
+                        options: bindSort(ALBUM_SORTS, (attribute, ascending) =>
+                          runAction(() => tapeMobileClient.dispatchLibrary({ kind: "sortAlbums", version: catalogVersion, attribute, ascending }))),
+                        attribute: listing.sortAttribute,
+                        ascending: listing.sortAscending,
+                      } : null}
+                      localOnly={localOnly}
+                      onLocalOnly={(next) => runAction(() => tapeMobileClient.dispatchLibrary({ kind: "setLocalOnly", localOnly: next }))}
+                    />}
+                    {/* A tag's actions, as a long press on its tile. */}
+                    {tag ? (
+                      <MoreButton label={`${tag.name} actions`} onPress={(event) => setMenu(menuAt(tagSubject(tag), event))} />
+                    ) : null}</>}
+                  />
+                  {listing && snapshot && catalogVersion != null && scrollKey != null ? (
+                    <LibraryListing
+                      key={destinationKey}
+                      listing={listing}
+                      catalogVersion={catalogVersion}
+                      scrollKey={scrollKey}
+                      localOnly={localOnly}
+                      header={snapshot.library.header}
+                      tag={tag}
+                      scrollMemory={scrollMemory}
+                      covered={page != null || focus !== "here"}
+                      currentTrackId={player?.trackId ?? null}
+                      onPlay={playTrack}
+                      runAction={runAction}
+                      onOpen={openPage}
+                      onMenu={setMenu}
+                    />
+                  ) : page ? null : actionError || (destination.kind === "tag" && snapshot && !tag) ? (
+                    <View style={styles.centered}>
+                      <Text accessibilityRole="alert" style={styles.error}>{actionError ?? "This tag is no longer available."}</Text>
+                      {tag || destination.kind !== "tag" ? (
+                        <Pressable accessibilityRole="button" onPress={() => open(destination)}>
+                          <Text style={styles.text}>Try again</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : <CatalogLoading />}
+                  {listing && error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+                </>
+              }
+            >
+              {page ? (
+                <CatalogPage
+                  key={`${page.kind}:${page.id}`}
+                  target={page}
+                  data={data}
+                  currentTrackId={player?.trackId ?? null}
+                  isPlaying={player?.status === "playing"}
+                  error={actionError}
+                  covered={focus !== "here"}
+                  backLabel={title}
+                  onBack={closePage}
+                  album={album}
+                  onAlbum={(next) => setOpened(next != null && page != null ? { on: page, album: next } : null)}
+                  onOpen={openPage}
+                  onPlay={playTrack}
+                  onPlayAll={(shuffle) => {
+                    if (catalogVersion != null) {
+                      runAction(() => tapeMobileClient.playView(catalogVersion, shuffle));
+                    }
+                  }}
+                />
+              ) : null}
+            </PageLayers>
+          </View>
+        ) : null}
+      </PageLayers>
+      <CatalogMenu target={menu} onOpen={openPage} onClose={() => setMenu(null)} />
       {newTag && (
         <SheetFrame visible onClose={() => setNewTag(false)}>
-          <TextEntryView title="New tag" placeholder="Tag name" submitLabel="Create"
-            maxLength={MAX_TAG_NAME_CHARS}
+          <NewTagView
             onBack={() => setNewTag(false)}
             onSubmit={(name) => {
               setNewTag(false);
@@ -279,7 +310,7 @@ export default function LibraryScreen() {
 
 function LibraryListing({
   listing, catalogVersion, scrollKey, localOnly, header, tag, scrollMemory, covered, currentTrackId,
-  onPlay, runAction, onOpen, onActions,
+  onPlay, runAction, onOpen, onMenu,
 }: {
   listing: Extract<LibraryDataDto, { kind: Group }>;
   catalogVersion: CatalogVersion;
@@ -293,8 +324,10 @@ function LibraryListing({
   onPlay: (track: TrackRowDto) => void;
   runAction: (action: () => Promise<void>) => void;
   onOpen: (page: CatalogPageTarget) => void;
-  onActions: (target: ActionsTarget) => void;
+  /** A track's or an album's menu. */
+  onMenu: (menu: MenuTarget) => void;
 }) {
+  const styles = useStyles();
   const [height, setHeight] = useState(100);
   const offset = useSharedValue(0);
   const lastRange = useRef<string | null>(null);
@@ -323,15 +356,15 @@ function LibraryListing({
     <View style={styles.catalog}>
       {listing.kind === "track" ? (
         <VirtualizedTrackList {...common} trackData={listing} currentTrackId={currentTrackId}
-          onPlay={onPlay} onLongPress={(track) => onActions({ scope: { kind: "track", id: track.id }, name: track.title })} />
+          onPlay={onPlay} onLongPress={(track, event) => onMenu(menuAt(trackSubject(track), event))} />
       ) : listing.kind === "album" ? (
         <AlbumsList {...common} albums={listing}
           onOpen={(album) => onOpen({ kind: "album", id: album.albumId, title: album.albumTitle })}
-          onLongPress={(album) => onActions({ scope: { kind: "album", id: album.albumId }, name: album.albumTitle })} />
+          onLongPress={(album, event) => onMenu(menuAt(albumSubject(album.albumId, album.albumTitle, album.artistName, album.artworkPath), event))} />
       ) : (
         <ArtistsList {...common} artists={listing}
           onOpen={(artist) => onOpen({ kind: "artist", id: artist.artistId, title: artist.artistName })}
-          onLongPress={(artist) => onActions({ scope: { kind: "artist", id: artist.artistId }, name: artist.artistName })} />
+          onLongPress={(artist, event) => onMenu(menuAt(artistSubject(artist.artistId, artist.artistName, artist.albumCount), event))} />
       )}
       <CollapsingCatalogTop offset={offset} height={height} onHeight={setHeight}>
         <CatalogHeading
@@ -348,6 +381,8 @@ function LibraryListing({
 }
 
 function CatalogLoading() {
+  const colors = useColors();
+  const styles = useStyles();
   return <View style={styles.centered}><ActivityIndicator color={colors.text} /></View>;
 }
 function duration(seconds: number) {
@@ -390,6 +425,8 @@ function SortFilterButton({
   localOnly: boolean;
   onLocalOnly: (localOnly: boolean) => void;
 }) {
+  const colors = useColors();
+  const styles = useStyles();
   const button = useRef<ComponentRef<typeof Pressable>>(null);
   const { width, height } = useWindowDimensions();
   const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(
@@ -409,7 +446,7 @@ function SortFilterButton({
         onPress={open}
         style={({ pressed }) => [styles.roundButton, pressed && styles.pressed]}
       >
-        <SharedIcon name="sliders" size={18} color={colors.text} />
+        <SharedIcon name="sliders" size={18} />
         {localOnly && <View style={styles.filterDot} />}
       </Pressable>
       <Modal transparent visible={anchor != null} onRequestClose={() => setAnchor(null)}>
@@ -487,7 +524,7 @@ function SortFilterButton({
 }
 /** The room the sort and filter menu leaves under it, at least. */
 const MENU_MARGIN = 24;
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
   // It clips: the heading and the Play bar scroll up out of it, under the header.
   catalog: { flex: 1, minHeight: 0, overflow: "hidden" },
@@ -500,9 +537,12 @@ const styles = StyleSheet.create({
   text: { color: colors.text },
   routed: { ...StyleSheet.absoluteFill, backgroundColor: colors.background },
   home: { paddingLeft: GRID_GUTTER, paddingRight: RAIL_WIDTH, paddingBottom: 24, gap: 12 },
-  row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between",
+  row: { flexDirection: "row", alignItems: "center", gap: 12,
     minHeight: 52, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
   rowLabel: { color: colors.text, fontSize: 18, fontWeight: "600" },
+  rowGrow: { flex: 1 },
+  // A tag without a picture: the desktop's "#", in its mono font.
+  hash: { color: colors.faint, fontFamily: fonts.mono, fontSize: 28 },
   section: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 12 },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: GRID_GAP },
   square: { aspectRatio: 1, borderRadius: COVER_RADIUS, backgroundColor: colors.raised,
@@ -564,4 +604,4 @@ const styles = StyleSheet.create({
   menuDirection: { color: colors.accent, fontSize: 16, fontWeight: "700" },
   pressed: { opacity: 0.65 },
   error: { color: colors.error, fontSize: 12, padding: 10 },
-});
+}));

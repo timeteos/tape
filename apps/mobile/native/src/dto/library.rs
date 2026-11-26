@@ -154,6 +154,9 @@ pub struct TrackRowDto {
     pub title: String,
     pub album: String,
     pub artist: String,
+    /// The pages "Go to album" and "Go to artist" open; `None` when it has none.
+    pub album_id: Option<String>,
+    pub artist_id: Option<String>,
     pub artwork_path: Option<String>,
     pub duration_label: String,
     /// The audio file: the downloads' `running` is keyed by it.
@@ -708,6 +711,8 @@ impl From<TrackRowViewModel> for TrackRowDto {
             title: value.title,
             album: value.album.unwrap_or_default(),
             artist: value.artist,
+            album_id: value.album_id.map(|id| id.0),
+            artist_id: value.artist_id.map(|id| id.0),
             artwork_path: value.artwork_path.map(|path| path.display().to_string()),
             duration_label: duration_label(value.duration_ms),
             blob: value.blob.map(|blob| blob.to_text()),

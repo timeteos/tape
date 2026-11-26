@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
-import { StyleSheet, View, type LayoutChangeEvent } from "react-native";
+import { View, type LayoutChangeEvent } from "react-native";
 import Animated, {
   useAnimatedScrollHandler,
   useAnimatedStyle,
   type SharedValue,
 } from "react-native-reanimated";
-import { colors } from "./theme";
+import { makeStyles } from "./theme";
 
 /** The heading sits over the list's top inset and moves up with its rows. */
 export function CollapsingCatalogTop({
@@ -16,6 +16,7 @@ export function CollapsingCatalogTop({
   onHeight: (height: number) => void;
   children: ReactNode;
 }) {
+  const styles = useStyles();
   const style = useAnimatedStyle(() => ({
     transform: [{ translateY: -Math.min(Math.max(offset.get(), 0), height) }],
   }));
@@ -39,7 +40,7 @@ export function useOffsetScrollHandler(offset: SharedValue<number>) {
   });
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   top: {
     backgroundColor: colors.background,
     left: 0,
@@ -47,4 +48,4 @@ const styles = StyleSheet.create({
     right: 0,
     top: 0,
   },
-});
+}));

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, BackHandler, StyleSheet, View } from "react-native";
+import { ActivityIndicator, BackHandler, View } from "react-native";
 import { useFocusEffect, useNavigation, useRouter } from "expo-router";
 
 import NowPlaying from "@/src/components/NowPlaying";
 import Tracklist from "@/src/components/Tracklist";
-import { colors } from "@/src/components/theme";
 import { useApp } from "@/src/tape/useAppSnapshot";
+import { makeStyles, useColors } from "@/src/components/theme";
 
 /**
  * The player, over the tabs: Now playing, and the Tracklist as its second
@@ -13,6 +13,8 @@ import { useApp } from "@/src/tape/useAppSnapshot";
  * full-screen modal has no native swipe: the player handles its own).
  */
 export default function NowPlayingScreen() {
+  const colors = useColors();
+  const styles = useStyles();
   const router = useRouter();
   const navigation = useNavigation();
   const app = useApp();
@@ -67,11 +69,11 @@ export default function NowPlayingScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   centered: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.background,
   },
-});
+}));

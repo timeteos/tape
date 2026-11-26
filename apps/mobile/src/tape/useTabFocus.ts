@@ -3,23 +3,17 @@ import { useFocusEffect, useNavigation } from "expo-router";
 
 /**
  * Where a tab stands: shown ("here"), hidden by a screen pushed over the tabs
- * ("covered": Now playing, Storage...), or left for
- * another tab ("away").
+ * ("covered": Now playing, Settings...), or left for another tab ("away").
  */
 export type TabFocus = "here" | "covered" | "away";
 
 /**
- * Tracks whether a tab is shown, and runs `onAway` when the user leaves it for
- * another tab. A screen over the tabs only covers the tab: the album or artist
- * page it has open stays, so `onAway` is where the tab closes it.
+ * Tracks whether a tab is shown. A tab left keeps where it was (an album's
+ * page, a Library listing): its button brings it back there.
  */
-export function useTabFocus(onAway: () => void): TabFocus {
+export function useTabFocus(): TabFocus {
   const navigation = useNavigation();
   const [focus, setFocus] = useState<TabFocus>("away");
-  const away = useRef(onAway);
-  useEffect(() => {
-    away.current = onAway;
-  });
   useFocusEffect(
     useCallback(() => {
       setFocus("here");
@@ -28,9 +22,29 @@ export function useTabFocus(onAway: () => void): TabFocus {
         // screen of the stack covers it, not when another tab is chosen.
         const covered = navigation.getParent()?.isFocused() === false;
         setFocus(covered ? "covered" : "away");
-        if (!covered) away.current();
       };
     }, [navigation]),
   );
   return focus;
+}
+
+/**
+ * Runs `onRoot` when the tab's button is pressed while the tab is shown: it
+ * comes back to its root (its open page closes, the Library's listing too).
+ * From another tab, the button only brings the tab back where it was.
+ */
+export function useTabRoot(onRoot: () => void) {
+  const navigation = useNavigation();
+  const root = useRef(onRoot);
+  useEffect(() => {
+    root.current = onRoot;
+  });
+  useEffect(
+    () =>
+      navigation.addListener("tabPress" as never, () => {
+        // Pressed before the tabs change: focused only if it was already shown.
+        if (navigation.isFocused()) root.current();
+      }),
+    [navigation],
+  );
 }

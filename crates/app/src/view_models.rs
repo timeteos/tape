@@ -299,7 +299,11 @@ pub struct TrackRowViewModel {
     pub id: TrackId,
     pub title: String,
     pub artist: String,
+    /// The artist's page; `None` for a track without an artist.
+    pub artist_id: Option<ArtistId>,
     pub album: Option<String>,
+    /// The album's page; `None` for a track the catalog no longer has.
+    pub album_id: Option<AlbumId>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     pub year: Option<u32>,

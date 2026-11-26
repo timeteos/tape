@@ -5,15 +5,9 @@ import React, {
   useMemo,
   useRef,
 } from "react";
-import {
-  Image,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Image, Pressable, StyleSheet, View, type GestureResponderEvent } from "react-native";
+import { Text } from "./Text";
 import SharedIcon from "./SharedIcon";
-import { colors } from "./theme";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import Animated, { type SharedValue } from "react-native-reanimated";
 import { TopInset } from "./CollapsingCatalog";
@@ -29,6 +23,7 @@ import {
   useWindowedRows,
   type PlaceholderItem,
 } from "./useWindowedRows";
+import { fonts, makeStyles, useColors } from "./theme";
 
 const TRACK_ROW_HEIGHT = 64;
 
@@ -42,7 +37,8 @@ type VirtualizedTrackListProps = {
   localOnly: boolean;
   currentTrackId: string | null;
   onPlay: (track: TrackRowDto) => void;
-  onLongPress: (track: TrackRowDto) => void;
+  /** A long press: the track's menu opens where it was. */
+  onLongPress: (track: TrackRowDto, event: GestureResponderEvent) => void;
   onVisibleRangeChange: (start: number, end: number) => void;
   /** The listing shown, and the offsets kept for the ones seen. */
   scrollKey: string;
@@ -56,26 +52,31 @@ type VirtualizedTrackListProps = {
 // --- Track list context: the rows' actions (stable callbacks) ---
 type TrackListContextValue = {
   onPlay: (track: TrackRowDto) => void;
-  onLongPress: (track: TrackRowDto) => void;
+  onLongPress: (track: TrackRowDto, event: GestureResponderEvent) => void;
 };
 
 const TrackListContext = createContext<TrackListContextValue | null>(null);
 
 // --- PlaceholderRow ---
-const PlaceholderRow = React.memo<{ index: number }>(({ index }) => (
-  <View style={styles.trackRow}>
-    <View style={styles.artwork} />
-    <View style={styles.trackInfo}>
-      <View style={[styles.skeleton, { width: `${45 + ((index * 37) % 35)}%` }]} />
-      <View style={[styles.skeleton, styles.skeletonShort]} />
+const PlaceholderRow = React.memo<{ index: number }>(({ index }) => {
+  const styles = useStyles();
+  return (
+    <View style={styles.trackRow}>
+      <View style={styles.artwork} />
+      <View style={styles.trackInfo}>
+        <View style={[styles.skeleton, { width: `${45 + ((index * 37) % 35)}%` }]} />
+        <View style={[styles.skeleton, styles.skeletonShort]} />
+      </View>
     </View>
-  </View>
-));
+  );
+});
 PlaceholderRow.displayName = "PlaceholderRow";
 
 // --- MemoizedTrackRow ---
 const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean }>(
   ({ track, current }) => {
+    const styles = useStyles();
+    const colors = useColors();
     const ctx = useContext(TrackListContext)!;
     const local = track.file === "local";
 
@@ -85,7 +86,7 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean }>(
         // What is on this phone plays; a tap on another row acts on its file.
         accessibilityLabel={`${track.title}. ${local ? "Play" : fileLabel(track)}`}
         onPress={() => (local ? ctx.onPlay(track) : act(() => pressFile(track)))}
-        onLongPress={() => ctx.onLongPress(track)}
+        onLongPress={(event) => ctx.onLongPress(track, event)}
       >
         <View style={styles.artwork}>
           {track.artworkPath ? (
@@ -130,6 +131,8 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean }>(
     prev.track.title === next.track.title &&
     prev.track.artist === next.track.artist &&
     prev.track.album === next.track.album &&
+    prev.track.albumId === next.track.albumId &&
+    prev.track.artistId === next.track.artistId &&
     prev.track.artworkPath === next.track.artworkPath &&
     prev.track.durationLabel === next.track.durationLabel &&
     prev.track.blob === next.track.blob &&
@@ -152,6 +155,7 @@ function VirtualizedTrackList({
   topInset,
   scrollY,
 }: VirtualizedTrackListProps) {
+  const styles = useStyles();
   const list = useRef<FlashListRef<ListItem>>(null);
   const { onLayout, scrollProps, railProps } = useCatalogListScroll({
     list,
@@ -210,7 +214,7 @@ function VirtualizedTrackList({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   list: { flex: 1 },
   trackRow: {
     flexDirection: "row",
@@ -248,6 +252,7 @@ const styles = StyleSheet.create({
   trackDuration: {
     color: colors.muted,
     fontSize: 12,
+    fontFamily: fonts.mono,
     fontVariant: ["tabular-nums"],
   },
   remoteText: { color: colors.muted },
@@ -259,6 +264,6 @@ const styles = StyleSheet.create({
   },
   empty: { color: colors.secondary, paddingVertical: 24, textAlign: "center" },
   skeletonShort: { width: "30%", marginTop: 8 },
-});
+}));
 
 export default VirtualizedTrackList;

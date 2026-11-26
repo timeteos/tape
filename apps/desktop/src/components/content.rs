@@ -1,5 +1,8 @@
 use gpui::prelude::*;
-use gpui::{Context, Focusable, Window, div, px, rems};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::Duration;
+
+use gpui::{Animation, AnimationExt, Context, Focusable, Window, div, ease_in_out, px, rems};
 
 use tape_app::{
     AppCommand, CatalogViewModel, Order, Page, TagCommand, clicked_sort, default_track_sort,
@@ -20,8 +23,26 @@ use crate::components::ui::{
 };
 use crate::icons::Icon;
 use crate::root::TapeRoot;
+use crate::root::scroll::ScrollAnchor;
 use crate::root::tags::{DESCRIPTION_LIMIT, collapsed};
 use crate::theme::theme;
+
+/// How long a tag's header takes to fold or open.
+const FOLD_MS: u64 = 360;
+/// The folded header's height.
+const FOLDED_HEIGHT: f32 = 48.;
+/// The open header of several tags (or of Untagged): its text, padded.
+const OPEN_TEXT_HEIGHT: f32 = 100.;
+
+/// A tag's header at the last render: the tags it was for, folded or open,
+/// and whether it came to that state by a fold or an opening, which animates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeaderFold {
+    /// A hash of the tags listed: another listing's header shows with it.
+    tags: u64,
+    folded: bool,
+    moved: bool,
+}
 
 impl TapeRoot {
     /// A compact library header or an album-style tag header above the sort row.
@@ -32,10 +53,16 @@ impl TapeRoot {
     ) -> Option<gpui::AnyElement> {
         // Home has no header: the listing under it, with its title and Play
         // buttons, is not shown.
-        if self.home_view.is_some() {
+        let listing = self
+            .catalog_view
+            .listing()
+            .filter(|_| self.home_view.is_none());
+        let Some(listing) = listing else {
+            // No tag's header shows: the next one shows with its view.
+            self.tag_header_fold.set(None);
             return None;
-        }
-        let totals = self.catalog_view.listing()?.totals;
+        };
+        let totals = listing.totals;
         let selected = self.listed_tags();
         let title = match selected {
             None => "All music".to_owned(),
@@ -67,7 +94,38 @@ impl TapeRoot {
                 .child(title)
         };
         let row = h_flex().w_full().flex_none().px(px(12.));
-        let row = if selected.is_none() {
+        let folded = selected.is_some() && self.content_header_minimized(window, cx);
+        // A fold or an opening animates; a header that shows with its view
+        // (another tag's included) does not.
+        let fold = selected.map(|selected| {
+            let tags = {
+                let mut hasher = DefaultHasher::new();
+                selected.hash(&mut hasher);
+                hasher.finish()
+            };
+            HeaderFold {
+                tags,
+                folded,
+                moved: match self.tag_header_fold.get() {
+                    Some(last) if last.tags != tags => false,
+                    Some(last) if last.folded != folded => true,
+                    Some(last) => last.moved,
+                    None => false,
+                },
+            }
+        });
+        self.tag_header_fold.set(fold);
+        let row = if folded {
+            // Scrolled into the tracks: the header is one line, so that the
+            // list has the room. Back at the top, it opens again.
+            row.h(px(FOLDED_HEIGHT))
+                .gap_3()
+                .children(tag.map(|tag| self.render_tag_thumbnail(tag)))
+                .child(heading(title, false))
+                .children(self.render_listing_summary())
+                .child(div().flex_1())
+                .child(play)
+        } else if selected.is_none() {
             row.h(px(40.))
                 .gap_3()
                 .child(heading(title, false))
@@ -92,11 +150,95 @@ impl TapeRoot {
                 )
             }
         };
+        // The open header's height, about: one tag's picture, padded, or the
+        // title, summary and Play buttons of several tags or of Untagged.
+        let open_height = if tag.is_some() && self.tag_header.is_some() {
+            self.tag_artwork_size(window) + 24.
+        } else {
+            OPEN_TEXT_HEIGHT
+        };
+        let row = match fold {
+            Some(HeaderFold {
+                folded,
+                moved: true,
+                ..
+            }) => div()
+                .w_full()
+                .overflow_hidden()
+                .child(row)
+                .with_animation(
+                    ("tag-header-fold", usize::from(folded)),
+                    Animation::new(Duration::from_millis(FOLD_MS)).with_easing(ease_in_out),
+                    move |header, delta| {
+                        if folded {
+                            // It shrinks from the open header to its line.
+                            header.min_h(px(open_height + (FOLDED_HEIGHT - open_height) * delta))
+                        } else if delta < 1. {
+                            // It grows from its line, and shows.
+                            header
+                                .max_h(px(FOLDED_HEIGHT + (open_height - FOLDED_HEIGHT) * delta))
+                                .opacity(0.6 + 0.4 * delta)
+                        } else {
+                            header
+                        }
+                    },
+                )
+                .into_any_element(),
+            _ => row.into_any_element(),
+        };
         Some(
             catalog_gutters(div().w_full().flex_none())
                 .child(row)
                 .into_any_element(),
         )
+    }
+
+    /// Whether the tracks under a tag's header are scrolled past their top,
+    /// with neither of the tag's fields being edited: its header is then one
+    /// line (title, summary, Play buttons).
+    fn content_header_minimized(&self, window: &Window, cx: &Context<Self>) -> bool {
+        const OPEN_WITHIN: f32 = 8.;
+        if !matches!(self.catalog_view, CatalogViewModel::Tracks(_)) {
+            return false;
+        }
+        let editing = self.tag_header.as_ref().is_some_and(|header| {
+            header.name.read(cx).focus_handle(cx).is_focused(window)
+                || header
+                    .description
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+        });
+        let scrolled = match self.scroll.tracks.current_anchor() {
+            ScrollAnchor::Top(y) => y > px(OPEN_WITHIN),
+            ScrollAnchor::Item { .. } => true,
+        };
+        scrolled && !editing
+    }
+
+    /// The tag's picture in the minimized header: small, and not editable.
+    fn render_tag_thumbnail(&self, tag: &tape_app::TagViewModel) -> gpui::AnyElement {
+        let t = theme();
+        let picture = match tag.image_path.clone() {
+            Some(path) => gpui::img(path)
+                .size_full()
+                .object_fit(gpui::ObjectFit::Cover)
+                .into_any_element(),
+            None => empty_picture(
+                div().size_full(),
+                mono(div())
+                    .text_color(t.text_faint)
+                    .child("#")
+                    .into_any_element(),
+            ),
+        };
+        div()
+            .flex_none()
+            .size(px(32.))
+            .rounded_sm()
+            .overflow_hidden()
+            .child(picture)
+            .into_any_element()
     }
 
     fn tag_artwork_size(&self, window: &Window) -> f32 {

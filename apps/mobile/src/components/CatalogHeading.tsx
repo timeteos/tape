@@ -1,12 +1,12 @@
 import { useState, type ReactNode } from "react";
-import { Image, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { CollectionButton } from "./Downloads";
+import { Image, Pressable, useWindowDimensions, View } from "react-native";
+import { Text } from "./Text";
+import { CollectionSummary } from "./Downloads";
 import { GUTTER } from "./ScreenHeader";
 import SharedIcon from "./SharedIcon";
-import { colors } from "./theme";
-import { tagScope } from "@/src/tape/client";
 import { imageUri } from "@/src/tape/useAppSnapshot";
 import type { TagDto } from "@/src/tape/types";
+import { makeStyles, useColors } from "./theme";
 
 /** An album's or a tag's picture takes this share of the screen's width, centered. */
 export const COVER_SHARE = 0.6;
@@ -17,8 +17,8 @@ const DESCRIPTION_LINES = 4;
  * What a listing of tracks is, under the screen's header that names it, in
  * the style of an album's page: centered, with its picture at `COVER_SHARE`
  * of the screen's width, then its facts. For one tag, its picture, its whole
- * description (the first lines, then "more") and its download status
- * (and "Kept" when the phone downloads it by itself); for All music or
+ * description (the first lines, then "more") and how much of it is on
+ * this phone (and "Kept" when the phone downloads it by itself); for All music or
  * several tags, only the facts. `children` (the Play bar) goes under it.
  *
  * Its height depends on what it shows: whoever places it measures it. It is
@@ -36,6 +36,8 @@ export default function CatalogHeading({
   tag: TagDto | null;
   children?: ReactNode;
 }) {
+  const colors = useColors();
+  const styles = useStyles();
   const { width } = useWindowDimensions();
   const size = Math.round(width * COVER_SHARE);
   return (
@@ -54,7 +56,8 @@ export default function CatalogHeading({
         </Text>
         {tag ? (
           <View pointerEvents="box-none" style={styles.download}>
-            <CollectionButton scope={tagScope(tag.id)} name={tag.name} files={tag.files} />
+            {/* Told, not acted on: the tag's menu (the "…") downloads. */}
+            <CollectionSummary files={tag.files} />
             {tag.autoDownload ? (
               <View style={[styles.kept, styles.inert]}>
                 <SharedIcon name="download" size={12} color={colors.accent} />
@@ -75,6 +78,7 @@ export default function CatalogHeading({
  * list; the button is the only part that does.
  */
 function Description({ text }: { text: string }) {
+  const styles = useStyles();
   const [open, setOpen] = useState(false);
   const [long, setLong] = useState(false);
   return (
@@ -112,7 +116,7 @@ function Description({ text }: { text: string }) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   top: { alignItems: "center", gap: 12, paddingBottom: 4, paddingHorizontal: GUTTER, paddingTop: 8 },
   picture: { backgroundColor: colors.raised, borderRadius: 10 },
   facts: { color: colors.secondary, fontSize: 13, textAlign: "center" },
@@ -126,4 +130,4 @@ const styles = StyleSheet.create({
   download: { alignItems: "center", flexDirection: "row", gap: 14 },
   kept: { alignItems: "center", flexDirection: "row", gap: 4 },
   keptText: { color: colors.accent, fontSize: 12 },
-});
+}));

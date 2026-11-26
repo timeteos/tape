@@ -1,26 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  BackHandler,
-  Image,
-  Keyboard,
-  Pressable,
-  SectionList,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { ActivityIndicator, BackHandler, Image, Keyboard, Pressable, SectionList, View } from "react-native";
+import { Text, TextInput } from "@/src/components/Text";
 import Svg, { Circle, Path } from "react-native-svg";
 
-import { colors } from "@/src/components/theme";
-import CatalogPage, { type CatalogPageTarget } from "@/src/components/CatalogPage";
-import { OverPage, UnderPage } from "@/src/components/PageLayer";
+import { albumSubject, CatalogMenu, menuAt, trackSubject, type MenuTarget } from "@/src/components/CatalogMenu";
+import CatalogPage, { useShownPage, type CatalogPageTarget } from "@/src/components/CatalogPage";
+import SharedIcon from "@/src/components/SharedIcon";
+import { PageLayers } from "@/src/components/PageLayer";
 import ScreenHeader from "@/src/components/ScreenHeader";
 import { tapeMobileClient } from "@/src/tape/client";
-import { useTabFocus } from "@/src/tape/useTabFocus";
+import { useTabFocus, useTabRoot } from "@/src/tape/useTabFocus";
 import type { SearchDto, TrackRowDto } from "@/src/tape/types";
 import { errorMessage, imageUri, useAppSnapshot } from "@/src/tape/useAppSnapshot";
+import { makeStyles, useColors } from "@/src/components/theme";
 
 /** A section shows this many results until it is expanded (as on desktop). */
 const PREVIEW_ITEMS = 5;
@@ -44,6 +36,8 @@ const EMPTY_SEARCH: SearchDto = { query: "", artists: [], albums: [], tracks: []
 const NONE_EXPANDED: readonly SectionKind[] = [];
 
 export default function SearchScreen() {
+  const colors = useColors();
+  const styles = useStyles();
   const snapshot = useAppSnapshot();
   const app = snapshot.state?.state === "home" ? snapshot.state.app : null;
 
@@ -56,10 +50,15 @@ export default function SearchScreen() {
     sections: [],
   });
   const [page, setPage] = useState<CatalogPageTarget | null>(null);
+  const [menu, setMenu] = useState<MenuTarget | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
-  // A screen over the tabs only covers this one, which keeps its page; another
-  // tab closes it.
-  const focus = useTabFocus(() => setPage(null));
+  // The album open over an artist's page, for the page it was opened on.
+  const [opened, setOpened] = useState<{ on: CatalogPageTarget; album: CatalogPageTarget } | null>(null);
+  const album = opened != null && opened.on === page ? opened.album : null;
+  // The page stays while another tab or a screen over the tabs is shown, and
+  // comes back with the tab; its button, pressed here, closes it.
+  const focus = useTabFocus();
+  useTabRoot(() => setPage(null));
   const focused = focus === "here";
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
@@ -104,45 +103,28 @@ export default function SearchScreen() {
   // A page shows the catalog's album or artist view, which the Library tab
   // shares. While this tab is away or no page is open, the library listing
   // it showed before comes back.
-  const shownPage = useRef<CatalogPageTarget | null>(null);
 
   useEffect(() => {
     if (!focused) inputRef.current?.blur();
   }, [focused]);
 
-  // The input is focused as the tab is entered, not as a page closes: the
-  // results it kept under the page stay in view, without the keyboard.
-  const searchVisible = focused && app != null;
+  // The input is focused as the tab is entered on its results: not as a page
+  // closes (the results it kept under the page come back without the
+  // keyboard), nor when the tab comes back to an open page.
+  const pageOpen = useRef(page != null);
   useEffect(() => {
-    if (!searchVisible) return;
+    pageOpen.current = page != null;
+  });
+  const entered = focused && app != null;
+  useEffect(() => {
+    if (!entered || pageOpen.current) return;
     // Wait until the input is mounted.
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(frame);
-  }, [searchVisible]);
+  }, [entered]);
 
-  useEffect(() => {
-    const wanted = focus !== "away" ? page : null;
-    const was = shownPage.current;
-    if (wanted?.kind === was?.kind && wanted?.id === was?.id) return;
-    shownPage.current = wanted;
-    if (wanted == null) {
-      if (was != null) {
-        tapeMobileClient.closePage().catch((error) => setSearchError(errorMessage(error)));
-      }
-      return;
-    }
-    const show = wanted.kind === "album" ? tapeMobileClient.showAlbum : tapeMobileClient.showArtist;
-    show(wanted.id).catch((error) => setPageError(errorMessage(error)));
-  }, [focus, page]);
-
-  useEffect(
-    () => () => {
-      if (shownPage.current != null) {
-        void tapeMobileClient.closePage().catch(() => {});
-      }
-    },
-    [],
-  );
+  // The catalog shows this tab's page while the tab is there.
+  useShownPage(app != null && focus === "here", album ?? page, app?.library.data, (error) => setPageError(errorMessage(error)));
 
   const openPage = useCallback((target: CatalogPageTarget) => {
     Keyboard.dismiss();
@@ -157,12 +139,14 @@ export default function SearchScreen() {
 
   useEffect(() => {
     if (!focused || page == null) return;
+    // Back closes the album over an artist's page first, then the page.
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      closePage();
+      if (album != null) setOpened(null);
+      else closePage();
       return true;
     });
     return () => subscription.remove();
-  }, [closePage, focused, page]);
+  }, [closePage, focused, page, album]);
 
   const activate = (row: Row) => {
     switch (row.kind) {
@@ -216,7 +200,7 @@ export default function SearchScreen() {
               </Pressable>
             </>
           ) : snapshot.state == null || snapshot.state.state === "loading" ? (
-            <ActivityIndicator color="#F4F7F5" />
+            <ActivityIndicator color={colors.text} />
           ) : (
             <Text style={styles.muted}>Open a library to search it.</Text>
           )}
@@ -227,93 +211,97 @@ export default function SearchScreen() {
 
   return (
     <View style={styles.screen}>
-      <UnderPage covered={page != null}>
-        <ScreenHeader title="Search" />
-        <View style={styles.searchRow}>
-        <View style={styles.searchBar}>
-          <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
-            <Circle cx={11} cy={11} r={7} stroke="#7E8895" strokeWidth={2} />
-            <Path d="M16.5 16.5L21 21" stroke="#7E8895" strokeWidth={2} strokeLinecap="round" />
-          </Svg>
-          <TextInput
-            ref={inputRef}
-            value={text}
-            onChangeText={changeText}
-            placeholder="Artists, albums and tracks"
-            placeholderTextColor="#7E8895"
-            style={styles.input}
-            autoCapitalize="none"
-            autoCorrect={false}
-            spellCheck={false}
-            returnKeyType="search"
-            accessibilityLabel="Search the library"
-            selectionColor="#4ADE80"
-            onFocus={() => setTyping(true)}
-            onBlur={() => setTyping(false)}
-          />
-          {pending ? <ActivityIndicator size="small" color="#7E8895" /> : null}
-          {text !== "" ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Clear search"
-              hitSlop={10}
-              onPress={() => {
-                changeText("");
-                inputRef.current?.focus();
-              }}
-              style={styles.clearButton}
-            >
-              <Svg width={12} height={12} viewBox="0 0 24 24" fill="none">
-                <Path d="M6 6l12 12M18 6L6 18" stroke="#101214" strokeWidth={3} strokeLinecap="round" />
-              </Svg>
-            </Pressable>
-          ) : null}
-        </View>
-        {/* The keyboard hides the tab bar and the player: this gives them back. */}
-        {typing ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Hide the keyboard"
-            hitSlop={8}
-            onPress={() => Keyboard.dismiss()}
-            style={({ pressed }) => [styles.doneButton, pressed && styles.pressed]}
-          >
-            <Text style={styles.doneText}>Done</Text>
-          </Pressable>
-        ) : null}
-        </View>
-
-        {shownError != null ? (
-          <Text accessibilityRole="alert" style={[styles.error, styles.banner]}>{shownError}</Text>
-        ) : null}
-
-        {hasResults ? (
-          <SectionList
-            sections={sections}
-            keyExtractor={rowKey}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="on-drag"
-            stickySectionHeadersEnabled={false}
-            contentContainerStyle={styles.listContent}
-            style={pending ? styles.stale : null}
-            renderSectionHeader={({ section }) => (
-              <Text style={styles.sectionTitle}>{section.title}</Text>
-            )}
-            renderItem={({ item }) => <ResultRow row={item} onPress={activate} />}
-          />
-        ) : (
-          <Pressable accessible={false} onPress={() => Keyboard.dismiss()} style={styles.centered}>
-            {text === "" ? (
-              <Text style={styles.muted}>Search artists, albums and tracks</Text>
-            ) : pending ? null : (
-              <Text style={styles.muted}>No results for “{text}”</Text>
-            )}
-          </Pressable>
-        )}
-      </UnderPage>
       {/* The page opens over the results, which keep their scroll for the way back. */}
-      {page != null && (
-        <OverPage>
+      <PageLayers
+        onBack={closePage}
+        under={
+          <>
+            <ScreenHeader title="Search" />
+            <View style={styles.searchRow}>
+            <View style={styles.searchBar}>
+              <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
+                <Circle cx={11} cy={11} r={7} stroke={colors.muted} strokeWidth={2} />
+                <Path d="M16.5 16.5L21 21" stroke={colors.muted} strokeWidth={2} strokeLinecap="round" />
+              </Svg>
+              <TextInput
+                ref={inputRef}
+                value={text}
+                onChangeText={changeText}
+                placeholder="Artists, albums and tracks"
+                placeholderTextColor={colors.muted}
+                style={styles.input}
+                autoCapitalize="none"
+                autoCorrect={false}
+                spellCheck={false}
+                returnKeyType="search"
+                accessibilityLabel="Search the library"
+                selectionColor={colors.accent}
+                onFocus={() => setTyping(true)}
+                onBlur={() => setTyping(false)}
+              />
+              {pending ? <ActivityIndicator size="small" color={colors.muted} /> : null}
+              {text !== "" ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear search"
+                  hitSlop={10}
+                  onPress={() => {
+                    changeText("");
+                    inputRef.current?.focus();
+                  }}
+                  style={styles.clearButton}
+                >
+                  <Svg width={12} height={12} viewBox="0 0 24 24" fill="none">
+                    <Path d="M6 6l12 12M18 6L6 18" stroke={colors.background} strokeWidth={3} strokeLinecap="round" />
+                  </Svg>
+                </Pressable>
+              ) : null}
+            </View>
+            {/* The keyboard hides the tab bar and the player: this gives them back. */}
+            {typing ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Hide the keyboard"
+                hitSlop={8}
+                onPress={() => Keyboard.dismiss()}
+                style={({ pressed }) => [styles.doneButton, pressed && styles.pressed]}
+              >
+                <Text style={styles.doneText}>Done</Text>
+              </Pressable>
+            ) : null}
+            </View>
+
+            {shownError != null ? (
+              <Text accessibilityRole="alert" style={[styles.error, styles.banner]}>{shownError}</Text>
+            ) : null}
+
+            {hasResults ? (
+              <SectionList
+                sections={sections}
+                keyExtractor={rowKey}
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="on-drag"
+                stickySectionHeadersEnabled={false}
+                contentContainerStyle={styles.listContent}
+                style={pending ? styles.stale : null}
+                renderSectionHeader={({ section }) => (
+                  <Text style={styles.sectionTitle}>{section.title}</Text>
+                )}
+                renderItem={({ item }) => <ResultRow row={item} onPress={activate} onMenu={setMenu} />}
+              />
+            ) : (
+              <Pressable accessible={false} onPress={() => Keyboard.dismiss()} style={styles.centered}>
+                {text === "" ? (
+                  <Text style={styles.muted}>Search artists, albums and tracks</Text>
+                ) : pending ? null : (
+                  <Text style={styles.muted}>No results for “{text}”</Text>
+                )}
+              </Pressable>
+            )}
+          </>
+        }
+      >
+        {page != null ? (
           <CatalogPage
             key={`${page.kind}:${page.id}`}
             target={page}
@@ -321,14 +309,22 @@ export default function SearchScreen() {
             currentTrackId={app.player?.trackId ?? null}
             isPlaying={app.player?.status === "playing"}
             error={pageError}
-            covered={focus === "covered"}
+            covered={focus !== "here"}
             backLabel="Search"
             onBack={closePage}
+            album={album}
+            onAlbum={(next) => setOpened(next != null && page != null ? { on: page, album: next } : null)}
+            onOpen={openPage}
             onPlay={playTrack}
             onPlayAll={playAll}
           />
-        </OverPage>
-      )}
+        ) : null}
+      </PageLayers>
+      <CatalogMenu
+        target={menu}
+        onOpen={openPage}
+        onClose={() => setMenu(null)}
+      />
     </View>
   );
 }
@@ -360,7 +356,18 @@ function rowKey(row: Row) {
   return row.kind === "more" ? `more:${row.section}` : `${row.kind}:${row.item.id}`;
 }
 
-function ResultRow({ row, onPress }: { row: Row; onPress: (row: Row) => void }) {
+/** A result: a tap opens it; a long press on an album or a track opens its menu. */
+function ResultRow({
+  row,
+  onPress,
+  onMenu,
+}: {
+  row: Row;
+  onPress: (row: Row) => void;
+  onMenu: (menu: MenuTarget) => void;
+}) {
+  const colors = useColors();
+  const styles = useStyles();
   if (row.kind === "more") {
     return (
       <Pressable
@@ -385,14 +392,18 @@ function ResultRow({ row, onPress }: { row: Row; onPress: (row: Row) => void }) 
       accessibilityRole="button"
       accessibilityLabel={`${title}, ${detail}`}
       onPress={() => onPress(row)}
+      onLongPress={
+        row.kind === "album"
+          ? (event) => onMenu(menuAt(albumSubject(row.item.id, row.item.title, row.item.artist, row.item.artworkPath), event))
+          : row.kind === "track"
+            ? (event) => onMenu(menuAt(trackSubject(row.item), event))
+            : undefined
+      }
       style={({ pressed }) => [styles.row, pressed && styles.pressed]}
     >
       {row.kind === "artist" ? (
         <View style={[styles.thumb, styles.artistThumb]}>
-          <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
-            <Circle cx={12} cy={8} r={4} stroke="#A8B0BA" strokeWidth={2} />
-            <Path d="M4 21c0-4 4-6 8-6s8 2 8 6" stroke="#A8B0BA" strokeWidth={2} strokeLinecap="round" />
-          </Svg>
+          <SharedIcon name="person" size={18} color={colors.secondary} />
         </View>
       ) : artwork ? (
         <Image source={{ uri: imageUri(artwork) }} style={styles.thumb} />
@@ -407,8 +418,8 @@ function ResultRow({ row, onPress }: { row: Row; onPress: (row: Row) => void }) 
   );
 }
 
-const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: "#101214" },
+const useStyles = makeStyles((colors) => ({
+  screen: { flex: 1, backgroundColor: colors.background },
   centered: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 24 },
   searchRow: {
     alignItems: "center",
@@ -420,8 +431,8 @@ const styles = StyleSheet.create({
   },
   searchBar: {
     alignItems: "center",
-    backgroundColor: "#1E2329",
-    borderColor: "#2C3440",
+    backgroundColor: colors.raised,
+    borderColor: colors.line,
     borderRadius: 10,
     borderWidth: 1,
     flex: 1,
@@ -432,10 +443,10 @@ const styles = StyleSheet.create({
   },
   doneButton: { justifyContent: "center", minHeight: 44, paddingHorizontal: 10, marginLeft: -10 },
   doneText: { color: colors.accent, fontSize: 16, fontWeight: "600" },
-  input: { flex: 1, color: "#F4F7F5", fontSize: 16, minHeight: 44, paddingVertical: 8 },
+  input: { flex: 1, color: colors.text, fontSize: 16, minHeight: 44, paddingVertical: 8 },
   clearButton: {
     alignItems: "center",
-    backgroundColor: "#7E8895",
+    backgroundColor: colors.muted,
     borderRadius: 10,
     height: 20,
     justifyContent: "center",
@@ -445,7 +456,7 @@ const styles = StyleSheet.create({
   listContent: { paddingBottom: 24 },
   stale: { opacity: 0.6 },
   sectionTitle: {
-    color: "#7E8895",
+    color: colors.muted,
     fontSize: 12,
     fontWeight: "600",
     letterSpacing: 0.6,
@@ -462,14 +473,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 8,
   },
-  thumb: { backgroundColor: "#1E2329", borderRadius: 6, height: 40, width: 40 },
+  thumb: { backgroundColor: colors.raised, borderRadius: 6, height: 40, width: 40 },
   artistThumb: { alignItems: "center", borderRadius: 20, justifyContent: "center" },
   rowText: { flex: 1, minWidth: 0, gap: 2 },
-  rowTitle: { color: "#F4F7F5", fontSize: 15 },
-  rowDetail: { color: "#7E8895", fontSize: 12 },
-  moreText: { color: "#A8B0BA", fontSize: 14, paddingLeft: 52 },
-  title: { color: "#F4F7F5", fontSize: 16, fontWeight: "600" },
-  muted: { color: "#7E8895", fontSize: 14, textAlign: "center" },
-  error: { color: "#F87171", fontSize: 13 },
+  rowTitle: { color: colors.text, fontSize: 15 },
+  rowDetail: { color: colors.muted, fontSize: 12 },
+  moreText: { color: colors.secondary, fontSize: 14, paddingLeft: 52 },
+  title: { color: colors.text, fontSize: 16, fontWeight: "600" },
+  muted: { color: colors.muted, fontSize: 14, textAlign: "center" },
+  error: { color: colors.error, fontSize: 13 },
   pressed: { opacity: 0.6 },
-});
+}));

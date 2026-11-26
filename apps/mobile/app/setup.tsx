@@ -1,10 +1,11 @@
 import { type ComponentRef, useRef, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, View } from "react-native";
+import { Text, TextInput } from "@/src/components/Text";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { colors } from "@/src/components/theme";
 import { tapeMobileClient } from "@/src/tape/client";
 import type { SetupActivityDto } from "@/src/tape/types";
 import { errorMessage, useAppSnapshot } from "@/src/tape/useAppSnapshot";
+import { makeStyles, useColors } from "@/src/components/theme";
 
 /** "4 000" style grouping is locale work Hermes may lack: group by hand. */
 const grouped = (count: number) => String(count).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -31,6 +32,8 @@ function describe(activity: SetupActivityDto): { title: string; detail: string |
 }
 
 export default function SetupScreen() {
+  const colors = useColors();
+  const styles = useStyles();
   const insets = useSafeAreaInsets();
   const [blocks, setBlocks] = useState(["", "", ""]);
   const inputs = useRef<(ComponentRef<typeof TextInput> | null)[]>([]);
@@ -141,7 +144,7 @@ export default function SetupScreen() {
     </KeyboardAvoidingView>
   );
 }
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
   content: { flexGrow: 1, justifyContent: "center", gap: 20, padding: 28 },
   title: { color: colors.text, fontSize: 28, fontWeight: "700" },
@@ -155,4 +158,4 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.5 },
   buttonText: { color: colors.onAccent, fontSize: 17, fontWeight: "600" },
   error: { color: colors.error, fontSize: 16 },
-});
+}));

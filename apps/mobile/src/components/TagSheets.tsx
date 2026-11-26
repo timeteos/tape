@@ -1,159 +1,48 @@
 import { useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text, TextInput } from "./Text";
 
-import SharedIcon from "./SharedIcon";
-import { ActionRow, MUTED, RED, SheetBack, TEXT } from "./Sheet";
-import { colors } from "./theme";
-import { charCount, normalizeTagName } from "@/src/tape/tags";
-import type { TagDto } from "@/src/tape/types";
-
-/**
- * The tags to choose from, under a "New tag…" row. With `checked`, a tap
- * toggles a tag of one track (`null` while its tags load); without, a tap
- * picks the tag.
- */
-export function TagPickerView({
-  title,
-  subtitle,
-  tags,
-  checked,
-  toggle,
-  onBack,
-  onPick,
-  onNew,
-}: {
-  title: string;
-  /** What the tags are for: the track or the album. */
-  subtitle: string;
-  tags: TagDto[];
-  checked: ReadonlySet<string> | null;
-  /** Whether a tap toggles a check, rather than picks. */
-  toggle: boolean;
-  onBack: () => void;
-  onPick: (tag: TagDto) => void;
-  onNew: () => void;
-}) {
-  // The tags of the track are not known yet: the rows wait.
-  const loading = toggle && checked == null;
-  return (
-    <>
-      <SheetBack title={title} onBack={onBack} />
-      <View style={styles.subtitleRow}>
-        <Text numberOfLines={1} style={[styles.muted, styles.subtitle]}>
-          {subtitle}
-        </Text>
-        {loading ? <ActivityIndicator size="small" color={MUTED} /> : null}
-      </View>
-      <ActionRow icon={<SharedIcon name="plus" size={14} color={colors.accent} />} text="New tag…" onPress={onNew} />
-      <ScrollView keyboardShouldPersistTaps="handled" style={loading && styles.dimmed}>
-        {tags.length === 0 ? <Text style={[styles.muted, styles.empty]}>No tags yet.</Text> : null}
-        {tags.map((tag) => {
-          const on = checked?.has(tag.id) ?? false;
-          return (
-            <Pressable
-              key={tag.id}
-              accessibilityRole={toggle ? "checkbox" : "button"}
-              accessibilityLabel={toggle ? tag.name : `Add to ${tag.name}`}
-              accessibilityState={toggle ? { checked: on, disabled: loading } : undefined}
-              disabled={loading}
-              onPress={() => onPick(tag)}
-              style={({ pressed }) => [styles.tagRow, pressed && styles.pressed]}
-            >
-              <SharedIcon name="tag" size={14} color={on ? colors.accent : MUTED} />
-              <Text numberOfLines={1} style={[styles.tagName, on && { color: colors.accent }]}>
-                {tag.name}
-              </Text>
-              {on ? <SharedIcon name="check" size={16} color={colors.accent} /> : null}
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-    </>
-  );
-}
+import { SheetBack } from "./Sheet";
+import { MAX_TAG_NAME_CHARS, normalizeTagName, useTagText } from "@/src/tape/tags";
+import { makeStyles, useColors } from "./theme";
 
 /**
- * A page asking for some text: a tag's name or description. It checks what
- * the core checks (an empty name, a text too long, counted in characters as
- * the core counts them) and tells; a text that passes is handed to
- * `onSubmit`, which closes the page: a failure of the core comes later, in
- * the app's status.
+ * The New tag sheet's page: a name, checked as the core checks it (an empty
+ * name is told once Create was tried, a name too long at once). A name that
+ * passes goes to `onSubmit`, which closes the sheet: a failure of the core
+ * comes later, in the app's status.
  */
-export function TextEntryView({
-  title,
-  message,
-  initialValue = "",
-  placeholder,
-  submitLabel,
-  multiline = false,
-  maxLength,
-  allowEmpty = false,
-  normalize = normalizeTagName,
-  onBack,
-  onSubmit,
-}: {
-  title: string;
-  message?: string;
-  initialValue?: string;
-  placeholder: string;
-  submitLabel: string;
-  multiline?: boolean;
-  /** The most characters (code points) of the normalized text. */
-  maxLength: number;
-  /** Whether an empty text can be submitted (it clears). */
-  allowEmpty?: boolean;
-  /** The text as the core takes it. */
-  normalize?: (text: string) => string;
-  onBack: () => void;
-  onSubmit: (text: string) => void;
-}) {
-  const [text, setText] = useState(initialValue);
+export function NewTagView({ onBack, onSubmit }: { onBack: () => void; onSubmit: (name: string) => void }) {
+  const colors = useColors();
+  const styles = useStyles();
+  const { text, setText, value, problem, tooLong } = useTagText({
+    maxLength: MAX_TAG_NAME_CHARS,
+    normalize: normalizeTagName,
+  });
   const [attempted, setAttempted] = useState(false);
-  const value = normalize(text);
-  const count = charCount(value);
-  const problem =
-    count > maxLength
-      ? `Too long: ${count} of ${maxLength} characters.`
-      : count === 0 && !allowEmpty
-        ? "The name cannot be empty."
-        : null;
-  // An empty text is told once a submit was tried; a text too long at once.
-  const shown = problem != null && (count > maxLength || attempted) ? problem : null;
+  const shown = problem != null && (tooLong || attempted) ? problem : null;
   const submit = () => {
-    if (problem != null) {
-      setAttempted(true);
-      return;
-    }
-    onSubmit(value);
+    if (problem != null) setAttempted(true);
+    else onSubmit(value);
   };
   return (
     <>
-      <SheetBack title={title} onBack={onBack} />
-      {message ? <Text style={styles.muted}>{message}</Text> : null}
+      <SheetBack title="New tag" onBack={onBack} />
       <TextInput
-        accessibilityLabel={title}
+        accessibilityLabel="New tag"
         autoFocus
-        multiline={multiline}
-        placeholder={placeholder}
-        placeholderTextColor="#566072"
+        placeholder="Tag name"
+        placeholderTextColor={colors.faint}
         selectionColor={colors.accent}
-        returnKeyType={multiline ? "default" : "done"}
-        submitBehavior={multiline ? "newline" : "blurAndSubmit"}
+        returnKeyType="done"
+        submitBehavior="blurAndSubmit"
         value={text}
         onChangeText={setText}
-        onSubmitEditing={multiline ? undefined : submit}
-        style={[styles.input, multiline && styles.multiline]}
+        onSubmitEditing={submit}
+        style={styles.input}
       />
-      {multiline ? (
-        <Text
-          accessibilityLabel={`${count} of ${maxLength} characters`}
-          style={[styles.muted, styles.counter, count > maxLength && { color: RED }]}
-        >
-          {`${count} / ${maxLength}`}
-        </Text>
-      ) : null}
       {shown != null ? (
-        <Text accessibilityRole="alert" style={[styles.muted, { color: RED }]}>
+        <Text accessibilityRole="alert" style={[styles.muted, { color: colors.error }]}>
           {shown}
         </Text>
       ) : null}
@@ -168,7 +57,7 @@ export function TextEntryView({
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={submitLabel}
+          accessibilityLabel="Create"
           accessibilityState={{ disabled: problem != null }}
           disabled={problem != null}
           onPress={submit}
@@ -179,46 +68,31 @@ export function TextEntryView({
             pressed && styles.pressed,
           ]}
         >
-          <Text style={[styles.buttonText, { color: colors.onAccent }]}>{submitLabel}</Text>
+          <Text style={[styles.buttonText, { color: colors.onAccent }]}>Create</Text>
         </Pressable>
       </View>
     </>
   );
 }
 
-const styles = StyleSheet.create({
-  muted: { color: MUTED, fontSize: 13 },
-  subtitleRow: { alignItems: "center", flexDirection: "row", gap: 8 },
-  subtitle: { flexShrink: 1 },
-  dimmed: { opacity: 0.45 },
-  empty: { paddingVertical: 12 },
+const useStyles = makeStyles((colors) => ({
+  muted: { color: colors.muted, fontSize: 13 },
   pressed: { opacity: 0.6 },
   disabled: { opacity: 0.4 },
-  tagRow: {
-    alignItems: "center",
-    borderTopColor: "#262E3C",
-    borderTopWidth: 1,
-    flexDirection: "row",
-    gap: 12,
-    minHeight: 48,
-  },
-  tagName: { color: TEXT, flex: 1, fontSize: 15 },
   input: {
-    backgroundColor: "#262E3C",
+    backgroundColor: colors.line,
     borderRadius: 10,
-    color: TEXT,
+    color: colors.text,
     fontSize: 16,
     marginTop: 4,
     minHeight: 46,
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
-  multiline: { maxHeight: 160, minHeight: 96, textAlignVertical: "top" },
-  counter: { alignSelf: "flex-end" },
   buttons: { flexDirection: "row", gap: 10, justifyContent: "flex-end", marginTop: 8 },
   button: {
     alignItems: "center",
-    backgroundColor: "#262E3C",
+    backgroundColor: colors.line,
     borderRadius: 22,
     height: 44,
     justifyContent: "center",
@@ -226,5 +100,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
   },
   primary: { backgroundColor: colors.accent },
-  buttonText: { color: TEXT, fontSize: 15, fontWeight: "600" },
-});
+  buttonText: { color: colors.text, fontSize: 15, fontWeight: "600" },
+}));

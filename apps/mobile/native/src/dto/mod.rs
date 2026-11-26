@@ -6,7 +6,9 @@ pub mod player;
 pub mod search;
 pub mod tags;
 
-pub use app::{AppDto, AppStateDto, NotificationSettingsDto, OnboardingDto, SetupActivityDto};
+pub use app::{
+    AppDto, AppStateDto, NotificationSettingsDto, OnboardingDto, SetupActivityDto, ThemeDto,
+};
 pub use home::*;
 pub use library::*;
 pub use listening_stats::*;

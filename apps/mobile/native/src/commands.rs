@@ -11,7 +11,7 @@ use tape_core::{AlbumSort, AlbumSortOrder, Placement, TagId, TrackId, TrackSort,
 
 use crate::dto::{
     AlbumSortAttributeDto, AppStateDto, DownloadPlanDto, LibraryGroupByDto, ListeningStatsDto,
-    RemovalPlanDto, RepeatDto, StatsPeriodDto, StorageDto, TrackSortAttributeDto,
+    RemovalPlanDto, RepeatDto, StatsPeriodDto, StorageDto, ThemeDto, TrackSortAttributeDto,
 };
 use crate::observer::{ObserverHandle, SnapshotCallback};
 use crate::{MobileBridgeError, MobileBridgeResult};
@@ -519,6 +519,15 @@ impl MobileBridge {
             tag: tag_id.into(),
             keep,
         }))
+    }
+
+    /// Choose the theme: `"system"`, `"light"` or `"dark"`.
+    pub fn set_theme(&self, theme: &str) -> MobileBridgeResult<()> {
+        let theme: ThemeDto = serde_json::from_value(serde_json::Value::from(theme))
+            .map_err(|_| MobileBridgeError::new(format!("unknown theme: {theme}")))?;
+        self.dispatch_app(AppCommand::UpdateDeviceSettings(
+            DeviceSettingsChange::SetTheme(theme.into()),
+        ))
     }
 
     pub fn set_auto_download_margin(&self, bytes: u64) -> MobileBridgeResult<()> {

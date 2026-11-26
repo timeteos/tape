@@ -865,6 +865,11 @@ fn the_observer_pushes_the_state_then_only_what_changed() {
         m["patch"]["tags"]["tags"][0]["autoDownload"] == false
     });
 
+    assert_eq!(full["app"]["theme"], "system");
+    bridge.set_theme("dark").unwrap();
+    received("the theme", &|m| m["patch"]["theme"] == "dark");
+    assert!(bridge.set_theme("sepia").is_err());
+
     bridge.set_auto_download_margin(20_000_000_000).unwrap();
     received("the free-space margin", &|m| {
         m["patch"]["autoDownloadMarginBytes"] == 20_000_000_000_u64
