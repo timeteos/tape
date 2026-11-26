@@ -71,8 +71,13 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
   // iOS moves the app's container when the app is installed again.
   // URLSession's temporary files are absolute: they are never journaled.
   private static let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].path + "/"
+  // A file inside Application Support: never the folder itself, never `..`.
   private static func relative(_ path: String) -> String? {
-    path.hasPrefix(root) ? String(path.dropFirst(root.count)) : nil
+    guard path.hasPrefix(root) else { return nil }
+    let relative = String(path.dropFirst(root.count))
+    let parts = relative.split(separator: "/", omittingEmptySubsequences: false)
+    guard !relative.isEmpty, !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
+    return relative
   }
   private static func absolute(_ path: String) -> String {
     path.hasPrefix("/") ? path : root + path

@@ -112,9 +112,10 @@ export default function LibraryScreen() {
   useEffect(() => {
     // A Home shortcut opens the same destination as tapping the tile; the
     // player's artist or album, its page over the Albums or the Artists.
+    // The params are a URL's: their kind is checked, not trusted.
     const request: [Destination, CatalogPageTarget | null] | null = tagId
       ? [{ kind: "tag", id: tagId }, null]
-      : pageKind && pageId
+      : (pageKind === "album" || pageKind === "artist") && typeof pageId === "string" && pageId !== ""
         ? [{ kind: pageKind }, { kind: pageKind, id: pageId, title: pageTitle ?? "", highlightTrackId: highlightTrackId || undefined }]
         : null;
     if (!ready || !browse || request == null || browse === seenBrowse.current) return;
