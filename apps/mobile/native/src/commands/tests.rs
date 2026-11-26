@@ -495,118 +495,104 @@ fn the_bridge_pages_and_edits_playback_by_absolute_tracklist_position() {
     bridge
         .queue_source("album".into(), album.clone(), false)
         .unwrap();
-    let queued_list = wait_for_tracklist("queued album", &|list| list.added_count == 201);
+    let queued_list = wait_for_tracklist("queued album", &|list| list.queue_len == 201);
+    assert_eq!(queued_list.total_count, 402);
     let stale_tracklist_version = followed.version;
     // Stale TracklistVersion edit is ignored.
     dispatch_playback(
         &bridge,
-        PlaybackBridgeCommand::RemoveQueuedEntry {
+        PlaybackBridgeCommand::RemoveTracklistEntry {
             version: stale_tracklist_version,
-            index: 0,
+            position: 61,
         },
     );
+    // Page around the Queue / Next up boundary (head=60, Queue=61..262, Next up=262..402).
     dispatch_playback(
         &bridge,
-        PlaybackBridgeCommand::ReadTracklistPage {
-            tape_start: Some(100),
-            added_start: 150,
-        },
+        PlaybackBridgeCommand::ReadTracklistPage { start: Some(250) },
     );
-    let page = wait_for_tracklist("independent pages", &|list| {
-        list.visible_start == 100 && list.added_start == 150
+    let page = wait_for_tracklist("page across queue boundary", &|list| {
+        list.visible_start == 250
     });
     assert_eq!(page.version, queued_list.version);
-    assert_eq!((page.visible_end, page.added_end), (150, 200));
-    assert_eq!((page.rows.len(), page.added.len()), (50, 50));
+    assert_eq!(page.visible_end, 350);
+    assert_eq!(page.rows.len(), 100);
     assert_eq!(page.head, Some(60));
-    let next = page.rows[0].id.clone();
-    let queued = page.added[0].id.clone();
+    let queued_row = page.rows[0].id.clone(); // pos 250 (inside Queue)
+    let next_row = page.rows[12].id.clone(); // pos 262 (first in Next up)
     dispatch_playback(
         &bridge,
-        PlaybackBridgeCommand::SwapTracklistPlaces {
+        PlaybackBridgeCommand::SwapTracklistEntries {
             version: page.version,
-            first: crate::dto::TracklistPlaceDto {
-                kind: crate::dto::TracklistPlaceKindDto::Tape,
-                index: 100,
-            },
-            second: crate::dto::TracklistPlaceDto {
-                kind: crate::dto::TracklistPlaceKindDto::Added,
-                index: 150,
-            },
+            first: 250,
+            second: 262,
         },
     );
     let swapped = wait_for_tracklist("cross-section swap", &|list| {
-        list.rows[0].id == queued && list.added[0].id == next
+        list.rows[0].id == next_row && list.rows[12].id == queued_row
     });
     assert_ne!(swapped.version, page.version);
     dispatch_playback(
         &bridge,
-        PlaybackBridgeCommand::RemoveQueuedEntry {
+        PlaybackBridgeCommand::RemoveTracklistEntry {
             version: swapped.version,
-            index: 150,
+            position: 250,
         },
     );
     let removed = wait_for_tracklist("remove from a later page", &|list| {
-        list.added_count == 200 && list.added[0].id == page.added[1].id
+        list.queue_len == 200 && list.rows[0].id == page.rows[1].id
     });
 
+    // Jumping to a track moves only head without changing tracklist order.
     dispatch_playback(
         &bridge,
         PlaybackBridgeCommand::ActivateTracklistEntry {
             version: removed.version,
-            place: crate::dto::TracklistPlaceDto {
-                kind: crate::dto::TracklistPlaceKindDto::Tape,
-                index: 100,
-            },
+            position: 250,
         },
     );
-    let activated_tape =
-        wait_for_tracklist("activate the tape entry", &|list| list.head == Some(100));
-    dispatch_playback(
-        &bridge,
-        PlaybackBridgeCommand::ActivateTracklistEntry {
-            version: activated_tape.version,
-            place: crate::dto::TracklistPlaceDto {
-                kind: crate::dto::TracklistPlaceKindDto::Added,
-                index: 150,
-            },
-        },
-    );
-    wait_for_tracklist("activate and consume queued entries", &|list| {
-        list.head == Some(251) && list.added_count == 49
+    let activated_queue = wait_for_tracklist("activate queued entry", &|list| {
+        list.head == Some(250) && list.queue_len == 10 && list.total_count == 401
     });
+    assert_eq!(activated_queue.rows[0].id, page.rows[1].id);
 
     bridge.clear_queue().unwrap();
     wait_for_tracklist("clear only the queue", &|list| {
-        list.added_count == 0 && list.total_count == 352
+        list.queue_len == 0 && list.total_count == 391
     });
     bridge.queue_source("track".into(), current, true).unwrap();
-    wait_for_tracklist("play next", &|list| list.added_count == 1);
+    wait_for_tracklist("play next", &|list| list.queue_len == 1);
     dispatch_playback(
         &bridge,
-        PlaybackBridgeCommand::ReadTracklistPage {
-            tape_start: None,
-            added_start: 0,
+        PlaybackBridgeCommand::SetRepeat {
+            repeat: crate::dto::RepeatDto::All,
         },
     );
-    wait_for_tracklist("follow the new head", &|list| list.visible_start == 201);
-    bridge.clear_tracklist().unwrap();
-    let cleared = wait_for_tracklist("clear upcoming and added entries", &|list| {
-        list.added_count == 0 && list.total_count == 252
+    wait_for_tracklist("repeat all", &|list| {
+        list.repeat == crate::dto::RepeatDto::All
     });
-    assert_eq!(cleared.head, Some(251));
-    assert_eq!(cleared.visible_end, 252);
+    dispatch_playback(
+        &bridge,
+        PlaybackBridgeCommand::ReadTracklistPage { start: None },
+    );
+    wait_for_tracklist("follow the new head", &|list| list.visible_start == 200);
+    bridge.clear_tracklist().unwrap();
+    let cleared = wait_for_tracklist("clear upcoming and queued entries", &|list| {
+        list.queue_len == 0 && list.total_count == 251
+    });
+    assert_eq!(cleared.head, Some(250));
+    assert_eq!(cleared.visible_end, 251);
 
     // A tapped track plays now, right after the current one: the tape stays.
     let tapped = detail.tracks[10].id.clone();
     bridge.play_track(&tapped).unwrap();
     let inserted = wait_for_tracklist("the tapped track playing", &|list| {
-        list.head == Some(252) && list.total_count == 253
+        list.head == Some(251) && list.total_count == 252
     });
     let row = inserted
         .rows
         .iter()
-        .find(|row| row.place.index == 252)
+        .find(|row| row.position == 251)
         .unwrap();
     assert_eq!(row.id, tapped);
 }
@@ -974,8 +960,7 @@ fn mobile_command_types_are_current() {
         LibraryGroupByDto::decl(&config),
         TrackSortAttributeDto::decl(&config),
         AlbumSortAttributeDto::decl(&config),
-        crate::dto::TracklistPlaceKindDto::decl(&config),
-        TracklistPlaceDto::decl(&config),
+        RepeatDto::decl(&config),
         LibraryCommand::decl(&config),
         PlaybackBridgeCommand::decl(&config),
     ] {

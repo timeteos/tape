@@ -19,7 +19,7 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 
 import type { TracklistVersion } from "tape-mobile-bridge";
 import { act } from "@/src/components/Downloads";
-import { tapeMobileClient, type TracklistPlace } from "@/src/tape/client";
+import { tapeMobileClient } from "@/src/tape/client";
 import { formatTime, plural } from "@/src/tape/format";
 import type { TracklistDto, TracklistEntryDto } from "@/src/tape/types";
 import { imageUri } from "@/src/tape/useAppSnapshot";
@@ -42,20 +42,24 @@ type Layout = {
   /** The current entry's tape index, or -1 when nothing is current. */
   cur: number;
   total: number;
+  /** Entries in Queue (`cur + 1 .. cur + 1 + queue`). */
   queue: number;
 };
 type Item =
   | { kind: "header"; segment: Segment }
-  | { kind: "row"; role: Role; index: number; place: TracklistPlace };
+  | { kind: "row"; role: Role; position: number };
 
 function buildLayout(tracklist: TracklistDto): Layout {
   const cur = tracklist.head ?? -1;
   const total = tracklist.totalCount;
+  const queueStart = cur + 1;
+  const queue = Math.min(tracklist.queueLen, Math.max(0, total - queueStart));
+  const nextStart = queueStart + queue;
   const sections: [Role, string, number][] = [
     ["history", "History", Math.max(0, cur)],
     ["current", "Now playing", cur >= 0 && cur < total ? 1 : 0],
-    ["queue", "Queue", tracklist.addedCount],
-    ["next", "Next up", Math.max(0, total - (cur + 1))],
+    ["queue", "Queue", queue],
+    ["next", "Next up", Math.max(0, total - nextStart)],
   ];
   const segments: Segment[] = [];
   let count = 0;
@@ -64,41 +68,40 @@ function buildLayout(tracklist: TracklistDto): Layout {
     segments.push({ role, label, start: count, count: rows });
     count += 1 + rows;
   }
-  return { segments, count, cur, total, queue: tracklist.addedCount };
+  return { segments, count, cur, total, queue };
 }
 
-function rowIndex(layout: Layout, segment: Segment, position: number) {
-  const i = position - segment.start - 1;
+function rowPosition(layout: Layout, segment: Segment, listIndex: number) {
+  const i = listIndex - segment.start - 1;
   switch (segment.role) {
     case "history":
-    case "queue":
       return i;
     case "current":
       return layout.cur;
-    case "next":
+    case "queue":
       return layout.cur + 1 + i;
+    case "next":
+      return layout.cur + 1 + layout.queue + i;
   }
 }
 
-function itemAt(layout: Layout, position: number): Item {
+function itemAt(layout: Layout, listIndex: number): Item {
   const segment =
-    layout.segments.find((s) => position < s.start + 1 + s.count) ??
+    layout.segments.find((s) => listIndex < s.start + 1 + s.count) ??
     layout.segments[layout.segments.length - 1];
-  if (position === segment.start) return { kind: "header", segment };
-  const index = rowIndex(layout, segment, position);
+  if (listIndex === segment.start) return { kind: "header", segment };
   return {
     kind: "row",
     role: segment.role,
-    index,
-    place: { kind: segment.role === "queue" ? "added" : "tape", index },
+    position: rowPosition(layout, segment, listIndex),
   };
 }
 
-function itemKey(layout: Layout, position: number) {
-  const item = itemAt(layout, position);
+function itemKey(layout: Layout, listIndex: number) {
+  const item = itemAt(layout, listIndex);
   return item.kind === "header"
     ? `header-${item.segment.role}`
-    : `${item.place.kind}-${item.index}`;
+    : `tape-${item.position}`;
 }
 
 /** Where the list opens: on the current entry, or the queue when none is. */
@@ -110,45 +113,18 @@ function startPosition(layout: Layout) {
 }
 
 /** The entries a row can trade places with; the current entry never moves. */
-function neighbours(layout: Layout, role: Role, index: number) {
-  const tape = (i: number): TracklistPlace => ({ kind: "tape", index: i });
-  const added = (i: number): TracklistPlace => ({ kind: "added", index: i });
-  const afterQueue = layout.cur + 1 < layout.total ? tape(layout.cur + 1) : null;
-  switch (role) {
-    case "history":
-      return {
-        up: index > 0 ? tape(index - 1) : null,
-        down: index + 1 < layout.cur ? tape(index + 1) : null,
-      };
-    case "queue":
-      return {
-        up: index > 0 ? added(index - 1) : null,
-        down: index + 1 < layout.queue ? added(index + 1) : afterQueue,
-      };
-    case "next":
-      return {
-        up:
-          index - 1 > layout.cur
-            ? tape(index - 1)
-            : layout.queue > 0
-              ? added(layout.queue - 1)
-              : null,
-        down: index + 1 < layout.total ? tape(index + 1) : null,
-      };
-    case "current":
-      return { up: null, down: null };
-  }
+function neighbours(layout: Layout, role: Role, position: number) {
+  if (role === "current") return { up: null, down: null };
+  return {
+    up: position > 0 && position - 1 !== layout.cur ? position - 1 : null,
+    down: position + 1 < layout.total && position + 1 !== layout.cur ? position + 1 : null,
+  };
 }
 
-/** The entry at a place, or null while its page is not loaded. */
-export function entryAt(tracklist: TracklistDto, place: TracklistPlace) {
-  if (place.kind === "added") {
-    return place.index >= tracklist.addedStart && place.index < tracklist.addedEnd
-      ? tracklist.added[place.index - tracklist.addedStart]
-      : null;
-  }
-  return place.index >= tracklist.visibleStart && place.index < tracklist.visibleEnd
-    ? tracklist.rows[place.index - tracklist.visibleStart]
+/** The entry at a tape position, or null while its page is not loaded. */
+export function entryAt(tracklist: TracklistDto, position: number) {
+  return position >= tracklist.visibleStart && position < tracklist.visibleEnd
+    ? tracklist.rows[position - tracklist.visibleStart]
     : null;
 }
 
@@ -161,17 +137,12 @@ function following(tracklist: TracklistDto) {
   );
 }
 
-function samePlace(a: TracklistPlace | null, b: TracklistPlace | null) {
-  return a === b || (a != null && b != null && a.kind === b.kind && a.index === b.index);
-}
-
 type Actions = {
   version: TracklistVersion;
-  role: Role;
-  index: number;
-  place: TracklistPlace;
-  up: TracklistPlace | null;
-  down: TracklistPlace | null;
+  position: number;
+  removable: boolean;
+  up: number | null;
+  down: number | null;
   title: string;
 };
 
@@ -196,56 +167,48 @@ export default function Tracklist({
     latest.current = { tracklist, layout };
   });
 
-  // The pages follow the current track while the page is open and after.
+  // The page follows the current track while the page is open and after.
   useEffect(() => {
-    act(() => tapeMobileClient.readTracklistPage(null, 0));
+    act(() => tapeMobileClient.readTracklistPage(null));
     return () => {
-      tapeMobileClient.readTracklistPage(null, 0).catch(() => {});
+      tapeMobileClient.readTracklistPage(null).catch(() => {});
     };
   }, []);
   const viewable = useRef<{ first: number; last: number } | null>(null);
   const requested = useRef<string | null>(null);
-  const { visibleStart, visibleEnd, addedStart, addedEnd } = tracklist;
+  const { visibleStart, visibleEnd } = tracklist;
   useEffect(() => {
     // A page arrived (or the window moved): ask again if still needed.
     requested.current = null;
-  }, [visibleStart, visibleEnd, addedStart, addedEnd]);
+  }, [visibleStart, visibleEnd]);
   const ensurePages = useCallback(() => {
     const range = viewable.current;
     if (range == null) return;
     const { tracklist: t, layout: l } = latest.current;
-    let tape: [number, number] | null = null;
-    let added: [number, number] | null = null;
+    let span: [number, number] | null = null;
     for (const segment of l.segments) {
       const first = Math.max(range.first, segment.start + 1);
       const last = Math.min(range.last, segment.start + segment.count);
       if (first > last) continue;
-      const span: [number, number] = [
-        rowIndex(l, segment, first),
-        rowIndex(l, segment, last),
+      const startPos = rowPosition(l, segment, first);
+      const endPos = rowPosition(l, segment, last);
+      span = [
+        Math.min(span?.[0] ?? startPos, startPos),
+        Math.max(span?.[1] ?? endPos, endPos),
       ];
-      if (segment.role === "queue") added = span;
-      else tape = [Math.min(tape?.[0] ?? span[0], span[0]), Math.max(tape?.[1] ?? span[1], span[1])];
     }
-    const tapeLoaded =
-      tape == null || (tape[0] >= t.visibleStart && tape[1] < t.visibleEnd);
-    const addedLoaded =
-      added == null || (added[0] >= t.addedStart && added[1] < t.addedEnd);
-    if (tapeLoaded && addedLoaded) return;
-    let tapeStart: number | null;
-    if (tapeLoaded) tapeStart = following(t) ? null : t.visibleStart;
-    else {
-      const head = t.head ?? 0;
-      tapeStart =
-        tape![0] >= head - PAGE_ROWS && tape![1] <= head + PAGE_ROWS
-          ? null
-          : Math.max(0, tape![0] - LEAD_ROWS);
-    }
-    const addedPage = addedLoaded ? t.addedStart : Math.max(0, added![0] - LEAD_ROWS);
-    const key = `${tapeStart}:${addedPage}`;
+    if (span == null) return;
+    const loaded = span[0] >= t.visibleStart && span[1] < t.visibleEnd;
+    if (loaded) return;
+    const head = t.head ?? 0;
+    const start =
+      span[0] >= head - PAGE_ROWS && span[1] <= head + PAGE_ROWS
+        ? null
+        : Math.max(0, span[0] - LEAD_ROWS);
+    const key = String(start);
     if (requested.current === key) return;
     requested.current = key;
-    act(() => tapeMobileClient.readTracklistPage(tapeStart, addedPage));
+    act(() => tapeMobileClient.readTracklistPage(start));
   }, []);
   useEffect(ensurePages, [ensurePages, tracklist]);
   const onViewableItemsChanged = useCallback(
@@ -264,24 +227,24 @@ export default function Tracklist({
   );
 
   const onPlay = useCallback(
-    (version: TracklistVersion, place: TracklistPlace) =>
-      act(() => tapeMobileClient.activateTracklistEntry(version, place)),
+    (version: TracklistVersion, position: number) =>
+      act(() => tapeMobileClient.activateTracklistEntry(version, position)),
     [],
   );
   const onSwap = useCallback(
-    (version: TracklistVersion, first: TracklistPlace, second: TracklistPlace) =>
-      act(() => tapeMobileClient.swapTracklistPlaces(version, first, second)),
+    (version: TracklistVersion, first: number, second: number) =>
+      act(() => tapeMobileClient.swapTracklistEntries(version, first, second)),
     [],
   );
   const onRemove = useCallback(
-    (version: TracklistVersion, index: number) =>
-      act(() => tapeMobileClient.removeQueuedEntry(version, index)),
+    (version: TracklistVersion, position: number) =>
+      act(() => tapeMobileClient.removeTracklistEntry(version, position)),
     [],
   );
   const onActions = useCallback((target: Actions) => {
     setActions(target);
   }, []);
-  // Places are those of the tracklist version the sheet was opened on.
+  // Positions are those of the tracklist version the sheet was opened on.
   const stale = actions != null && actions.version !== tracklist.version;
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -292,23 +255,26 @@ export default function Tracklist({
     () => Array.from({ length: layout.count }, (_, i) => i),
     [layout.count],
   );
-  const goToCurrent = () =>
+  const goToCurrent = () => {
+    if (!following(tracklist)) {
+      act(() => tapeMobileClient.readTracklistPage(null));
+    }
     list.current?.scrollToIndex({ index: startPosition(layout), animated: true });
+  };
   const renderItem = useCallback(
-    ({ item: position }: { item: number }) => {
-      const item = itemAt(layout, position);
+    ({ item: listIndex }: { item: number }) => {
+      const item = itemAt(layout, listIndex);
       if (item.kind === "header") {
         return <SectionHeader segment={item.segment} />;
       }
-      const entry = entryAt(tracklist, item.place);
-      if (entry == null) return <PlaceholderRow position={position} />;
-      const around = neighbours(layout, item.role, item.index);
+      const entry = entryAt(tracklist, item.position);
+      if (entry == null) return <PlaceholderRow position={listIndex} />;
+      const around = neighbours(layout, item.role, item.position);
       return (
         <TracklistRow
           version={tracklist.version}
           entry={entry}
           role={item.role}
-          index={item.index}
           up={around.up}
           down={around.down}
           paused={paused}
@@ -322,14 +288,13 @@ export default function Tracklist({
     [layout, tracklist, paused, onPlay, onActions, onSwap, onRemove],
   );
   const keyExtractor = useCallback(
-    (position: number) => itemKey(layout, position),
+    (listIndex: number) => itemKey(layout, listIndex),
     [layout],
   );
   const getItemType = useCallback(
-    (position: number) => itemAt(layout, position).kind,
+    (listIndex: number) => itemAt(layout, listIndex).kind,
     [layout],
   );
-  // What the header counts: the tape and the queue.
   const empty = layout.count === 0;
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom", "left", "right"]}>
@@ -346,9 +311,7 @@ export default function Tracklist({
           <Text accessibilityRole="header" style={styles.headerTitle}>
             Tracklist
           </Text>
-          <Text style={styles.headerCount}>
-            {plural(layout.total + layout.queue, "track")}
-          </Text>
+          <Text style={styles.headerCount}>{plural(layout.total, "track")}</Text>
         </View>
         <Pressable
           accessibilityRole="button"
@@ -489,7 +452,6 @@ const TracklistRow = React.memo(
     version,
     entry,
     role,
-    index,
     up,
     down,
     paused,
@@ -501,24 +463,22 @@ const TracklistRow = React.memo(
     version: TracklistVersion;
     entry: TracklistEntryDto;
     role: Role;
-    index: number;
-    up: TracklistPlace | null;
-    down: TracklistPlace | null;
+    up: number | null;
+    down: number | null;
     paused: boolean;
-    onPlay: (version: TracklistVersion, place: TracklistPlace) => void;
+    onPlay: (version: TracklistVersion, position: number) => void;
     onActions: (target: Actions) => void;
-    onSwap: (version: TracklistVersion, first: TracklistPlace, second: TracklistPlace) => void;
-    onRemove: (version: TracklistVersion, index: number) => void;
+    onSwap: (version: TracklistVersion, first: number, second: number) => void;
+    onRemove: (version: TracklistVersion, position: number) => void;
   }) {
     const current = role === "current";
     const here = entry.file === "local";
+    const removable = role === "queue";
     // The actions of the long-press sheet, for assistive technology.
     const accessibilityActions = [
       ...(up != null ? [{ name: "moveUp", label: "Move up" }] : []),
       ...(down != null ? [{ name: "moveDown", label: "Move down" }] : []),
-      ...(role === "queue"
-        ? [{ name: "remove", label: "Remove from queue" }]
-        : []),
+      ...(removable ? [{ name: "remove", label: "Remove from queue" }] : []),
     ];
     return (
       <Pressable
@@ -528,13 +488,13 @@ const TracklistRow = React.memo(
         onAccessibilityAction={(event) => {
           switch (event.nativeEvent.actionName) {
             case "moveUp":
-              if (up != null) onSwap(version, entry.place, up);
+              if (up != null) onSwap(version, entry.position, up);
               return;
             case "moveDown":
-              if (down != null) onSwap(version, entry.place, down);
+              if (down != null) onSwap(version, entry.position, down);
               return;
             case "remove":
-              onRemove(version, index);
+              onRemove(version, entry.position);
               return;
           }
         }}
@@ -547,16 +507,15 @@ const TracklistRow = React.memo(
           .filter(Boolean)
           .join(", ")}
         accessibilityHint={current ? "Starts it over" : "Plays it. Long press for more actions"}
-        onPress={() => onPlay(version, entry.place)}
+        onPress={() => onPlay(version, entry.position)}
         onLongPress={
           current
             ? undefined
             : () =>
                 onActions({
                   version,
-                  role,
-                  index,
-                  place: entry.place,
+                  position: entry.position,
+                  removable,
                   up,
                   down,
                   title: entry.title,
@@ -606,9 +565,8 @@ const TracklistRow = React.memo(
   (prev, next) =>
     prev.version === next.version &&
     prev.role === next.role &&
-    prev.index === next.index &&
-    samePlace(prev.up, next.up) &&
-    samePlace(prev.down, next.down) &&
+    prev.up === next.up &&
+    prev.down === next.down &&
     prev.paused === next.paused &&
     prev.onPlay === next.onPlay &&
     prev.onActions === next.onActions &&
@@ -620,8 +578,7 @@ const TracklistRow = React.memo(
     prev.entry.artworkPath === next.entry.artworkPath &&
     prev.entry.durationMs === next.entry.durationMs &&
     prev.entry.file === next.entry.file &&
-    prev.entry.place.kind === next.entry.place.kind &&
-    prev.entry.place.index === next.entry.place.index,
+    prev.entry.position === next.entry.position,
 );
 
 /** The actions of a long-pressed row, in a sheet. */
@@ -632,8 +589,8 @@ function RowActions({
   onClose,
 }: {
   target: Actions | null;
-  onSwap: (version: TracklistVersion, first: TracklistPlace, second: TracklistPlace) => void;
-  onRemove: (version: TracklistVersion, index: number) => void;
+  onSwap: (version: TracklistVersion, first: number, second: number) => void;
+  onRemove: (version: TracklistVersion, position: number) => void;
   onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -642,7 +599,7 @@ function RowActions({
     const neighbour = target[to];
     if (neighbour == null) return;
     onClose();
-    onSwap(target.version, target.place, neighbour);
+    onSwap(target.version, target.position, neighbour);
   };
   return (
     <Modal animationType="slide" transparent visible={target != null} onRequestClose={onClose}>
@@ -667,13 +624,13 @@ function RowActions({
           disabled={target?.down == null}
           onPress={() => move("down")}
         />
-        {target?.role === "queue" && (
+        {target?.removable && (
           <ActionRow
             text="Remove from queue"
             danger
             onPress={() => {
               onClose();
-              onRemove(target.version, target.index);
+              onRemove(target.version, target.position);
             }}
           />
         )}

@@ -172,5 +172,7 @@ impl Views {
 }
 
 fn can_next(queue: &TracklistViewModel) -> bool {
-    queue.added_count > 0 || queue.head.is_some_and(|head| head + 1 < queue.total_count)
+    queue.total_count > 0
+        && (queue.repeat == tape_app::Repeat::All
+            || queue.head.map_or(true, |head| head + 1 < queue.total_count))
 }

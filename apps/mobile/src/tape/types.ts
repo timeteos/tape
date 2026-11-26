@@ -3,7 +3,7 @@ import type {
   CatalogVersion,
   LibraryGroupByDto,
   PlayerVersion,
-  TracklistPlace,
+  RepeatDto,
   TracklistVersion,
   TrackSortAttributeDto,
 } from "tape-mobile-bridge";
@@ -312,13 +312,14 @@ export type TracklistEntryDto = {
   artworkPath: string | null;
   durationMs: number | null;
   file: FileStatusDto;
-  place: TracklistPlace;
+  /** Absolute zero-based position on the unified tracklist tape. */
+  position: number;
 };
 
 export type TracklistDto = {
   version: TracklistVersion;
   replacement: string | null;
-  /** Total tape length, including history and the current track. */
+  /** Total unified tape length, including history, current, Queue and Next up. */
   totalCount: number;
   /** Half-open range of absolute tape indices in rows. */
   visibleStart: number;
@@ -326,15 +327,13 @@ export type TracklistDto = {
   rows: TracklistEntryDto[];
   /**
    * Absolute tape index of the current track, which can be outside this page.
-   * Earlier tape entries are history. Later ones are Next up.
+   * Earlier entries are history; later entries are Queue followed by Next up.
    */
   head: number | null;
-  addedCount: number;
-  /** Half-open range of absolute queue indices in added. */
-  addedStart: number;
-  addedEnd: number;
-  /** Added queue in play order. It plays before Next up. */
-  added: TracklistEntryDto[];
+  /** Number of entries in Queue (`head + 1 .. head + 1 + queueLen`). */
+  queueLen: number;
+  /** Current repeat mode of the tracklist. */
+  repeat: RepeatDto;
 };
 
 export type TagSummaryDto = {

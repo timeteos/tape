@@ -55,6 +55,8 @@ icons! {
     PlayerPlay => "player_play",
     PlayerPrevious => "player_previous",
     Plus => "plus",
+    Repeat => "repeat",
+    RepeatOne => "repeat_one",
     Settings => "settings",
     Shuffle => "shuffle",
     Tag => "tag",

@@ -427,15 +427,12 @@ pub struct TracklistViewModel {
     pub visible_range: Range<usize>,
     pub rows: Vec<TrackRowViewModel>,
     /// The tape position of the current track, if there is one. Rows before
-    /// it are history, rows after it are upcoming.
+    /// it are history, rows after it are Queue followed by Next up.
     pub head: Option<usize>,
-    /// The user's queue: tracks added with "play next" / "add to queue", in
-    /// the order they will play, before the upcoming tape. Capped like
-    /// `rows`.
-    pub added: Vec<TrackRowViewModel>,
-    /// How many tracks are queued in all (`added` may be capped).
-    pub added_count: usize,
-    pub added_range: Range<usize>,
+    /// Number of entries in Queue (`head + 1 .. head + 1 + queue_len`).
+    pub queue_len: usize,
+    /// Current repeat mode of the tracklist.
+    pub repeat: crate::Repeat,
 }
 
 /// The tags of the track a menu shows, as asked by `LoadTrackTags`.

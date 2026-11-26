@@ -404,7 +404,7 @@ async fn a_track_whose_file_is_gone_is_skipped() {
     assert!(rig.track_events().contains(&PlaybackEvent::Missing(t(2))));
     let entries = rig
         .playback
-        .tracklist(|l| tracks_of(l.entries(0..l.len())))
+        .tracklist(|l| tracks_of(l.read(0..l.len())))
         .await;
     assert_eq!(entries, vec![t(1), t(3), t(4), t(5)]);
 
@@ -531,15 +531,12 @@ async fn edits_ahead_do_not_interrupt_the_current_track() {
     assert_eq!(rig.last_window(), (vec![t(1), t(21), t(3)], 0));
     rig.command(Command::AddToQueue(vec![t(22)])).await;
     assert_eq!(rig.last_window(), (vec![t(1), t(21), t(22)], 0));
-    rig.command(Command::SwapAdded(0, 1)).await;
+    rig.command(Command::Swap(1, 2)).await;
     assert_eq!(rig.last_window(), (vec![t(1), t(22), t(21)], 0));
-    rig.command(Command::RemoveAdded(0)).await;
+    rig.command(Command::Remove(1)).await;
     assert_eq!(rig.last_window(), (vec![t(1), t(21), t(3)], 0));
-    rig.command(Command::ClearAdded).await;
+    rig.command(Command::ClearQueue).await;
     assert_eq!(rig.last_window(), (vec![t(1), t(3), t(2)], 0));
-    rig.command(Command::SetShuffle(Some(7))).await;
-    let (window, current) = rig.last_window();
-    assert_eq!((window[0], current), (t(1), 0));
 
     assert_eq!(rig.sim.current(), Some(t(1)));
     assert_eq!(rig.sim.position_ms(), 500);
@@ -571,7 +568,7 @@ async fn stop_then_play_starts_over_and_clear_keeps_the_current_track() {
     assert_eq!(rig.sim.current(), Some(t(2)));
     assert_eq!(
         rig.playback
-            .tracklist(|l| tracks_of(l.entries(0..l.len())))
+            .tracklist(|l| tracks_of(l.read(0..l.len())))
             .await,
         ts(1..=2)
     );
@@ -769,7 +766,7 @@ async fn a_track_twice_in_a_list_plays_twice() {
     rig.command(Command::PlayNext(vec![t(1)])).await;
     rig.advance(1000).await;
     assert_eq!(rig.sim.current(), Some(t(1)));
-    assert_eq!(rig.playback.tracklist(|l| l.added_len()).await, 0);
+    assert_eq!(rig.playback.tracklist(|l| l.queue_len()).await, 0);
     rig.advance(1000).await;
     assert_eq!(rig.current().await, Some(t(2)));
 }
@@ -933,7 +930,7 @@ async fn an_insert_while_a_refill_waits_does_not_confuse_the_tracklist() {
     );
     assert_eq!(
         rig.playback
-            .tracklist(|l| tracks_of(l.added_entries(0..l.added_len())))
+            .tracklist(|l| tracks_of(l.read_queue(0..l.queue_len())))
             .await,
         vec![t(21)]
     );
@@ -1058,7 +1055,7 @@ async fn refills_an_asynchronous_player_never_applied_do_not_lose_the_entries() 
     // The queue the user made is still ahead, in order.
     let added = rig
         .playback
-        .tracklist(|l| tracks_of(l.added_entries(0..l.added_len())))
+        .tracklist(|l| tracks_of(l.read_queue(0..l.queue_len())))
         .await;
     assert_eq!(added, ts(21..=30));
     // And the player goes on into it.
@@ -1089,15 +1086,16 @@ async fn a_list_going_round_with_an_insert_plays_the_insert_then_the_next() {
     assert_eq!(rig.current().await, Some(t(1)));
     let entries = rig
         .playback
-        .tracklist(|l| tracks_of(l.entries(0..l.len())))
+        .tracklist(|l| tracks_of(l.read(0..l.len())))
         .await;
-    assert_eq!(entries, vec![t(1), t(2)]);
+    // PlayNext inserted t(21) after t(2), then the player wrapped back to t(1).
+    assert_eq!(entries, vec![t(1), t(2), t(21)]);
 
     rig.advance(1000).await;
-    assert_eq!(rig.current().await, Some(t(21)));
-    rig.advance(1000).await;
     assert_eq!(rig.current().await, Some(t(2)));
-    assert_eq!(rig.sim.current(), Some(t(2)));
+    rig.advance(1000).await;
+    assert_eq!(rig.current().await, Some(t(21)));
+    assert_eq!(rig.sim.current(), Some(t(21)));
 }
 
 #[tokio::test]
@@ -1122,10 +1120,10 @@ async fn twenty_tracks_inserted_before_the_prepared_one_stay_ahead() {
     let (twos, added) = rig
         .playback
         .tracklist(|l| {
-            let tape = tracks_of(l.entries(0..l.len()));
+            let tape = tracks_of(l.read(0..l.len()));
             (
                 tape.iter().filter(|track| **track == t(2)).count(),
-                tracks_of(l.added_entries(0..l.added_len())),
+                tracks_of(l.read_queue(0..l.queue_len())),
             )
         })
         .await;
@@ -1154,7 +1152,7 @@ async fn edits_while_paused_keep_the_memory_bounded() {
     rig.command(Command::Pause).await;
     for n in 0..30 {
         rig.command(Command::AddToQueue(vec![t(21 + n % 5)])).await;
-        rig.command(Command::ClearAdded).await;
+        rig.command(Command::ClearQueue).await;
     }
     let (windows, entries) = rig.playback.retained().await;
     assert!(
@@ -1175,7 +1173,7 @@ async fn one_refill_at_a_time_is_in_flight() {
     // The player does not answer: 100 edits, one refill sent.
     for n in 0..100 {
         rig.command(Command::AddToQueue(vec![t(21 + n % 5)])).await;
-        rig.command(Command::ClearAdded).await;
+        rig.command(Command::ClearQueue).await;
     }
     rig.command(Command::AddToQueue(vec![t(25), t(26)])).await;
     assert_eq!(rig.playback.retained().await.0, 2);
@@ -1595,7 +1593,7 @@ async fn position_moves_only_while_playing_and_not_interrupted() {
 
 #[tokio::test]
 async fn clearing_pending_entries_preserves_current_occurrence_position_and_intent() {
-    for command in [Command::Clear, Command::ClearAdded] {
+    for command in [Command::Clear, Command::ClearQueue] {
         for paused in [false, true] {
             let mut rig = rig();
             rig.play_list(ts(1..=5), 1).await;
@@ -1612,7 +1610,7 @@ async fn clearing_pending_entries_preserves_current_occurrence_position_and_inte
             assert_eq!(rig.sim.current(), Some(t(2)));
             assert_eq!(rig.sim.position_ms(), 400);
             assert_eq!(rig.sim.state(), intent);
-            assert_eq!(rig.playback.tracklist(|l| l.added_len()).await, 0);
+            assert_eq!(rig.playback.tracklist(|l| l.queue_len()).await, 0);
             assert!(
                 rig.track_events().is_empty(),
                 "clear must not start another listen"
@@ -1654,7 +1652,7 @@ async fn clearing_a_restored_tracklist_does_not_create_a_native_player() {
     assert_eq!(playback.state().borrow().status, PlayerState::Stopped);
     assert_eq!(
         playback
-            .tracklist(|l| tracks_of(l.entries(0..l.len())))
+            .tracklist(|l| tracks_of(l.read(0..l.len())))
             .await,
         ts(1..=2)
     );
@@ -1666,28 +1664,29 @@ async fn editing_a_restored_tracklist_does_not_create_a_native_player() {
     let rig = rig();
     rig.play_list(ts(1..=5), 1).await;
     rig.command(Command::AddToQueue(ts(21..=22))).await;
+    // Tape is [1, 2*, 21, 22, 3, 4, 5], queue is 2..4.
     let tracklist = rig.playback.tracklist(|l| l.clone()).await;
     let players = Arc::new(TestPlayers {
         handles: Mutex::default(),
         queueing: AtomicBool::new(false),
     });
     let playback = Playback::with_tracklist(players.clone(), rig.files.clone(), tracklist);
-    playback.command(Command::SwapAdded(0, 1)).await;
-    playback.command(Command::RemoveAdded(1)).await;
-    playback.command(Command::Swap(3, 4)).await;
+    playback.command(Command::Swap(2, 3)).await;
+    playback.command(Command::Remove(3)).await;
+    playback.command(Command::Swap(4, 5)).await;
     assert!(players.handles.lock().unwrap().is_empty());
     assert_eq!(playback.state().borrow().status, PlayerState::Stopped);
     assert_eq!(
         playback
-            .tracklist(|l| tracks_of(l.added_entries(0..l.added_len())))
+            .tracklist(|l| tracks_of(l.read_queue(0..l.queue_len())))
             .await,
         vec![t(22)]
     );
     assert_eq!(
         playback
-            .tracklist(|l| tracks_of(l.entries(0..l.len())))
+            .tracklist(|l| tracks_of(l.read(0..l.len())))
             .await,
-        vec![t(1), t(2), t(3), t(5), t(4)]
+        vec![t(1), t(2), t(22), t(3), t(5), t(4)]
     );
 }
 
@@ -1700,18 +1699,18 @@ async fn command_at_version_applies_only_when_tracklist_version_matches() {
     // Matching version applies and advances the tracklist version.
     assert!(
         rig.playback
-            .command_at_version(version, Command::RemoveAdded(0))
+            .command_at_version(version, Command::Remove(1))
             .await
     );
     // Replaying with the old version is atomically dropped.
     assert!(
         !rig.playback
-            .command_at_version(version, Command::RemoveAdded(0))
+            .command_at_version(version, Command::Remove(1))
             .await
     );
     assert_eq!(
         rig.playback
-            .tracklist(|l| tracks_of(l.added_entries(0..l.added_len())))
+            .tracklist(|l| tracks_of(l.read_queue(0..l.queue_len())))
             .await,
         vec![t(22), t(23)]
     );

@@ -443,28 +443,30 @@ and `Seek` carries `PlayerVersion`, checked atomically against `tape-player`.
 
 A plain catalog track click (desktop) or tap (mobile) sends `PlayTrackNow(TrackId)`.
 It inserts the local track immediately after the tape head, or starts an empty tape,
-and plays it immediately. The added queue is preserved and no replacement request opens.
-The desktop track menu’s Play action uses `StartingAt`.
+and plays it immediately. Existing queued entries stay right after it and no replacement
+request opens. The desktop track menu’s Play action uses `StartingAt`.
 
-If upcoming tape or added entries remain, Play first publishes a replacement request ID.
+If upcoming entries remain, Play first publishes a replacement request ID.
 Both UIs ask before sending `ConfirmTracklistReplacement`; cancellation changes nothing.
 Confirmation consumes that ID once and plays the captured query. A newer request, queue
-edit or clear invalidates an older prompt. Tracklist clicks are navigation and need no
-confirmation. History alone does not require confirmation. Clearing the tracklist
-removes pending tape and added entries; clearing Queue removes only pending additions.
-Both keep the current track and its position, with playback continuing uninterrupted.
+edit or clear invalidates an older prompt. Tracklist clicks are navigation, never change
+the order of the tracklist, and need no confirmation. History alone does not require
+confirmation. Clearing the tracklist removes all upcoming entries; clearing Queue removes
+only upcoming manually queued entries. Both keep the current track and its position, with
+playback continuing uninterrupted.
 
 Each library has a device-local `tracklist.db` alongside its catalog. It stores frozen
-source IDs, ordering, edits, head and occurrence identities. Closing preserves it; reopening
-restores it stopped, without starting audio or rerunning source queries. Catalog IDs stream
-into bounded source batches. Tape and added views are paged; the default follows the head
-with 50 previous and 50 upcoming entries. `ReadTracklistPage` requests other pages.
+source IDs, a single unified sequence with `head` and `queue_end` pointers, edits, repeat
+mode and occurrence identities. Closing preserves it; reopening restores it stopped,
+without starting audio or rerunning source queries. Catalog IDs stream into bounded source
+batches. Both desktop and mobile tracklists infinite-scroll over the unified tape, loading
+bounded windows via `ReadTracklistPage` (`None` follows the head).
 
 `PlayNext(QueueSource)` and `AddToQueue(QueueSource)` accept a track, album, or tag (no artist),
 independently of the current view. Albums follow disc/track/title order; tags follow title order.
-Both use the catalog's ID tie breaker and include only local tracks. PlayNext prepends the whole
-block to the user's queue, preserving its internal order; AddToQueue appends it. Large tags
-remain on disk too. Queue commands without a tracklist are dropped and logged.
+Both use the catalog's ID tie breaker and include only local tracks. PlayNext inserts the whole block immediately after the head, preserving its internal order;
+AddToQueue inserts it at `queue_end.max(head + 1)`. Large tags remain on disk too. Queue
+commands without a tracklist are dropped and logged.
 
 One `Playback` per open library, for the library's whole life. Command
 handlers translate requests and publish confirmation/page changes. One session task

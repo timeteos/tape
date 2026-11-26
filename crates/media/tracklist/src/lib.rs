@@ -1,6 +1,16 @@
-//! The persisted tape, head and added queue (ADR 0007).
-//! Sources and sequence entries live in Turso; only scalar state and requested
-//! pages are resident. Random order uses a seeded Feistel permutation.
+//! The persisted unified tape, head and queue pointer (ADR 0007).
+//!
+//! One sequence `L` lives in Turso; only scalar state (`head`, `queue_end`,
+//! `len`, `repeat`) and requested pages are resident:
+//!
+//! - History: `L[0 .. head]`
+//! - Current: `L[head]`
+//! - Queue:   `L[head + 1 .. queue_end]` (empty when `queue_end == 0`)
+//! - Next up: `L[queue_end.max(head + 1) .. len]`
+//!
+//! Navigation (`next`, `previous`, `jump`) moves only `head` and never changes
+//! the order of the tracklist. Random order is applied at creation time via a
+//! seeded Feistel permutation.
 
 mod feistel;
 mod schema;
@@ -16,7 +26,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 pub use storage::{Result, Source, SourceBuilder};
-use storage::{Storage, execute, scalar, shift, value};
+use storage::{Storage, execute, scalar, shift, shift_range, value};
 use turso::{Connection, params};
 
 pub trait Track: Copy + Eq + Hash + Serialize + DeserializeOwned {}
@@ -29,23 +39,29 @@ pub enum Repeat {
     All,
     One,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Place {
-    Added(usize),
-    Tape(usize),
-}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct State {
     head: Option<usize>,
     len: usize,
-    added: usize,
-    shuffled: bool,
+    /// First index after the manual queue (`L[after_head .. queue_end]` is Queue).
+    /// Always `<= len`, and normalized to `0` whenever `queue_end <= after_head`
+    /// so draining or jumping past the queue never resurrects earlier tracks into Queue.
+    queue_end: usize,
     repeat: Repeat,
     version: u64,
-    seed: Option<u64>,
-    list_start: Option<usize>,
-    source: Option<u64>,
+}
+
+impl State {
+    fn after_head(&self) -> usize {
+        self.head.map_or(0, |h| h + 1)
+    }
+
+    fn normalize_queue_end(&mut self) {
+        if self.queue_end <= self.after_head() {
+            self.queue_end = 0;
+        }
+    }
 }
 
 pub struct Tracklist<T> {
@@ -95,7 +111,10 @@ impl<T: Track> Tracklist<T> {
     pub fn take_error(&self) -> Option<String> {
         self.error.lock().unwrap().take()
     }
-    fn read<R: Default>(&self, f: impl FnOnce(&Connection) -> Result<R>) -> R {
+    fn after_head(&self) -> usize {
+        self.state.after_head()
+    }
+    fn read_db<R: Default>(&self, f: impl FnOnce(&Connection) -> Result<R>) -> R {
         match f(&self.storage.connection.lock().unwrap()) {
             Ok(r) => r,
             Err(e) => {
@@ -105,24 +124,36 @@ impl<T: Track> Tracklist<T> {
         }
     }
     fn edit<R: Default>(&mut self, f: impl FnOnce(&Connection, &mut State) -> Result<R>) -> R {
+        self.edit_if(|c, s| Ok((true, f(c, s)?)))
+    }
+    fn edit_if<R: Default>(
+        &mut self,
+        f: impl FnOnce(&Connection, &mut State) -> Result<(bool, R)>,
+    ) -> R {
         let mut state = self.state.clone();
-        let result: Result<R> = {
+        let result: Result<(bool, R)> = {
             let c = self.storage.connection.lock().unwrap();
             (|| {
                 execute(&c, "BEGIN IMMEDIATE", ())?;
-                let result = f(&c, &mut state)?;
-                state.version += 1;
-                self.storage.save_state(serde_json::to_string(&state)?)?;
-                execute(&c, "COMMIT", ())?;
-                Ok(result)
+                let (changed, result) = f(&c, &mut state)?;
+                if changed {
+                    state.version += 1;
+                    self.storage.save_state(serde_json::to_string(&state)?)?;
+                    execute(&c, "COMMIT", ())?;
+                } else {
+                    execute(&c, "ROLLBACK", ())?;
+                }
+                Ok((changed, result))
             })()
             .inspect_err(|_| {
                 let _ = execute(&c, "ROLLBACK", ());
             })
         };
         match result {
-            Ok(r) => {
-                self.state = state;
+            Ok((changed, r)) => {
+                if changed {
+                    self.state = state;
+                }
                 r
             }
             Err(e) => {
@@ -132,12 +163,13 @@ impl<T: Track> Tracklist<T> {
         }
     }
 
-    /// Replace everything with a frozen source. Random starts at permutation zero.
-    pub fn play_source(&mut self, source: Source<T>, start: usize, seed: Option<u64>) -> Option<T> {
-        self.play_source_unless(source, start, seed, || false)
+    /// Create a tracklist from a frozen source, replacing everything.
+    /// Random order (`seed.is_some()`) starts at permutation zero.
+    pub fn create(&mut self, source: Source<T>, start: usize, seed: Option<u64>) -> Option<T> {
+        self.create_unless(source, start, seed, || false)
     }
-    /// Abort a long activation without replacing the previous committed tracklist.
-    pub fn play_source_unless(
+    /// Abort a long creation without replacing the previous committed tracklist.
+    pub fn create_unless(
         &mut self,
         source: Source<T>,
         start: usize,
@@ -159,7 +191,7 @@ impl<T: Track> Tracklist<T> {
             }
             execute(c, "DELETE FROM sequence", ())?;
             let mut insert = block_on(c.prepare(
-                "INSERT INTO sequence SELECT 0,?,id FROM records WHERE source=? AND ordinal=?",
+                "INSERT INTO sequence SELECT ?,id FROM records WHERE source=? AND ordinal=?",
             ))?;
             let permutation = seed.map(|seed| FeistelPermutation::new(source.len, seed));
             for p in 0..source.len {
@@ -170,22 +202,18 @@ impl<T: Track> Tracklist<T> {
                 block_on(insert.execute(params![p as i64, source.id as i64, ordinal as i64]))?;
             }
             s.len = source.len;
-            s.added = 0;
             s.head = Some(if seed.is_some() { 0 } else { start });
-            s.shuffled = seed.is_some();
-            s.seed = seed;
-            s.list_start = Some(0);
-            s.source = Some(source.id);
-            // Keep only records used by the new tape. Frozen source ordinals stay intact.
+            s.queue_end = 0;
             execute(
                 c,
                 "DELETE FROM records WHERE source IS NOT ?",
                 [source.id as i64],
             )?;
-            value(c, 0, s.head.unwrap())
+            value(c, s.head.unwrap())
         })
     }
-    pub fn play_list(&mut self, tracks: Vec<T>, start: usize, shuffle: Option<u64>) -> Option<T> {
+    /// Convenience wrapper around `create` for small in-memory lists.
+    pub fn create_list(&mut self, tracks: Vec<T>, start: usize, seed: Option<u64>) -> Option<T> {
         if start >= tracks.len() {
             return None;
         }
@@ -197,18 +225,20 @@ impl<T: Track> Tracklist<T> {
             }
         }
         match source.finish() {
-            Ok(source) => self.play_source(source, start, shuffle),
+            Ok(source) => self.create(source, start, seed),
             Err(e) => {
                 *self.error.lock().unwrap() = Some(e.to_string());
                 None
             }
         }
     }
+    /// Insert `track` immediately after the head (or at 0 if empty) and move
+    /// the head to it: "play next", then "next". Preserves the pending queue.
     pub fn play_track(&mut self, track: T) {
         let id = self.fresh_id();
         self.edit(|c, s| {
-            let at = s.head.map_or(0, |h| h + 1);
-            shift(c, 0, at, 1)?;
+            let at = s.after_head();
+            shift(c, at, 1)?;
             execute(
                 c,
                 "INSERT INTO records VALUES(?,NULL,NULL,?)",
@@ -216,19 +246,48 @@ impl<T: Track> Tracklist<T> {
             )?;
             execute(
                 c,
-                "INSERT INTO sequence VALUES(0,?,?)",
+                "INSERT INTO sequence VALUES(?,?)",
                 params![at as i64, id as i64],
             )?;
             s.len += 1;
-            if let Some(start) = &mut s.list_start
-                && *start >= at
-            {
-                *start += 1;
+            if s.queue_end > at {
+                s.queue_end += 1;
             }
             s.head = Some(at);
+            s.normalize_queue_end();
             Ok(())
         });
     }
+    /// Move an upcoming entry (`position >= after_head`) immediately after the
+    /// head and make it current in one transaction. Used only when a native
+    /// player advances past a concurrent edit so what the user inserted stays
+    /// ahead (ADR 0007, section 3).
+    pub fn bring_next(&mut self, position: usize) -> Option<T> {
+        let at = self.after_head();
+        if position >= self.len() || position < at {
+            return None;
+        }
+        if position == at {
+            return self.jump(at);
+        }
+        self.edit(|c, s| {
+            let record = scalar(c, "SELECT record FROM sequence WHERE pos=?", [position as i64])?;
+            execute(c, "DELETE FROM sequence WHERE pos=?", [position as i64])?;
+            shift_range(c, at, position, 1)?;
+            execute(
+                c,
+                "INSERT INTO sequence VALUES(?,?)",
+                params![at as i64, record],
+            )?;
+            if position >= s.queue_end && s.queue_end > at {
+                s.queue_end += 1;
+            }
+            s.head = Some(at);
+            s.normalize_queue_end();
+            value(c, at)
+        })
+    }
+
     pub fn current(&self) -> Option<T> {
         self.state.head.and_then(|h| self.get(h))
     }
@@ -238,83 +297,82 @@ impl<T: Track> Tracklist<T> {
     pub fn len(&self) -> usize {
         self.state.len
     }
+    pub fn history_len(&self) -> usize {
+        self.state.head.unwrap_or(0)
+    }
+    pub fn queue_len(&self) -> usize {
+        self.state.queue_end.saturating_sub(self.after_head())
+    }
+    pub fn upcoming_len(&self) -> usize {
+        self.state
+            .len
+            .saturating_sub(self.state.queue_end.max(self.after_head()))
+    }
     pub fn is_empty(&self) -> bool {
-        self.len() == 0 && self.added_len() == 0
+        self.len() == 0
     }
     pub fn has_upcoming(&self) -> bool {
-        self.added_len() > 0
-            || self
-                .state
-                .head
-                .map_or(!self.is_empty(), |h| h + 1 < self.len())
-    }
-    pub fn added_len(&self) -> usize {
-        self.state.added
+        self.after_head() < self.len()
     }
     pub fn get(&self, position: usize) -> Option<T> {
-        self.read(|c| value(c, 0, position))
+        self.read_db(|c| value(c, position))
     }
-    pub fn entries(&self, range: Range<usize>) -> Vec<T> {
-        self.read(|c| {
-            storage::entries(c, 0, range.start.min(self.len())..range.end.min(self.len()))
-        })
+    /// Read a bounded slice of the full tape `L[0..len]`.
+    pub fn read(&self, range: Range<usize>) -> Vec<T> {
+        let start = range.start.min(self.len());
+        let end = range.end.min(self.len());
+        self.read_db(|c| storage::entries(c, start..end))
     }
-    pub fn added_entries(&self, range: Range<usize>) -> Vec<T> {
-        self.read(|c| {
-            storage::entries(
-                c,
-                1,
-                range.start.min(self.added_len())..range.end.min(self.added_len()),
-            )
-        })
+    /// Read a bounded slice of History `L[0..head]`.
+    pub fn read_history(&self, range: Range<usize>) -> Vec<T> {
+        let len = self.history_len();
+        let start = range.start.min(len);
+        let end = range.end.min(len);
+        self.read_db(|c| storage::entries(c, start..end))
+    }
+    /// Read a bounded slice of Queue `L[after_head..queue_end]` (0-indexed within Queue).
+    pub fn read_queue(&self, range: Range<usize>) -> Vec<T> {
+        let base = self.after_head();
+        let len = self.queue_len();
+        let start = base + range.start.min(len);
+        let end = base + range.end.min(len);
+        self.read_db(|c| storage::entries(c, start..end))
+    }
+    /// Read a bounded slice of Next up `L[queue_end.max(after_head)..len]` (0-indexed within Next up).
+    pub fn read_upcoming(&self, range: Range<usize>) -> Vec<T> {
+        let base = self.state.queue_end.max(self.after_head());
+        let len = self.upcoming_len();
+        let start = base + range.start.min(len);
+        let end = base + range.end.min(len);
+        self.read_db(|c| storage::entries(c, start..end))
     }
     pub fn recent(&self, n: usize) -> Vec<T> {
-        let head = self.head().unwrap_or(0);
-        let mut entries = self.entries(head.saturating_sub(n)..head);
+        let head = self.history_len();
+        let mut entries = self.read(head.saturating_sub(n)..head);
         entries.reverse();
         entries
     }
     pub fn version(&self) -> u64 {
         self.state.version
     }
-    pub fn shuffled(&self) -> bool {
-        self.state.shuffled
-    }
     pub fn repeat(&self) -> Repeat {
         self.state.repeat
     }
-    #[doc(hidden)]
-    pub fn written_out(&self) -> usize {
-        0
-    }
     pub fn upcoming(&self, n: usize) -> Vec<T> {
-        let at = self.head().map_or(0, |h| h + 1);
-        let added = self.added_len();
-        let len = self.len() + added;
-        let wrap = self
-            .state
-            .list_start
-            .map_or(0, |start| if start >= at { start + added } else { start });
-        let mut p = at;
+        let len = self.len();
+        if len == 0 || n == 0 {
+            return Vec::new();
+        }
+        let mut p = self.after_head();
         let mut result = Vec::with_capacity(n.min(len));
         while result.len() < n {
             if p >= len {
-                if self.repeat() != Repeat::All || len == 0 {
+                if self.repeat() != Repeat::All {
                     break;
                 }
-                if wrap >= len {
-                    break;
-                }
-                p = wrap;
+                p = 0;
             }
-            let track = if p < at {
-                self.get(p)
-            } else if p < at + added {
-                self.read(|c| value(c, 1, p - at))
-            } else {
-                self.get(p - added)
-            };
-            if let Some(t) = track {
+            if let Some(t) = self.get(p) {
                 result.push(t);
             } else {
                 break;
@@ -323,71 +381,63 @@ impl<T: Track> Tracklist<T> {
         }
         result
     }
+
+    /// Move `head` to `p` without changing the order of the tracklist.
     pub fn jump(&mut self, p: usize) -> Option<T> {
         if p >= self.len() {
             return None;
         }
         self.edit(|c, s| {
             s.head = Some(p);
-            value(c, 0, p)
+            s.normalize_queue_end();
+            value(c, p)
         })
     }
+    /// Move `head` one step backward without changing the order of the tracklist.
     pub fn previous(&mut self) -> Option<T> {
         let h = self.head()?.checked_sub(1)?;
         self.jump(h)
     }
+    /// Move `head` one step forward without changing the order of the tracklist.
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<T> {
-        if self.added_len() > 0 {
-            return self.jump_added(0);
-        }
-        let at = self.head().map_or(0, |h| h + 1);
+        let at = self.after_head();
         if at < self.len() {
             self.jump(at)
-        } else if self.repeat() == Repeat::All {
-            self.jump(self.state.list_start.unwrap_or(0))
+        } else if self.repeat() == Repeat::All && self.len() > 0 {
+            self.jump(0)
         } else {
             None
         }
     }
-    pub fn jump_added(&mut self, index: usize) -> Option<T> {
-        if index >= self.added_len() {
-            return None;
-        }
-        self.edit(|c, s| {
-            let at = s.head.map_or(0, |h| h + 1);
-            let count = index + 1;
-            shift(c, 0, at, count as i64)?;
-            execute(
-                c,
-                "UPDATE sequence SET lane=0,pos=pos+? WHERE lane=1 AND pos<?",
-                params![at as i64, count as i64],
-            )?;
-            shift(c, 1, count, -(count as i64))?;
-            if let Some(start) = &mut s.list_start
-                && *start >= at
-            {
-                *start += count;
-            }
-            s.len += count;
-            s.added -= count;
-            s.head = Some(at + index);
-            value(c, 0, at + index)
-        })
-    }
+
+    /// Insert a frozen source into the Queue: immediately after `head` when
+    /// `next == true` (`PlayNext`), or at `queue_end.max(after_head)` when
+    /// `next == false` (`AddToQueue`).
     pub fn queue_source(&mut self, source: Source<T>, next: bool) {
         if source.is_empty() || !Arc::ptr_eq(&self.storage, &source.storage) {
             return;
         }
         self.edit(|c, s| {
-            let at = if next { 0 } else { s.added };
-            shift(c, 1, at, source.len as i64)?;
+            if scalar(
+                c,
+                "SELECT count(*) FROM records WHERE source=?",
+                [source.id as i64],
+            )? as usize
+                != source.len
+            {
+                return Err("source is no longer available".into());
+            }
+            let start = s.after_head();
+            let at = if next { start } else { s.queue_end.max(start) };
+            shift(c, at, source.len as i64)?;
             execute(
                 c,
-                "INSERT INTO sequence SELECT 1,ordinal+?,id FROM records WHERE source=?",
+                "INSERT INTO sequence SELECT ordinal+?,id FROM records WHERE source=?",
                 params![at as i64, source.id as i64],
             )?;
-            s.added += source.len;
+            s.len += source.len;
+            s.queue_end = s.queue_end.max(start) + source.len;
             Ok(())
         });
     }
@@ -410,109 +460,81 @@ impl<T: Track> Tracklist<T> {
     pub fn add_to_queue(&mut self, tracks: &[T]) {
         self.queue(tracks, false)
     }
-    fn place(&self, p: Place) -> Option<(i64, usize)> {
-        match p {
-            Place::Tape(p) if p < self.len() && Some(p) != self.head() => Some((0, p)),
-            Place::Added(p) if p < self.added_len() => Some((1, p)),
-            _ => None,
-        }
-    }
-    pub fn swap_places(&mut self, a: Place, b: Place) -> bool {
-        let (Some((al, a)), Some((bl, b))) = (self.place(a), self.place(b)) else {
+
+    /// Exchange two non-current entries on the tape. `queue_end` stays put so
+    /// swapping across the Queue / Next up boundary moves entries between them.
+    pub fn swap(&mut self, a: usize, b: usize) -> bool {
+        if a >= self.len() || b >= self.len() || Some(a) == self.head() || Some(b) == self.head() {
             return false;
-        };
+        }
         self.edit(|c, _| {
-            let x = scalar(
+            let x = scalar(c, "SELECT record FROM sequence WHERE pos=?", [a as i64])?;
+            let y = scalar(c, "SELECT record FROM sequence WHERE pos=?", [b as i64])?;
+            execute(
                 c,
-                "SELECT record FROM sequence WHERE lane=? AND pos=?",
-                params![al, a as i64],
-            )?;
-            let y = scalar(
-                c,
-                "SELECT record FROM sequence WHERE lane=? AND pos=?",
-                params![bl, b as i64],
+                "UPDATE sequence SET record=? WHERE pos=?",
+                params![y, a as i64],
             )?;
             execute(
                 c,
-                "UPDATE sequence SET record=? WHERE lane=? AND pos=?",
-                params![y, al, a as i64],
-            )?;
-            execute(
-                c,
-                "UPDATE sequence SET record=? WHERE lane=? AND pos=?",
-                params![x, bl, b as i64],
+                "UPDATE sequence SET record=? WHERE pos=?",
+                params![x, b as i64],
             )?;
             Ok(true)
         })
     }
-    pub fn swap(&mut self, a: usize, b: usize) -> bool {
-        self.swap_places(Place::Tape(a), Place::Tape(b))
-    }
-    pub fn swap_added(&mut self, a: usize, b: usize) -> bool {
-        self.swap_places(Place::Added(a), Place::Added(b))
-    }
+    /// Remove an upcoming entry (`p >= after_head`).
     pub fn remove(&mut self, p: usize) -> Option<T> {
-        if p >= self.len() || p < self.head().map_or(0, |h| h + 1) {
+        if p >= self.len() || p < self.after_head() {
             return None;
         }
-        self.remove_at(0, p)
-    }
-    pub fn remove_added(&mut self, p: usize) -> Option<T> {
-        if p >= self.added_len() {
-            return None;
-        }
-        self.remove_at(1, p)
-    }
-    fn remove_at(&mut self, lane: i64, p: usize) -> Option<T> {
         self.edit(|c, s| {
-            let t = value(c, lane, p)?;
-            execute(
-                c,
-                "DELETE FROM sequence WHERE lane=? AND pos=?",
-                params![lane, p as i64],
-            )?;
-            shift(c, lane, p + 1, -1)?;
-            if lane == 0 {
-                s.len -= 1;
-                if let Some(start) = &mut s.list_start
-                    && *start > p
-                {
-                    *start -= 1;
-                }
-            } else {
-                s.added -= 1;
+            let t = value(c, p)?;
+            execute(c, "DELETE FROM sequence WHERE pos=?", [p as i64])?;
+            shift(c, p + 1, -1)?;
+            s.len -= 1;
+            if s.queue_end > p {
+                s.queue_end -= 1;
             }
+            s.normalize_queue_end();
             Ok(t)
         })
     }
-    pub fn clear_added(&mut self) {
-        if self.added_len() > 0 {
-            self.edit(|c, s| {
-                execute(c, "DELETE FROM sequence WHERE lane=1", ())?;
-                s.added = 0;
-                Ok(())
-            });
+    /// Remove all entries currently in Queue (`L[after_head..queue_end]`),
+    /// preserving history, current and Next up.
+    pub fn clear_queue(&mut self) {
+        let start = self.after_head();
+        if self.state.queue_end <= start {
+            return;
         }
+        self.edit(|c, s| {
+            let old_end = s.queue_end;
+            let count = old_end - start;
+            execute(
+                c,
+                "DELETE FROM sequence WHERE pos>=? AND pos<?",
+                params![start as i64, old_end as i64],
+            )?;
+            shift(c, old_end, -(count as i64))?;
+            s.len -= count;
+            s.queue_end = 0;
+            Ok(())
+        });
     }
-    /// Remove pending tape and added entries, preserving history and current.
+    /// Remove all upcoming entries (Queue and Next up), preserving history and current.
     pub fn clear_upcoming(&mut self) {
         if !self.has_upcoming() {
             return;
         }
         self.edit(|c, s| {
-            let end = s.head.map_or(0, |head| head + 1);
-            execute(
-                c,
-                "DELETE FROM sequence WHERE lane=1 OR (lane=0 AND pos>=?)",
-                [end as i64],
-            )?;
+            let end = s.after_head();
+            execute(c, "DELETE FROM sequence WHERE pos>=?", [end as i64])?;
             s.len = end;
-            s.added = 0;
-            s.list_start = s.list_start.filter(|start| *start < end);
+            s.queue_end = 0;
             Ok(())
         });
     }
-
+    /// Empty the entire tracklist, keeping `repeat` and `version`.
     pub fn clear(&mut self) {
         self.edit(|c, s| {
             execute(c, "DELETE FROM sequence", ())?;
@@ -527,107 +549,63 @@ impl<T: Track> Tracklist<T> {
             Ok(())
         });
     }
-    pub fn find(&self, track: T) -> Option<Place> {
-        self.read(|c| {
-            let at=self.head().map_or(0,|head|head+1);
-            let mut statement=block_on(c.prepare_cached("SELECT lane,pos FROM sequence JOIN records ON records.id=sequence.record WHERE value=? ORDER BY lane DESC, CASE WHEN lane=1 OR pos>=? THEN 0 ELSE 1 END,pos LIMIT 1"))?;
-            let mut rows=block_on(statement.query(params![serde_json::to_string(&track)?,at as i64]))?;
-            block_on(rows.next())?.map(|row|{
-                let position=row.get::<i64>(1)? as usize;
-                Ok(if row.get::<i64>(0)?==1{Place::Added(position)}else{Place::Tape(position)})
-            }).transpose()
+
+    pub fn find(&self, track: T) -> Option<usize> {
+        self.read_db(|c| {
+            let at = self.after_head();
+            let mut statement = block_on(c.prepare_cached(
+                "SELECT pos FROM sequence JOIN records ON records.id=sequence.record
+                 WHERE value=?
+                 ORDER BY CASE WHEN pos>=? THEN 0 ELSE 1 END, pos
+                 LIMIT 1",
+            ))?;
+            let mut rows =
+                block_on(statement.query(params![serde_json::to_string(&track)?, at as i64]))?;
+            block_on(rows.next())?
+                .map(|row| Ok(row.get::<i64>(0)? as usize))
+                .transpose()
         })
     }
     pub fn forget(&mut self, track: T) {
         self.forget_matching(|t| *t == track)
     }
     pub fn forget_matching(&mut self, matches: impl Fn(&T) -> bool) {
-        self.edit(|c, s| {
-            // Compact each lane in one pass, with only one decoded record resident.
-            for lane in 0..=1 {
-                let len = if lane == 0 { s.len } else { s.added };
-                let mut removed = 0;
-                let mut before = 0;
-                let mut before_start = 0;
-                for p in 0..len {
-                    if let Some(t) = value::<T>(c, lane, p)?
-                        && matches(&t)
-                    {
-                        execute(
-                            c,
-                            "DELETE FROM sequence WHERE lane=? AND pos=?",
-                            params![lane, p as i64],
-                        )?;
-                        removed += 1;
-                        if lane == 0 && s.list_start.is_some_and(|start| p < start) {
-                            before_start += 1;
-                        }
-                        if lane == 0 && s.head.is_some_and(|h| p < h) {
-                            before += 1;
-                        }
-                    } else if removed > 0 {
-                        execute(
-                            c,
-                            "UPDATE sequence SET pos=? WHERE lane=? AND pos=?",
-                            params![(p - removed) as i64, lane, p as i64],
-                        )?;
+        self.edit_if(|c, s| {
+            // Compact in one pass, with only one decoded record resident.
+            let mut removed = 0;
+            let mut before_head = 0;
+            let mut before_queue_end = 0;
+            for p in 0..s.len {
+                if let Some(t) = value::<T>(c, p)?
+                    && matches(&t)
+                {
+                    execute(c, "DELETE FROM sequence WHERE pos=?", [p as i64])?;
+                    removed += 1;
+                    if p < s.queue_end {
+                        before_queue_end += 1;
                     }
-                }
-                if lane == 0 {
-                    s.len -= removed;
-                    s.list_start = s.list_start.and_then(|start| {
-                        (start - before_start < s.len).then_some(start - before_start)
-                    });
-                    s.head = s
-                        .head
-                        .and_then(|h| (s.len > 0).then(|| (h - before).min(s.len - 1)));
-                } else {
-                    s.added -= removed;
+                    if s.head.is_some_and(|h| p < h) {
+                        before_head += 1;
+                    }
+                } else if removed > 0 {
+                    execute(
+                        c,
+                        "UPDATE sequence SET pos=? WHERE pos=?",
+                        params![(p - removed) as i64, p as i64],
+                    )?;
                 }
             }
-            Ok(())
+            if removed == 0 {
+                return Ok((false, ()));
+            }
+            s.len -= removed;
+            s.queue_end -= before_queue_end;
+            s.head = s
+                .head
+                .and_then(|h| (s.len > 0).then(|| (h - before_head).min(s.len - 1)));
+            s.normalize_queue_end();
+            Ok((true, ()))
         })
-    }
-    pub fn set_shuffle(&mut self, seed: Option<u64>) {
-        let at = self.head().map_or(0, |h| h + 1);
-        let count = self.len() - at.min(self.len());
-        self.edit(|c, s| {
-            execute(c, schema::REORDER_SQL, ())?;
-            execute(c, "DELETE FROM reorder", ())?;
-            if let Some(seed) = seed {
-                let permutation = FeistelPermutation::new(count, seed);
-                let mut insert = block_on(c.prepare(
-                    "INSERT INTO reorder SELECT ?,record FROM sequence WHERE lane=0 AND pos=?",
-                ))?;
-                for position in 0..count {
-                    block_on(insert.execute(params![
-                        (at + position) as i64,
-                        (at + permutation.permute(position)) as i64,
-                    ]))?;
-                }
-            } else {
-                // Equal generic values take their original canonical places in turn.
-                // Occurrence values include their identity and are therefore distinct.
-                execute(c, "WITH base AS (
-                    SELECT value,ordinal,row_number() OVER(PARTITION BY value ORDER BY ordinal) AS copy
-                    FROM records WHERE source=?
-                ), ahead AS (
-                    SELECT sequence.pos,record,value,
-                        row_number() OVER(PARTITION BY value ORDER BY sequence.pos) AS copy
-                    FROM sequence JOIN records ON records.id=sequence.record WHERE lane=0 AND pos>=?
-                ) INSERT INTO reorder
-                SELECT row_number() OVER(ORDER BY base.ordinal,ahead.pos)-1+?,ahead.record
-                FROM ahead LEFT JOIN base ON base.value=ahead.value AND base.copy=ahead.copy",
-                    params![s.source.map(|id| id as i64), at as i64, at as i64],
-                )?;
-            }
-            execute(c, "DELETE FROM sequence WHERE lane=0 AND pos>=?", [at as i64])?;
-            execute(c, "INSERT INTO sequence SELECT 0,pos,record FROM reorder", ())?;
-            execute(c, "DELETE FROM reorder", ())?;
-            s.shuffled = seed.is_some();
-            s.seed = seed;
-            Ok(())
-        });
     }
 
     pub fn set_repeat(&mut self, repeat: Repeat) {
@@ -646,7 +624,7 @@ impl<T: Track> Clone for Tracklist<T> {
         let from = self.storage.connection.lock().unwrap();
         let to = copy.storage.connection.lock().unwrap();
         execute(&to, "BEGIN", ()).unwrap();
-        for (table, columns) in [("records", 4), ("sequence", 3)] {
+        for (table, columns) in [("records", 4), ("sequence", 2)] {
             let mut rows = block_on(from.query(format!("SELECT * FROM {table}"), ())).unwrap();
             while let Some(row) = block_on(rows.next()).unwrap() {
                 if columns == 4 {
@@ -664,12 +642,8 @@ impl<T: Track> Clone for Tracklist<T> {
                 } else {
                     execute(
                         &to,
-                        "INSERT INTO sequence VALUES(?,?,?)",
-                        params![
-                            row.get::<i64>(0).unwrap(),
-                            row.get::<i64>(1).unwrap(),
-                            row.get::<i64>(2).unwrap()
-                        ],
+                        "INSERT INTO sequence VALUES(?,?)",
+                        params![row.get::<i64>(0).unwrap(), row.get::<i64>(1).unwrap()],
                     )
                     .unwrap();
                 }

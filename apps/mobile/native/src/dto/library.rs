@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use tape_app::{
     AlbumRowViewModel, AlbumViewModel, ArtistRowViewModel, ArtistViewModel, CatalogVersion,
     CatalogViewModel, CollectionAvailability, CollectionState, DevicePlatform, FileStatus,
-    LibraryInfoViewModel, ListingRail, RequestType, SortValue, StatusViewModel, TrackRowViewModel,
-    TracklistVersion, TracklistViewModel,
+    LibraryInfoViewModel, ListingRail, Repeat, RequestType, SortValue, StatusViewModel,
+    TrackRowViewModel, TracklistVersion, TracklistViewModel,
 };
 use tape_core::{AlbumSort, TrackSort};
 
@@ -565,25 +565,28 @@ impl From<tape_app::DeviceSyncViewModel> for DeviceSyncDto {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub enum TracklistPlaceKindDto {
-    Tape,
-    Added,
+pub enum RepeatDto {
+    Off,
+    All,
+    One,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[cfg_attr(test, ts(rename = "TracklistPlace"))]
-pub struct TracklistPlaceDto {
-    pub kind: TracklistPlaceKindDto,
-    pub index: u32,
+impl From<Repeat> for RepeatDto {
+    fn from(value: Repeat) -> Self {
+        match value {
+            Repeat::Off => Self::Off,
+            Repeat::All => Self::All,
+            Repeat::One => Self::One,
+        }
+    }
 }
 
-impl From<TracklistPlaceDto> for tape_player::Place {
-    fn from(place: TracklistPlaceDto) -> Self {
-        match place.kind {
-            TracklistPlaceKindDto::Tape => Self::Tape(place.index as usize),
-            TracklistPlaceKindDto::Added => Self::Added(place.index as usize),
+impl From<RepeatDto> for Repeat {
+    fn from(value: RepeatDto) -> Self {
+        match value {
+            RepeatDto::Off => Self::Off,
+            RepeatDto::All => Self::All,
+            RepeatDto::One => Self::One,
         }
     }
 }
@@ -597,7 +600,7 @@ pub struct TracklistEntryDto {
     pub artwork_path: Option<String>,
     pub duration_ms: Option<u64>,
     pub file: FileStatusDto,
-    pub place: TracklistPlaceDto,
+    pub position: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -610,10 +613,8 @@ pub struct TracklistDto {
     pub visible_end: u32,
     pub rows: Vec<TracklistEntryDto>,
     pub head: Option<u32>,
-    pub added_count: u32,
-    pub added_start: u32,
-    pub added_end: u32,
-    pub added: Vec<TracklistEntryDto>,
+    pub queue_len: u32,
+    pub repeat: RepeatDto,
 }
 
 fn range_bounds(range: std::ops::Range<usize>) -> MobileBridgeResult<(u32, u32)> {
@@ -961,27 +962,16 @@ impl TryFrom<TracklistViewModel> for TracklistDto {
 
     fn try_from(value: TracklistViewModel) -> MobileBridgeResult<Self> {
         let (visible_start, visible_end) = range_bounds(value.visible_range)?;
-        let (added_start, added_end) = range_bounds(value.added_range)?;
         Ok(Self {
             version: value.version,
             replacement: value.replacement.map(|id| id.to_string()),
             total_count: u32::try_from(value.total_count)?,
             visible_start,
             visible_end,
-            rows: tracklist_entries(
-                value.rows,
-                visible_start..visible_end,
-                TracklistPlaceKindDto::Tape,
-            ),
+            rows: tracklist_entries(value.rows, visible_start..visible_end),
             head: value.head.map(u32::try_from).transpose()?,
-            added_count: u32::try_from(value.added_count)?,
-            added_start,
-            added_end,
-            added: tracklist_entries(
-                value.added,
-                added_start..added_end,
-                TracklistPlaceKindDto::Added,
-            ),
+            queue_len: u32::try_from(value.queue_len)?,
+            repeat: value.repeat.into(),
         })
     }
 }
@@ -989,18 +979,17 @@ impl TryFrom<TracklistViewModel> for TracklistDto {
 fn tracklist_entries(
     rows: Vec<TrackRowViewModel>,
     positions: std::ops::Range<u32>,
-    kind: TracklistPlaceKindDto,
 ) -> Vec<TracklistEntryDto> {
     rows.into_iter()
         .zip(positions)
-        .map(|(track, index)| TracklistEntryDto {
+        .map(|(track, position)| TracklistEntryDto {
             id: track.id.0,
             title: track.title,
             artist: track.artist,
             artwork_path: track.artwork_path.map(|path| path.display().to_string()),
             duration_ms: track.duration_ms,
             file: (&track.file).into(),
-            place: TracklistPlaceDto { kind, index },
+            position,
         })
         .collect()
 }

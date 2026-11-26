@@ -13,6 +13,8 @@ const icons = {
   pause: require("../../../../assets/icons/player_pause.svg") as string,
   next: require("../../../../assets/icons/player_next.svg") as string,
   previous: require("../../../../assets/icons/player_previous.svg") as string,
+  repeat: require("../../../../assets/icons/repeat.svg") as string,
+  repeatOne: require("../../../../assets/icons/repeat_one.svg") as string,
   shuffle: require("../../../../assets/icons/shuffle.svg") as string,
   download: require("../../../../assets/icons/arrow_down.svg") as string,
   sliders: require("../../../../assets/icons/sliders.svg") as string,

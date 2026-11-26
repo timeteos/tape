@@ -10,7 +10,7 @@
   Native confirmation UI
   has not been validated on devices.
 - Date: 2026-11-04
-- Revised: 2026-11-13 (tracklist commands, storage and persistence)
+- Revised: 2026-11-26
 
 ## Context
 
@@ -70,33 +70,61 @@ holds. It owns navigation and editing rules; the app connects it to database
 storage without giving the tracklist or player a dependency on the catalog
 ([0002](0002-crate-layout.md)).
 
-- A **tape** and a **head**: the track under the head plays; left of it,
-  the history (tracks jumped over included); right of it, the tracks still
-  to come from the source the user started, in canonical or random order.
-- The tracks **added** by the user, separate from the tape: `PlayNext`
-  prepends a source to them, `AddToQueue` appends one. Each source keeps
-  its internal canonical order. Added entries play before the rest of the
-  tape and take their place just after the head when reached. The UI shows
-  them separately.
-- Previous, Next and clicking an existing tracklist entry move through the
-  tracklist. Clicking inside it requires no replacement confirmation.
-- Swaps may cross history, upcoming tape and added entries. The current
-  entry cannot be swapped. Occurrence identity follows the entry through
-  a swap, rather than belonging to its position.
+- A **unified tape** `L`, a **head** (`head`), and a **queue pointer**
+  (`queue_end`):
+  - History: `L[0..head]`
+  - Current: `L[head]`
+  - Queue: `L[head + 1..queue_end]` (empty when `queue_end <= head + 1`)
+  - Next up: `L[queue_end.max(head + 1)..len]`
+- Tracks **manually queued** by the user live directly on `L`: `PlayNext`
+  inserts a source immediately after `head` and advances `queue_end`;
+  `AddToQueue` inserts one at `queue_end.max(head + 1)` and advances
+  `queue_end`. Each source keeps its internal canonical order. Because
+  manually queued entries stay in place on `L` rather than migrating
+  between two separate lanes, `Previous` and `Next` are exact inverses
+  (for example, listening to `X` with queued `A, B` and later `C`: moving
+  to `A`, hitting `Previous` to `X`, and hitting `Next` returns to `A`,
+  then `B`, then `C`). If the user steps `Previous` past `X` to an earlier
+  track `W` while `queue_end` lies ahead, `X` sits inside `L[head + 1..queue_end]`
+  so the UI's Queue-then-Next-up display still matches exact playback order.
+- **Hard invariant — navigation never reorders the tracklist**: `Previous`,
+  `Next`, and clicking any track on the tracklist (`jump(position)`) move
+  only `head` and must never change the order of the tracklist. Jumping
+  past Queue entries leaves them in place in history before the new head,
+  just like any other skipped track, and normalizes `queue_end` to `0` once
+  the Queue is drained or passed so later backward navigation or `Repeat::All`
+  wraps never resurrect earlier tracks into Queue. Clicking inside the
+  tracklist requires no replacement confirmation. The sole sanctioned
+  reorder on advance is `bring_next(position)`, used by `Playback::follow_to`
+  when the native player has already advanced to a prepared item past a
+  concurrent insertion so what the user inserted stays ahead (section 3).
+- **Random order at creation**: `Order::Random` materializes a seeded
+  Feistel permutation into `sequence` when the tracklist is created.
+- **Repeat controls**: `Repeat` (`Off`, `All`, `One`) is carried in
+  `TracklistViewModel` and toggled from the desktop player bar and the
+  mobile Now Playing controls.
+- Swaps (`swap(a, b)`) may cross history, Queue and Next up. The current
+  entry cannot be swapped. Occurrence identity follows the entry through a
+  swap; `queue_end` stays put so swapping across the Queue / Next up
+  boundary moves an entry into or out of Queue.
 
-The existing editing and navigation operations remain available:
+The tracklist operations are:
 
 | Operation | Effect |
 |---|---|
-| `next()`, `previous()`, `jump(position)` | Move the head through the tape |
-| `jump_added(index)` | Move to an added entry; it and the added entries before it take their place on the tape after the head |
-| `swap`, `swap_added`, swaps across components | Exchange entries, including history; neither entry may be current |
-| `remove(position)` | Remove an upcoming tape entry |
-| `remove_added`, `clear_added` | Remove one or all pending added entries |
+| `create(source, start, seed)` | Replace the tracklist with a frozen source (canonical or seeded Feistel random order); `queue_end = 0` |
+| `play_track(track)` | Insert immediately after `head` and move `head` to it, keeping pending Queue entries right after |
+| `play_next` / `add_to_queue` / `queue_source` | Insert at `head + 1` or `queue_end.max(head + 1)` and advance `queue_end` |
+| `next()`, `previous()`, `jump(position)` | Move only `head` along `L`; never change tracklist order |
+| `bring_next(position)` | Move an upcoming entry to `head + 1` and make it current (native player catch-up on concurrent edits) |
+| `swap(a, b)` | Exchange any two non-current entries in `L`; `queue_end` stays put |
+| `remove(position)` | Remove an upcoming entry (`position > head`) |
+| `clear_queue()` | Remove `L[head + 1..queue_end]`; keep history, current and Next up |
+| `clear_upcoming()` (UI Clear) | Remove all upcoming entries (`L[head + 1..]`); keep history, current occurrence and playback position |
+| `clear()` | Empty all stored entries; used for a complete reset |
 | `forget(track)` | Remove unavailable occurrences, including history; move on if the current entry is removed |
-| `set_shuffle(seed)` | Shuffle upcoming tape or restore its source order; leave history, current and added entries in place |
-| `clear_upcoming()` (UI Clear) | Remove pending tape and added entries; keep history, current occurrence and playback position |
-| `clear()` | Reset all stored entries; used for a complete reset, not the UI queue-clear action |
+| `set_repeat(repeat)` | Set `Repeat::Off`, `Repeat::All` or `Repeat::One` |
+| `read_history(range)`, `read_queue(range)`, `read_upcoming(range)`, `read(range)` | Bounded range reads over each section or the unified tape |
 
 #### UI intent and replacement
 
@@ -154,13 +182,13 @@ model rebuilt from the operation log. Closing the library or the process
 must not erase it. Reopening restores the saved logical tracklist without
 rerunning its source queries.
 
-Persist enough to reconstruct the same tracklist: frozen source membership
-and canonical order, shuffle seed, tape and added ordering, edits, history,
-head and occurrence identities, and repeat/shuffle modes. Duplicate tracks
-remain distinct occurrences. Restoring or reading another page must not
-assign new identities to existing entries. Persist each structural edit
-atomically, including moves between added entries and the tape, so a restart
-does not duplicate or lose an entry partway through an operation.
+Persist enough to reconstruct the same tracklist: frozen source records,
+the unified materialized sequence ordering, edits, `head`, `queue_end`,
+occurrence identities, and repeat mode. Duplicate tracks remain distinct
+occurrences. Restoring or reading another page must not assign new
+identities to existing entries. Persist each structural edit atomically
+so a restart does not duplicate or lose an entry partway through an
+operation.
 UI Clear removes pending entries from the saved tracklist, retaining history
 and the current occurrence. It neither stops nor restarts the native player:
 a conditional window refill preserves the playing item and its position.
@@ -193,15 +221,17 @@ not the random-access mechanism. `StartingAt` locates the clicked track's
 ordinal without loading its prefix into memory.
 
 Keep the tracklist's navigation and editing capabilities, including swaps
-across components. Reads must support bounded ranges for both tape and
-added entries; requiring the whole added queue as a resident slice is
-incompatible with this storage requirement.
-Rust reads use `entries(range)`, `added_entries(range)` and `added_len()`;
-track values support serde for storage. The database is `tracklist.db`
-alongside this device's library catalog. Its `records` table holds frozen
-source values and ordinals, `sequence` holds tape/added positions and record
-references, and `state` holds the head and scalar modes. Positions are
-explicit on disk in this first implementation; edits may shift a suffix.
+across history, Queue and Next up. Reads must support bounded ranges over
+the unified tape without loading the full sequence into RAM; both desktop
+and mobile tracklists use infinite scroll over the full virtualized list
+rather than manual page buttons.
+Rust reads use `read(range)`, `read_history(range)`, `read_queue(range)`
+and `read_upcoming(range)`; track values support serde for storage. The
+database is `tracklist.db` alongside this device's library catalog. Its
+`records` table holds frozen source values and ordinals, `sequence` holds
+unified tape positions `(pos, record)`, and `state` holds `head`,
+`queue_end`, `len`, `repeat` and scalar metadata. Positions are explicit on
+disk in this first implementation; edits may shift a suffix.
 
 Restoration starts stopped; audio starts on an explicit user action. Restoring
 the seek offset and system media-button resumption after process death remain

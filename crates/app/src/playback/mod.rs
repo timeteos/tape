@@ -52,8 +52,7 @@ pub(crate) enum PlaybackRequest {
     PlayTrackNow(TrackId),
     AddToQueue(QueueSource),
     ReadPage {
-        tape_start: Option<usize>,
-        added_start: usize,
+        start: Option<usize>,
     },
     Confirm {
         request_id: u64,
@@ -119,14 +118,8 @@ impl PlaybackRequest {
                     replace,
                 });
             }
-            PlaybackCommand::ReadTracklistPage {
-                tape_start,
-                added_start,
-            } => {
-                return Some(Self::ReadPage {
-                    tape_start,
-                    added_start,
-                });
+            PlaybackCommand::ReadTracklistPage { start } => {
+                return Some(Self::ReadPage { start });
             }
             PlaybackCommand::Seek {
                 version,
@@ -135,16 +128,6 @@ impl PlaybackRequest {
                 return Some(Self::Seek {
                     version,
                     position_ms,
-                });
-            }
-            PlaybackCommand::SwapTracklistPlaces {
-                version,
-                first,
-                second,
-            } => {
-                return Some(Self::TracklistCommand {
-                    version,
-                    command: Command::SwapPlaces(first, second),
                 });
             }
             PlaybackCommand::ActivateTracklistEntry { version, position } => {
@@ -163,26 +146,10 @@ impl PlaybackRequest {
                     command: Command::Swap(first, second),
                 });
             }
-            PlaybackCommand::ActivateQueuedEntry { version, index } => {
+            PlaybackCommand::RemoveTracklistEntry { version, position } => {
                 return Some(Self::TracklistCommand {
                     version,
-                    command: Command::JumpAdded(index),
-                });
-            }
-            PlaybackCommand::SwapQueuedEntries {
-                version,
-                first,
-                second,
-            } => {
-                return Some(Self::TracklistCommand {
-                    version,
-                    command: Command::SwapAdded(first, second),
-                });
-            }
-            PlaybackCommand::RemoveQueuedEntry { version, index } => {
-                return Some(Self::TracklistCommand {
-                    version,
-                    command: Command::RemoveAdded(index),
+                    command: Command::Remove(position),
                 });
             }
             PlaybackCommand::Resume => Command::Play,
@@ -191,8 +158,9 @@ impl PlaybackRequest {
             PlaybackCommand::TogglePlayback => Command::Toggle,
             PlaybackCommand::Previous => Command::Previous,
             PlaybackCommand::Skip => Command::Next,
+            PlaybackCommand::SetRepeat(repeat) => Command::SetRepeat(repeat),
             PlaybackCommand::ClearTracklist => Command::Clear,
-            PlaybackCommand::ClearQueue => Command::ClearAdded,
+            PlaybackCommand::ClearQueue => Command::ClearQueue,
         };
         Some(Self::Transport(command))
     }
@@ -232,16 +200,12 @@ fn collection_intent(page: &Page) -> ops::PlaySource {
 /// Resolve one captured request, in the playback worker's queue order.
 pub(crate) async fn handle(state: &AppState, request: PlaybackRequest) -> Result<(), AppError> {
     match request {
-        PlaybackRequest::ReadPage {
-            tape_start,
-            added_start,
-        } => {
+        PlaybackRequest::ReadPage { start } => {
             state.tracklist_page.send_if_modified(|page| {
-                let next = (tape_start, added_start);
-                if *page == next {
+                if *page == start {
                     false
                 } else {
-                    *page = next;
+                    *page = start;
                     true
                 }
             });
@@ -307,19 +271,14 @@ pub(crate) async fn handle(state: &AppState, request: PlaybackRequest) -> Result
             let Some(expected) = state.tracklist_versions.raw_for(version) else {
                 return Ok(());
             };
-            let cancels_confirmation = matches!(
-                command,
-                Command::Swap(..)
-                    | Command::SwapAdded(..)
-                    | Command::SwapPlaces(..)
-                    | Command::RemoveAdded(..)
-            );
+            let cancels_confirmation =
+                matches!(command, Command::Swap(..) | Command::Remove(..));
             if state.playback.command_at_version(expected, command).await && cancels_confirmation {
                 cancel_confirmation(state);
             }
         }
         PlaybackRequest::Transport(command) => {
-            if matches!(command, Command::Clear | Command::ClearAdded) {
+            if matches!(command, Command::Clear | Command::ClearQueue) {
                 cancel_confirmation(state);
             }
             transport(state, command).await;
@@ -395,10 +354,10 @@ async fn play_from_view(
         return Ok(());
     }
     state.tracklist_page.send_if_modified(|page| {
-        if *page == (None, 0) {
+        if page.is_none() {
             false
         } else {
-            *page = (None, 0);
+            *page = None;
             true
         }
     });
@@ -666,31 +625,23 @@ fn playback_state(status: tape_player::PlayerState) -> crate::PlaybackState {
 
 async fn tracklist_view_model(
     state: &AppState,
-    (tape_page, added_page): (Option<usize>, usize),
+    tape_page: Option<usize>,
 ) -> Result<Option<(u64, TracklistViewModel)>, AppError> {
-    let (raw_version, total_count, head, start, ids, added_count, added_start, added_ids) = state
+    let (raw_version, total_count, head, start, ids, queue_len, repeat) = state
         .playback
         .tracklist(|tracklist| {
             let start = tape_page
                 .unwrap_or_else(|| tracklist.head().unwrap_or(0).saturating_sub(TRACKLIST_ROWS))
                 .min(tracklist.len().saturating_sub(1));
             let end = if tape_page.is_some() {
-                start + TRACKLIST_ROWS
+                start + TRACKLIST_ROWS * 2
             } else {
                 tracklist.head().unwrap_or(0) + TRACKLIST_ROWS + 1
             }
             .min(tracklist.len());
-            let added_start = added_page.min(tracklist.added_len().saturating_sub(1));
             let ids: Vec<TrackId> = tracklist
-                .entries(start..end)
+                .read(start..end)
                 .into_iter()
-                .map(|entry| TrackId::from(entry.track))
-                .collect();
-            let added =
-                tracklist.added_entries(added_start..added_start.saturating_add(TRACKLIST_ROWS));
-            let added_ids: Vec<TrackId> = added
-                .iter()
-                .take(TRACKLIST_ROWS)
                 .map(|entry| TrackId::from(entry.track))
                 .collect();
             (
@@ -699,9 +650,8 @@ async fn tracklist_view_model(
                 tracklist.head(),
                 start,
                 ids,
-                tracklist.added_len(),
-                added_start,
-                added_ids,
+                tracklist.queue_len(),
+                tracklist.repeat(),
             )
         })
         .await;
@@ -709,7 +659,6 @@ async fn tracklist_view_model(
         return Ok(None);
     };
     let rows = track_rows_for_queue(state, &ids).await?;
-    let added = track_rows_for_queue(state, &added_ids).await?;
     Ok(Some((
         raw_version,
         TracklistViewModel {
@@ -719,9 +668,8 @@ async fn tracklist_view_model(
             visible_range: start..start + rows.len(),
             rows,
             head,
-            added_range: added_start..added_start + added.len(),
-            added,
-            added_count,
+            queue_len,
+            repeat,
         },
     )))
 }

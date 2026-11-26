@@ -154,6 +154,8 @@ pub(crate) struct TapeRoot {
     /// How long the app takes to answer a window of rows, per listing.
     pub(crate) row_load_times: crate::components::track_list::LoadTimes,
     pub(crate) tracklist_scroll_handle: UniformListScrollHandle,
+    /// Last tracklist page start requested while infinite-scrolling; cleared when a new page arrives.
+    pub(crate) requested_tracklist_page: Option<Option<usize>>,
     pub(crate) rails: Rails,
     /// The scrollbar of the playback queue.
     pub(crate) tracklist_scrollbar: ScrollbarState,
@@ -304,6 +306,7 @@ impl TapeRoot {
             row_motion: Default::default(),
             row_load_times: Default::default(),
             tracklist_scroll_handle: UniformListScrollHandle::default(),
+            requested_tracklist_page: None,
             rails: Rails::default(),
             tracklist_scrollbar: ScrollbarState::default(),
             session_tasks: Vec::new(),

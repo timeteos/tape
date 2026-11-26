@@ -8,8 +8,6 @@ import type {
 } from "./types";
 import * as bridge from "tape-mobile-bridge";
 
-export type { TracklistPlace } from "tape-mobile-bridge";
-
 /** What a download or a removal is about: a kind and an id ("" for the library). */
 export type Scope = {
   kind: "track" | "file" | "album" | "artist" | "tags" | "library";

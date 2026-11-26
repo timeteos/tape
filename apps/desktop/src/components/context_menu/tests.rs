@@ -37,7 +37,7 @@ fn track_menu(ids: &[&str], playable: bool) -> TrackContextMenuContext {
 
 #[test]
 fn the_menu_of_one_track_ends_with_the_deletion() {
-    let entries = track_entries(&track_menu(&["a"], true), true);
+    let entries = track_entries(&track_menu(&["a"], true), true, true);
     assert_eq!(
         lines(&entries),
         [
@@ -65,16 +65,21 @@ fn the_menu_of_one_track_ends_with_the_deletion() {
             }
         ))
     );
+    // Without a queue, "Add to queue" is omitted.
+    assert_eq!(
+        lines(&track_entries(&track_menu(&["a"], true), true, false))[..3],
+        ["Play", "Play next", "-"]
+    );
     // A track that is not here is not played or queued.
     assert_eq!(
-        lines(&track_entries(&track_menu(&["a"], false), true))[..3],
+        lines(&track_entries(&track_menu(&["a"], false), true, true))[..3],
         ["~Play", "~Play next", "~Add to queue"]
     );
 }
 
 #[test]
 fn the_menu_of_a_selection_adds_to_a_tag_and_deletes_them_all() {
-    let entries = track_entries(&track_menu(&["a", "b", "c"], true), true);
+    let entries = track_entries(&track_menu(&["a", "b", "c"], true), true, false);
     assert_eq!(
         lines(&entries),
         [
@@ -127,7 +132,7 @@ fn the_menu_of_an_album_queues_downloads_tags_and_deletes() {
         position: point(px(0.), px(0.)),
     };
     assert_eq!(
-        lines(&album_entries(&menu, true)),
+        lines(&album_entries(&menu, true, true)),
         [
             "Play next",
             "Add to queue",
@@ -139,17 +144,12 @@ fn the_menu_of_an_album_queues_downloads_tags_and_deletes() {
             "Delete from library…",
         ]
     );
-    // Nothing here and nothing to play: only the tag and the deletion act.
+    // Nothing here and nothing to play: only the tag and the deletion act, and Add to queue is hidden.
     let mut empty = menu.clone();
     empty.album.files = files(10, 0);
     assert_eq!(
-        lines(&album_entries(&empty, false))[..4],
-        [
-            "~Play next",
-            "~Add to queue",
-            "Download",
-            "~Remove from this device"
-        ]
+        lines(&album_entries(&empty, false, false))[..3],
+        ["~Play next", "Download", "~Remove from this device"]
     );
 }
 
@@ -166,7 +166,7 @@ fn the_menu_of_a_tag_ends_with_its_deletion() {
         },
         position: point(px(0.), px(0.)),
     };
-    let entries = tag_entries(&menu, true);
+    let entries = tag_entries(&menu, true, true);
     assert_eq!(
         lines(&entries),
         [
@@ -177,6 +177,10 @@ fn the_menu_of_a_tag_ends_with_its_deletion() {
             "-",
             "Delete tag…",
         ]
+    );
+    assert_eq!(
+        lines(&tag_entries(&menu, true, false))[..2],
+        ["Play next", "~Download tag"]
     );
     let Some(Entry::Item { action, .. }) = entries.last() else {
         panic!("no last item");
@@ -231,7 +235,7 @@ fn the_entries_count_and_weigh_the_tracks() {
 fn play_from_the_panel_keeps_the_artist_source() {
     let mut menu = track_menu(&["a"], true);
     menu.panel_page = Some(Page::Artist(ArtistId::from("artist")));
-    assert!(track_entries(&menu, false).contains(&Entry::item(
+    assert!(track_entries(&menu, false, false).contains(&Entry::item(
         "Play",
         true,
         MenuAction::Play {
