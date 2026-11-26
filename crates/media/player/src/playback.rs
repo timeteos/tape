@@ -23,7 +23,6 @@ use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use tape_core::ops::TrackId;
-use tape_tracklist::Place;
 use tokio::sync::{Mutex, broadcast, mpsc, watch};
 
 use crate::{
@@ -89,7 +88,6 @@ pub struct PlaybackState {
     /// The tracklist's version: the UI reads the part it shows when it
     /// changes.
     pub version: u64,
-    pub shuffled: bool,
     pub repeat: Repeat,
     /// The position in the current track.
     pub position: Position,
@@ -209,7 +207,7 @@ impl Core {
         if self.tracklist.repeat() == Repeat::One {
             1
         } else {
-            (self.tracklist.len() + self.tracklist.added_len()).max(1)
+            self.tracklist.len().max(1)
         }
     }
 }
@@ -233,15 +231,11 @@ fn starts_or_queues(command: &Command) -> bool {
 fn edits_only(command: &Command) -> bool {
     matches!(
         command,
-        Command::SwapPlaces(..)
-            | Command::Swap(..)
+        Command::Swap(..)
             | Command::Remove(_)
-            | Command::SwapAdded(..)
-            | Command::RemoveAdded(_)
-            | Command::ClearAdded
+            | Command::ClearQueue
             | Command::Clear
             | Command::Forget(_)
-            | Command::SetShuffle(_)
             | Command::SetRepeat(_)
     )
 }
@@ -283,7 +277,6 @@ impl Playback {
             current: tracklist.current().map(|o| o.track),
             current_occurrence: initial_occurrence.map(|_| initial_revision),
             version: tracklist.version(),
-            shuffled: tracklist.shuffled(),
             repeat: tracklist.repeat(),
             ..PlaybackState::default()
         };
@@ -363,7 +356,6 @@ impl Playback {
                         Command::Play
                             | Command::Toggle
                             | Command::Jump(_)
-                            | Command::JumpAdded(_)
                             | Command::Next
                             | Command::Previous
                     )))
@@ -513,7 +505,6 @@ impl Inner {
             current: core.tracklist.current().map(|o| o.track),
             current_occurrence,
             version: core.tracklist.version(),
-            shuffled: core.tracklist.shuffled(),
             repeat: core.tracklist.repeat(),
             position: Position {
                 ms: position_ms.unwrap_or(0),
@@ -704,29 +695,25 @@ impl Inner {
         if !entry.copy {
             let occurrence = entry.occurrence;
             let tracklist = &mut core.tracklist;
-            match tracklist.find(occurrence) {
-                Some(Place::Added(index)) => {
-                    tracklist.remove_added(index);
-                    tracklist.play_track(occurrence);
+            match (tracklist.find(occurrence), tracklist.head()) {
+                (Some(position), Some(head)) if position <= head => {
+                    // Behind: the list went round, or it was swapped behind.
+                    // (At the head, it is there already.)
+                    if position != head {
+                        tracklist.jump(position);
+                    }
                 }
-                Some(Place::Tape(position)) => {
-                    let head = tracklist.head().unwrap_or(0);
-                    if position <= head {
-                        // Behind: the list went round, or it was swapped
-                        // behind. (At the head, it is there already.)
-                        if position != head {
-                            tracklist.jump(position);
-                        }
-                    } else if position == head + 1 && tracklist.added_len() == 0 {
+                (Some(position), head) => {
+                    let next_pos = head.map_or(0, |h| h + 1);
+                    if position == next_pos {
                         tracklist.next();
                     } else {
-                        tracklist.remove(position);
-                        tracklist.play_track(occurrence);
+                        tracklist.bring_next(position);
                     }
                 }
                 // The user removed it meanwhile: it is heard, so it is on
                 // the tape again, once.
-                None => tracklist.play_track(occurrence),
+                (None, _) => tracklist.play_track(occurrence),
             }
         }
         core.playing = Some(entry.id);
@@ -968,7 +955,7 @@ impl Inner {
             } => {
                 if core
                     .tracklist
-                    .play_source_unless(source, start, shuffle, || *self.closing.borrow())
+                    .create_unless(source, start, shuffle, || *self.closing.borrow())
                     .is_some()
                     && !*self.closing.borrow()
                 {
@@ -979,17 +966,13 @@ impl Inner {
                 core.tracklist.queue_source(source, next);
                 self.refresh(core).await;
             }
-            Command::SwapPlaces(a, b) => {
-                core.tracklist.swap_places(a, b);
-                self.refresh(core).await;
-            }
             Command::PlayList {
                 tracks,
                 start,
                 shuffle,
             } => {
                 let tracks = Self::occurrences(core, &tracks);
-                if core.tracklist.play_list(tracks, start, shuffle).is_some() {
+                if core.tracklist.create_list(tracks, start, shuffle).is_some() {
                     self.start(core, true).await;
                 }
             }
@@ -1000,11 +983,6 @@ impl Inner {
             }
             Command::Jump(position) => {
                 if core.tracklist.jump(position).is_some() {
-                    self.start(core, true).await;
-                }
-            }
-            Command::JumpAdded(index) => {
-                if core.tracklist.jump_added(index).is_some() {
                     self.start(core, true).await;
                 }
             }
@@ -1045,24 +1023,12 @@ impl Inner {
                 core.tracklist.remove(position);
                 self.refresh(core).await;
             }
-            Command::SwapAdded(a, b) => {
-                core.tracklist.swap_added(a, b);
-                self.refresh(core).await;
-            }
-            Command::RemoveAdded(index) => {
-                core.tracklist.remove_added(index);
-                self.refresh(core).await;
-            }
-            Command::ClearAdded => {
-                core.tracklist.clear_added();
+            Command::ClearQueue => {
+                core.tracklist.clear_queue();
                 self.refresh(core).await;
             }
             Command::Forget(track) => {
                 core.tracklist.forget_matching(|o| o.track == track);
-                self.refresh(core).await;
-            }
-            Command::SetShuffle(seed) => {
-                core.tracklist.set_shuffle(seed);
                 self.refresh(core).await;
             }
             Command::SetRepeat(repeat) => {

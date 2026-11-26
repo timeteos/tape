@@ -8,11 +8,10 @@ use tape_app::{
     TagCommand, TagSelection, TapeApp, TracklistVersion,
 };
 use tape_core::{AlbumSort, AlbumSortOrder, Placement, TagId, TrackId, TrackSort, TrackSortOrder};
-use tape_player::Place;
 
 use crate::dto::{
     AlbumSortAttributeDto, AppStateDto, DownloadPlanDto, LibraryGroupByDto, ListeningStatsDto,
-    RemovalPlanDto, StatsPeriodDto, StorageDto, TrackSortAttributeDto, TracklistPlaceDto,
+    RemovalPlanDto, RepeatDto, StatsPeriodDto, StorageDto, TrackSortAttributeDto,
 };
 use crate::observer::{ObserverHandle, SnapshotCallback};
 use crate::{MobileBridgeError, MobileBridgeResult};
@@ -123,24 +122,26 @@ pub enum PlaybackBridgeCommand {
         position_ms: u64,
     },
     ReadTracklistPage {
-        tape_start: Option<u32>,
-        added_start: u32,
+        start: Option<u32>,
     },
     ActivateTracklistEntry {
         #[cfg_attr(test, ts(type = "TracklistVersion"))]
         version: TracklistVersion,
-        place: TracklistPlaceDto,
+        position: u32,
     },
-    SwapTracklistPlaces {
+    SwapTracklistEntries {
         #[cfg_attr(test, ts(type = "TracklistVersion"))]
         version: TracklistVersion,
-        first: TracklistPlaceDto,
-        second: TracklistPlaceDto,
+        first: u32,
+        second: u32,
     },
-    RemoveQueuedEntry {
+    RemoveTracklistEntry {
         #[cfg_attr(test, ts(type = "TracklistVersion"))]
         version: TracklistVersion,
-        index: u32,
+        position: u32,
+    },
+    SetRepeat {
+        repeat: RepeatDto,
     },
 }
 
@@ -306,32 +307,29 @@ impl MobileBridge {
                 version,
                 position_ms,
             },
-            ReadTracklistPage {
-                tape_start,
-                added_start,
-            } => PlaybackCommand::ReadTracklistPage {
-                tape_start: tape_start.map(|index| index as usize),
-                added_start: added_start as usize,
+            ReadTracklistPage { start } => PlaybackCommand::ReadTracklistPage {
+                start: start.map(|index| index as usize),
             },
-            ActivateTracklistEntry { version, place } => match Place::from(place) {
-                Place::Tape(position) => {
-                    PlaybackCommand::ActivateTracklistEntry { version, position }
+            ActivateTracklistEntry { version, position } => {
+                PlaybackCommand::ActivateTracklistEntry {
+                    version,
+                    position: position as usize,
                 }
-                Place::Added(index) => PlaybackCommand::ActivateQueuedEntry { version, index },
-            },
-            SwapTracklistPlaces {
+            }
+            SwapTracklistEntries {
                 version,
                 first,
                 second,
-            } => PlaybackCommand::SwapTracklistPlaces {
+            } => PlaybackCommand::SwapTracklistEntries {
                 version,
-                first: Place::from(first),
-                second: Place::from(second),
+                first: first as usize,
+                second: second as usize,
             },
-            RemoveQueuedEntry { version, index } => PlaybackCommand::RemoveQueuedEntry {
+            RemoveTracklistEntry { version, position } => PlaybackCommand::RemoveTracklistEntry {
                 version,
-                index: index as usize,
+                position: position as usize,
             },
+            SetRepeat { repeat } => PlaybackCommand::SetRepeat(repeat.into()),
         };
         self.dispatch_app(AppCommand::Playback(command))
     }

@@ -195,7 +195,8 @@ fn removal_entry(plan: Option<&RemovalPlan>) -> (String, bool) {
 
 /// The entries of a menu for tracks: of one track, or of a selection.
 /// `can_queue`: the tracklist is not empty.
-fn track_entries(menu: &TrackContextMenuContext, can_queue: bool) -> Vec<Entry> {
+/// `has_queue`: the manual Queue has at least one upcoming entry.
+fn track_entries(menu: &TrackContextMenuContext, can_queue: bool, has_queue: bool) -> Vec<Entry> {
     let name = tracks_name(&menu.tracks, &menu.track_title);
     let scope = tracks_scope(&menu.tracks);
     let (download_label, can_download) = download_entry(menu.download.as_ref());
@@ -263,7 +264,7 @@ fn track_entries(menu: &TrackContextMenuContext, can_queue: bool) -> Vec<Entry> 
                 },
             )
         };
-        [
+        let mut entries = vec![
             Entry::item(
                 "Play",
                 menu.playable,
@@ -274,12 +275,13 @@ fn track_entries(menu: &TrackContextMenuContext, can_queue: bool) -> Vec<Entry> 
                 },
             ),
             queue("Play next", true),
-            queue("Add to queue", false),
-            Entry::Separator,
-        ]
-        .into_iter()
-        .chain(files)
-        .chain([
+        ];
+        if has_queue {
+            entries.push(queue("Add to queue", false));
+        }
+        entries.push(Entry::Separator);
+        entries.extend(files);
+        entries.extend([
             Entry::item(
                 "Edit metadata…",
                 true,
@@ -292,8 +294,8 @@ fn track_entries(menu: &TrackContextMenuContext, can_queue: bool) -> Vec<Entry> 
             ),
             Entry::Separator,
             delete,
-        ])
-        .collect()
+        ]);
+        entries
     }
 }
 
@@ -302,6 +304,7 @@ fn track_entries(menu: &TrackContextMenuContext, can_queue: bool) -> Vec<Entry> 
 fn collection_entries(
     files: &CollectionFiles,
     can_queue: bool,
+    has_queue: bool,
     source: QueueSource,
     scope: DownloadScope,
     name: String,
@@ -317,9 +320,11 @@ fn collection_entries(
             },
         )
     };
-    vec![
-        queue("Play next", true),
-        queue("Add to queue", false),
+    let mut entries = vec![queue("Play next", true)];
+    if has_queue {
+        entries.push(queue("Add to queue", false));
+    }
+    entries.extend([
         Entry::item(
             download.to_owned(),
             files.tracks > files.local + files.downloading,
@@ -330,16 +335,18 @@ fn collection_entries(
             files.local > 0,
             MenuAction::Remove { scope, name },
         ),
-    ]
+    ]);
+    entries
 }
 
-fn album_entries(menu: &AlbumContextMenu, can_queue: bool) -> Vec<Entry> {
+fn album_entries(menu: &AlbumContextMenu, can_queue: bool, has_queue: bool) -> Vec<Entry> {
     let album = &menu.album;
     let name = format!("\"{}\"", album.title);
     let scope = DownloadScope::Album(album.id.clone());
     let mut entries = collection_entries(
         &album.files,
         can_queue,
+        has_queue,
         QueueSource::Album(album.id.clone()),
         scope.clone(),
         name.clone(),
@@ -366,12 +373,13 @@ fn album_entries(menu: &AlbumContextMenu, can_queue: bool) -> Vec<Entry> {
     entries
 }
 
-fn tag_entries(menu: &TagContextMenu, can_queue: bool) -> Vec<Entry> {
+fn tag_entries(menu: &TagContextMenu, can_queue: bool, has_queue: bool) -> Vec<Entry> {
     let tag = &menu.tag;
     let name = format!("\"{}\"", tag.name);
     let mut entries = collection_entries(
         &tag.files,
         can_queue,
+        has_queue,
         QueueSource::Tag(tag.id.clone()),
         DownloadScope::Tags(vec![tag.id.clone()]),
         name.clone(),
@@ -543,7 +551,11 @@ impl TapeRoot {
         menu: &TagContextMenu,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let entries = tag_entries(menu, self.tracklist_view.total_count > 0);
+        let entries = tag_entries(
+            menu,
+            self.tracklist_view.total_count > 0,
+            self.tracklist_view.queue_len > 0,
+        );
         self.render_menu("tag-context-menu", menu.position, entries, cx)
     }
 
@@ -552,7 +564,11 @@ impl TapeRoot {
         menu: &AlbumContextMenu,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let entries = album_entries(menu, self.tracklist_view.total_count > 0);
+        let entries = album_entries(
+            menu,
+            self.tracklist_view.total_count > 0,
+            self.tracklist_view.queue_len > 0,
+        );
         self.render_menu("album-context-menu", menu.position, entries, cx)
     }
 
@@ -561,7 +577,11 @@ impl TapeRoot {
         menu: &TrackContextMenuContext,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let entries = track_entries(menu, self.tracklist_view.total_count > 0);
+        let entries = track_entries(
+            menu,
+            self.tracklist_view.total_count > 0,
+            self.tracklist_view.queue_len > 0,
+        );
         self.render_menu("track-context-menu", menu.position, entries, cx)
     }
 }

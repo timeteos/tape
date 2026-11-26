@@ -394,3 +394,98 @@ fn consumption_drives_events_and_refill_checks() {
     drop(sender);
     worker.join().unwrap();
 }
+
+#[tokio::test]
+async fn playback_with_desktop_worker_repeats_one_track() {
+    use crate::{Playback, PlaybackEvent, PlayerFactory, Repeat, Tracks};
+    use std::pin::Pin;
+    use std::sync::Mutex;
+
+    struct TestTracks;
+    impl Tracks for TestTracks {
+        fn item<'a>(
+            &'a self,
+            track: TrackId,
+        ) -> Pin<Box<dyn std::future::Future<Output = Option<Item>> + Send + 'a>> {
+            Box::pin(async move {
+                let mut item = item(0);
+                item.track = track;
+                Some(item)
+            })
+        }
+    }
+
+    struct TestFactory {
+        shared: Arc<Shared>,
+        consumer: Mutex<Option<rtrb::Consumer<Sample>>>,
+        worker: Mutex<Option<thread::JoinHandle<()>>>,
+    }
+    impl PlayerFactory for TestFactory {
+        fn create(&self) -> Result<crate::NewPlayer, String> {
+            let (producer, consumer) = rtrb::RingBuffer::new(48_000);
+            let (commands, receiver) = mpsc::channel();
+            let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
+            let state = self.shared.clone();
+            let handle = thread::spawn(move || {
+                run(receiver, ((), producer, 48_000, 2), state, events_tx, || {
+                    Err("no test device".into())
+                })
+            });
+            *self.consumer.lock().unwrap() = Some(consumer);
+            *self.worker.lock().unwrap() = Some(handle);
+            Ok((
+                Box::new(DesktopPlayer {
+                    commands,
+                    shared: self.shared.clone(),
+                }),
+                events_rx,
+            ))
+        }
+    }
+
+    let shared = Arc::new(Shared::default());
+    let factory = Arc::new(TestFactory {
+        shared: shared.clone(),
+        consumer: Mutex::new(None),
+        worker: Mutex::new(None),
+    });
+    let playback = Playback::new(factory.clone(), Arc::new(TestTracks));
+    let mut events = playback.events();
+    let t1 = TrackId(OpId::new(DeviceId(1), 1));
+    let t2 = TrackId(OpId::new(DeviceId(1), 2));
+    // Start on the last track (head = 1) with Repeat::One toggled mid-track, then seek near EOF.
+    playback
+        .command(crate::Command::PlayList {
+            tracks: vec![t1, t2],
+            start: 1,
+            shuffle: None,
+        })
+        .await;
+    let mut consumer = factory.consumer.lock().unwrap().take().unwrap();
+    wait(|| consumer.slots() >= 1024 && shared.playing.load(Ordering::Acquire));
+
+    let mut out = [0.0f32; 512];
+    render(&mut out, &mut consumer, &shared);
+    // Switch to Repeat::All then Repeat::One mid-track (as the desktop UI cycles).
+    playback.command(crate::Command::SetRepeat(Repeat::All)).await;
+    playback.command(crate::Command::SetRepeat(Repeat::One)).await;
+    playback.command(crate::Command::Seek(950)).await;
+
+    let mut started = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.len() < 4 && Instant::now() < deadline {
+        render(&mut out, &mut consumer, &shared);
+        tokio::task::yield_now().await;
+        while let Ok(ev) = events.try_recv() {
+            if let PlaybackEvent::Started { track, .. } = ev {
+                started.push(track);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    playback.close().await;
+    if let Some(worker) = factory.worker.lock().unwrap().take() {
+        worker.join().unwrap();
+    }
+    assert_eq!(started, vec![t2, t2, t2, t2], "expected t2 to repeat");
+}

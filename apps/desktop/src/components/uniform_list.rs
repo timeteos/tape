@@ -1,8 +1,8 @@
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
-    Hitbox, InspectorElementId, InteractiveElement, Interactivity, IntoElement, LayoutId, Overflow,
-    Pixels, Point, StatefulInteractiveElement, UniformListScrollHandle, Window, point, px,
-    relative, size,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, DeferredScrollToItem, Element, ElementId,
+    GlobalElementId, Hitbox, InspectorElementId, InteractiveElement, Interactivity, IntoElement,
+    LayoutId, Overflow, Pixels, Point, ScrollStrategy, StatefulInteractiveElement,
+    UniformListScrollHandle, Window, point, px, relative, size,
 };
 use smallvec::SmallVec;
 use std::{cmp, rc::Rc};
@@ -203,6 +203,16 @@ impl Element for UniformList {
                     ListScrollHandle::Uniform(handle) => {
                         update_scroll_content(handle, bounds.size, content_size);
                         if item_count > 0 && item_height > px(0.0) {
+                            if let Some(request) = handle.0.borrow_mut().deferred_scroll_to_item.take()
+                            {
+                                apply_deferred_scroll(
+                                    request,
+                                    &mut scroll_offset,
+                                    item_count,
+                                    item_height,
+                                    bounds.size,
+                                );
+                            }
                             clamp_scroll_offset(
                                 handle,
                                 &mut scroll_offset,
@@ -290,6 +300,36 @@ fn update_scroll_content(
         contents,
     });
     state.y_flipped = false;
+}
+
+fn apply_deferred_scroll(
+    request: DeferredScrollToItem,
+    offset: &mut Point<Pixels>,
+    item_count: usize,
+    item_height: Pixels,
+    viewport: gpui::Size<Pixels>,
+) {
+    let index = request.item_index.min(item_count - 1);
+    let item_top = item_height * index as f32;
+    let item_bottom = item_top + item_height;
+    let margin = item_height * request.offset as f32;
+    let viewport_top = -offset.y;
+    let viewport_bottom = viewport_top + viewport.height;
+    let target_top = match request.strategy {
+        ScrollStrategy::Top => item_top - margin,
+        ScrollStrategy::Center => item_top + item_height * 0.5 - viewport.height * 0.5,
+        ScrollStrategy::Bottom => item_bottom - viewport.height + margin,
+        ScrollStrategy::Nearest => {
+            if item_top < viewport_top + margin {
+                item_top - margin
+            } else if item_bottom > viewport_bottom - margin {
+                item_bottom - viewport.height + margin
+            } else {
+                viewport_top
+            }
+        }
+    };
+    offset.y = -target_top;
 }
 
 fn clamp_scroll_offset(

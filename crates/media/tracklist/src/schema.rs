@@ -1,4 +1,4 @@
-//! The tracklist's disk-backed sources, playback order and saved head.
+//! The tracklist's disk-backed sources, unified playback sequence and saved head.
 
 #[derive(toasty::Model)]
 #[table = "records"]
@@ -14,9 +14,8 @@ pub(crate) struct Record {
 
 #[derive(toasty::Model)]
 #[table = "sequence"]
-#[key(lane, pos)]
 pub(crate) struct Sequence {
-    pub(crate) lane: i64,
+    #[key]
     pub(crate) pos: i64,
     #[index]
     pub(crate) record: i64,
@@ -30,8 +29,4 @@ pub(crate) struct SavedState {
     pub(crate) value: String,
 }
 
-pub(crate) const VERSION: i64 = 1;
-
-// Scratch space used only while applying a shuffle to the active sequence.
-pub(crate) const REORDER_SQL: &str =
-    "CREATE TEMP TABLE IF NOT EXISTS reorder(pos INTEGER PRIMARY KEY, record INTEGER)";
+pub(crate) const VERSION: i64 = 2;

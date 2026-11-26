@@ -186,6 +186,7 @@ impl TapeRoot {
             app.tracklist.updates,
             |this, next_view, cx| {
                 this.tracklist_view = next_view;
+                this.requested_tracklist_page = None;
                 this.local_error = None;
                 cx.notify();
             },

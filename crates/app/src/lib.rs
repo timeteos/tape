@@ -67,3 +67,4 @@ pub use tape_core::ops::DevicePlatform;
 pub use tape_device_name::{DeviceNameProvider, SystemDeviceName};
 
 pub use tape_notifications::{Notifications, Permission as NotificationPermission};
+pub use tape_player::Repeat;

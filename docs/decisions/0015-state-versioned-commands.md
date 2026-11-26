@@ -16,11 +16,10 @@ Several commands depend on the state the UI was showing when the user acted:
   ranges and sort toggles apply to the listing on screen; `Play` starts playback
   of the current catalog view (listing or detail page) without making the UI
   reconstruct the query or track list.
-- **Tracklist** (`ActivateTracklistEntry`, `ActivateQueuedEntry`,
-  `SwapTracklistPlaces`, `SwapTracklistEntries`, `SwapQueuedEntries`,
-  `RemoveQueuedEntry`): all reference zero-based positions in the tape or added
-  queue. If the track advances or another edit lands first, those indices point
-  to different entries.
+- **Tracklist** (`ActivateTracklistEntry`, `SwapTracklistEntries`,
+  `RemoveTracklistEntry`): all reference zero-based positions on the unified
+  tracklist tape. If the track advances or another edit lands first, those
+  indices point to different entries.
 - **Player** (`Seek`): a millisecond offset is meaningful only for the track
   occurrence the user was scrubbing. If the track advances to the next song
   before `Seek` runs, applying the offset seeks into the wrong track.
@@ -99,11 +98,8 @@ state currently shown on screen:
     captures the view's query, before queueing to the playback worker)
 - **Requires `TracklistVersion`:**
   - `PlaybackCommand::ActivateTracklistEntry { version, position }`
-  - `PlaybackCommand::ActivateQueuedEntry { version, index }`
-  - `PlaybackCommand::SwapTracklistPlaces { version, first, second }`
   - `PlaybackCommand::SwapTracklistEntries { version, first, second }`
-  - `PlaybackCommand::SwapQueuedEntries { version, first, second }`
-  - `PlaybackCommand::RemoveQueuedEntry { version, index }`
+  - `PlaybackCommand::RemoveTracklistEntry { version, position }`
 - **Requires `PlayerVersion`:**
   - `PlaybackCommand::Seek { version, position_ms }`
 
@@ -117,7 +113,7 @@ user intent remain unversioned:
   carries its one-shot `request_id`), `TagCommand::*`, `FileCommand::*`,
   `DeviceCommand::*`, `ImportCommand::*`.
 - Relative transport controls: `Resume`, `Pause`, `Stop`, `TogglePlayback`,
-  `Previous`, `Skip`, `ClearTracklist`, `ClearQueue`.
+  `Previous`, `Skip`, `SetRepeat`, `ClearTracklist`, `ClearQueue`.
 
 `ClosePage` is intentionally unversioned: on mobile, opening an album or artist
 page and immediately tapping Back before the page snapshot arrives sends
@@ -127,7 +123,7 @@ drop fast Back taps.
 `ReadTracklistPage` is likewise intentionally unversioned: it is a non-mutating
 viewport read on the single tracklist (unlike `SetRange`, which selects a slice
 of whichever listing happens to be active). Leaving it unversioned guarantees
-that resetting to follow-head (`tape_start: None`) when closing the mobile
+that resetting to follow-head (`start: None`) when closing the mobile
 tracklist screen is never dropped after a quick tap-then-back, and lets
 `publish_loop` remain the sole publisher of `TracklistViewModel`.
 

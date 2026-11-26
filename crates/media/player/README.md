@@ -33,10 +33,10 @@ It publishes the saved current entry while stopped; the first user Play or navig
 creates the native player. `source()` prepares frozen sources with stable occurrence IDs;
 `PlaySource` replaces and `QueueSource` inserts them. The app owns replacement confirmation.
 Closing Playback stops audio without clearing the saved tracklist.
-`Command::Clear` removes pending tape and added entries, keeping history and the
-current occurrence. Like `ClearAdded`, it only refills the native window and
+`Command::Clear` removes all upcoming entries, keeping history and the
+current occurrence. Like `ClearQueue`, it only refills the native window and
 preserves playback status and position. Both, and the other commands that only
-edit the tracklist (swaps, removals, forgetting, shuffle and repeat), also work
+edit the tracklist (swaps, removals, forgetting and repeat), also work
 before a restored native player has been created, without creating one.
 
 ## `SimPlayer`

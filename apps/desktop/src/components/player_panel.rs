@@ -5,7 +5,7 @@ use gpui::{
     Animation, AnimationExt, Context, MouseButton, MouseDownEvent, ObjectFit, SharedString, canvas,
     div, ease_out_quint, px, relative, rems,
 };
-use tape_app::PlaybackState;
+use tape_app::{PlaybackState, Repeat};
 
 use crate::components::track_list::artwork;
 use crate::components::ui::{FLUSH_KEY_SIZE, Key, StripForm, h_flex, key_strip, mono, v_flex};
@@ -165,22 +165,42 @@ impl TapeRoot {
                             .child(div().flex_none().child(remaining_label)),
                     ),
             )
-            // ── Tracklist key ──
-            .child(key_strip(
-                StripForm::FlushRight,
-                [Key::new(
-                    "queue-toggle",
-                    Some(Box::new(cx.listener(|this, _, _, cx| {
-                        this.toggle_tracklist_panel();
-                        cx.notify();
-                    }))),
+            // ── Repeat + Tracklist keys ──
+            .child({
+                let repeat = self.tracklist_view.repeat;
+                let repeat_icon = match repeat {
+                    Repeat::One => Icon::RepeatOne,
+                    Repeat::Off | Repeat::All => Icon::Repeat,
+                };
+                let repeat_active = repeat != Repeat::Off;
+                key_strip(
+                    StripForm::FlushRight,
+                    [
+                        Key::new(
+                            "repeat-toggle",
+                            Some(Box::new(cx.listener(|this, _, _, cx| {
+                                this.cycle_repeat();
+                                cx.notify();
+                            }))),
+                        )
+                        .icon(repeat_icon)
+                        .down(repeat_active)
+                        .led(repeat_active),
+                        Key::new(
+                            "queue-toggle",
+                            Some(Box::new(cx.listener(|this, _, _, cx| {
+                                this.toggle_tracklist_panel();
+                                cx.notify();
+                            }))),
+                        )
+                        .icon(Icon::ListMusic)
+                        .label(self.tracklist_view.total_count.to_string())
+                        .mono()
+                        .down(self.is_tracklist_panel_open)
+                        .led(self.is_tracklist_panel_open),
+                    ],
                 )
-                .icon(Icon::ListMusic)
-                .label(self.tracklist_view.total_count.to_string())
-                .mono()
-                .down(self.is_tracklist_panel_open)
-                .led(self.is_tracklist_panel_open)],
-            ))
+            })
             .into_any_element()
     }
 

@@ -5,8 +5,9 @@ import { GestureDetector } from "react-native-gesture-handler";
 import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import type { RepeatDto } from "tape-mobile-bridge";
 import { act } from "@/src/components/Downloads";
-import { tapeMobileClient, type TracklistPlace } from "@/src/tape/client";
+import { tapeMobileClient } from "@/src/tape/client";
 import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
 import SeekBar from "./SeekBar";
 import SharedIcon from "./SharedIcon";
@@ -52,15 +53,19 @@ export default function NowPlaying({
   const playing = player?.status === "playing";
   const hasTrack = player != null && player.trackId != null;
   const trackId = player?.trackId ?? null;
+  const repeat: RepeatDto = tracklist?.repeat ?? "off";
+  const nextRepeat: RepeatDto = repeat === "off" ? "all" : repeat === "all" ? "one" : "off";
+  const repeatLabel =
+    repeat === "off" ? "Repeat off" : repeat === "all" ? "Repeat all" : "Repeat one";
 
   // The tracklist's page follows the current track: its neighbours' covers come with it.
   const tracklistVersion = tracklist?.version ?? null;
   useEffect(() => {
-    act(() => tapeMobileClient.readTracklistPage(null, 0));
+    act(() => tapeMobileClient.readTracklistPage(null));
   }, []);
 
   const head = tracklist?.head ?? null;
-  const at = `${head}:${tracklist?.addedCount ?? 0}:${trackId}`;
+  const at = `${head}:${tracklist?.totalCount ?? 0}:${trackId}`;
   // The core's update arrived: the held cover is the playing one now.
   if (held != null && held.from !== at) setHeld(null);
   useEffect(() => {
@@ -69,25 +74,26 @@ export default function NowPlaying({
     return () => clearTimeout(timer);
   }, [held]);
 
-  // Where a swipe goes: the entry before the current one, and the one that
-  // plays after it (the added queue first, then the tape's next up).
-  const previousPlace: TracklistPlace | null =
-    head != null && head > 0 ? { kind: "tape", index: head - 1 } : null;
-  const nextPlace: TracklistPlace | null =
-    tracklist == null || head == null
+  // Where a swipe goes: the entry before the current one, and the one after it
+  // (wrapping to 0 at the end when Repeat All is active).
+  const previousPosition: number | null = head != null && head > 0 ? head - 1 : null;
+  const nextPosition: number | null =
+    tracklist == null || tracklist.totalCount === 0
       ? null
-      : tracklist.addedCount > 0
-        ? { kind: "added", index: 0 }
+      : head == null
+        ? 0
         : head + 1 < tracklist.totalCount
-          ? { kind: "tape", index: head + 1 }
-          : null;
+          ? head + 1
+          : repeat === "all"
+            ? 0
+            : null;
   const previousArtwork =
-    tracklist && previousPlace ? (entryAt(tracklist, previousPlace)?.artworkPath ?? null) : null;
+    tracklist && previousPosition != null ? (entryAt(tracklist, previousPosition)?.artworkPath ?? null) : null;
   const nextArtwork =
-    tracklist && nextPlace ? (entryAt(tracklist, nextPlace)?.artworkPath ?? null) : null;
+    tracklist && nextPosition != null ? (entryAt(tracklist, nextPosition)?.artworkPath ?? null) : null;
 
   const onSwipe = (direction: SwipeDirection) => {
-    const target = direction === "next" ? nextPlace : previousPlace;
+    const target = direction === "next" ? nextPosition : previousPosition;
     if (target == null || tracklistVersion == null) {
       // The tracklist changed under the finger: the covers go back.
       dragX.set(0);
@@ -113,8 +119,8 @@ export default function NowPlaying({
   const { gesture, dragX, dragY } = usePlayerSwipes({
     pageWidth: width,
     pageHeight: bounds,
-    hasPrevious: previousPlace != null && held == null,
-    hasNext: nextPlace != null && held == null,
+    hasPrevious: previousPosition != null && held == null,
+    hasNext: nextPosition != null && held == null,
     enabled: held == null,
     onSwipe,
     onClose: onDismissed,
@@ -169,13 +175,13 @@ export default function NowPlaying({
                 dragX={dragX}
                 width={width}
                 size={coverSize}
-                previous={held == null && previousPlace != null ? { artwork: previousArtwork } : null}
+                previous={held == null && previousPosition != null ? { artwork: previousArtwork } : null}
                 current={
                   held
                     ? { artwork: held.artwork }
                     : { artwork: player.coverPath ?? player.artworkPath, placeholder: player.artworkPath }
                 }
-                next={held == null && nextPlace != null ? { artwork: nextArtwork } : null}
+                next={held == null && nextPosition != null ? { artwork: nextArtwork } : null}
               />
             ) : null}
           </View>
@@ -200,6 +206,7 @@ export default function NowPlaying({
             <SeekBar player={player} />
 
             <View style={styles.controls}>
+              <View style={styles.controlSide} />
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Previous track"
@@ -228,6 +235,19 @@ export default function NowPlaying({
                 style={({ pressed }) => [styles.control, pressed && styles.pressed]}
               >
                 <SharedIcon name="next" size={28} color={colors.text} />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={repeatLabel}
+                accessibilityState={{ selected: repeat !== "off" }}
+                onPress={() => act(() => tapeMobileClient.setRepeat(nextRepeat))}
+                style={({ pressed }) => [styles.controlSide, pressed && styles.pressed]}
+              >
+                <SharedIcon
+                  name={repeat === "one" ? "repeatOne" : "repeat"}
+                  size={20}
+                  color={repeat === "off" ? colors.muted : colors.accent}
+                />
               </Pressable>
             </View>
           </View>
@@ -339,7 +359,13 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 28,
+    gap: 16,
+  },
+  controlSide: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
   },
   control: {
     width: 56,

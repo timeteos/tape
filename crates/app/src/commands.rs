@@ -208,16 +208,9 @@ pub enum PlaybackCommand {
         request_id: u64,
         replace: bool,
     },
-    /// Swap entries across history, upcoming tape and the added queue.
-    SwapTracklistPlaces {
-        version: crate::TracklistVersion,
-        first: tape_player::Place,
-        second: tape_player::Place,
-    },
-    /// Read bounded tracklist pages; None follows the head.
+    /// Read a bounded tracklist page; `None` follows the head.
     ReadTracklistPage {
-        tape_start: Option<usize>,
-        added_start: usize,
+        start: Option<usize>,
     },
     Resume,
     Pause,
@@ -230,39 +223,30 @@ pub enum PlaybackCommand {
     },
     Previous,
     Skip,
+    /// Set the tracklist repeat mode (`Off`, `All`, `One`).
+    SetRepeat(crate::Repeat),
 
     // tracklist
-    /// Play the track at this position of the tracklist's tape.
+    /// Play the track at this position of the tracklist without changing the
+    /// order of the tracklist.
     ActivateTracklistEntry {
         version: crate::TracklistVersion,
         position: usize,
     },
-    /// Swap two tape entries; neither may be current.
+    /// Swap two non-current entries on the tracklist.
     SwapTracklistEntries {
         version: crate::TracklistVersion,
         first: usize,
         second: usize,
     },
-    /// Clear upcoming and added entries without stopping the current track.
+    /// Remove an upcoming entry at this position of the tracklist.
+    RemoveTracklistEntry {
+        version: crate::TracklistVersion,
+        position: usize,
+    },
+    /// Clear all upcoming entries without stopping the current track.
     ClearTracklist,
-    /// Play the i-th queued track (added with "play next" / "add to queue")
-    /// now; it and those queued before it leave the queue.
-    ActivateQueuedEntry {
-        version: crate::TracklistVersion,
-        index: usize,
-    },
-    /// Swap two queued tracks. Nothing happens if either does not exist.
-    SwapQueuedEntries {
-        version: crate::TracklistVersion,
-        first: usize,
-        second: usize,
-    },
-    /// Remove the i-th queued track from the queue.
-    RemoveQueuedEntry {
-        version: crate::TracklistVersion,
-        index: usize,
-    },
-    /// Remove all queued tracks that have not played.
+    /// Remove all upcoming manually queued entries without stopping the current track.
     ClearQueue,
 }
 

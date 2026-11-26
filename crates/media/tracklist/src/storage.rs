@@ -97,20 +97,23 @@ pub(crate) fn scalar(c: &Connection, sql: &str, args: impl IntoParams) -> Result
     let mut rows = block_on(statement.query(args))?;
     Ok(block_on(rows.next())?.ok_or("missing scalar")?.get(0)?)
 }
-pub(crate) fn value<T: Track>(c: &Connection, lane: i64, pos: usize) -> Result<Option<T>> {
-    let mut statement=block_on(c.prepare_cached("SELECT value FROM sequence JOIN records ON records.id=sequence.record WHERE lane=? AND pos=?"))?;
-    let mut rows = block_on(statement.query(params![lane, pos as i64]))?;
+pub(crate) fn value<T: Track>(c: &Connection, pos: usize) -> Result<Option<T>> {
+    let mut statement = block_on(c.prepare_cached(
+        "SELECT value FROM sequence JOIN records ON records.id=sequence.record WHERE pos=?",
+    ))?;
+    let mut rows = block_on(statement.query([pos as i64]))?;
     block_on(rows.next())?
         .map(|r| Ok(serde_json::from_str(&r.get::<String>(0)?)?))
         .transpose()
 }
-pub(crate) fn entries<T: Track>(
-    c: &Connection,
-    lane: i64,
-    range: std::ops::Range<usize>,
-) -> Result<Vec<T>> {
-    let mut statement=block_on(c.prepare_cached("SELECT value FROM sequence JOIN records ON records.id=sequence.record WHERE lane=? AND pos>=? AND pos<? ORDER BY pos"))?;
-    let mut rows = block_on(statement.query(params![lane, range.start as i64, range.end as i64]))?;
+pub(crate) fn entries<T: Track>(c: &Connection, range: std::ops::Range<usize>) -> Result<Vec<T>> {
+    if range.start >= range.end {
+        return Ok(Vec::new());
+    }
+    let mut statement = block_on(c.prepare_cached(
+        "SELECT value FROM sequence JOIN records ON records.id=sequence.record WHERE pos>=? AND pos<? ORDER BY pos",
+    ))?;
+    let mut rows = block_on(statement.query(params![range.start as i64, range.end as i64]))?;
     let mut entries = Vec::new();
     while let Some(row) = block_on(rows.next())? {
         entries.push(serde_json::from_str(&row.get::<String>(0)?)?);
@@ -118,18 +121,21 @@ pub(crate) fn entries<T: Track>(
     Ok(entries)
 }
 
-/// Shift through temporary negative positions to avoid unique-index collisions.
-pub(crate) fn shift(c: &Connection, lane: i64, from: usize, by: i64) -> Result<()> {
+/// Shift positions `pos >= from` by `by` through temporary negative positions to
+/// avoid primary-key collisions.
+pub(crate) fn shift(c: &Connection, from: usize, by: i64) -> Result<()> {
+    execute(c, "UPDATE sequence SET pos=-pos-1 WHERE pos>=?", [from as i64])?;
+    execute(c, "UPDATE sequence SET pos=-pos-1+? WHERE pos<0", [by])
+}
+
+/// Shift positions in `from..to` by `by` through temporary negative positions.
+pub(crate) fn shift_range(c: &Connection, from: usize, to: usize, by: i64) -> Result<()> {
     execute(
         c,
-        "UPDATE sequence SET pos=-pos-1 WHERE lane=? AND pos>=?",
-        params![lane, from as i64],
+        "UPDATE sequence SET pos=-pos-1 WHERE pos>=? AND pos<?",
+        params![from as i64, to as i64],
     )?;
-    execute(
-        c,
-        "UPDATE sequence SET pos=-pos-1+? WHERE lane=? AND pos<0",
-        params![by, lane],
-    )
+    execute(c, "UPDATE sequence SET pos=-pos-1+? WHERE pos<0", [by])
 }
 
 /// A frozen disk-backed source, prepared before changing the active sequence.

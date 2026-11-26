@@ -4,7 +4,7 @@ import type {
   LibraryCommand,
   PlaybackCommand,
   PlayerVersion,
-  TracklistPlace,
+  RepeatDto,
   TracklistVersion,
 } from "./library-command";
 
@@ -24,7 +24,7 @@ export type {
   CatalogVersion,
   TracklistVersion,
   PlayerVersion,
-  TracklistPlace,
+  RepeatDto,
   LibraryGroupByDto,
   TrackSortAttributeDto,
   AlbumSortAttributeDto,
@@ -145,44 +145,49 @@ export async function seekPlayback(version: PlayerVersion, positionMs: number): 
 }
 
 /**
- * Request bounded pages starting at the given indices.
- * Pass null for tapeStart to follow the current track. The pages arrive in the snapshot.
+ * Request a bounded page starting at `start`.
+ * Pass null to follow the current track. The page arrives in the snapshot.
  */
-export async function readTracklistPage(
-  tapeStart: number | null,
-  addedStart: number,
-): Promise<void> {
-  await dispatchPlayback({ kind: "readTracklistPage", tapeStart, addedStart });
+export async function readTracklistPage(start: number | null): Promise<void> {
+  await dispatchPlayback({ kind: "readTracklistPage", start });
 }
 
-/** Play a tape or queued entry at `version`. Activating a queued entry consumes it and earlier queued entries. */
+/** Play the track at `position` at `version` without changing tracklist order. */
 export async function activateTracklistEntry(
   version: TracklistVersion,
-  place: TracklistPlace,
+  position: number,
 ): Promise<void> {
-  await dispatchPlayback({ kind: "activateTracklistEntry", version, place });
+  await dispatchPlayback({ kind: "activateTracklistEntry", version, position });
 }
 
-/** Exchange two entries at `version`, including across the tape and queue. The current entry cannot be swapped. */
-export async function swapTracklistPlaces(
+/** Exchange two non-current entries at `version`. */
+export async function swapTracklistEntries(
   version: TracklistVersion,
-  first: TracklistPlace,
-  second: TracklistPlace,
+  first: number,
+  second: number,
 ): Promise<void> {
-  await dispatchPlayback({ kind: "swapTracklistPlaces", version, first, second });
+  await dispatchPlayback({ kind: "swapTracklistEntries", version, first, second });
 }
 
-/** Remove an entry at its absolute index in the added queue at `version`. */
-export async function removeQueuedEntry(version: TracklistVersion, index: number): Promise<void> {
-  await dispatchPlayback({ kind: "removeQueuedEntry", version, index });
+/** Remove an upcoming entry at `position` at `version`. */
+export async function removeTracklistEntry(
+  version: TracklistVersion,
+  position: number,
+): Promise<void> {
+  await dispatchPlayback({ kind: "removeTracklistEntry", version, position });
 }
 
-/** Remove all added entries. */
+/** Set the tracklist repeat mode ("off", "all", or "one"). */
+export async function setRepeat(repeat: RepeatDto): Promise<void> {
+  await dispatchPlayback({ kind: "setRepeat", repeat });
+}
+
+/** Remove all upcoming manually queued entries. */
 export async function clearQueue(): Promise<void> {
   await TapeMobileBridgeModule.clearQueue();
 }
 
-/** Remove the added queue and Next up while preserving history and the current track. */
+/** Remove all upcoming entries while preserving history and the current track. */
 export async function clearTracklist(): Promise<void> {
   await TapeMobileBridgeModule.clearTracklist();
 }

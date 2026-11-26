@@ -3,6 +3,7 @@
 use gpui::ScrollStrategy;
 use tape_app::{
     AppCommand, CatalogVersion, OnboardingCommand, Order, Page, PlaybackCommand, PlayerVersion,
+    Repeat,
 };
 
 use super::TapeRoot;
@@ -75,11 +76,24 @@ impl TapeRoot {
         self.dispatch(AppCommand::Playback(PlaybackCommand::ClearTracklist));
     }
 
+    pub(crate) fn cycle_repeat(&mut self) {
+        let next = match self.tracklist_view.repeat {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        };
+        self.dispatch(AppCommand::Playback(PlaybackCommand::SetRepeat(next)));
+    }
+
     pub(crate) fn toggle_tracklist_panel(&mut self) {
         let was_open = self.is_tracklist_panel_open;
         self.is_tracklist_panel_open = !self.is_tracklist_panel_open;
 
         if !was_open && self.is_tracklist_panel_open {
+            self.requested_tracklist_page = None;
+            self.dispatch(AppCommand::Playback(PlaybackCommand::ReadTracklistPage {
+                start: None,
+            }));
             // Bring the current track into view.
             let head = self.tracklist_view.head.unwrap_or(0);
             self.tracklist_scroll_handle

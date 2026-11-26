@@ -43,7 +43,7 @@ pub(crate) struct AppState {
     pub(crate) playback: tape_player::Playback,
     pub(crate) tracklist_versions: crate::version::VersionMap<crate::Tracklist>,
     pub(crate) player_versions: crate::version::VersionMap<crate::Player>,
-    pub(crate) tracklist_page: watch::Sender<(Option<usize>, usize)>,
+    pub(crate) tracklist_page: watch::Sender<Option<usize>>,
     pub(crate) play_confirmation: Arc<Mutex<crate::playback::PlayConfirmation>>,
     pub(crate) notifications: Arc<crate::notifications::AppNotifications>,
     /// What the catalog should show. Source of truth for the catalog query
@@ -111,7 +111,7 @@ impl AppState {
             tracklist_versions: crate::version::VersionMap::default(),
             player_versions: crate::version::VersionMap::default(),
             play_confirmation: Arc::default(),
-            tracklist_page: watch::channel((None, 0)).0,
+            tracklist_page: watch::channel(None).0,
             catalog_state: RuntimeNode::named("app.catalog_state", CatalogState::default()),
             player: RuntimeNode::named("app.player", None),
             catalog: RuntimeNode::named("app.catalog", CatalogViewModel::default()),

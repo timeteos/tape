@@ -122,10 +122,12 @@ impl TapeRoot {
             .when(
                 album.files.local > 0 && self.tracklist_view.total_count > 0,
                 |column| {
+                    let has_queue = self.tracklist_view.queue_len > 0;
                     column.child(
                         div().flex().flex_wrap().gap_2().children(
                             [(true, "Play next"), (false, "Add to queue")]
                                 .into_iter()
+                                .filter(|(next, _)| *next || has_queue)
                                 .map(|(next, label)| {
                                     let id = album.id.clone();
                                     link_button(

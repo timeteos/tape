@@ -462,7 +462,9 @@ export function useFileActions(target: ActionsTarget | null, onClose: () => void
             {queue != null && (app?.tracklist.totalCount ?? 0) > 0 && isLocal(plans.removal) ? (
               <>
                 <ActionRow icon={<SharedIcon name="download" size={14} />} text="Play next" onPress={() => choose(() => tapeMobileClient.queueSource(queue.kind, queue.id, true))} />
-                <ActionRow icon={<SharedIcon name="download" size={14} />} text="Add to queue" onPress={() => choose(() => tapeMobileClient.queueSource(queue.kind, queue.id, false))} />
+                {(app?.tracklist.queueLen ?? 0) > 0 ? (
+                  <ActionRow icon={<SharedIcon name="download" size={14} />} text="Add to queue" onPress={() => choose(() => tapeMobileClient.queueSource(queue.kind, queue.id, false))} />
+                ) : null}
               </>
             ) : null}
             {plans.download.tracks > 0 && target != null ? (

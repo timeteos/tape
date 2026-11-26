@@ -2957,11 +2957,8 @@ fn playing_a_panel_album_ignores_the_view_and_starts_at_the_track_asked() {
 #[test]
 fn a_track_click_after_random_play_returns_to_the_views_order() {
     let dir = tempfile::tempdir().unwrap();
-    let (app, view, _players) = app_with_players(dir.path());
+    let (_app, view, _players) = app_with_players(dir.path());
     let all = rows(&view);
-    let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
-        panic!("expected app");
-    };
     dispatch(
         &view,
         crate::AppCommand::Playback(crate::PlaybackCommand::Play {
@@ -2972,8 +2969,9 @@ fn a_track_click_after_random_play_returns_to_the_views_order() {
     let random = wait_for(view.views.tracklist.updates.clone(), |tracks| {
         tracks.total_count == 3
     });
-    assert!(state.playback.state().borrow().shuffled);
-    let mut ids: Vec<_> = random.rows.iter().map(|row| row.id.clone()).collect();
+    assert_eq!(random.head, Some(0));
+    let random_ids: Vec<_> = random.rows.iter().map(|row| row.id.clone()).collect();
+    let mut ids = random_ids.clone();
     ids.sort_by(|a, b| a.0.cmp(&b.0));
     let mut expected: Vec<_> = all.iter().map(|row| row.id.clone()).collect();
     expected.sort_by(|a, b| a.0.cmp(&b.0));
@@ -2983,8 +2981,13 @@ fn a_track_click_after_random_play_returns_to_the_views_order() {
     let pending = wait_for(view.views.tracklist.updates.clone(), |t| {
         t.replacement.is_some()
     });
-    assert!(
-        state.playback.state().borrow().shuffled,
+    assert_eq!(
+        pending
+            .rows
+            .iter()
+            .map(|row| row.id.clone())
+            .collect::<Vec<_>>(),
+        random_ids,
         "prompt leaves the old order alone"
     );
     dispatch(
@@ -2997,8 +3000,8 @@ fn a_track_click_after_random_play_returns_to_the_views_order() {
     let clicked = wait_for(view.views.tracklist.updates.clone(), |t| {
         t.replacement.is_none() && t.head == Some(1)
     });
-    assert!(!state.playback.state().borrow().shuffled);
     assert_eq!(clicked.total_count, 3);
+    assert_eq!(clicked.rows[0].id, all[0].id);
     assert_eq!(clicked.rows[1].id, all[1].id);
     assert_eq!(clicked.rows[2].id, all[2].id);
 }
@@ -3055,7 +3058,7 @@ fn albums_and_tags_can_be_queued_independently_of_the_current_view() {
         .chain(album_ids)
         .collect();
     wait_for(view.views.tracklist.updates.clone(), |tracks| {
-        tracks.added_count == expected.len()
+        tracks.queue_len == expected.len()
     });
     assert_eq!(queued_ids(&view), expected);
 }
@@ -3332,12 +3335,12 @@ fn upcoming_tracklist_entries_can_be_swapped() {
 }
 
 fn queued_ids(view: &AppCommandView) -> Vec<tape_core::TrackId> {
-    view.views
-        .tracklist
-        .updates
-        .borrow()
-        .added
-        .iter()
+    let tracklist = view.views.tracklist.updates.borrow();
+    let start = tracklist.head.map_or(0, |h| h + 1);
+    let end = start + tracklist.queue_len;
+    let vis_start = tracklist.visible_range.start;
+    (start..end)
+        .filter_map(|pos| pos.checked_sub(vis_start).and_then(|i| tracklist.rows.get(i)))
         .map(|row| row.id.clone())
         .collect()
 }
@@ -3378,7 +3381,7 @@ fn play_with_a_queue(
     );
     let expected = vec![all[1].id.clone(), all[2].id.clone(), all[0].id.clone()];
     wait_for(view.views.tracklist.updates.clone(), |tracklist| {
-        tracklist.added.len() == 3
+        tracklist.queue_len == 3
     });
     assert_eq!(queued_ids(view), expected);
     (all, expected)
@@ -3390,40 +3393,51 @@ fn queued_tracks_show_in_the_order_they_will_play() {
     let (_app, view, players) = app_with_players(dir.path());
     let (_all, expected) = play_with_a_queue(&view, &players);
     let tracklist = view.views.tracklist.updates.borrow().clone();
-    assert_eq!(tracklist.added_count, 3);
-    // The tape is untouched.
-    assert_eq!(tracklist.total_count, 3);
+    assert_eq!(tracklist.queue_len, 3);
+    assert_eq!(tracklist.total_count, 6);
     assert_eq!(queued_ids(&view), expected);
 }
 
 #[test]
-fn activating_a_queued_entry_plays_it_and_drops_those_before() {
+fn activating_a_queued_entry_moves_head_without_reordering() {
     let dir = tempfile::tempdir().unwrap();
     let (_app, view, players) = app_with_players(dir.path());
     let (all, expected) = play_with_a_queue(&view, &players);
     let op = |row: &crate::TrackRowViewModel| tape_core::ops::TrackId::try_from(&row.id).unwrap();
 
+    // Tape is [all[0]*, all[1](q), all[2](q), all[0](q), all[1], all[2]]; pos 2 is all[2].
+    let before_rows: Vec<_> = view
+        .views
+        .tracklist
+        .updates
+        .borrow()
+        .rows
+        .iter()
+        .map(|r| r.id.clone())
+        .collect();
     dispatch(
         &view,
-        crate::AppCommand::Playback(crate::PlaybackCommand::ActivateQueuedEntry {
+        crate::AppCommand::Playback(crate::PlaybackCommand::ActivateTracklistEntry {
             version: tracklist_version(&view),
-            index: 1,
+            position: 2,
         }),
     );
     until("the queued track", || {
         players.handle(0).current() == Some(op(&all[2]))
     });
     let after = wait_for(view.views.tracklist.updates.clone(), |tracklist| {
-        tracklist.added.len() == 1
+        tracklist.head == Some(2) && tracklist.queue_len == 1
     });
+    let after_rows: Vec<_> = after.rows.iter().map(|r| r.id.clone()).collect();
+    assert_eq!(after_rows, before_rows);
     assert_eq!(queued_ids(&view), vec![expected[2].clone()]);
 
-    // An index that does not exist does nothing.
+    // A position that does not exist does nothing.
     dispatch(
         &view,
-        crate::AppCommand::Playback(crate::PlaybackCommand::ActivateQueuedEntry {
+        crate::AppCommand::Playback(crate::PlaybackCommand::ActivateTracklistEntry {
             version: after.version,
-            index: 5,
+            position: 99,
         }),
     );
     std::thread::sleep(Duration::from_millis(300));
@@ -3437,16 +3451,17 @@ fn queued_entries_can_be_swapped_removed_and_cleared() {
     let (_app, view, players) = app_with_players(dir.path());
     let (_all, expected) = play_with_a_queue(&view, &players);
 
+    // Queue occupies positions 1..4 (head = 0).
     dispatch(
         &view,
-        crate::AppCommand::Playback(crate::PlaybackCommand::SwapQueuedEntries {
+        crate::AppCommand::Playback(crate::PlaybackCommand::SwapTracklistEntries {
             version: tracklist_version(&view),
-            first: 0,
-            second: 2,
+            first: 1,
+            second: 3,
         }),
     );
     let swapped = wait_for(view.views.tracklist.updates.clone(), |tracklist| {
-        tracklist.added.first().map(|row| &row.id) == Some(&expected[2])
+        tracklist.rows.get(1).map(|row| &row.id) == Some(&expected[2])
     });
     assert_eq!(
         queued_ids(&view),
@@ -3460,21 +3475,21 @@ fn queued_entries_can_be_swapped_removed_and_cleared() {
     // Out of range: nothing changes (and version does not bump).
     dispatch(
         &view,
-        crate::AppCommand::Playback(crate::PlaybackCommand::SwapQueuedEntries {
+        crate::AppCommand::Playback(crate::PlaybackCommand::SwapTracklistEntries {
             version: swapped.version,
-            first: 0,
+            first: 1,
             second: 9,
         }),
     );
     dispatch(
         &view,
-        crate::AppCommand::Playback(crate::PlaybackCommand::RemoveQueuedEntry {
+        crate::AppCommand::Playback(crate::PlaybackCommand::RemoveTracklistEntry {
             version: swapped.version,
-            index: 1,
+            position: 2,
         }),
     );
     wait_for(view.views.tracklist.updates.clone(), |tracklist| {
-        tracklist.added.len() == 2
+        tracklist.queue_len == 2
     });
     assert_eq!(
         queued_ids(&view),
@@ -3486,10 +3501,9 @@ fn queued_entries_can_be_swapped_removed_and_cleared() {
         crate::AppCommand::Playback(crate::PlaybackCommand::ClearQueue),
     );
     wait_for(view.views.tracklist.updates.clone(), |tracklist| {
-        tracklist.added.is_empty()
+        tracklist.queue_len == 0
     });
-    assert_eq!(view.views.tracklist.updates.borrow().added_count, 0);
-    // The tape is still there.
+    // The underlying source tracks remain.
     assert_eq!(view.views.tracklist.updates.borrow().total_count, 3);
 }
 
@@ -6312,13 +6326,15 @@ fn play_track_now_starts_an_empty_list_and_keeps_the_existing_queue() {
     until("playback paused", || player.state() == PlayerState::Paused);
     play_now(&all[2].id);
     let advanced = wait_for(view.views.tracklist.updates.clone(), |t| {
-        t.total_count == 4 || t.replacement.is_some()
+        t.total_count == 7 || t.replacement.is_some()
     });
     assert_eq!(advanced.replacement, None);
     assert_eq!(advanced.head, Some(1));
     assert_eq!(
         advanced.rows.iter().map(|row| &row.id).collect::<Vec<_>>(),
-        [&all[0].id, &all[2].id, &all[1].id, &all[2].id],
+        [
+            &all[0].id, &all[2].id, &queued[0], &queued[1], &queued[2], &all[1].id, &all[2].id
+        ],
     );
     assert_eq!(queued_ids(&view), queued);
     until("clicked track playing", || {
@@ -6350,7 +6366,7 @@ fn a_queue_edit_invalidates_the_old_replacement_answer() {
         )),
     );
     wait_for(view.views.tracklist.updates.clone(), |t| {
-        t.added_count == 1 && t.replacement.is_none()
+        t.queue_len == 1 && t.replacement.is_none()
     });
     let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
         panic!("app")
@@ -6376,7 +6392,7 @@ fn a_queue_edit_invalidates_the_old_replacement_answer() {
 fn restarting_restores_the_tracklist_and_waits_for_user_play() {
     let dir = tempfile::tempdir().unwrap();
     let (app, view, players) = app_with_players(dir.path());
-    let (all, _) = play_with_a_queue(&view, &players);
+    let (_all, _) = play_with_a_queue(&view, &players);
     dispatch(
         &view,
         crate::AppCommand::Playback(crate::PlaybackCommand::ActivateTracklistEntry {
@@ -6399,10 +6415,10 @@ fn restarting_restores_the_tracklist_and_waits_for_user_play() {
     let StateView::App(view) = app.view_state() else {
         panic!("app")
     };
-    let restored = wait_for(view.views.tracklist.updates.clone(), |t| t.total_count == 3);
+    let restored = wait_for(view.views.tracklist.updates.clone(), |t| t.total_count == 6);
     assert_eq!(restored.head, saved.head);
     assert_eq!(restored.rows, saved.rows);
-    assert_eq!(restored.added, saved.added);
+    assert_eq!(restored.queue_len, saved.queue_len);
     assert_eq!(players.made(), 0);
     dispatch(
         &view,
@@ -6411,7 +6427,7 @@ fn restarting_restores_the_tracklist_and_waits_for_user_play() {
     until("restored playback", || {
         players.made() == 1
             && players.handle(0).current()
-                == Some(tape_core::ops::TrackId::try_from(&all[1].id).unwrap())
+                == Some(tape_core::ops::TrackId::try_from(&saved.rows[1].id).unwrap())
     });
 }
 
@@ -6434,7 +6450,7 @@ fn clearing_the_tracklist_from_the_ui_keeps_the_current_song_playing() {
         crate::AppCommand::Playback(crate::PlaybackCommand::ClearTracklist),
     );
     let cleared = wait_for(view.views.tracklist.updates.clone(), |t| {
-        t.total_count == 1 && t.added_count == 0
+        t.total_count == 1 && t.queue_len == 0
     });
     assert_eq!(cleared.rows[0].id, all[0].id);
     assert_eq!(cleared.head, Some(0));
@@ -8398,7 +8414,7 @@ fn stale_state_versions_drop_play_seek_and_tracklist_edits_without_side_effects(
             crate::QueueSource::Track(all[0].id.clone()),
         )),
     );
-    let after_add = wait_for(view.views.tracklist.updates.clone(), |t| t.added_count == 4);
+    let after_add = wait_for(view.views.tracklist.updates.clone(), |t| t.queue_len == 4);
     assert_ne!(after_add.version, stale_tracklist);
     play(&view, &all[1]);
     let pending = wait_for(view.views.tracklist.updates.clone(), |t| {
@@ -8406,14 +8422,14 @@ fn stale_state_versions_drop_play_seek_and_tracklist_edits_without_side_effects(
     });
     dispatch(
         &view,
-        crate::AppCommand::Playback(crate::PlaybackCommand::RemoveQueuedEntry {
+        crate::AppCommand::Playback(crate::PlaybackCommand::RemoveTracklistEntry {
             version: stale_tracklist,
-            index: 0,
+            position: 1,
         }),
     );
     std::thread::sleep(Duration::from_millis(150));
     let still_pending = view.views.tracklist.updates.borrow().clone();
-    assert_eq!(still_pending.added_count, 4);
+    assert_eq!(still_pending.queue_len, 4);
     assert_eq!(still_pending.replacement, pending.replacement);
     assert_eq!(queued_ids(&view)[0], expected[0]);
 

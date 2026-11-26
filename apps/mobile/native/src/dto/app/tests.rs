@@ -7,7 +7,7 @@ fn the_app_opening_is_a_state_of_its_own() {
 }
 
 #[test]
-fn tracklist_pages_serialize_rows_with_metadata_and_absolute_places() {
+fn tracklist_pages_serialize_rows_with_metadata_and_absolute_positions() {
     let row = tape_app::TrackRowViewModel {
         id: "track".into(),
         title: "Song".into(),
@@ -27,11 +27,10 @@ fn tracklist_pages_serialize_rows_with_metadata_and_absolute_places() {
         replacement: Some(u64::MAX),
         total_count: 25,
         visible_range: 9..12,
-        rows: vec![row.clone(); 3],
+        rows: vec![row; 3],
         head: Some(10),
-        added: vec![row],
-        added_count: 5,
-        added_range: 4..5,
+        queue_len: 5,
+        repeat: tape_app::Repeat::All,
     })
     .unwrap();
     let json = serde_json::to_value(dto).unwrap();
@@ -40,23 +39,12 @@ fn tracklist_pages_serialize_rows_with_metadata_and_absolute_places() {
     assert_eq!(json["visibleStart"], 9);
     assert_eq!(json["visibleEnd"], 12);
     assert_eq!(json["head"], 10);
-    assert_eq!(json["addedCount"], 5);
-    assert_eq!(json["addedStart"], 4);
-    assert_eq!(json["addedEnd"], 5);
+    assert_eq!(json["queueLen"], 5);
+    assert_eq!(json["repeat"], "all");
+    assert_eq!(json["rows"][0]["position"], 9);
+    assert_eq!(json["rows"][1]["position"], 10);
     assert_eq!(
-        json["rows"][0]["place"],
-        serde_json::json!({"kind": "tape", "index": 9})
-    );
-    assert_eq!(
-        json["rows"][1]["place"],
-        serde_json::json!({"kind": "tape", "index": 10})
-    );
-    assert_eq!(
-        json["rows"][2]["place"],
-        serde_json::json!({"kind": "tape", "index": 11})
-    );
-    assert_eq!(
-        json["added"][0],
+        json["rows"][2],
         serde_json::json!({
             "id": "track",
             "title": "Song",
@@ -64,7 +52,7 @@ fn tracklist_pages_serialize_rows_with_metadata_and_absolute_places() {
             "artworkPath": "/cache/cover.jpg",
             "durationMs": 90_000,
             "file": "missing",
-            "place": {"kind": "added", "index": 4}
+            "position": 11
         })
     );
 }
