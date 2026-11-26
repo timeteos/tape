@@ -95,7 +95,7 @@ pub fn platform(app_id: &str) -> Arc<dyn Notifications> {
     #[cfg(all(feature = "native", any(target_os = "macos", target_os = "ios")))]
     {
         let _ = app_id;
-        Arc::new(apple::Apple)
+        Arc::new(apple::Apple::default())
     }
     #[cfg(all(feature = "native", target_os = "linux"))]
     {

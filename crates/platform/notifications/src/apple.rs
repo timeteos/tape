@@ -1,14 +1,20 @@
-//! UserNotifications. Replacing a delivered notification in place holds its
-//! banner back about a second, so each `show` posts under a new system ID
-//! (`<id>#<nanos>`) and then removes the ones it replaces.
+//! UserNotifications. On macOS, replacing a delivered notification in place
+//! holds its banner back about a second, so each `show` posts under a new
+//! system ID (`<id>#<nanos>`) and then removes the ones it replaces.
 use super::*;
-pub(super) struct Apple;
 
-/// The system IDs of `id`'s notifications.
+/// Shows and dismissals run one at a time: overlapping ones for an ID could
+/// each remove the notification the other just posted.
+#[derive(Default)]
+pub(super) struct Apple {
+    operations: tokio::sync::Mutex<()>,
+}
+
+/// Whether `system_id` is one of `id`'s notifications (`id` may contain `#`).
 fn is_shown_as(id: &str, system_id: &str) -> bool {
     system_id
-        .strip_prefix(id)
-        .is_some_and(|rest| rest.starts_with('#'))
+        .rsplit_once('#')
+        .is_some_and(|(shown, _)| shown == id)
 }
 
 /// Removes `id`'s delivered notifications other than `keep`.
@@ -50,6 +56,7 @@ impl Notifications for Apple {
     fn show(&self, notification: Notification) -> NotificationFuture<'_, ()> {
         Box::pin(async move {
             validate(&notification)?;
+            let _operation = self.operations.lock().await;
             if self.permission_status().await? != Permission::Granted {
                 return Err(Error::PermissionDenied);
             }
@@ -86,6 +93,7 @@ impl Notifications for Apple {
     fn dismiss(&self, id: String) -> NotificationFuture<'_, ()> {
         Box::pin(async move {
             mac_usernotifications::check_bundle().map_err(error)?;
+            let _operation = self.operations.lock().await;
             for system_id in mac_usernotifications::get_pending_notification_ids().await {
                 if is_shown_as(&id, &system_id) {
                     mac_usernotifications::cancel_pending(&system_id).await;
@@ -123,6 +131,8 @@ mod tests {
             "tape.now-playing-other#17"
         ));
         assert!(!is_shown_as("tape.now", "tape.now-playing#17"));
+        assert!(is_shown_as("mix#live", "mix#live#17"));
+        assert!(!is_shown_as("mix", "mix#live#17"));
     }
     #[test]
     fn apple_moving_attachment_never_consumes_library_artwork() {
