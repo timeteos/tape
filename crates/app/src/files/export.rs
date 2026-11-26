@@ -62,7 +62,13 @@ impl TapeApp {
                 let query = TrackQuery::new()
                     .filter(TrackFilter::has_tag(tag.id))
                     .sort([TrackSort::TagOrder]);
+                let image = match tag.image {
+                    Some((blob, _)) => library.files.locate(blob).await?,
+                    None => None,
+                };
                 playlists.push(ExportPlaylist {
+                    image,
+                    description: tag.description,
                     name: tag.display_name,
                     tracks: library.catalog.track_ids(query).await?,
                 });

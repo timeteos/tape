@@ -235,6 +235,7 @@ pub(crate) enum ImportState {
         path: PathBuf,
         audio_files: usize,
         playlists: usize,
+        tag_images: usize,
         problems: usize,
     },
     /// The import runs, or has ended: the modal shows its progress, then

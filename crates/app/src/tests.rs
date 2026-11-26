@@ -7602,13 +7602,22 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
 }
 
 #[test]
-fn exported_playlists_round_trip_tags_order_empty_tags_and_cached_sources() {
+fn exported_playlists_round_trip_tag_images_order_empty_tags_and_cached_sources() {
+    use tape_core::ops::{TagField, TagValue};
     use tape_core::{TagQuery, TrackFilter, TrackQuery, TrackSort};
+    let description = "Une sélection pour les soirées d’été 🌿";
     let dir = tempfile::tempdir().unwrap();
     let source = open_with_storage(&dir.path().join("source"));
     let source_view = app_with_library(&source);
     let audio = music(dir.path(), &["sine.flac", "sine.mp3", "sine.ogg"]);
     import(&source_view, &audio, |progress| progress.imported == 3);
+    let artwork = dir.path().join("artwork.png");
+    image::RgbImage::new(7, 5).save(&artwork).unwrap();
+    let (blob, size) = source
+        .inner
+        .runtime
+        .block_on(source.prepare_image(artwork))
+        .unwrap();
     let catalog = library_catalog(&source);
     let ordered_blobs = source.inner.runtime.block_on(async {
         let tracks = catalog.tracks(TrackQuery::new()).await.unwrap();
@@ -7622,6 +7631,18 @@ fn exported_playlists_round_trip_tags_order_empty_tags_and_cached_sources() {
         }
         let tag = catalog.create_tag("#été 🌿").await.unwrap();
         catalog.add_tag_to_tracks(&tag, &ids).await.unwrap();
+        catalog
+            .edit_tag_field(&tag, TagField::Image, Some(TagValue::Image { blob, size }))
+            .await
+            .unwrap();
+        catalog
+            .edit_tag_field(
+                &tag,
+                TagField::Description,
+                Some(TagValue::Description(description.into())),
+            )
+            .await
+            .unwrap();
         catalog.create_tag("Empty").await.unwrap();
         let query = TrackQuery::new()
             .filter(TrackFilter::has_tag(tag))
@@ -7644,7 +7665,18 @@ fn exported_playlists_round_trip_tags_order_empty_tags_and_cached_sources() {
         .block_on(source.export_library(out.clone(), |_| {}))
         .unwrap();
     assert_eq!((report.exported, report.playlists), (3, 2));
-    assert!(out.join("#été 🌿 (2).m3u8").is_file());
+    let playlist_path = out.join("#été 🌿 (2).m3u8");
+    let text = std::fs::read_to_string(&playlist_path).unwrap();
+    assert!(text.contains(&format!("#TAPE-DESCRIPTION:{description}\n")));
+    assert!(text.contains("#TAPE-IMAGE:tag_#été 🌿 (2).jpg\n"));
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let image_path = out.join("tag_#été 🌿 (2).jpg");
+    let jpeg = std::fs::read(&image_path).unwrap();
+    assert_eq!(
+        image::guess_format(&jpeg).unwrap(),
+        image::ImageFormat::Jpeg
+    );
+    let image_blob = BlobId(*blake3::hash(&jpeg).as_bytes());
 
     let importer = Arc::new(TestImporter::default());
     let target = open_with_importer(&dir.path().join("target"), Arc::clone(&importer));
@@ -7658,6 +7690,8 @@ fn exported_playlists_round_trip_tags_order_empty_tags_and_cached_sources() {
             let tags = catalog.tags(TagQuery::new()).await.unwrap();
             assert_eq!(tags.len(), 2);
             let named = tags.iter().find(|tag| tag.name == "#été 🌿").unwrap();
+            assert_eq!(named.description.as_deref(), Some(description));
+            assert_eq!(named.image, Some((image_blob, jpeg.len() as u64)));
             let query = TrackQuery::new()
                 .filter(TrackFilter::has_tag(named.id.clone()))
                 .sort([TrackSort::TagOrder]);
@@ -7691,13 +7725,15 @@ fn exported_playlists_round_trip_tags_order_empty_tags_and_cached_sources() {
     assert_tags(&target, &ordered_blobs);
 
     // A changed playlist reorders existing members, including three or more.
-    let reordered_path = out.join("#été 🌿 (2).m3u8");
+    // The explicit image reference still works when the playlist is renamed.
+    let reordered_path = out.join("Reordered.m3u8");
+    std::fs::rename(playlist_path, &reordered_path).unwrap();
     let mut entries = tape_import_export::read_playlist(&reordered_path)
         .unwrap()
         .tracks;
     entries.reverse();
     let text = format!(
-        "#EXTM3U\n#PLAYLIST:#été 🌿\n{}\n",
+        "#EXTM3U\n#PLAYLIST:#été 🌿\n#TAPE-DESCRIPTION:{description}\n#TAPE-IMAGE:tag_#été 🌿 (2).jpg\n{}\n",
         entries
             .iter()
             .map(|path| path.to_string_lossy())
@@ -7716,15 +7752,26 @@ fn exported_playlists_round_trip_tags_order_empty_tags_and_cached_sources() {
     // playlists can be selected independently too.
     let standalone = open_with_storage(&dir.path().join("standalone"));
     let standalone_view = app_with_library(&standalone);
-    import(
-        &standalone_view,
-        &out.join("#été 🌿 (2).m3u8"),
-        |progress| progress.imported == 3,
-    );
+    import(&standalone_view, &reordered_path, |progress| {
+        progress.imported == 3
+    });
     import(&standalone_view, &out.join("Empty.m3u8"), |progress| {
         progress.imported == 0 && progress.already_there == 0
     });
     assert_tags(&standalone, &reversed);
+    let solo = out.join("tag_Solo.jpg");
+    std::fs::copy(&image_path, &solo).unwrap();
+    import(&standalone_view, &solo, |progress| {
+        progress.imported == 0 && progress.done == 1 && progress.failed == 0
+    });
+    standalone.inner.runtime.block_on(async {
+        let tags = library_catalog(&standalone)
+            .tags(TagQuery::new())
+            .await
+            .unwrap();
+        let solo = tags.iter().find(|tag| tag.name == "Solo").unwrap();
+        assert_eq!(solo.image, Some((image_blob, jpeg.len() as u64)));
+    });
     let broken = out.join("Broken.m3u8");
     std::fs::write(
         &broken,

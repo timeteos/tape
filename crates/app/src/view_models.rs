@@ -522,12 +522,14 @@ pub struct StatusViewModel {
 pub struct ImportProgressViewModel {
     pub path: PathBuf,
     pub phase: ImportProgressPhase,
-    /// Files found that may be audio; `None` while they are looked for.
+    /// Files to process; `None` while they are looked for.
     pub total: Option<usize>,
     /// Files dealt with so far, whatever came of them.
     pub done: usize,
     /// New tracks written to the library.
     pub imported: usize,
+    /// Tag images restored to the library.
+    pub tag_images_imported: usize,
     /// Files whose track the library has already.
     pub already_there: usize,
     /// Files in a format that is not supported.

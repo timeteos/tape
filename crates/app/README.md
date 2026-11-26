@@ -411,7 +411,11 @@ app snapshots metadata and resolves local files; the platform
 importer's batch `export` owns the file layout and copies the stored audio as it is and writes the
 library's current fields and available cover into the copy. Each tag
 (including an empty tag) becomes `Tag.m3u8` at the root, in the tag's order, with relative
-paths. No file is ever replaced: a name taken gets ` (2)`, ` (3)`... A
+paths. Locally available tag images are exported as `tag_<playlist stem>.jpg`.
+The playlist stores the description in `#TAPE-DESCRIPTION:` and the sibling
+image filename in `#TAPE-IMAGE:`. Importing the playlist or its folder restores
+this metadata to the tag named in the playlist. A standalone `tag_<name>.jpg` uses the name in the filename.
+No file is ever replaced: a name taken gets ` (2)`, ` (3)`... A
 folder inside the app's own files is refused. `ExportReport` counts the
 copies and playlists and names the tracks whose file is not on this device
 (skipped) and those that failed. Desktop only: it needs the importer.

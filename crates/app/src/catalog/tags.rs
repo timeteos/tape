@@ -293,7 +293,7 @@ async fn edit_field(
     Ok(())
 }
 
-fn normalize_description(description: Option<String>) -> AppResult<Option<String>> {
+pub(crate) fn normalize_description(description: Option<String>) -> AppResult<Option<String>> {
     let text = description
         .unwrap_or_default()
         .split_whitespace()

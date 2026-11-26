@@ -154,10 +154,14 @@ fn export_layout_playlists_missing_audio_and_existing_files() {
     fs::write(&taken, b"the user's own file").unwrap();
     let item = track(Some(audio), fields.clone());
     let playlist = ExportPlaylist {
+        image: None,
+        description: None,
         name: "Road: trip".into(),
         tracks: vec![item.id.clone()],
     };
     let empty = ExportPlaylist {
+        image: None,
+        description: None,
         name: "Empty".into(),
         tracks: vec![],
     };

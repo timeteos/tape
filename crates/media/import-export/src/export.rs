@@ -61,11 +61,8 @@ fn export_track(
 /// A new file at `dir/stem.ext`, or at the first free numbered name.
 fn create_new(dir: &Path, stem: &str, extension: &str) -> Result<(PathBuf, File), ImportError> {
     for n in 1.. {
-        let name = match n {
-            1 => format!("{stem}.{extension}"),
-            n => format!("{stem} ({n}).{extension}"),
-        };
-        let path = dir.join(name);
+        let stem = numbered_stem(stem, n);
+        let path = dir.join(format!("{stem}.{extension}"));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -73,6 +70,14 @@ fn create_new(dir: &Path, stem: &str, extension: &str) -> Result<(PathBuf, File)
         }
     }
     unreachable!()
+}
+
+fn numbered_stem(stem: &str, number: usize) -> String {
+    if number == 1 {
+        stem.to_owned()
+    } else {
+        format!("{stem} ({number})")
+    }
 }
 
 fn write_tags(path: &Path, file_type: FileType, fields: &ExportTags) -> Result<(), ImportError> {
@@ -172,25 +177,19 @@ pub fn export(
     current.phase = ExportPhase::Playlists;
     progress(current);
     for playlist in playlists {
-        let mut text = format!("#EXTM3U\n#PLAYLIST:{}\n", one_line(&playlist.name));
+        let mut entries = String::new();
         for (path, tags, seconds) in playlist.tracks.iter().filter_map(|id| copied.get(id)) {
             let path: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
-            text.push_str(&format!(
+            entries.push_str(&format!(
                 "#EXTINF:{seconds},{}\n./{}\n",
                 one_line(&label(tags)),
                 path.join("/")
             ));
         }
-        match write_new(
-            folder,
-            &safe_name(&playlist.name, "Playlist"),
-            "m3u8",
-            &text,
-        ) {
-            Ok(()) => report.playlists += 1,
-            Err(error) => report
+        if let Err(error) = write_playlist(folder, &playlist, &entries, &mut report) {
+            report
                 .failed
-                .push(format!("Playlist {}: {error}", playlist.name)),
+                .push(format!("Playlist {}: {error}", playlist.name));
         }
     }
     Ok(report)
@@ -283,13 +282,88 @@ fn safe_name(name: &str, fallback: &str) -> String {
     }
 }
 
-/// Writes a new file `stem.extension` in `dir`, numbered when the name is
-/// taken.
-fn write_new(dir: &Path, stem: &str, extension: &str, text: &str) -> Result<(), ImportError> {
-    let (path, mut file) = create_new(dir, stem, extension)?;
-    if let Err(error) = file.write_all(text.as_bytes()) {
-        let _ = fs::remove_file(&path);
-        return Err(failed(&path, error));
+/// A playlist and its artwork share the same numbered stem.
+fn write_playlist(
+    dir: &Path,
+    playlist: &ExportPlaylist,
+    entries: &str,
+    report: &mut ExportReport,
+) -> Result<(), ImportError> {
+    let stem = safe_name(&playlist.name, "Playlist");
+    for n in 1.. {
+        let stem = numbered_stem(&stem, n);
+        let artwork_name = format!("tag_{stem}.jpg");
+        let artwork = dir.join(&artwork_name);
+        match artwork.symlink_metadata() {
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(failed(&artwork, error)),
+        }
+        let path = dir.join(format!("{stem}.m3u8"));
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(failed(&path, error)),
+        };
+        let artwork_written =
+            playlist.image.as_deref().is_some_and(|source| {
+                match write_tag_artwork(source, &artwork) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        report.failed.push(format!("Tag image: {error}"));
+                        false
+                    }
+                }
+            });
+        let mut header = format!("#EXTM3U\n#PLAYLIST:{}\n", one_line(&playlist.name));
+        if let Some(description) = &playlist.description {
+            header.push_str(&format!("#TAPE-DESCRIPTION:{}\n", one_line(description)));
+        }
+        if artwork_written {
+            header.push_str(&format!("#TAPE-IMAGE:{artwork_name}\n"));
+        }
+        let written = file
+            .write_all(header.as_bytes())
+            .and_then(|()| file.write_all(entries.as_bytes()));
+        if let Err(error) = written {
+            if artwork_written {
+                let _ = fs::remove_file(&artwork);
+            }
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(failed(&path, error));
+        }
+        report.playlists += 1;
+        return Ok(());
+    }
+    unreachable!()
+}
+
+fn write_tag_artwork(source: &Path, path: &Path) -> Result<(), ImportError> {
+    let (bytes, extension, image) =
+        crate::prepare::read_artwork(source).map_err(|error| failed(source, error))?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| failed(path, error))?;
+    let result = if extension == "jpg" {
+        file.write_all(&bytes).map_err(image::ImageError::from)
+    } else {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 85)
+            .encode_image(&image.into_rgb8())
+    };
+    let result = result.map_err(|error| failed(path, error)).and_then(|()| {
+        let len = file.metadata().map_err(|error| failed(path, error))?.len();
+        if len > crate::prepare::MAX_COVER {
+            return Err(failed(path, "JPEG exceeds the 32 MiB import limit"));
+        }
+        Ok(())
+    });
+    if let Err(error) = result {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
     }
     Ok(())
 }

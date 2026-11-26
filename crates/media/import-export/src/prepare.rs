@@ -13,7 +13,7 @@ use tape_core::ops::{BlobId, NewTrack};
 use crate::{formats, tags};
 
 /// A folder cover larger than this is not a cover.
-const MAX_COVER: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_COVER: u64 = 32 * 1024 * 1024;
 const BUFFER: usize = 256 * 1024;
 
 /// Reads `source` (without changing it) and writes its normalized copy, and
@@ -201,6 +201,13 @@ fn write_error(error: io::Error) -> ImportError {
 /// dimensions and memory.
 pub fn prepare_image(path: &Path, scratch: &Path) -> Result<PreparedFile, ImportError> {
     fs::create_dir_all(scratch).map_err(write_error)?;
+    let (bytes, extension, _) = read_artwork(path)?;
+    write_cover(&bytes, extension, scratch)
+}
+
+pub(crate) fn read_artwork(
+    path: &Path,
+) -> Result<(Vec<u8>, &'static str, image::DynamicImage), ImportError> {
     let read_error = |error: io::Error| ImportError::Failed(format!("cannot read: {error}"));
     let file = File::open(path).map_err(read_error)?;
     let mut bytes = Vec::new();
@@ -220,8 +227,8 @@ pub fn prepare_image(path: &Path, scratch: &Path) -> Result<PreparedFile, Import
     limits.max_image_height = Some(10_000);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    reader
+    let image = reader
         .decode()
         .map_err(|e| ImportError::Failed(format!("Invalid artwork: {e}")))?;
-    write_cover(&bytes, extension, scratch)
+    Ok((bytes, extension, image))
 }

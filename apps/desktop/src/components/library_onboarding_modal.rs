@@ -204,7 +204,7 @@ impl TapeRoot {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .child("Browse for music or playlists…"),
+                                .child("Browse for music, playlists, or tag images…"),
                         )
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.import_state = ImportState::PickingPath;
@@ -260,14 +260,16 @@ impl TapeRoot {
                                                 (
                                                     plan.sources.len(),
                                                     plan.playlists.len(),
+                                                    plan.tag_image_count(),
                                                     plan.problems.len(),
                                                 )
                                             })
-                                            .unwrap_or((0, 0, 1))
+                                            .unwrap_or((0, 0, 0, 1))
                                     });
 
                                     cx.spawn(async move |this, cx| {
-                                        let (audio_files, playlists, problems) = scan_task.await;
+                                        let (audio_files, playlists, tag_images, problems) =
+                                            scan_task.await;
                                         let _ = this.update(cx, |this, cx| {
                                             if this.ui_generation != generation {
                                                 return;
@@ -276,6 +278,7 @@ impl TapeRoot {
                                                 path,
                                                 audio_files,
                                                 playlists,
+                                                tag_images,
                                                 problems,
                                             };
                                             cx.notify();
@@ -316,6 +319,7 @@ impl TapeRoot {
                 path,
                 audio_files,
                 playlists,
+                tag_images,
                 problems,
             } => {
                 let audio_files = *audio_files;
@@ -335,11 +339,13 @@ impl TapeRoot {
                         .child(div().text_sm().child(selectable_text(
                             "import-preview-counts",
                             format!(
-                                "{} audio file{}, {} playlist{} found{}",
+                                "{} audio file{}, {} playlist{}, {} tag image{} found{}",
                                 audio_files,
                                 if audio_files == 1 { "" } else { "s" },
                                 playlists,
                                 if *playlists == 1 { "" } else { "s" },
+                                tag_images,
+                                if *tag_images == 1 { "" } else { "s" },
                                 if *problems > 0 {
                                     format!("; {problems} problems to report")
                                 } else {
@@ -350,7 +356,7 @@ impl TapeRoot {
                         .into_any_element(),
                 );
 
-                let found = audio_files > 0 || *playlists > 0;
+                let found = audio_files > 0 || *playlists > 0 || *tag_images > 0;
                 if found {
                     buttons.push(cancel());
                 }
@@ -382,7 +388,7 @@ impl TapeRoot {
                             .text_color(t.text_muted)
                             .child(selectable_text(
                                 "import-nothing-found",
-                                "No audio files or playlists found.",
+                                "No audio files, playlists, or tag images found.",
                             ))
                             .into_any_element(),
                     );
@@ -409,6 +415,13 @@ impl TapeRoot {
                             progress.imported,
                             plural(progress.imported)
                         ));
+                        if progress.tag_images_imported > 0 {
+                            label.push_str(&format!(
+                                ", {} tag image{} restored",
+                                progress.tag_images_imported,
+                                plural(progress.tag_images_imported)
+                            ));
+                        }
                         if progress.already_there > 0 {
                             label.push_str(&format!(
                                 ", {} already in the library",

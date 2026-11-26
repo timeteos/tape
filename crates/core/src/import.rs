@@ -28,6 +28,9 @@ pub struct Playlist {
     pub name: String,
     /// Paths in playlist order; canonical local audio paths after scanning.
     pub tracks: Vec<PathBuf>,
+    pub description: Option<String>,
+    /// Artwork referenced by or discovered alongside the playlist.
+    pub image: Option<PathBuf>,
 }
 
 /// Files and playlists discovered in one import. Problems do not stop other files.
@@ -35,7 +38,20 @@ pub struct Playlist {
 pub struct ImportPlan {
     pub sources: Vec<Source>,
     pub playlists: Vec<Playlist>,
+    /// Tag names and paths of standalone tag images.
+    pub tag_images: Vec<(String, PathBuf)>,
     pub problems: Vec<(PathBuf, String)>,
+}
+
+impl ImportPlan {
+    pub fn tag_image_count(&self) -> usize {
+        self.tag_images.len()
+            + self
+                .playlists
+                .iter()
+                .filter(|playlist| playlist.image.is_some())
+                .count()
+    }
 }
 
 /// A source made ready: its copy and its cover are written, not placed.
@@ -115,7 +131,7 @@ pub struct ExportReport {
     pub playlists: usize,
     /// "Artist – Title" of the tracks whose file is not on this device.
     pub missing: Vec<String>,
-    /// "Artist – Title: why" of the tracks that could not be copied.
+    /// Tracks, playlists and tag images that could not be written, with reasons.
     pub failed: Vec<String>,
 }
 
@@ -150,4 +166,6 @@ pub struct ExportTrack {
 pub struct ExportPlaylist {
     pub name: String,
     pub tracks: Vec<crate::TrackId>,
+    pub description: Option<String>,
+    pub image: Option<PathBuf>,
 }

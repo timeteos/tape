@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use tape_core::ops::{BlobId, NewTrack};
-use tape_core::{Placement, TagQuery};
+use tape_core::ops::{BlobId, NewTrack, TagField, TagValue};
+use tape_core::{Placement, TagId, TagQuery};
 use tape_storage::{ImportedSource, Status, StoredFile};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
@@ -162,6 +162,7 @@ async fn run(
             total: None,
             done: 0,
             imported: 0,
+            tag_images_imported: 0,
             already_there: 0,
             unsupported: 0,
             failed: 0,
@@ -234,7 +235,8 @@ impl Import {
             .await
             .map_err(|error| AppError::Failed(format!("import: {error}")))?
             .map_err(|error| AppError::Failed(format!("import: {error}")))?;
-        self.progress.total = Some(plan.sources.len() + plan.problems.len());
+        self.progress.total =
+            Some(plan.sources.len() + plan.problems.len() + plan.tag_image_count());
         for (path, message) in &plan.problems {
             self.problem(Some(path), message, false);
         }
@@ -286,40 +288,59 @@ impl Import {
         }
         self.write_batch().await?;
         if !cancelled.load(Ordering::Acquire) {
-            self.import_playlists(plan.playlists, cancelled).await?;
+            let tags = plan
+                .playlists
+                .into_iter()
+                .map(|playlist| {
+                    (
+                        playlist.name,
+                        playlist.tracks,
+                        playlist.description,
+                        playlist.image,
+                    )
+                })
+                .chain(
+                    plan.tag_images
+                        .into_iter()
+                        .map(|(name, image)| (name, Vec::new(), None, Some(image))),
+                );
+            self.import_tags(service, tags, cancelled).await?;
         }
         Ok(())
     }
 
     /// Apply playlists only after every audio batch has been committed. Existing
     /// members stay tagged; playlist members are ordered together after the first.
-    async fn import_playlists(
+    async fn import_tags(
         &mut self,
-        playlists: Vec<crate::Playlist>,
+        service: &Arc<ImportService>,
+        tags: impl Iterator<Item = (String, Vec<PathBuf>, Option<String>, Option<PathBuf>)> + Send,
         cancelled: &AtomicBool,
     ) -> AppResult<()> {
-        if playlists.is_empty() {
+        let mut tags = tags.peekable();
+        if tags.peek().is_none() {
             return Ok(());
         }
-        let catalog = &self.state.library.catalog;
-        let tags = catalog.tags(TagQuery::new()).await?;
+        let state = self.state.clone();
+        let catalog = &state.library.catalog;
+        let existing = catalog.tags(TagQuery::new()).await?;
         let mut by_name = HashMap::new();
-        for tag in &tags {
+        for tag in &existing {
             by_name
                 .entry(tag.name.clone())
                 .or_insert_with(|| tag.id.clone());
         }
-        for tag in tags {
+        for tag in existing {
             by_name.entry(tag.display_name).or_insert(tag.id);
         }
         let mut by_blob = HashMap::new();
-        for playlist in playlists {
+        for (name, paths, description, image) in tags {
             if cancelled.load(Ordering::Acquire) {
                 break;
             }
             let mut seen = HashSet::new();
             let mut tracks = Vec::new();
-            for path in playlist.tracks {
+            for path in paths {
                 if cancelled.load(Ordering::Acquire) {
                     break;
                 }
@@ -338,15 +359,47 @@ impl Import {
             if cancelled.load(Ordering::Acquire) {
                 break;
             }
-            let tag = if let Some(id) = by_name.get(&playlist.name) {
+            let tag = if let Some(id) = by_name.get(&name) {
                 id.clone()
             } else {
-                let id = catalog.create_tag(playlist.name.clone()).await?;
-                by_name.insert(playlist.name, id.clone());
+                let id = catalog.create_tag(name.clone()).await?;
+                by_name.insert(name, id.clone());
                 id
             };
             if cancelled.load(Ordering::Acquire) {
                 break;
+            }
+            if let Some(description) = description {
+                match crate::catalog::tags::normalize_description(Some(description)) {
+                    Ok(Some(description)) => {
+                        catalog
+                            .edit_tag_field(
+                                &tag,
+                                TagField::Description,
+                                Some(TagValue::Description(description)),
+                            )
+                            .await?;
+                    }
+                    Ok(None) => {}
+                    Err(error) => log::warn!("import: {error}"),
+                }
+            }
+            if let Some(path) = image {
+                match import_tag_image(&state, service, &tag, &path, cancelled).await {
+                    Ok(true) => {
+                        self.progress.done += 1;
+                        self.progress.tag_images_imported += 1;
+                    }
+                    Ok(false) => break,
+                    Err(error) => self.problem(Some(&path), &error.to_string(), false),
+                }
+                self.show(false);
+            }
+            if cancelled.load(Ordering::Acquire) {
+                break;
+            }
+            if tracks.is_empty() {
+                continue;
             }
             catalog.add_tag_to_tracks(&tag, &tracks).await?;
             let current = catalog
@@ -521,6 +574,42 @@ impl Import {
                 .update_status(|status| status.import = Some(progress));
         }
     }
+}
+
+async fn import_tag_image(
+    state: &AppState,
+    service: &Arc<ImportService>,
+    tag: &TagId,
+    path: &Path,
+    cancelled: &AtomicBool,
+) -> AppResult<bool> {
+    let service = Arc::clone(service);
+    let path = path.to_owned();
+    let file = tokio::task::spawn_blocking(move || {
+        service.importer.prepare_image(&path, &service.scratch)
+    })
+    .await
+    .map_err(|error| AppError::Failed(error.to_string()))?
+    .map_err(|error| AppError::Invalid(error.to_string()))?;
+    let _placing = state.device.unused_files.lock().await;
+    if cancelled.load(Ordering::Acquire) {
+        discard(&file).await;
+        return Ok(false);
+    }
+    place(&state.library, &file, Kind::Cover).await?;
+    state
+        .library
+        .catalog
+        .edit_tag_field(
+            tag,
+            TagField::Image,
+            Some(TagValue::Image {
+                blob: file.blob,
+                size: file.size,
+            }),
+        )
+        .await?;
+    Ok(true)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

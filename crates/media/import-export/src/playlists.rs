@@ -1,6 +1,6 @@
 //! Local M3U/M3U8 discovery. Playlists are read once; entries never recurse
 //! into playlists or access the network.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -35,6 +35,8 @@ pub fn read_playlist(path: &Path) -> Result<Playlist, ImportError> {
         .to_string_lossy()
         .into_owned();
     let mut tracks = Vec::new();
+    let mut description = None;
+    let mut artwork_name = None;
     for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         if index >= 200_000 {
             return Err(fail("Too many playlist lines".into()));
@@ -46,6 +48,14 @@ pub fn read_playlist(path: &Path) -> Result<Playlist, ImportError> {
             continue;
         }
         let line = line.trim();
+        if let Some(value) = line.strip_prefix("#TAPE-DESCRIPTION:") {
+            description = Some(value.to_owned());
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("#TAPE-IMAGE:") {
+            artwork_name = Some(value);
+            continue;
+        }
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -59,7 +69,26 @@ pub fn read_playlist(path: &Path) -> Result<Playlist, ImportError> {
     if name.is_empty() {
         name = "Playlist".into();
     }
+    let image = match artwork_name {
+        Some(name) => {
+            // A portable sibling filename. Never resolve a path supplied in the comment.
+            (!name.is_empty()
+                && !matches!(name, "." | "..")
+                && !name.contains(['/', '\\', ':'])
+                && !name.chars().any(char::is_control))
+            .then(|| path.with_file_name(name))
+        }
+        None => path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| {
+                let image = path.with_file_name(format!("tag_{stem}.jpg"));
+                image.is_file().then_some(image)
+            }),
+    };
     Ok(Playlist {
+        description,
+        image,
         path: path.to_owned(),
         name,
         tracks,
@@ -99,9 +128,27 @@ pub fn scan(root: &Path) -> Result<ImportPlan, ImportError> {
         source.path = source.path.canonicalize().unwrap_or(source.path);
         sources.insert(source.path.clone(), source);
     }
+    let mut images = Vec::new();
+    let mut paired_images = HashSet::new();
     for entry in WalkDir::new(&root).follow_links(true).sort_by_file_name() {
         let Ok(entry) = entry else { continue };
-        if !entry.file_type().is_file() || !is_playlist(entry.path()) {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        if !is_playlist(entry.path()) {
+            if let Some(name) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix("tag_"))
+                .and_then(|name| name.strip_suffix(".jpg"))
+                .filter(|name| !name.trim().is_empty())
+            {
+                let name = name
+                    .chars()
+                    .take(tape_core::ops::MAX_TAG_NAME_CHARS)
+                    .collect();
+                images.push((entry.into_path(), name));
+            }
             continue;
         }
         let mut playlist = match read_playlist(entry.path()) {
@@ -145,9 +192,25 @@ pub fn scan(root: &Path) -> Result<ImportPlan, ImportError> {
                 )),
             }
         }
+        if let Some(image) = &playlist.image {
+            if image.is_file() {
+                paired_images.insert(image.clone());
+            } else {
+                plan.problems.push((
+                    image.clone(),
+                    "Tag image is missing or is not a file".into(),
+                ));
+                playlist.image = None;
+            }
+        }
         playlist.tracks = resolved;
         plan.playlists.push(playlist);
     }
+    plan.tag_images = images
+        .into_iter()
+        .filter(|(path, _)| !paired_images.contains(path))
+        .map(|(path, name)| (name, path))
+        .collect();
     plan.sources = sources.into_values().collect();
     Ok(plan)
 }
