@@ -201,6 +201,7 @@ pub(crate) fn render_cover_search(
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .text_xs()
                 .text_color(t.text_muted)
                 .child(selectable_text(
