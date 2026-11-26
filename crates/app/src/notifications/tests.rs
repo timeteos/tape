@@ -73,12 +73,47 @@ async fn track_changes_replace_and_ticks_pause_and_resume_do_not_notify() {
     tokio::task::yield_now().await;
     assert!(rx.try_recv().is_err());
     service.player(Some(&player(2)));
-    let next = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+    let next = tokio::time::timeout(TRACK_INTERVAL * 2, rx.recv())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(first.id, next.id);
     assert_eq!(next.title, "Track 2");
+    task.abort();
+}
+#[tokio::test]
+async fn quick_track_changes_announce_the_newest_once_a_second() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut settings = DeviceSettings::default();
+    settings.notifications.now_playing = true;
+    let service = Arc::new(AppNotifications::new(
+        Arc::new(Recorder(tx)),
+        RuntimeNode::named("test.settings", settings),
+        Arc::default(),
+    ));
+    let task = {
+        let service = service.clone();
+        tokio::spawn(async move { service.run().await })
+    };
+    service.player(Some(&player(1)));
+    let first = tokio::time::timeout(TRACK_INTERVAL, rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let shown = Instant::now();
+    assert_eq!(first.title, "Track 1");
+    for id in 2..=5 {
+        tokio::time::sleep(TRACK_INTERVAL / 10).await;
+        service.player(Some(&player(id)));
+    }
+    let next = tokio::time::timeout(TRACK_INTERVAL * 2, rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.title, "Track 5");
+    assert!(shown.elapsed() >= TRACK_INTERVAL - Duration::from_millis(50));
+    tokio::time::sleep(TRACK_INTERVAL / 2).await;
+    assert!(rx.try_recv().is_err());
     task.abort();
 }
 #[tokio::test]

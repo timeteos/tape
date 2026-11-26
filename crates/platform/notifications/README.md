@@ -11,10 +11,11 @@ The default build has no native dependencies. Enable `native` and call
 
 - macOS/iOS: UserNotifications, via `mac-usernotifications`; real permission
   status and explicit authorization. Requires a correctly bundled application
-  with its own bundle ID (and signing for macOS). On macOS, replacing a delivered
-  notification in place holds its banner back about a second, so a reused ID
-  posts under a new system ID and then removes the notification it replaces
-  (iOS shares the scheme).
+  with its own bundle ID (and signing for macOS). On macOS, a replaced banner is
+  animated away before the new one shows, and removing a notification whose
+  banner is on screen takes the next banner down with it: a reused ID posts
+  under a new system ID, and the notifications it replaces are removed once
+  their banners have expired (iOS shares the scheme).
 - Linux: the desktop D-Bus notification service, with a persistent connection
   and the installed desktop entry as the application identity. Titles are plain
   text and body markup is escaped. There is no runtime authorization

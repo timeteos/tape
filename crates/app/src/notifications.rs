@@ -11,6 +11,10 @@ use tokio::sync::watch;
 
 const NOW_PLAYING: &str = "tape.now-playing";
 const DOWNLOAD_ERRORS: &str = "tape.download-errors";
+/// macOS shows a banner for at least a second and queues the ones that come
+/// sooner, which then show late: track changes are announced a little less
+/// than once a second, the newest one when several come in between.
+const TRACK_INTERVAL: Duration = Duration::from_millis(1250);
 
 #[derive(Clone, Debug)]
 struct Pending {
@@ -123,7 +127,14 @@ impl AppNotifications {
     pub(crate) async fn run(&self) {
         let mut pending = self.pending.subscribe();
         let mut sent = [0, 0];
+        let mut track_shown: Option<tokio::time::Instant> = None;
         loop {
+            let track_waiting = pending.borrow()[0]
+                .as_ref()
+                .is_some_and(|item| item.revision != sent[0] && item.notification.is_some());
+            if track_waiting && let Some(shown) = track_shown {
+                tokio::time::sleep_until(shown + TRACK_INTERVAL).await;
+            }
             let current = pending.borrow_and_update().clone();
             for (index, item) in current.into_iter().enumerate() {
                 let Some(item) = item.filter(|item| item.revision != sent[index]) else {
@@ -137,6 +148,9 @@ impl AppNotifications {
                 ][index];
                 if item.notification.is_some() && !enabled {
                     continue;
+                }
+                if index == 0 && item.notification.is_some() {
+                    track_shown = Some(tokio::time::Instant::now());
                 }
                 // Delivery problems are diagnostics, never another user notification.
                 let delivery = match item.notification {
