@@ -434,7 +434,7 @@ is specified with the operations that record it
 |---|---|---|
 | Android | Media3 ExoPlayer in a `MediaSessionService`, the window as its media items; reached through UniFFI, its Kotlin side in `crates/media/player/android/` ([0002](0002-crate-layout.md), rule 9) | the media session: notification, lock screen, headset and Bluetooth buttons, audio focus, background playback |
 | iOS | `AVQueuePlayer`, the window as its items | `AVAudioSession` (playback category, background audio), Now Playing and remote commands |
-| Linux, Windows, macOS | ours: symphonia decodes, cpal plays; one thread decodes ahead into a ring buffer, the next item is opened and its decoder ready before the current one ends, so tracks follow without a gap | MPRIS on Linux, via the desktop app; system media controls on Windows and macOS are planned |
+| Linux, Windows, macOS | ours: symphonia decodes, cpal plays; one thread decodes ahead into a ring buffer, the next item is opened and its decoder ready before the current one ends, so tracks follow without a gap | the desktop app's media controls: MPRIS on Linux, Now Playing and remote commands (`MPNowPlayingInfoCenter`, `MPRemoteCommandCenter`) on macOS, from the player and queue views; Windows is planned |
 | Tests | simulated: items "play" in a virtual time the test advances, events in order, deterministic | |
 
 The desktop player plays FLAC, MP3, AAC and ALAC (in MP4) and WAV. Ogg
