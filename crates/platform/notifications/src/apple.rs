@@ -1,5 +1,24 @@
+//! UserNotifications. Replacing a delivered notification in place holds its
+//! banner back about a second, so each `show` posts under a new system ID
+//! (`<id>#<nanos>`) and then removes the ones it replaces.
 use super::*;
 pub(super) struct Apple;
+
+/// The system IDs of `id`'s notifications.
+fn is_shown_as(id: &str, system_id: &str) -> bool {
+    system_id
+        .strip_prefix(id)
+        .is_some_and(|rest| rest.starts_with('#'))
+}
+
+/// Removes `id`'s delivered notifications other than `keep`.
+async fn remove_delivered(id: &str, keep: Option<&str>) {
+    for system_id in mac_usernotifications::get_delivered_notification_ids().await {
+        if is_shown_as(id, &system_id) && keep != Some(system_id.as_str()) {
+            mac_usernotifications::close_delivered(&system_id).await;
+        }
+    }
+}
 fn error(error: mac_usernotifications::Error) -> Error {
     Error::Platform(error.to_string())
 }
@@ -34,8 +53,12 @@ impl Notifications for Apple {
             if self.permission_status().await? != Permission::Granted {
                 return Err(Error::PermissionDenied);
             }
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos());
+            let system_id = format!("{}#{nanos}", notification.id);
             let mut native = mac_usernotifications::Notification::new()
-                .id(&notification.id)
+                .id(&system_id)
                 .title(notification.title)
                 .message(notification.body);
             // UNNotificationAttachment may MOVE the file into the OS store.
@@ -56,14 +79,19 @@ impl Notifications for Apple {
             // the copy, dropping it only attempts to unlink its old temp path.
             drop(attachment);
             result?;
+            remove_delivered(&notification.id, Some(&system_id)).await;
             Ok(())
         })
     }
     fn dismiss(&self, id: String) -> NotificationFuture<'_, ()> {
         Box::pin(async move {
             mac_usernotifications::check_bundle().map_err(error)?;
-            mac_usernotifications::cancel_pending(&id).await;
-            mac_usernotifications::close_delivered(&id).await;
+            for system_id in mac_usernotifications::get_pending_notification_ids().await {
+                if is_shown_as(&id, &system_id) {
+                    mac_usernotifications::cancel_pending(&system_id).await;
+                }
+            }
+            remove_delivered(&id, None).await;
             Ok(())
         })
     }
@@ -86,6 +114,16 @@ fn copy_artwork(source: &std::path::Path) -> std::io::Result<tempfile::NamedTemp
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_notification_is_shown_under_its_id_and_a_suffix() {
+        assert!(is_shown_as("tape.now-playing", "tape.now-playing#17"));
+        assert!(!is_shown_as("tape.now-playing", "tape.now-playing"));
+        assert!(!is_shown_as(
+            "tape.now-playing",
+            "tape.now-playing-other#17"
+        ));
+        assert!(!is_shown_as("tape.now", "tape.now-playing#17"));
+    }
     #[test]
     fn apple_moving_attachment_never_consumes_library_artwork() {
         let library = tempfile::tempdir().unwrap();
