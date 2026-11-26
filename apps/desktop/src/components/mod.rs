@@ -26,6 +26,7 @@ mod player_panel;
 mod progress_ring;
 pub(crate) mod rail;
 pub(crate) mod removal_modal;
+pub(crate) mod reveal_text;
 pub(crate) mod scrollbar;
 mod search_modal;
 pub(crate) mod selectable_text;

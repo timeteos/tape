@@ -13,6 +13,7 @@ use tape_core::{Placement, TagId, TrackSort};
 
 use crate::components::drag::{DragPreview, DraggedTracks};
 use crate::components::rail::{HIT_WIDTH, Rail};
+use crate::components::reveal_text::reveal_text;
 use crate::components::selectable_text::selectable_text;
 use crate::components::side_panel::DetailView;
 use crate::components::sort_header::{
@@ -268,12 +269,22 @@ impl TapeRoot {
         let reorderable = self.reorderable_tag().is_some();
         let drop_track_id = track.id.clone();
         let visible = |key| track_column_visible(self.settings.columns, key);
+        // The row is hovered whenever one of its cells is; its full text
+        // stays inside the row (see the row's `overflow_hidden`).
+        let text_cell = |basis, text: gpui::SharedString| {
+            reveal_text(
+                growing(div(), basis).child(text.clone()),
+                text,
+                t.track_bg_hover,
+            )
+        };
 
         let row = h_flex()
             .id(("track-row", index))
             .w_full()
             .h(self.track_row_height())
             .relative()
+            .overflow_hidden()
             .px(px(12.))
             .py(ROW_PADDING_Y)
             .when(!playable, |row| row.text_color(t.text_muted))
@@ -284,14 +295,15 @@ impl TapeRoot {
             .gap(px(8.))
             .child(self.file_status_icon(("track-file-status", index), track, cx))
             .child(self.track_row_artwork(track))
-            .child(growing(div(), TITLE_BASIS).child(track.title.clone()))
+            .child(text_cell(TITLE_BASIS, track.title.clone().into()))
             .when(visible(TrackSort::Album), |row| {
-                row.child(
-                    growing(div(), ALBUM_BASIS).child(track.album.clone().unwrap_or_default()),
-                )
+                row.child(text_cell(
+                    ALBUM_BASIS,
+                    track.album.clone().unwrap_or_default().into(),
+                ))
             })
             .when(visible(TrackSort::Artist), |row| {
-                row.child(growing(div(), ARTIST_BASIS).child(track.artist.clone()))
+                row.child(text_cell(ARTIST_BASIS, track.artist.clone().into()))
             })
             .when(visible(TrackSort::Year), |row| {
                 row.child(
