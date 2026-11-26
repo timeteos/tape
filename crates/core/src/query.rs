@@ -88,6 +88,16 @@ pub enum TrackSort {
     TrackNumber,
 }
 
+impl TrackSort {
+    /// The year shown in the track listing follows its highest-ranked year key.
+    pub fn year_column(sort: &[TrackSortOrder]) -> Self {
+        sort.iter()
+            .map(|order| order.sort)
+            .find(|key| matches!(key, Self::Year | Self::AlbumYear))
+            .unwrap_or(Self::Year)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SortOrder<K> {
     pub sort: K,

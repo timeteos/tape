@@ -346,7 +346,10 @@ impl TapeRoot {
                 header.child(growing(column(2, TrackSort::Artist), ARTIST_BASIS))
             })
             .when(visible(TrackSort::Year), |header| {
-                header.child(fixed(column(3, TrackSort::Year), px(YEAR_WIDTH)))
+                header.child(fixed(
+                    column(3, TrackSort::year_column(&sort)),
+                    px(YEAR_WIDTH),
+                ))
             })
             .when(visible(TrackSort::TrackNumber), |header| {
                 header.child(fixed(column(4, TrackSort::TrackNumber), px(NUMBER_WIDTH)))

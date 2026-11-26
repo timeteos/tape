@@ -13,7 +13,7 @@ use crate::theme::theme;
 
 /// The row's status icon (20), its gap (8) and the artwork (28).
 pub(crate) const LEADING_WIDTH: f32 = 20. + 8. + 28.;
-pub(crate) const YEAR_WIDTH: f32 = 56.;
+pub(crate) const YEAR_WIDTH: f32 = 96.;
 pub(crate) const NUMBER_WIDTH: f32 = 44.;
 /// The row's tag button, which the header leaves empty.
 pub(crate) const TAG_BUTTON_WIDTH: f32 = 28.;

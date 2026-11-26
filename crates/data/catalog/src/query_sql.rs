@@ -81,11 +81,15 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
             tracks.duration_seconds,
             tracks.track_number,
             tracks.disc_number,
-            tracks.year
+            {year_column}
         FROM {from}
         "#,
         artist_label = crate::grouping::artist_label("tracks.artist"),
         album_label = crate::grouping::album_label("tracks.album"),
+        year_column = match TrackSort::year_column(&query.sort) {
+            TrackSort::AlbumYear => "sort_album.year",
+            _ => "tracks.year",
+        },
     );
     if let Some(where_sql) = where_sql {
         sql.push_str(" WHERE ");

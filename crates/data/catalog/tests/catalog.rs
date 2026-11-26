@@ -3508,6 +3508,19 @@ async fn catalog_to_rail() -> (Catalog, tape_core::TagId) {
 }
 
 #[tokio::test]
+async fn track_listing_shows_the_year_it_sorts_by() {
+    let (catalog, _) = catalog_to_rail().await;
+    for (sort, expected) in [(TrackSort::AlbumYear, 1999), (TrackSort::Year, 2002)] {
+        let rows = catalog
+            .track_view_rows(TrackQuery::new().sort([sort]))
+            .await
+            .unwrap();
+        let encore = rows.iter().find(|row| row.title == "Encore").unwrap();
+        assert_eq!(encore.year, Some(expected));
+    }
+}
+
+#[tokio::test]
 async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
     use tape_catalog::SortValue::{Seconds, Text, Year};
     use tape_core::TrackSortOrder;
