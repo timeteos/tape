@@ -23,6 +23,11 @@ export function formatBytes(bytes: number): string {
     : `${value.toFixed(1)} ${units[unit]}`;
 }
 
+/** "820 KB/s", "12.4 MB/s", as on desktop. */
+export function formatSpeed(bytesPerSecond: number): string {
+  return `${formatBytes(bytesPerSecond)}/s`;
+}
+
 export function tracksText(count: number) {
   return count === 1 ? "1 track" : `${count} tracks`;
 }
@@ -69,7 +74,7 @@ export function cancelDownloads(scope: Scope) {
  */
 export async function pressFile(track: TrackRowDto) {
   const scope: Scope = { kind: "track", id: track.id };
-  if (track.file !== "downloading") return requestDownload(scope);
+  if (track.file !== "downloading" && track.file !== "pending") return requestDownload(scope);
   Alert.alert(track.title || "Download", "Stop downloading this track?", [
     { text: "Keep", style: "cancel" },
     { text: "Stop", style: "destructive", onPress: () => void cancelDownloads(scope) },

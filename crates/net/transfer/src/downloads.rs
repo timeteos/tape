@@ -44,12 +44,18 @@ pub struct DownloadState {
     /// abandon) or the failures change: what the app shows of each file may
     /// have changed, and its views are to be read again.
     pub generation: u64,
+    /// Bumped each time a new batch starts from an empty queue, so observers
+    /// can tell batches apart even if the idle state between them is skipped.
+    pub batch_id: u64,
     /// Files queued, waiting for a ticket or running, and their bytes.
     pub remaining: usize,
     pub remaining_bytes: u64,
     /// Files downloaded since the queue was last empty, and their bytes.
     pub done: usize,
     pub done_bytes: u64,
+    /// Monotonic bytes received since the queue was last empty (progress
+    /// deltas plus completed remainders; unaffected by cancellations/failures).
+    pub transferred_bytes: u64,
     /// The running files: bytes received (as far as the downloader reports
     /// them), of their size. A handful of entries.
     pub running: HashMap<BlobId, (u64, u64)>,
@@ -122,6 +128,7 @@ impl Downloads {
         let (answers, answers_rx) = mpsc::unbounded_channel();
         let (published, state) = watch::channel(DownloadState::default());
         let progress = downloader.progress();
+        let reports_progress = progress.is_some();
         let engine = Engine {
             network,
             downloader,
@@ -133,6 +140,7 @@ impl Downloads {
             answers,
             asks: 0,
             stopping: HashSet::new(),
+            reports_progress,
         };
         let task = tokio::spawn(engine.run(commands_rx, events, answers_rx, progress));
         Self {
@@ -226,6 +234,8 @@ struct Engine<N> {
     asks: u64,
     /// Cancelled downloads that have not ended yet.
     stopping: HashSet<BlobId>,
+    /// Whether the platform downloader reports byte progress.
+    reports_progress: bool,
 }
 
 struct Tracked {
@@ -251,6 +261,7 @@ enum Phase {
     Running {
         peer: Option<PeerId>,
         path: PathBuf,
+        started: bool,
     },
 }
 
@@ -344,7 +355,7 @@ impl<N: Network> Engine<N> {
                     size: row.size,
                 };
                 self.queue(wanted, None);
-                self.set_running(row.blob, None, row.path);
+                self.set_running(row.blob, None, row.path, true);
             } else {
                 self.settle(row).await;
             }
@@ -377,17 +388,20 @@ impl<N: Network> Engine<N> {
             .partition(|wanted| self.stopping.contains(&wanted.blob));
         let mut absent = self.store.absent(others).await;
         absent.extend(again);
-        let mut queued = 0;
+        let mut newly_queued = Vec::new();
         for wanted in absent {
             if self.files.contains_key(&wanted.blob) {
                 continue;
             }
+            newly_queued.push(wanted.blob);
             self.queue(wanted, Some(Arc::clone(&sources)));
-            queued += 1;
         }
-        // A file queued: resumed.
+        let queued = newly_queued.len();
+        // A file queued: resumed, and shown pending before any ticket round-trip.
         if queued > 0 {
             self.state.paused = None;
+            self.state.generation += 1;
+            self.store.queued(&newly_queued);
         }
         self.dispatch().await;
         queued
@@ -549,6 +563,7 @@ impl<N: Network> Engine<N> {
                 // The device got it meanwhile (imported, or downloaded for
                 // another request).
                 Ok(false) => {
+                    self.store.dequeued(&[blob]);
                     self.done(blob);
                     continue;
                 }
@@ -563,7 +578,11 @@ impl<N: Network> Engine<N> {
                 destination: path.clone(),
                 size: wanted.size,
             });
-            self.set_running(blob, Some(peer.clone()), path);
+            let started = !self.reports_progress;
+            self.set_running(blob, Some(peer.clone()), path, started);
+            if started {
+                self.store.started(blob);
+            }
         }
         if !jobs.is_empty() {
             let started = std::time::Instant::now();
@@ -585,6 +604,10 @@ impl<N: Network> Engine<N> {
         // file may be asked again.
         if self.stopping.remove(&blob) {
             self.abandon(blob).await;
+            // Re-requested while stopping or paused back to waiting: mark pending again.
+            if self.files.contains_key(&blob) {
+                self.store.queued(&[blob]);
+            }
             self.dispatch().await;
             return;
         }
@@ -592,7 +615,7 @@ impl<N: Network> Engine<N> {
             .files
             .get(&blob)
             .and_then(|tracked| match &tracked.phase {
-                Phase::Running { peer, path } => Some((
+                Phase::Running { peer, path, .. } => Some((
                     peer.clone(),
                     path.clone(),
                     tracked.wanted.size,
@@ -661,7 +684,20 @@ impl<N: Network> Engine<N> {
     fn on_progress(&mut self, bytes: &Progress) {
         for (blob, received) in bytes {
             if let Some((shown, size)) = self.state.running.get_mut(blob) {
-                *shown = (*received).min(*size);
+                let next = (*received).min(*size);
+                self.state.transferred_bytes += next.saturating_sub(*shown);
+                *shown = next;
+                if next > 0
+                    && let Some(Tracked {
+                        phase: Phase::Running { started, .. },
+                        ..
+                    }) = self.files.get_mut(blob)
+                    && !*started
+                {
+                    *started = true;
+                    self.state.generation += 1;
+                    self.store.started(*blob);
+                }
             }
         }
     }
@@ -672,14 +708,20 @@ impl<N: Network> Engine<N> {
     fn on_cancel(&mut self, blobs: Option<Vec<BlobId>>) {
         let blobs = blobs.unwrap_or_else(|| self.files.keys().copied().collect());
         let mut running = Vec::new();
+        let mut dequeued = Vec::new();
         for blob in blobs {
-            if let Some(Tracked {
-                phase: Phase::Running { .. },
-                ..
-            }) = self.take(blob)
-            {
-                running.push(blob);
+            match self.take(blob) {
+                Some(Tracked {
+                    phase: Phase::Running { .. },
+                    ..
+                }) => running.push(blob),
+                Some(_) => dequeued.push(blob),
+                None => {}
             }
+        }
+        if !dequeued.is_empty() {
+            self.store.dequeued(&dequeued);
+            self.state.generation += 1;
         }
         // Nothing left to pause.
         if self.files.is_empty() {
@@ -718,6 +760,12 @@ impl<N: Network> Engine<N> {
                 self.take(running);
             } else {
                 self.set_waiting(running);
+                // `blob`'s row was already abandoned before `pause`; restore its
+                // pending marker right away (the others restore theirs on cancel end).
+                if running == blob {
+                    self.state.generation += 1;
+                    self.store.queued(&[running]);
+                }
             }
         }
         if !others.is_empty() {
@@ -733,19 +781,28 @@ impl<N: Network> Engine<N> {
             self.fail(blob, reason);
             return;
         };
+        let was_running = self
+            .files
+            .get(&blob)
+            .is_some_and(|tracked| matches!(tracked.phase, Phase::Running { .. }));
         if let Some(tracked) = self.files.get_mut(&blob) {
             tracked.tried.push(peer.clone());
             tracked.last_error = Some(reason);
         }
         self.set_waiting(blob);
+        if was_running {
+            self.store.queued(&[blob]);
+        }
     }
 
     // ---- The queue and its counters --------------------------------------
 
     fn queue(&mut self, wanted: Wanted, sources: Option<Arc<dyn Sources>>) {
         if self.files.is_empty() {
+            self.state.batch_id += 1;
             self.state.done = 0;
             self.state.done_bytes = 0;
+            self.state.transferred_bytes = 0;
         }
         let before = self.state.failures.len();
         self.state
@@ -776,9 +833,13 @@ impl<N: Network> Engine<N> {
         }
     }
 
-    fn set_running(&mut self, blob: BlobId, peer: Option<PeerId>, path: PathBuf) {
+    fn set_running(&mut self, blob: BlobId, peer: Option<PeerId>, path: PathBuf, started: bool) {
         if let Some(tracked) = self.files.get_mut(&blob) {
-            tracked.phase = Phase::Running { peer, path };
+            tracked.phase = Phase::Running {
+                peer,
+                path,
+                started,
+            };
             self.state.running.insert(blob, (0, tracked.wanted.size));
         }
     }
@@ -792,7 +853,15 @@ impl<N: Network> Engine<N> {
     }
 
     fn done(&mut self, blob: BlobId) {
+        let already = self
+            .state
+            .running
+            .get(&blob)
+            .map_or(0, |(received, _)| *received);
         if let Some(tracked) = self.take(blob) {
+            if matches!(tracked.phase, Phase::Running { .. }) {
+                self.state.transferred_bytes += tracked.wanted.size.saturating_sub(already);
+            }
             self.state.done += 1;
             self.state.done_bytes += tracked.wanted.size;
         }
@@ -802,6 +871,9 @@ impl<N: Network> Engine<N> {
         let Some(tracked) = self.take(blob) else {
             return;
         };
+        if matches!(tracked.phase, Phase::Waiting | Phase::Asking { .. }) {
+            self.store.dequeued(&[blob]);
+        }
         if (tracked.sources.as_ref()).is_some_and(|sources| sources.background()) {
             log::debug!("background download of {blob:?} failed: {reason}");
             return;

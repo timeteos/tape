@@ -947,13 +947,73 @@ impl Catalog {
         blob: &BlobId,
         downloading: bool,
     ) -> Result<(), CatalogError> {
-        let sql = if downloading {
-            "INSERT OR IGNORE INTO downloading (blob_id) VALUES (?1)"
-        } else {
-            "DELETE FROM downloading WHERE blob_id = ?1"
-        };
+        let id = blob.to_text();
         let _author = self.inner.author.lock().await;
-        self.inner.connection.execute(sql, [blob.to_text()]).await?;
+        let tx = self.inner.connection.unchecked_transaction().await?;
+        if downloading {
+            tx.execute(
+                "INSERT OR IGNORE INTO downloading (blob_id) VALUES (?1)",
+                [id.as_str()],
+            )
+            .await?;
+        } else {
+            tx.execute("DELETE FROM downloading WHERE blob_id = ?1", [id.as_str()])
+                .await?;
+        }
+        tx.execute("DELETE FROM pending_downloads WHERE blob_id = ?1", [id])
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The files queued for download are these, when the library opens or reconciles.
+    pub async fn set_pending_downloads(&self, blobs: &[BlobId]) -> Result<(), CatalogError> {
+        let _author = self.inner.author.lock().await;
+        let tx = self.inner.connection.unchecked_transaction().await?;
+        tx.execute("DELETE FROM pending_downloads", ()).await?;
+        for chunk in blobs.chunks(400) {
+            let values = vec!["(?)"; chunk.len()].join(", ");
+            let ids: Vec<String> = chunk.iter().map(|blob| blob.to_text()).collect();
+            tx.execute(
+                &format!("INSERT OR IGNORE INTO pending_downloads (blob_id) VALUES {values}"),
+                params_from_iter(ids),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Files entered (`true`) or left (`false`) the download queue before starting.
+    pub async fn mark_pending_downloads(
+        &self,
+        blobs: &[BlobId],
+        pending: bool,
+    ) -> Result<(), CatalogError> {
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        let _author = self.inner.author.lock().await;
+        let tx = self.inner.connection.unchecked_transaction().await?;
+        for chunk in blobs.chunks(400) {
+            let ids: Vec<String> = chunk.iter().map(|blob| blob.to_text()).collect();
+            if pending {
+                let values = vec!["(?)"; chunk.len()].join(", ");
+                tx.execute(
+                    &format!("INSERT OR IGNORE INTO pending_downloads (blob_id) VALUES {values}"),
+                    params_from_iter(ids),
+                )
+                .await?;
+            } else {
+                let placeholders = vec!["?"; chunk.len()].join(", ");
+                tx.execute(
+                    &format!("DELETE FROM pending_downloads WHERE blob_id IN ({placeholders})"),
+                    params_from_iter(ids),
+                )
+                .await?;
+            }
+        }
+        tx.commit().await?;
         Ok(())
     }
 

@@ -1448,6 +1448,7 @@ async fn collections_count_their_files_here_and_being_downloaded() {
         tracks,
         local,
         downloading,
+        pending: 0,
         bytes: u64::from(tracks) * 4_000,
         local_bytes: u64::from(local) * 4_000,
     };
@@ -1487,6 +1488,18 @@ async fn collections_count_their_files_here_and_being_downloaded() {
         files(3, 1, 1)
     );
     // What is neither here nor coming: "Two".
+    assert_eq!(laptop.to_download(&in_album).await.unwrap(), (1, 4_000));
+    // Marking it pending counts it as pending and excludes it from `to_download`.
+    laptop.mark_pending_downloads(&[blob(2)], true).await.unwrap();
+    assert_eq!(
+        laptop.collection_files(&in_album).await.unwrap(),
+        CollectionFiles {
+            pending: 1,
+            ..files(3, 1, 1)
+        }
+    );
+    assert_eq!(laptop.to_download(&in_album).await.unwrap(), (0, 0));
+    laptop.mark_pending_downloads(&[blob(2)], false).await.unwrap();
     assert_eq!(laptop.to_download(&in_album).await.unwrap(), (1, 4_000));
 
     // What is on this device, the largest first; only collections with

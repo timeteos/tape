@@ -323,7 +323,7 @@ fn collection_entries(
     entries.extend([
         Entry::item(
             download.to_owned(),
-            files.tracks > files.local + files.downloading,
+            files.tracks > files.local + files.downloading + files.pending,
             MenuAction::Download(scope.clone()),
         ),
         Entry::item(

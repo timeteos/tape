@@ -340,10 +340,12 @@ pub fn artist_rail_query(
 pub const FILES_COLUMNS: &str = "COUNT(*), \
      SUM(CASE WHEN tracks.availability = 'local' THEN 1 ELSE 0 END), \
      SUM(CASE WHEN downloading.blob_id IS NULL THEN 0 ELSE 1 END), \
+     SUM(CASE WHEN downloading.blob_id IS NULL AND pending_downloads.blob_id IS NOT NULL THEN 1 ELSE 0 END), \
      SUM(tracks.size), \
      SUM(CASE WHEN tracks.availability = 'local' THEN tracks.size ELSE 0 END)";
 
-pub const WITH_DOWNLOADING: &str = "LEFT JOIN downloading ON downloading.blob_id = tracks.blob_id";
+pub const WITH_DOWNLOADING: &str = "LEFT JOIN downloading ON downloading.blob_id = tracks.blob_id \
+     LEFT JOIN pending_downloads ON pending_downloads.blob_id = tracks.blob_id";
 
 /// `select`, which reads `tracks` (and the tables it joins), over the tracks
 /// matching `filter` and `conditions`.

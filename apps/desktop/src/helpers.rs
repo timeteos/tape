@@ -83,6 +83,11 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// A transfer rate in decimal units: "820 KB/s", "12.4 MB/s".
+pub(crate) fn format_speed(bytes_per_second: u64) -> String {
+    format!("{}/s", format_bytes(bytes_per_second))
+}
+
 /// What the player shows of an audio file: `FLAC · 44.1 kHz · 1 024 kb/s`,
 /// each part left out when unknown.
 pub(crate) fn format_audio_info(audio: &tape_core::import::AudioProperties) -> String {
@@ -168,5 +173,7 @@ mod tests {
         assert_eq!(format_bytes(99_960_000), "100 MB");
         assert_eq!(format_bytes(999_950_000), "1.0 GB");
         assert_eq!(format_bytes(999_499), "999 KB");
+        assert_eq!(format_speed(820_000), "820 KB/s");
+        assert_eq!(format_speed(12_400_000), "12.4 MB/s");
     }
 }

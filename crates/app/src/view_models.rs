@@ -401,8 +401,10 @@ pub struct ArtistViewModel {
 pub enum FileStatus {
     /// The audio file is on this device.
     Local(PathBuf),
-    /// Being downloaded (or queued for it): [`DownloadsViewModel::running`]
-    /// has its bytes once it runs.
+    /// Requested and queued: waiting for the transfer to start.
+    Pending,
+    /// Being downloaded: [`DownloadsViewModel::running`] has its bytes once
+    /// they arrive.
     Downloading,
     /// Its download failed in this session; why.
     Failed(String),
@@ -585,6 +587,8 @@ pub struct DownloadsViewModel {
     pub remaining_bytes: u64,
     pub done: usize,
     pub done_bytes: u64,
+    /// Rolling transfer rate across active downloads, in bytes per second.
+    pub bytes_per_second: Option<u64>,
     pub running: Vec<RunningFile>,
     /// The latest failures, the most recent last.
     pub failures: Vec<FailedFile>,

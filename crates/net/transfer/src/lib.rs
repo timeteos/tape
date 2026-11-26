@@ -85,6 +85,12 @@ pub trait Store: Send + Sync + 'static {
     fn in_progress(&self) -> TransferFuture<'_, Vec<InProgress>>;
     /// This file's row, if it says `downloading`.
     fn downloading(&self, blob: BlobId) -> TransferFuture<'_, Option<InProgress>>;
+    /// Files entered the queue (requested, waiting for a ticket).
+    fn queued(&self, _blobs: &[BlobId]) {}
+    /// Files left the queue before starting (cancelled, failed, or already present).
+    fn dequeued(&self, _blobs: &[BlobId]) {}
+    /// A file handed to the downloader began transferring bytes.
+    fn started(&self, _blob: BlobId) {}
 }
 
 /// Whom to ask for files, and for which library: given with each request

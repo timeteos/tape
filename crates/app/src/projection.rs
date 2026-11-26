@@ -16,7 +16,7 @@ use tape_core::{AlbumId, TrackFilter, TrackQuery};
 use tokio::sync::Notify;
 
 use crate::catalog::{self, search, tags};
-use crate::files::downloads::Failures;
+use crate::files::downloads::DownloadMarks;
 use crate::state::app::AppState;
 use crate::state::catalog_state::CatalogState;
 use crate::{AppResult, Page, PanelViewModel};
@@ -111,8 +111,8 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
             || shown.catalog.page != wanted.page
             || shown.catalog.library != wanted.library
     });
-    let failures = if catalog_changed || panel_request.is_some() {
-        crate::files::downloads::failures(state)
+    let marks = if catalog_changed || panel_request.is_some() {
+        crate::files::downloads::download_marks(state)
     } else {
         Default::default()
     };
@@ -123,12 +123,12 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
             .as_ref()
             .filter(|shown| catalog::same_listing(&shown.catalog, &wanted))
             .and_then(|_| state.catalog.read(catalog::known_of));
-        Some(catalog::catalog_view(&state.library, &wanted, &failures, known).await?)
+        Some(catalog::catalog_view(&state.library, &wanted, &marks, known).await?)
     } else {
         None
     };
     let (panel, panel_error) = match panel_request {
-        Some(page) => match panel_view(state, &failures, page).await {
+        Some(page) => match panel_view(state, &marks, page).await {
             Ok(item) => (Some(item), None),
             Err(error) => (Some(None), Some(error)),
         },
@@ -150,21 +150,21 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
 
 async fn panel_view(
     state: &AppState,
-    failures: &Failures,
+    marks: &DownloadMarks,
     page: &Page,
 ) -> AppResult<Option<PanelViewModel>> {
     let item = match page {
         Page::Album(id) => {
-            let mut album = catalog::album_view(&state.library, failures, id).await?;
+            let mut album = catalog::album_view(&state.library, marks, id).await?;
             if album.tracks.is_empty()
                 && let Some(destination) = replacement_album(state, id).await?
             {
-                album = catalog::album_view(&state.library, failures, &destination).await?;
+                album = catalog::album_view(&state.library, marks, &destination).await?;
             }
             PanelViewModel::Album(album)
         }
         Page::Artist(id) => {
-            PanelViewModel::Artist(catalog::artist_view(&state.library, failures, id).await?)
+            PanelViewModel::Artist(catalog::artist_view(&state.library, marks, id).await?)
         }
     };
     let has_tracks = item.tracks().next().is_some();

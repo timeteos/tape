@@ -499,7 +499,7 @@ pub(crate) async fn publish_loop(
             changed = pages.changed() => if changed.is_err() { return; },
             changed = files.recv() => {
                 match changed {
-                    Ok((blob, crate::files::downloads::RowChange::Finished)) => {
+                    Ok(crate::files::downloads::RowChange::Finished(blob)) => {
                         if cached.as_ref().is_some_and(|t| t.artwork_blob == Some(blob) || t.audio_blob == blob) { cached = None; }
                         version = u64::MAX;
                     }
@@ -736,8 +736,11 @@ async fn track_rows_for_queue(
                     TRACK_ARTWORK_EDGE_PX,
                 )
             });
-            // The tape holds tracks that were here: no failure to show.
-            let file = local.file_status(Some(&track.blob_id), &HashMap::new());
+            // The tape holds tracks that were here: no pending or failure to show.
+            let file = local.file_status(
+                Some(&track.blob_id),
+                &crate::files::downloads::DownloadMarks::default(),
+            );
             TrackRowViewModel {
                 id: track.id.clone(),
                 title: track.title.clone(),

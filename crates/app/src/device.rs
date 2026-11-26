@@ -16,7 +16,7 @@ use tokio::sync::{Mutex, broadcast};
 
 use crate::devices::device_name::DeviceName;
 use crate::devices::sync::{AppPeers, MAX_ADDRESSES};
-use crate::files::downloads::RowChanges;
+use crate::files::downloads::{PendingDownloads, RowChanges};
 use crate::runtime::RuntimeNode;
 use crate::store::ConfigStore;
 use crate::{
@@ -38,6 +38,8 @@ pub(crate) struct Device {
     /// the open library's table and its file reports (ADR 0001, section 4,
     /// `AcquiredFile`) follow them.
     pub(crate) row_changes: RowChanges,
+    /// Blobs queued for download and waiting for a ticket, in memory.
+    pub(crate) pending_downloads: PendingDownloads,
     /// `None`: syncing is off (not asked for, or the network cannot start).
     pub(crate) network: Option<Network>,
     /// Held while deleting the files no track has any more, from finding
@@ -83,12 +85,14 @@ impl Device {
             .await
             .map_err(|error| AppError::Failed(format!("failed to read the device key: {error}")))?;
         let (row_changes, _) = broadcast::channel(1024);
+        let pending_downloads = PendingDownloads::default();
         let network = if config.sync {
             Network::start(
                 &identity,
                 &store,
                 config.discovery.clone(),
                 &row_changes,
+                &pending_downloads,
                 services.library_storage.clone(),
             )
             .await
@@ -106,6 +110,7 @@ impl Device {
             settings,
             settings_write: Mutex::default(),
             row_changes,
+            pending_downloads,
             network,
             unused_files: Arc::default(),
         })
@@ -134,6 +139,7 @@ impl Network {
         store: &ConfigStore,
         discovery: Option<DiscoveryConfig>,
         row_changes: &RowChanges,
+        pending_downloads: &PendingDownloads,
         paths: Arc<dyn LibraryStorageService>,
     ) -> Option<Self> {
         let mut addresses = store.peer_addresses().await.unwrap_or_else(|error| {
@@ -175,6 +181,7 @@ impl Network {
             store.files.clone(),
             paths,
             row_changes.clone(),
+            pending_downloads.clone(),
         );
         Some(Self {
             lan,

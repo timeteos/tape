@@ -254,9 +254,11 @@ pub(crate) async fn attach(connection: Arc<Connection>) -> Result<toasty::Db, Ca
     .await?)
 }
 
-// Recreate this disposable cache if it is missing when a catalog is opened.
+// Recreate these disposable caches if they are missing when a catalog is opened.
 const DOWNLOADING_SQL: &str =
     "CREATE TABLE IF NOT EXISTS downloading (blob_id TEXT PRIMARY KEY NOT NULL)";
+const PENDING_DOWNLOADS_SQL: &str =
+    "CREATE TABLE IF NOT EXISTS pending_downloads (blob_id TEXT PRIMARY KEY NOT NULL)";
 
 const NATIVE_SQL: &str = r#"
 -- A track carries a tag while one addition remains.
@@ -355,6 +357,7 @@ pub async fn initialize(connection: &Connection, db: &toasty::Db) -> Result<(), 
 
 pub(crate) async fn create_downloading(connection: &Connection) -> Result<(), CatalogError> {
     connection.execute(DOWNLOADING_SQL, ()).await?;
+    connection.execute(PENDING_DOWNLOADS_SQL, ()).await?;
     Ok(())
 }
 

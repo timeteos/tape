@@ -68,7 +68,9 @@ pub struct LibraryViewDto {
 #[serde(rename_all = "camelCase")]
 pub enum FileStatusDto {
     Local,
-    /// Queued or running: the downloads' `running` has its bytes once it runs.
+    /// Requested and queued: waiting for the transfer to start.
+    Pending,
+    /// Being downloaded: the downloads' `running` has its bytes once they arrive.
     Downloading,
     /// Its download failed in this session (`TrackRowDto::failure` says why).
     Failed,
@@ -84,6 +86,7 @@ pub struct CollectionFilesDto {
     pub tracks: u32,
     pub local: u32,
     pub downloading: u32,
+    pub pending: u32,
     pub bytes: u64,
     pub local_bytes: u64,
     pub all_here: bool,
@@ -103,6 +106,7 @@ pub enum CollectionStateDto {
         missing_tracks: u32,
         missing_bytes: u64,
     },
+    Pending,
     Downloading,
     AllHere,
 }
@@ -113,6 +117,7 @@ impl From<tape_app::CollectionFiles> for CollectionFilesDto {
             tracks: value.tracks,
             local: value.local,
             downloading: value.downloading,
+            pending: value.pending,
             bytes: value.bytes,
             local_bytes: value.local_bytes,
             all_here: value.all_here(),
@@ -125,6 +130,7 @@ impl From<tape_app::CollectionFiles> for CollectionFilesDto {
                     missing_tracks,
                     missing_bytes,
                 },
+                CollectionState::Pending => CollectionStateDto::Pending,
                 CollectionState::Downloading => CollectionStateDto::Downloading,
                 CollectionState::AllHere => CollectionStateDto::AllHere,
             },
@@ -336,6 +342,8 @@ pub struct DownloadsDto {
     pub remaining_bytes: u64,
     pub done: usize,
     pub done_bytes: u64,
+    /// Rolling transfer rate across active downloads, in bytes per second.
+    pub bytes_per_second: Option<u64>,
     pub running: Vec<RunningFileDto>,
     pub failures: Vec<FailedFileDto>,
     /// Why nothing downloads any more (a full disk).
@@ -371,6 +379,7 @@ impl From<tape_app::DownloadsViewModel> for DownloadsDto {
             remaining_bytes: value.remaining_bytes,
             done: value.done,
             done_bytes: value.done_bytes,
+            bytes_per_second: value.bytes_per_second,
             running: (value.running.into_iter())
                 .map(|file| RunningFileDto {
                     blob: file.blob.to_text(),
@@ -732,6 +741,7 @@ impl From<&FileStatus> for FileStatusDto {
     fn from(value: &FileStatus) -> Self {
         match value {
             FileStatus::Local(_) => Self::Local,
+            FileStatus::Pending => Self::Pending,
             FileStatus::Downloading => Self::Downloading,
             FileStatus::Failed(_) => Self::Failed,
             FileStatus::Remote => Self::Remote,

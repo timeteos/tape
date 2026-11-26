@@ -158,9 +158,28 @@ fn a_missing_file_is_missing_even_with_a_reachable_holder() {
 }
 
 #[test]
+fn a_pending_download_shows_pending_status_and_tooltip() {
+    let track = track(TrackFile::Pending, &[]);
+    assert_eq!(status(&track, &[]), FileStatus::Pending);
+    let (title, lines) = tooltip_text(&FileStatus::Pending);
+    assert_eq!(title, "Starting download");
+    assert_eq!(lines, ["Click to cancel"]);
+}
+
+#[test]
 fn a_download_shows_its_bytes_once_it_runs() {
     let track = track(TrackFile::Downloading, &[]);
     assert_eq!(status(&track, &[]), FileStatus::Downloading { bytes: None });
+    let zero_received = [RunningFile {
+        blob: BlobId([1; 32]),
+        title: String::new(),
+        received: 0,
+        size: 120,
+    }];
+    assert_eq!(
+        file_status(&track, &[], &zero_received),
+        FileStatus::Downloading { bytes: None }
+    );
     let running = [
         RunningFile {
             blob: BlobId([2; 32]),

@@ -406,8 +406,12 @@ impl TapeApp {
             }),
             tracklist,
         );
-        let changes =
-            crate::files::downloads::open_downloading(&library, &device.row_changes).await;
+        let changes = crate::files::downloads::open_downloading(
+            &library,
+            &device.row_changes,
+            &device.pending_downloads,
+        )
+        .await;
         let notifications = Arc::new(crate::notifications::AppNotifications::new(
             self.inner.services.notifications.clone(),
             device.settings.clone(),

@@ -94,13 +94,13 @@ pub(crate) fn start_file_reports(state: &AppState, runtime: &Handle) {
                 shown.data_changed();
             }
             written = match changes.recv().await {
-                Ok((first, RowChange::Finished)) => {
+                Ok(RowChange::Finished(first)) => {
                     let mut batch = vec![first];
                     // What is already there goes in the same write.
                     let mut lagged = false;
                     loop {
                         match changes.try_recv() {
-                            Ok((blob, RowChange::Finished)) => batch.push(blob),
+                            Ok(RowChange::Finished(blob)) => batch.push(blob),
                             Ok(_) => {}
                             Err(TryRecvError::Lagged(_)) => lagged = true,
                             Err(TryRecvError::Empty | TryRecvError::Closed) => break,

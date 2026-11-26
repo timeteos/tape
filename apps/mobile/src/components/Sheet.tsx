@@ -36,11 +36,14 @@ export function useKeyboardHeight() {
 export function SheetFrame({
   visible = true,
   ownScroll = false,
+  fixedHeight,
   onClose,
   children,
 }: {
   visible?: boolean;
   ownScroll?: boolean;
+  /** Fixes the sheet's height so live updates do not make it jump. */
+  fixedHeight?: number;
   /** Closes the sheet: the dimmed screen, and the system's back button. */
   onClose: () => void;
   children: React.ReactNode;
@@ -52,10 +55,16 @@ export function SheetFrame({
     <Modal animationType="slide" transparent visible={visible} onRequestClose={onClose}>
       <KeyboardAvoidingView style={styles.fill} behavior="padding">
         <Pressable accessibilityRole="button" accessibilityLabel="Close" style={styles.dim} onPress={onClose} />
-        <View style={[styles.sheet, { paddingBottom: 16 + (keyboard ? 0 : insets.bottom) }]}>
+        <View
+          style={[
+            styles.sheet,
+            fixedHeight != null && { height: fixedHeight },
+            { paddingBottom: 16 + (keyboard ? 0 : insets.bottom) },
+          ]}
+        >
           <View style={styles.grab} />
           {ownScroll ? (
-            <View style={styles.page}>{children}</View>
+            <View style={[styles.page, fixedHeight != null && styles.pageFixed]}>{children}</View>
           ) : (
             <ScrollView
               keyboardShouldPersistTaps="handled"
@@ -116,6 +125,7 @@ const useStyles = makeStyles((colors) => ({
   },
   scroll: { flexGrow: 0, flexShrink: 1 },
   page: { gap: 4, flexShrink: 1 },
+  pageFixed: { flex: 1 },
   grab: { alignSelf: "center", backgroundColor: colors.lineStrong, borderRadius: 2, height: 4, marginBottom: 10, width: 34 },
   title: { color: colors.text, fontSize: 16, fontWeight: "700", marginBottom: 6 },
   backRow: { alignItems: "center", flexDirection: "row", gap: 2, marginBottom: 6 },

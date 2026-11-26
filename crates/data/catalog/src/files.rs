@@ -122,13 +122,13 @@ impl Catalog {
                  JOIN tags ON tags.id = track_tags.tag_id",
             ),
         };
-        // Columns: the key, the name, then `FILES_COLUMNS`; the 7th is the
+        // Columns: the key, the name, then `FILES_COLUMNS`; the 8th is the
         // bytes here.
         let sql = format!(
             "SELECT {key}, {name}, {FILES_COLUMNS} FROM {from} {WITH_DOWNLOADING} \
              WHERE {key} IS NOT NULL GROUP BY {key} \
              HAVING SUM(CASE WHEN tracks.availability = 'local' THEN tracks.size ELSE 0 END) > 0 \
-             ORDER BY 7 DESC, 2"
+             ORDER BY 8 DESC, 2"
         );
         let mut rows = self.inner.readers.query(&sql, ()).await?;
         let mut found = Vec::new();
@@ -151,6 +151,7 @@ impl Catalog {
             &[
                 "tracks.availability <> 'local'",
                 "downloading.blob_id IS NULL",
+                "pending_downloads.blob_id IS NULL",
             ],
         )?;
         let mut rows = self
@@ -177,6 +178,7 @@ impl Catalog {
             &[
                 "tracks.availability <> 'local'",
                 "downloading.blob_id IS NULL",
+                "pending_downloads.blob_id IS NULL",
             ],
         )?;
         let sql = format!(
@@ -420,8 +422,9 @@ fn files_from(row: &turso::Row, first: usize) -> Result<CollectionFiles, Catalog
         tracks: count(row, first)?,
         local: count(row, first + 1)?,
         downloading: count(row, first + 2)?,
-        bytes: bytes(row, first + 3)?,
-        local_bytes: bytes(row, first + 4)?,
+        pending: count(row, first + 3)?,
+        bytes: bytes(row, first + 4)?,
+        local_bytes: bytes(row, first + 5)?,
     })
 }
 

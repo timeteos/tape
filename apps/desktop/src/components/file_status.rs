@@ -5,7 +5,7 @@ use tape_app::{
     TrackRowViewModel,
 };
 
-use crate::components::progress_ring::progress_ring;
+use crate::components::progress_ring::{progress_ring, spinner};
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{h_flex, icon};
 use crate::helpers::format_bytes;
@@ -20,8 +20,10 @@ pub(crate) enum FileStatus {
     Local,
     /// Not here; these devices can provide it now. A click downloads it.
     Downloadable { from: Vec<String> },
-    /// Asked for: waiting, or running with bytes received of its size. A
-    /// click cancels.
+    /// Requested and queued, waiting for the transfer to start. A click cancels.
+    Pending,
+    /// Handed to the downloader: waiting for bytes, or running with bytes
+    /// received of its size. A click cancels.
     Downloading { bytes: Option<(u64, u64)> },
     /// Its download failed in this session. A click retries.
     Failed { reason: String },
@@ -39,6 +41,7 @@ pub(crate) fn file_status(
     let names = || track.reported_on.iter().map(|h| h.name.clone()).collect();
     match &track.file {
         TrackFile::Local(_) => FileStatus::Local,
+        TrackFile::Pending => FileStatus::Pending,
         TrackFile::Missing => FileStatus::Missing { holders: names() },
         TrackFile::Failed(reason) => FileStatus::Failed {
             reason: reason.clone(),
@@ -46,6 +49,7 @@ pub(crate) fn file_status(
         TrackFile::Downloading => FileStatus::Downloading {
             bytes: (running.iter())
                 .find(|file| Some(&file.blob) == track.blob.as_ref())
+                .filter(|file| file.received > 0)
                 .map(|file| (file.received, file.size)),
         },
         TrackFile::Remote => {
@@ -87,6 +91,7 @@ fn tooltip_text(status: &FileStatus) -> (&'static str, Vec<String>) {
             lines.push("Click to download".to_owned());
             ("Available from", lines)
         }
+        FileStatus::Pending => ("Starting download", vec!["Click to cancel".to_owned()]),
         FileStatus::Downloading { bytes: None } => {
             ("Waiting to download", vec!["Click to cancel".to_owned()])
         }
@@ -143,9 +148,15 @@ impl TapeRoot {
         let icon = match &status {
             FileStatus::Local => icon(Icon::Check, 14., t.icon_muted),
             FileStatus::Downloadable { .. } => icon(Icon::CloudDownload, 14., t.text_primary),
-            FileStatus::Downloading { bytes } => {
-                let fraction = bytes.map(|(received, size)| fraction(received, size));
-                // The ring gives way to a cross on hover.
+            FileStatus::Pending | FileStatus::Downloading { .. } => {
+                let indicator = match &status {
+                    FileStatus::Downloading {
+                        bytes: Some((received, size)),
+                    } => progress_ring(13., Some(fraction(*received, *size)), t.accent)
+                        .into_any_element(),
+                    _ => spinner((id.clone(), "spinner"), 13., t.accent).into_any_element(),
+                };
+                // The ring or spinner gives way to a cross on hover.
                 let group = SharedString::from(format!("{id:?}"));
                 h_flex()
                     .size_full()
@@ -155,7 +166,7 @@ impl TapeRoot {
                     .child(
                         div()
                             .group_hover(group.clone(), |style| style.opacity(0.))
-                            .child(progress_ring(13., fraction, t.accent)),
+                            .child(indicator),
                     )
                     .child(
                         h_flex()
@@ -192,7 +203,7 @@ impl TapeRoot {
                             FileStatus::Local => {
                                 this.open_removal_modal(scope, track_title.clone(), window, cx)
                             }
-                            FileStatus::Downloading { .. } => {
+                            FileStatus::Pending | FileStatus::Downloading { .. } => {
                                 this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
                                     scope,
                                 )));

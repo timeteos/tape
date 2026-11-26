@@ -16,6 +16,8 @@ pub enum CollectionState {
         missing_tracks: u32,
         missing_bytes: u64,
     },
+    /// Download was requested for tracks in this collection and is starting.
+    Pending,
     Downloading,
     AllHere,
 }
@@ -32,6 +34,8 @@ impl CollectionAvailability for CollectionFiles {
             CollectionState::Empty
         } else if self.downloading > 0 {
             CollectionState::Downloading
+        } else if self.pending > 0 {
+            CollectionState::Pending
         } else if self.all_here() {
             CollectionState::AllHere
         } else {

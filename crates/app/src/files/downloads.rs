@@ -17,10 +17,10 @@
 //! - The commands ([`download`], [`cancel`], [`cancel_all`]) and the plans
 //!   the UI reads before asking ([`plan_download`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tape_catalog::{CollectionKind, FileRole};
@@ -53,9 +53,25 @@ const MAX_THUMBNAIL_SOURCE: u64 = 32 << 20;
 
 /// The downloads are shown at most this often: bytes arrive far more often.
 const PUBLISH_EVERY: Duration = Duration::from_millis(250);
+/// Rolling window for download throughput.
+const RATE_WINDOW: Duration = Duration::from_secs(4);
+/// Minimum denominator so the first chunk does not spike the reported speed.
+const RATE_MIN_SPAN: Duration = Duration::from_millis(500);
+/// While active, refresh at least this often so a stalled transfer decays.
+const RATE_STALE_TICK: Duration = Duration::from_secs(1);
 
 /// This session's failed downloads, by blob: rows show them.
 pub(crate) type Failures = HashMap<BlobId, String>;
+
+/// Blobs queued for download and waiting for a ticket, shared across libraries.
+pub(crate) type PendingDownloads = Arc<Mutex<HashSet<BlobId>>>;
+
+/// Session-scoped download state applied when building track rows.
+#[derive(Debug, Default)]
+pub(crate) struct DownloadMarks {
+    pub(crate) pending: HashSet<BlobId>,
+    pub(crate) failures: Failures,
+}
 
 /// What this device serves: the files of the open library it has.
 pub(crate) struct AppShelf {
@@ -102,21 +118,25 @@ impl Shelf for AppShelf {
     }
 }
 
-/// What a download did to its `downloading` row of the device storage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a download did to its `downloading` or `pending_downloads` cache state.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RowChange {
+    /// Requested and queued, waiting for a ticket.
+    Queued(Vec<BlobId>),
+    /// Left the queue before starting (cancelled, failed, or already present).
+    Dequeued(Vec<BlobId>),
     /// The row was claimed: the file is being downloaded.
-    Began,
+    Began(BlobId),
     /// The file arrived and was checked: it is present.
-    Finished,
+    Finished(BlobId),
     /// The download ended without the file being taken in (failed,
     /// cancelled, or the file came from elsewhere meanwhile).
-    Abandoned,
+    Abandoned(BlobId),
 }
 
-/// Each change of a `downloading` row, as it happens; nobody listening
+/// Each change of a download row, as it happens; nobody listening
 /// (no library open) is fine.
-pub(crate) type RowChanges = broadcast::Sender<(BlobId, RowChange)>;
+pub(crate) type RowChanges = broadcast::Sender<RowChange>;
 
 /// Downloads go to the app's folders, recorded in the device storage. One
 /// for the device: the files and their rows are the device's, whichever
@@ -126,6 +146,8 @@ pub(crate) struct AppStore {
     pub(crate) paths: Arc<dyn LibraryStorageService>,
     /// Told of each row change: the open library follows them.
     pub(crate) changes: RowChanges,
+    /// Blobs queued and waiting for a ticket.
+    pub(crate) pending: PendingDownloads,
 }
 
 impl AppStore {
@@ -205,9 +227,6 @@ impl Store for AppStore {
                 .claim(&file)
                 .await
                 .map_err(|error| error.to_string())?;
-            if claimed {
-                let _ = self.changes.send((wanted.blob, RowChange::Began));
-            }
             Ok(claimed)
         })
     }
@@ -218,6 +237,10 @@ impl Store for AppStore {
         path: &'a Path,
     ) -> TransferFuture<'a, Result<(), String>> {
         Box::pin(async move {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&blob);
             let finished = self
                 .files
                 .finish_download(blob, path)
@@ -225,11 +248,11 @@ impl Store for AppStore {
                 .map_err(|error| error.to_string())?;
             if finished {
                 self.make_thumbnails(blob, path).await;
-                let _ = self.changes.send((blob, RowChange::Finished));
+                let _ = self.changes.send(RowChange::Finished(blob));
             } else {
                 // Its row went elsewhere meanwhile (the file was imported):
                 // this copy is nobody's.
-                let _ = self.changes.send((blob, RowChange::Abandoned));
+                let _ = self.changes.send(RowChange::Abandoned(blob));
                 let _ = tokio::fs::remove_file(path).await;
             }
             Ok(())
@@ -238,6 +261,10 @@ impl Store for AppStore {
 
     fn abandon(&self, blob: BlobId) -> TransferFuture<'_, ()> {
         Box::pin(async move {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&blob);
             match self.files.abandon_download(blob).await {
                 Ok(Some(path)) => {
                     let _ = tokio::fs::remove_file(path).await;
@@ -245,7 +272,7 @@ impl Store for AppStore {
                 Ok(None) => {}
                 Err(error) => log::warn!("cannot abandon a download: {error}"),
             }
-            let _ = self.changes.send((blob, RowChange::Abandoned));
+            let _ = self.changes.send(RowChange::Abandoned(blob));
         })
     }
 
@@ -266,6 +293,38 @@ impl Store for AppStore {
                 .map(in_progress)
                 .collect()
         })
+    }
+
+    fn queued(&self, blobs: &[BlobId]) {
+        if blobs.is_empty() {
+            return;
+        }
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.extend(blobs.iter().copied());
+        }
+        let _ = self.changes.send(RowChange::Queued(blobs.to_vec()));
+    }
+
+    fn dequeued(&self, blobs: &[BlobId]) {
+        if blobs.is_empty() {
+            return;
+        }
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            for blob in blobs {
+                pending.remove(blob);
+            }
+        }
+        let _ = self.changes.send(RowChange::Dequeued(blobs.to_vec()));
+    }
+
+    fn started(&self, blob: BlobId) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&blob);
+        let _ = self.changes.send(RowChange::Began(blob));
     }
 }
 
@@ -328,6 +387,7 @@ pub(crate) fn start_device_downloads(
     files: Storage,
     paths: Arc<dyn LibraryStorageService>,
     changes: RowChanges,
+    pending: PendingDownloads,
 ) -> Downloads {
     let (events, events_rx) = tokio::sync::mpsc::unbounded_channel();
     let downloader: Arc<dyn Downloader> = tape_downloader::platform(events);
@@ -339,29 +399,40 @@ pub(crate) fn start_device_downloads(
             files,
             paths,
             changes,
+            pending,
         }),
     )
 }
 
-/// A library opens: its `downloading` table is set from the device storage
-/// before its first view; what was being downloaded when it was last open
-/// may have ended since (another library was open, or the app was killed).
-/// Subscribed to the row changes first, so that none is missed between the
-/// read and [`start_marks`]: one already in the table is applied again,
-/// to no effect.
+/// A library opens: its `downloading` and `pending_downloads` tables are set
+/// from the device storage and queue before its first view; what was being
+/// downloaded when it was last open may have ended since (another library was
+/// open, or the app was killed). Subscribed to the row changes first, so that
+/// none is missed between the read and [`start_marks`]: one already in the
+/// table is applied again, to no effect.
 pub(crate) async fn open_downloading(
     library: &Library,
     changes: &RowChanges,
-) -> broadcast::Receiver<(BlobId, RowChange)> {
+    pending: &PendingDownloads,
+) -> broadcast::Receiver<RowChange> {
     let receiver = changes.subscribe();
-    reconcile_downloading(library).await;
+    reconcile_downloading(library, pending).await;
     receiver
 }
 
-/// The library's `downloading` table says what the device storage says.
-async fn reconcile_downloading(library: &Library) {
+/// The library's `downloading` and `pending_downloads` tables say what the
+/// device storage and queue say.
+async fn reconcile_downloading(library: &Library, pending: &PendingDownloads) {
+    let queued_set: HashSet<BlobId> = pending
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let downloading: Vec<BlobId> = match library.files.with_status(Status::Downloading).await {
-        Ok(rows) => rows.into_iter().map(|row| row.blob).collect(),
+        Ok(rows) => rows
+            .into_iter()
+            .map(|row| row.blob)
+            .filter(|blob| !queued_set.contains(blob))
+            .collect(),
         Err(error) => {
             log::warn!("cannot read the downloads: {error}");
             Vec::new()
@@ -370,34 +441,69 @@ async fn reconcile_downloading(library: &Library) {
     if let Err(error) = library.catalog.set_downloading(&downloading).await {
         log::warn!("cannot record the downloads in the library: {error:?}");
     }
+    let queued: Vec<BlobId> = queued_set.into_iter().collect();
+    if let Err(error) = library.catalog.set_pending_downloads(&queued).await {
+        log::warn!("cannot record pending downloads in the library: {error:?}");
+    }
 }
 
-/// For as long as the session lives, the library's `downloading` table
-/// follows the row changes, one statement each; if some were missed
-/// (lagged), it is set from the device storage again. The views are read
-/// again after each write: the downloads' own refresh may have come first.
+/// For as long as the session lives, the library's `downloading` and
+/// `pending_downloads` tables follow the row changes; if some were missed
+/// (lagged), they are set from the device storage and queue again. The views
+/// are read again after each batch: the downloads' own refresh may have come
+/// first.
 pub(crate) fn start_marks(
     state: &AppState,
-    mut changes: broadcast::Receiver<(BlobId, RowChange)>,
+    mut changes: broadcast::Receiver<RowChange>,
     runtime: &Handle,
 ) {
     let shown = state.clone();
     state.spawn_session_task(runtime, async move {
         loop {
             match changes.recv().await {
-                Ok((blob, change)) => {
-                    let catalog = &shown.library.catalog;
-                    let began = change == RowChange::Began;
-                    if let Err(error) = catalog.mark_downloading(&blob, began).await {
-                        log::warn!("cannot record a download in the library: {error:?}");
+                Ok(first) => {
+                    apply_row_change(&shown.library, first).await;
+                    let mut lagged = false;
+                    loop {
+                        match changes.try_recv() {
+                            Ok(next) => apply_row_change(&shown.library, next).await,
+                            Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                                lagged = true;
+                                break;
+                            }
+                            Err(
+                                broadcast::error::TryRecvError::Empty
+                                | broadcast::error::TryRecvError::Closed,
+                            ) => break,
+                        }
+                    }
+                    if lagged {
+                        reconcile_downloading(&shown.library, &shown.device.pending_downloads).await;
                     }
                 }
-                Err(RecvError::Lagged(_)) => reconcile_downloading(&shown.library).await,
+                Err(RecvError::Lagged(_)) => {
+                    reconcile_downloading(&shown.library, &shown.device.pending_downloads).await;
+                }
                 Err(RecvError::Closed) => return,
             }
             shown.data_changed();
         }
     });
+}
+
+async fn apply_row_change(library: &Library, change: RowChange) {
+    let catalog = &library.catalog;
+    let result = match change {
+        RowChange::Queued(blobs) => catalog.mark_pending_downloads(&blobs, true).await,
+        RowChange::Dequeued(blobs) => catalog.mark_pending_downloads(&blobs, false).await,
+        RowChange::Began(blob) => catalog.mark_downloading(&blob, true).await,
+        RowChange::Finished(blob) | RowChange::Abandoned(blob) => {
+            catalog.mark_downloading(&blob, false).await
+        }
+    };
+    if let Err(error) = result {
+        log::warn!("cannot record a download in the library: {error:?}");
+    }
 }
 
 /// What this device serves to ticket holders, until dropped: then the
@@ -444,15 +550,18 @@ pub(crate) fn start_downloads(state: &AppState, runtime: &Handle) {
         let _serving = serving;
         let mut generation = progress.borrow().generation;
         let mut titles = Titles::default();
+        let mut rate = TransferRate::new(&progress.borrow());
         loop {
             let mut current = progress.borrow_and_update().clone();
+            let now = Instant::now();
+            let bytes_per_second = rate.observe(&current, now);
             // Before publishing: the names are read from the node it updates.
             for failure in &mut current.failures {
                 failure.reason = shown.with_device_names(&failure.reason);
             }
             titles.look_up(&shown.library, &current).await;
-            shown.publish_downloads(|view| show(view, &current, &titles));
-            if let Some((reason, count)) = alerts.observe(&current, Instant::now()) {
+            shown.publish_downloads(|view| show(view, &current, &titles, bytes_per_second));
+            if let Some((reason, count)) = alerts.observe(&current, now) {
                 shown.notifications.download_error(reason, count);
             }
             // Files changed: what the screen shows of them is read again.
@@ -461,20 +570,106 @@ pub(crate) fn start_downloads(state: &AppState, runtime: &Handle) {
                 shown.data_changed();
             }
             tokio::time::sleep(PUBLISH_EVERY).await;
-            if progress.changed().await.is_err() {
+            if current.is_idle() {
+                if progress.changed().await.is_err() {
+                    break;
+                }
+            } else if let Ok(Err(_)) =
+                tokio::time::timeout(RATE_STALE_TICK, progress.changed()).await
+            {
                 break;
             }
         }
     });
 }
 
-/// The titles of the files shown (running or failed), looked up once each.
+/// Rolling transfer throughput across active downloads.
+#[derive(Default)]
+struct TransferRate {
+    samples: VecDeque<(Instant, u64)>,
+    batch_id: Option<u64>,
+    last_transferred: u64,
+    started_at: Option<Instant>,
+}
+
+impl TransferRate {
+    /// Seed from the engine's current state so switching libraries mid-batch
+    /// does not count bytes transferred before this session opened.
+    fn new(initial: &DownloadState) -> Self {
+        Self {
+            samples: VecDeque::new(),
+            batch_id: Some(initial.batch_id),
+            last_transferred: if initial.is_idle() {
+                0
+            } else {
+                initial.transferred_bytes
+            },
+            started_at: None,
+        }
+    }
+
+    fn clear_samples(&mut self) {
+        self.samples.clear();
+        self.started_at = None;
+    }
+
+    fn observe(&mut self, state: &DownloadState, now: Instant) -> Option<u64> {
+        if state.is_idle() {
+            self.clear_samples();
+            self.batch_id = Some(state.batch_id);
+            self.last_transferred = 0;
+            return None;
+        }
+        if state.paused.is_some() {
+            self.clear_samples();
+            self.batch_id = Some(state.batch_id);
+            self.last_transferred = state.transferred_bytes;
+            return None;
+        }
+        // A new batch started (even if the watch skipped the idle state between
+        // batches): reset samples and count its bytes from zero.
+        if self.batch_id != Some(state.batch_id) {
+            self.clear_samples();
+            self.batch_id = Some(state.batch_id);
+            self.last_transferred = 0;
+        }
+        if state.running.values().any(|(received, _)| *received > 0) && self.started_at.is_none() {
+            self.started_at = Some(now);
+        }
+        let delta = state.transferred_bytes.saturating_sub(self.last_transferred);
+        self.last_transferred = state.transferred_bytes;
+        if delta > 0 {
+            self.started_at.get_or_insert(now);
+            self.samples.push_back((now, delta));
+        }
+        while let Some(&(at, _)) = self.samples.front() {
+            if now.saturating_duration_since(at) > RATE_WINDOW {
+                self.samples.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.samples.is_empty() {
+            return None;
+        }
+        let bytes: u64 = self.samples.iter().map(|(_, bytes)| *bytes).sum();
+        let started = self.started_at.unwrap_or(now);
+        let window_start = now.checked_sub(RATE_WINDOW).unwrap_or(started);
+        let oldest = started.max(window_start);
+        let span = now.saturating_duration_since(oldest).max(RATE_MIN_SPAN);
+        let rate = (bytes as f64 / span.as_secs_f64()).round() as u64;
+        (rate > 0).then_some(rate)
+    }
+}
+
+/// The titles of the files shown (actively transferring or failed), looked up once each.
 #[derive(Default)]
 struct Titles(HashMap<BlobId, String>);
 
 impl Titles {
     async fn look_up(&mut self, library: &Library, state: &DownloadState) {
-        let shown: Vec<BlobId> = (state.running.keys().copied())
+        let shown: Vec<BlobId> = (state.running.iter())
+            .filter_map(|(blob, (received, _))| (*received > 0).then_some(*blob))
             .chain(state.failures.iter().map(|failure| failure.blob))
             .collect();
         self.0.retain(|blob, _| shown.contains(blob));
@@ -504,13 +699,20 @@ impl Titles {
     }
 }
 
-fn show(view: &mut DownloadsViewModel, state: &DownloadState, titles: &Titles) {
+fn show(
+    view: &mut DownloadsViewModel,
+    state: &DownloadState,
+    titles: &Titles,
+    bytes_per_second: Option<u64>,
+) {
     view.active = !state.is_idle() || !state.failures.is_empty();
     view.remaining = state.remaining;
     view.remaining_bytes = state.remaining_bytes;
     view.done = state.done;
     view.done_bytes = state.done_bytes;
+    view.bytes_per_second = bytes_per_second;
     view.running = (state.running.iter())
+        .filter(|(_, (received, _))| *received > 0)
         .map(|(blob, (received, size))| RunningFile {
             blob: *blob,
             title: titles.of(blob),
@@ -528,6 +730,20 @@ fn show(view: &mut DownloadsViewModel, state: &DownloadState, titles: &Titles) {
         })
         .collect();
     view.paused = state.paused.clone();
+}
+
+/// This session's pending and failed downloads, for rows.
+pub(crate) fn download_marks(state: &AppState) -> DownloadMarks {
+    let pending = state
+        .device
+        .pending_downloads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    DownloadMarks {
+        pending,
+        failures: failures(state),
+    }
 }
 
 /// This session's failed downloads, for rows.
@@ -759,4 +975,77 @@ pub(crate) async fn storage(state: &AppState, kind: CollectionKind) -> AppResult
         total_bytes: folder.as_ref().and_then(|f| fs4::total_space(f).ok()),
         collections,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn active_state(batch_id: u64, transferred_bytes: u64) -> DownloadState {
+        let mut state = DownloadState {
+            batch_id,
+            remaining: 1,
+            remaining_bytes: 10_000_000,
+            transferred_bytes,
+            ..DownloadState::default()
+        };
+        state
+            .running
+            .insert(BlobId([1; 32]), (transferred_bytes, 10_000_000));
+        state
+    }
+
+    #[test]
+    fn transfer_rate_tracks_rolling_throughput_and_decays_when_stalled() {
+        let mut rate = TransferRate::new(&DownloadState::default());
+        let t0 = Instant::now();
+        // Starting with 0 bytes transferred reports no speed yet.
+        assert_eq!(rate.observe(&active_state(1, 0), t0), None);
+        // 2 MB in 1s -> 2 MB/s (after min span floor on first sample).
+        assert_eq!(
+            rate.observe(&active_state(1, 2_000_000), t0 + Duration::from_secs(1)),
+            Some(4_000_000)
+        );
+        // Another 4 MB in the next 1s -> 6 MB over 1s = 6 MB/s.
+        assert_eq!(
+            rate.observe(&active_state(1, 6_000_000), t0 + Duration::from_secs(2)),
+            Some(6_000_000)
+        );
+        // Stalled past the rolling window -> decays back to None.
+        assert_eq!(
+            rate.observe(&active_state(1, 6_000_000), t0 + Duration::from_secs(7)),
+            None
+        );
+        // Returning to idle clears state.
+        assert_eq!(
+            rate.observe(&DownloadState { batch_id: 1, ..Default::default() }, t0 + Duration::from_secs(8)),
+            None
+        );
+    }
+
+    #[test]
+    fn transfer_rate_does_not_recount_bytes_across_library_switch_or_pause() {
+        let t0 = Instant::now();
+        // Library opens mid-batch with 50 MB already transferred: no spike.
+        let mid_batch = active_state(3, 50_000_000);
+        let mut rate = TransferRate::new(&mid_batch);
+        assert_eq!(rate.observe(&mid_batch, t0), None);
+        // 1 MB new traffic arrives.
+        assert!(rate
+            .observe(&active_state(3, 51_000_000), t0 + Duration::from_secs(1))
+            .is_some());
+
+        // Paused on full disk, then resumed on the same batch: no spike from prior 51 MB.
+        let mut paused = active_state(3, 51_000_000);
+        paused.paused = Some("disk full".to_owned());
+        assert_eq!(rate.observe(&paused, t0 + Duration::from_secs(2)), None);
+        assert_eq!(
+            rate.observe(&active_state(3, 51_000_000), t0 + Duration::from_secs(3)),
+            None
+        );
+        // New batch starts without observing idle in between (higher total than before): counted cleanly.
+        assert!(rate
+            .observe(&active_state(4, 60_000_000), t0 + Duration::from_secs(4))
+            .is_some());
+    }
 }

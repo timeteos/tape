@@ -86,7 +86,7 @@ export type LibraryErrorDto = {
 };
 
 /** A track's audio file on this device; the desktop's vocabulary. */
-export type FileStatusDto = "local" | "downloading" | "failed" | "remote" | "missing";
+export type FileStatusDto = "local" | "pending" | "downloading" | "failed" | "remote" | "missing";
 
 
 export type TrackRowDto = {
@@ -115,11 +115,13 @@ export type CollectionFilesDto = {
   tracks: number;
   local: number;
   downloading: number;
+  pending: number;
   bytes: number;
   localBytes: number;
   allHere: boolean;
   downloadState:
     | { kind: "empty" }
+    | { kind: "pending" }
     | { kind: "downloading" }
     | { kind: "allHere" }
     | { kind: "partial"; missingTracks: number; missingBytes: number };
@@ -278,6 +280,7 @@ export type DownloadsDto = {
   remainingBytes: number;
   done: number;
   doneBytes: number;
+  bytesPerSecond: number | null;
   running: { blob: string; title: string; received: number; size: number }[];
   failures: { blob: string; title: string; reason: string }[];
   /** Why nothing downloads any more (a full disk). */

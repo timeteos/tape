@@ -6082,6 +6082,7 @@ fn the_files_being_downloaded_are_read_again_when_the_library_opens() {
         .block_on(crate::files::downloads::open_downloading(
             &library,
             &app.device().row_changes,
+            &app.device().pending_downloads,
         ));
     let (a_files, b_files) = {
         let files = app
@@ -6120,8 +6121,8 @@ fn the_files_being_downloaded_are_read_again_when_the_library_opens() {
 }
 
 /// The device's store tells that a download changed `blob`'s row.
-fn row_change(app: &TapeApp, blob: u8, change: crate::files::downloads::RowChange) {
-    let _ = app.device().row_changes.send((blob_text(blob), change));
+fn row_change(app: &TapeApp, change: crate::files::downloads::RowChange) {
+    let _ = app.device().row_changes.send(change);
 }
 
 /// How many tracks of the library its table says are being downloaded.
@@ -6141,22 +6142,26 @@ fn the_library_marks_its_files_as_their_rows_change() {
     let (a, _) = two_albums(&app, &view);
     let library = open_library(&app);
 
-    row_change(&app, 1, RowChange::Began);
-    until("a download marked", || marked(&app, &library) == 1);
-    // And the views are read again.
+    row_change(&app, RowChange::Queued(vec![blob_text(1)]));
     wait_for(view.views.tags.updates.clone(), |tags| {
-        tags.library_files.downloading == 1
+        tags.library_files.pending == 1
     });
-    row_change(&app, 3, RowChange::Began);
+    row_change(&app, RowChange::Began(blob_text(1)));
+    until("a download marked", || marked(&app, &library) == 1);
+    // And the views are read again (and pending cleared when download begins).
+    wait_for(view.views.tags.updates.clone(), |tags| {
+        tags.library_files.downloading == 1 && tags.library_files.pending == 0
+    });
+    row_change(&app, RowChange::Began(blob_text(3)));
     until("another marked", || marked(&app, &library) == 2);
-    row_change(&app, 1, RowChange::Finished);
+    row_change(&app, RowChange::Finished(blob_text(1)));
     until("a finished one unmarked", || marked(&app, &library) == 1);
     let album = app
         .inner
         .runtime
         .block_on(library.catalog.album_files(std::slice::from_ref(&a)));
     assert_eq!(album.unwrap()[&a].downloading, 0);
-    row_change(&app, 3, RowChange::Abandoned);
+    row_change(&app, RowChange::Abandoned(blob_text(3)));
     until("an abandoned one unmarked", || marked(&app, &library) == 0);
     wait_for(view.views.tags.updates.clone(), |tags| {
         tags.library_files.downloading == 0
@@ -6177,7 +6182,9 @@ fn changes_missed_set_the_table_from_the_storage_again() {
         .inner
         .runtime
         .block_on(crate::files::downloads::open_downloading(
-            &library, &changes,
+            &library,
+            &changes,
+            &app.device().pending_downloads,
         ));
     assert_eq!(marked(&app, &library), 0);
     // A row whose change was missed: only the storage says it.
@@ -6187,13 +6194,13 @@ fn changes_missed_set_the_table_from_the_storage_again() {
             (app.device().store.files).set_status(blob_text(3), tape_storage::Status::Downloading),
         )
         .unwrap();
-    for (blob, change) in [
-        (1, RowChange::Began),
-        (1, RowChange::Abandoned),
-        (2, RowChange::Began),
-        (2, RowChange::Abandoned),
+    for change in [
+        RowChange::Began(blob_text(1)),
+        RowChange::Abandoned(blob_text(1)),
+        RowChange::Began(blob_text(2)),
+        RowChange::Abandoned(blob_text(2)),
     ] {
-        changes.send((blob_text(blob), change)).unwrap();
+        changes.send(change).unwrap();
     }
     let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
         panic!("expected the app");
@@ -6210,7 +6217,7 @@ fn a_closed_library_does_not_touch_the_next_one() {
     let first_view = app_with_library(&app);
     two_albums(&app, &first_view);
     let first = open_library(&app);
-    row_change(&app, 1, RowChange::Began);
+    row_change(&app, RowChange::Began(blob_text(1)));
     until("the first library marked", || marked(&app, &first) == 1);
 
     // The first library closes, completely before the next state is in;
@@ -6243,12 +6250,12 @@ fn a_closed_library_does_not_touch_the_next_one() {
 
     // The next library's table follows the changes; the first one's no
     // longer does (it would count 2, then 0).
-    row_change(&app, 3, RowChange::Began);
+    row_change(&app, RowChange::Began(blob_text(3)));
     until("the next library marked", || marked(&app, &next) == 1);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(marked(&app, &first), 1);
-    row_change(&app, 1, RowChange::Abandoned);
-    row_change(&app, 3, RowChange::Finished);
+    row_change(&app, RowChange::Abandoned(blob_text(1)));
+    row_change(&app, RowChange::Finished(blob_text(3)));
     until("the next library unmarked", || marked(&app, &next) == 0);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(marked(&app, &first), 1);
@@ -6768,7 +6775,7 @@ fn playing_track_metadata_and_late_artwork_refresh_without_restarting_audio() {
     assert_eq!(real_file(&app, &picture, true), cover);
     app.device()
         .row_changes
-        .send((cover, crate::files::downloads::RowChange::Finished))
+        .send(crate::files::downloads::RowChange::Finished(cover))
         .unwrap();
     wait_for(view.views.player.updates.clone(), |p| {
         p.as_ref().is_some_and(|p| {

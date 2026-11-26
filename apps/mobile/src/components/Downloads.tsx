@@ -1,6 +1,15 @@
 import SharedIcon from "./SharedIcon";
-import React, { useState } from "react";
-import { Alert, Pressable, ScrollView, View } from "react-native";
+import React, { useEffect, useState } from "react";
+import { Alert, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
+import Animated, {
+  cancelAnimation,
+  Easing,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+} from "react-native-reanimated";
 import { Text } from "./Text";
 import Svg, { Circle, Path, Rect } from "react-native-svg";
 
@@ -11,6 +20,7 @@ import {
   cancelDownloads,
   confirmRemoval,
   formatBytes,
+  formatSpeed,
   fraction,
   requestDownload,
   tracksText,
@@ -67,9 +77,44 @@ function HalfDisc({ size = 12, color }: { size?: number; color?: string }) {
 }
 
 /**
+ * An endless spinner matching the desktop's: a quarter arc turning over a faint
+ * circle in 900ms, still under reduced motion.
+ */
+function Spinner({ size, color, stop = false }: { size: number; color: string; stop?: boolean }) {
+  const reduced = useReducedMotion();
+  const angle = useSharedValue(0);
+  useEffect(() => {
+    if (reduced) {
+      cancelAnimation(angle);
+      angle.set(0);
+      return;
+    }
+    angle.set(0);
+    angle.set(withRepeat(withTiming(360, { duration: 900, easing: Easing.linear }), -1, false));
+    return () => cancelAnimation(angle);
+  }, [angle, reduced]);
+  const spin = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${angle.get()}deg` }],
+  }));
+  return (
+    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+      <Svg width={size} height={size} viewBox="0 0 14 14" fill="none" style={StyleSheet.absoluteFill}>
+        <Circle cx={7} cy={7} r={5.5} stroke={color} strokeWidth={1.4} opacity={0.3} />
+        {stop ? <Rect x={5.4} y={5.4} width={3.2} height={3.2} fill={color} /> : null}
+      </Svg>
+      <Animated.View style={[StyleSheet.absoluteFill, spin]}>
+        <Svg width={size} height={size} viewBox="0 0 14 14" fill="none">
+          <Path d="M7 1.5A5.5 5.5 0 0 1 12.5 7" stroke={color} strokeWidth={1.4} />
+        </Svg>
+      </Animated.View>
+    </View>
+  );
+}
+
+/**
  * A download's ring: the share done clockwise from the top over a faint
- * circle, or, for `null`, a dashed circle (asked for, not started). `stop`
- * adds the square that says a tap stops it.
+ * circle, or, for `null`, the animated spinner (requested, waiting to start).
+ * `stop` adds the square that says a tap stops it.
  */
 export function ProgressRing({
   size,
@@ -84,25 +129,22 @@ export function ProgressRing({
 }) {
   const colors = useColors();
   color ??= colors.accent;
+  if (share == null) {
+    return <Spinner size={size} color={color} stop={stop} />;
+  }
   const circumference = 2 * Math.PI * 5.5;
   return (
     <Svg width={size} height={size} viewBox="0 0 14 14" fill="none">
-      {share == null ? (
-        <Circle cx={7} cy={7} r={5.5} stroke={color} strokeWidth={1.4} strokeDasharray="1.6 2.3" />
-      ) : (
-        <>
-          <Circle cx={7} cy={7} r={5.5} stroke={color} strokeWidth={1.4} opacity={0.25} />
-          <Circle
-            cx={7}
-            cy={7}
-            r={5.5}
-            stroke={color}
-            strokeWidth={1.4}
-            strokeDasharray={`${share * circumference} ${circumference}`}
-            transform="rotate(-90 7 7)"
-          />
-        </>
-      )}
+      <Circle cx={7} cy={7} r={5.5} stroke={color} strokeWidth={1.4} opacity={0.3} />
+      <Circle
+        cx={7}
+        cy={7}
+        r={5.5}
+        stroke={color}
+        strokeWidth={1.4}
+        strokeDasharray={`${share * circumference} ${circumference}`}
+        transform="rotate(-90 7 7)"
+      />
       {stop ? <Rect x={5.4} y={5.4} width={3.2} height={3.2} fill={color} /> : null}
     </Svg>
   );
@@ -111,9 +153,10 @@ export function ProgressRing({
 // --- A track's file -------------------------------------------------------
 
 /**
- * Where a track's file is: nothing when here; to download; a dashed circle
- * while it waits, then a ring per byte; failed; missing; or no device can
- * provide it. Only this icon renders again as bytes arrive.
+ * Where a track's file is: nothing when here; to download; a spinner while
+ * starting or waiting for its first byte, then a ring per byte; failed;
+ * missing; or no device can provide it. Only this icon renders again as bytes
+ * arrive.
  */
 export const TrackFileIcon = React.memo(function TrackFileIcon({ track }: { track: TrackRowDto }) {
   const colors = useColors();
@@ -122,6 +165,8 @@ export const TrackFileIcon = React.memo(function TrackFileIcon({ track }: { trac
   switch (track.file) {
     case "local":
       return null;
+    case "pending":
+      return <ProgressRing size={16} share={null} />;
     case "downloading":
       return <ProgressRing size={16} share={received} />;
     case "failed":
@@ -138,6 +183,8 @@ export function fileLabel(track: TrackRowDto) {
   switch (track.file) {
     case "local":
       return "On this phone";
+    case "pending":
+      return "Starting download, tap to stop";
     case "downloading":
       return "Downloading, tap to stop";
     case "failed":
@@ -186,14 +233,19 @@ export function CollectionSummary({ files }: { files: CollectionFilesDto }) {
   const colors = useColors();
   const styles = useStyles();
   if (files.tracks === 0) return null;
-  const downloading = files.downloading > 0;
+  const active = files.downloading > 0 || files.pending > 0;
+  const share = files.downloading > 0 ? fraction(files.localBytes, files.bytes) : null;
   return (
     <View
       accessible
-      accessibilityLabel={`${files.local} of ${tracksText(files.tracks)} on this phone, ${formatBytes(files.localBytes)}${downloading ? ", downloading" : ""}`}
+      accessibilityLabel={`${files.local} of ${tracksText(files.tracks)} on this phone, ${formatBytes(files.localBytes)}${active ? ", downloading" : ""}`}
       style={styles.summary}
     >
-      <Pie share={files.local / files.tracks} size={14} color={downloading ? colors.accent : colors.secondary} />
+      {active ? (
+        <ProgressRing size={14} share={share} color={colors.accent} />
+      ) : (
+        <Pie share={files.local / files.tracks} size={14} color={colors.secondary} />
+      )}
       <Text style={styles.summaryCount}>{`${files.local}/${files.tracks}`}</Text>
       <Text style={styles.summarySize}>{formatBytes(files.localBytes)}</Text>
     </View>
@@ -202,8 +254,8 @@ export function CollectionSummary({ files }: { files: CollectionFilesDto }) {
 
 /**
  * A collection's round button and what it says: download what is missing
- * (its size shown first), a ring while downloading (a tap stops this
- * collection), ✓ when all is here (a tap offers removal).
+ * (its size shown first), a spinner/ring while starting or downloading (a tap
+ * stops this collection), ✓ when all is here (a tap offers removal).
  */
 export function CollectionButton({ scope, name, files }: { scope: Scope; name: string; files: CollectionFilesDto }) {
   const styles = useStyles();
@@ -221,9 +273,15 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
       onPress = () => act(() => requestDownload(scope));
       label = `Download ${tracksText(state.missingTracks)}, ${formatBytes(state.missingBytes)}`;
       break;
+    case "pending":
+      icon = <ProgressRing size={24} share={null} stop />;
+      lines = [`Starting ${tracksText(files.pending)}`, `${local} of ${tracks} on this phone`];
+      onPress = () => act(() => cancelDownloads(scope));
+      label = "Stop downloading";
+      break;
     case "downloading":
       icon = <ProgressRing size={24} share={fraction(files.localBytes, files.bytes)} stop />;
-      lines = [`Downloading ${tracksText(files.downloading)}`, `${local} of ${tracks} on this phone`];
+      lines = [`Downloading ${tracksText(files.downloading + files.pending)}`, `${local} of ${tracks} on this phone`];
       onPress = () => act(() => cancelDownloads(scope));
       label = "Stop downloading";
       break;
@@ -234,6 +292,7 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
       label = "On this phone. Remove from this phone";
       break;
   }
+  const active = state.kind === "downloading" || state.kind === "pending";
   return (
     <View pointerEvents="box-none" style={styles.collection}>
       <Pressable
@@ -241,7 +300,7 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
         accessibilityLabel={label}
         onPress={onPress}
         onLongPress={files.local > 0 ? remove : undefined}
-        style={({ pressed }) => [styles.round, state.kind === "downloading" && styles.roundOn, pressed && styles.pressed]}
+        style={({ pressed }) => [styles.round, active && styles.roundOn, pressed && styles.pressed]}
       >
         {icon}
       </Pressable>
@@ -257,9 +316,9 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
 // --- The top bars' button and the overview --------------------------------
 
 /**
- * The downloads' button for a top bar, while there are some: the share
- * done, a red dot when some failed. Its place is kept when there are none,
- * so that nothing moves when it appears.
+ * The downloads' button for a top bar, while there are some: a spinner while
+ * starting, then the share done, and a red dot when some failed. Its place is
+ * kept when there are none, so that nothing moves when it appears.
  */
 export function DownloadsButton() {
   const styles = useStyles();
@@ -270,7 +329,12 @@ export function DownloadsButton() {
     // The failures it showed are seen.
     act(() => tapeMobileClient.clearDownloadFailures());
   };
-  const done = fraction(downloads.doneBytes, downloads.doneBytes + downloads.remainingBytes);
+  const runningReceived = downloads.running.reduce((sum, file) => sum + file.received, 0);
+  const transferred = downloads.doneBytes + runningReceived;
+  const total = downloads.doneBytes + downloads.remainingBytes;
+  const paused = downloads.paused != null;
+  const starting = !paused && downloads.remaining > 0 && transferred === 0;
+  const done = fraction(transferred, total);
   return (
     <View style={styles.slot}>
       {downloads.active ? (
@@ -281,7 +345,7 @@ export function DownloadsButton() {
           onPress={() => setOpen(true)}
           style={({ pressed }) => [styles.slotButton, pressed && styles.pressed]}
         >
-          <ProgressRing size={26} share={done} />
+          <ProgressRing size={26} share={starting ? null : done} />
           <View style={styles.slotArrow}>
             <SharedIcon name="download" size={11} />
           </View>
@@ -293,34 +357,103 @@ export function DownloadsButton() {
   );
 }
 
-/** What remains, the files running and those that failed. */
+/** Fixed-height overview: global progress + speed, running files, and failures. */
 function DownloadsSheet({ onClose }: { onClose: () => void }) {
   const colors = useColors();
   const styles = useStyles();
+  const { height } = useWindowDimensions();
   const downloads = useDownloads();
+  const runningReceived = downloads.running.reduce((sum, file) => sum + file.received, 0);
+  const totalFiles = downloads.done + downloads.remaining;
+  const totalBytes = downloads.doneBytes + downloads.remainingBytes;
+  const transferredBytes = Math.min(totalBytes, downloads.doneBytes + runningReceived);
+  const paused = downloads.paused != null;
+  const starting = !paused && downloads.remaining > 0 && transferredBytes === 0;
+  const queuedCount = Math.max(0, downloads.remaining - downloads.running.length);
+  const globalProgress =
+    downloads.remaining === 0 ? (totalBytes > 0 ? 1 : 0) : fraction(transferredBytes, totalBytes);
+  const summary =
+    downloads.remaining === 0
+      ? "Nothing left to download"
+      : paused
+        ? `Paused · ${downloads.remaining} files left`
+        : starting
+          ? `Starting · ${totalFiles} files`
+          : `${downloads.done} of ${totalFiles} files`;
+  const speedText = paused
+    ? ""
+    : downloads.bytesPerSecond != null
+      ? formatSpeed(downloads.bytesPerSecond)
+      : starting
+        ? "Starting…"
+        : "";
+  const sheetHeight = Math.round(height * 0.65);
+
   return (
-    <SheetFrame ownScroll onClose={onClose}>
+    <SheetFrame ownScroll fixedHeight={sheetHeight} onClose={onClose}>
       <View style={styles.sheetHeader}>
         <SheetTitle>Downloads</SheetTitle>
         {downloads.remaining > 0 ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="Cancel all downloads" hitSlop={8} onPress={() => act(() => tapeMobileClient.cancelAllDownloads())}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Cancel all downloads"
+            hitSlop={8}
+            onPress={() => act(() => tapeMobileClient.cancelAllDownloads())}
+          >
             <Text style={styles.link}>Cancel all</Text>
           </Pressable>
         ) : null}
       </View>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sheetList}>
+      <View style={styles.globalBox}>
+        <View style={styles.globalTop}>
+          {paused ? (
+            <SharedIcon name="warning" size={15} color={colors.warning} />
+          ) : starting ? (
+            <ProgressRing size={16} share={null} />
+          ) : downloads.remaining > 0 ? (
+            <ProgressRing size={16} share={globalProgress} />
+          ) : downloads.failures.length > 0 ? (
+            <SharedIcon name="warning" size={15} color={colors.error} />
+          ) : (
+            <SharedIcon name="check" size={15} color={colors.muted} />
+          )}
+          <Text numberOfLines={1} style={styles.globalSummary}>
+            {summary}
+          </Text>
+          {speedText ? <Text style={styles.speed}>{speedText}</Text> : null}
+        </View>
+        <View style={styles.globalBar}>
+          <View style={[styles.globalBarFill, { width: `${globalProgress * 100}%` }]} />
+        </View>
+        <View style={styles.globalMeta}>
+          <Text style={styles.monoSmall}>
+            {totalBytes > 0 ? `${formatBytes(transferredBytes)} of ${formatBytes(totalBytes)}` : "—"}
+          </Text>
+          {downloads.remaining > 0 ? (
+            <Text style={styles.monoSmall}>{`${downloads.remaining} left`}</Text>
+          ) : null}
+        </View>
         {downloads.paused ? <Text style={[styles.muted, { color: colors.warning }]}>{downloads.paused}</Text> : null}
-        <Text style={styles.muted}>
-          {downloads.remaining === 0
-            ? "Nothing left to download"
-            : `${downloads.remaining} files left · ${formatBytes(downloads.remainingBytes)}`}
-        </Text>
         {downloads.message ? <Text style={styles.muted}>{downloads.message}</Text> : null}
+      </View>
+      <ScrollView
+        style={styles.sheetScroll}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.sheetList}
+      >
+        {!paused && downloads.remaining > 0 && downloads.running.length === 0 ? (
+          <View style={styles.waitingRow}>
+            <ProgressRing size={14} share={null} />
+            <Text style={styles.muted}>Waiting for transfer to start…</Text>
+          </View>
+        ) : null}
         {downloads.running.map((file) => (
           <View key={file.blob} style={styles.fileRow}>
             <View style={styles.fileText}>
-              <Text numberOfLines={1} style={styles.actionText}>{file.title}</Text>
-              <Text style={styles.small}>{`${formatBytes(file.received)} of ${formatBytes(file.size)}`}</Text>
+              <Text numberOfLines={1} style={styles.actionText}>
+                {file.title}
+              </Text>
+              <Text style={styles.monoSmall}>{`${formatBytes(file.received)} of ${formatBytes(file.size)}`}</Text>
               <View style={styles.bar}>
                 <View style={[styles.barFill, { width: `${fraction(file.received, file.size) * 100}%` }]} />
               </View>
@@ -335,6 +468,9 @@ function DownloadsSheet({ onClose }: { onClose: () => void }) {
             </Pressable>
           </View>
         ))}
+        {!paused && downloads.running.length > 0 && queuedCount > 0 ? (
+          <Text style={styles.small}>{`${queuedCount} more queued`}</Text>
+        ) : null}
         {downloads.failures.map((file) => (
           <View key={file.blob} style={styles.fileRow}>
             <SharedIcon name="warning" size={14} color={colors.error} />
@@ -376,10 +512,25 @@ const useStyles = makeStyles((colors) => ({
   summaryCount: { color: colors.text, fontFamily: fonts.mono, fontSize: 13 },
   summarySize: { color: colors.muted, fontFamily: fonts.mono, fontSize: 13 },
   sheetHeader: { alignItems: "baseline", flexDirection: "row", justifyContent: "space-between" },
-  sheetList: { gap: 8, paddingBottom: 8 },
+  globalBox: {
+    borderBottomColor: colors.line,
+    borderBottomWidth: 1,
+    gap: 6,
+    paddingBottom: 10,
+  },
+  globalTop: { alignItems: "center", flexDirection: "row", gap: 8 },
+  globalSummary: { color: colors.text, flex: 1, fontSize: 14, fontWeight: "500" },
+  speed: { color: colors.secondary, fontFamily: fonts.mono, fontSize: 12 },
+  globalBar: { backgroundColor: colors.line, borderRadius: 2, height: 4, overflow: "hidden" },
+  globalBarFill: { backgroundColor: colors.accent, height: 4 },
+  globalMeta: { flexDirection: "row", justifyContent: "space-between" },
+  sheetScroll: { flex: 1 },
+  sheetList: { gap: 8, paddingBottom: 8, paddingTop: 6 },
+  waitingRow: { alignItems: "center", flexDirection: "row", gap: 8, paddingVertical: 8 },
   link: { color: colors.accent, fontSize: 14 },
   muted: { color: colors.muted, fontSize: 13 },
   small: { color: colors.muted, fontSize: 12 },
+  monoSmall: { color: colors.muted, fontFamily: fonts.mono, fontSize: 12 },
   actionText: { color: colors.text, fontSize: 15 },
   fileRow: {
     alignItems: "center",

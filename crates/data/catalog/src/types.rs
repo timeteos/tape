@@ -135,6 +135,8 @@ pub struct CollectionFiles {
     pub local: u32,
     /// Tracks whose file is being downloaded (the `downloading` table).
     pub downloading: u32,
+    /// Tracks whose download was requested and is queued (not started yet).
+    pub pending: u32,
     pub bytes: u64,
     pub local_bytes: u64,
 }

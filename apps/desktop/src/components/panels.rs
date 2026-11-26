@@ -5,7 +5,7 @@ use tape_core::TagId;
 
 use crate::components::drag;
 use crate::components::file_status::fraction;
-use crate::components::progress_ring::progress_ring;
+use crate::components::progress_ring::{progress_ring, spinner};
 use crate::components::rail::HIT_WIDTH;
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
@@ -223,12 +223,20 @@ impl TapeRoot {
                                         .on_mouse_down(gpui::MouseButton::Right, open_menu)
                                         .map(|row| drag::tag_drop_target(row, drop_tag_id, cx))
                                         .child(div().flex_1().min_w_0().truncate().child(tag.name))
-                                        .when(files.downloading > 0, |row| {
-                                            row.child(progress_ring(
-                                                12.,
-                                                Some(fraction(files.local_bytes, files.bytes)),
-                                                t.accent,
-                                            ))
+                                        .when(files.downloading > 0 || files.pending > 0, |row| {
+                                            if files.downloading == 0 {
+                                                row.child(spinner(
+                                                    ("tag-download-spinner", index),
+                                                    12.,
+                                                    t.accent,
+                                                ))
+                                            } else {
+                                                row.child(progress_ring(
+                                                    12.,
+                                                    Some(fraction(files.local_bytes, files.bytes)),
+                                                    t.accent,
+                                                ))
+                                            }
                                         })
                                         .child(
                                             h_flex()

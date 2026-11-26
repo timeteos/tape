@@ -28,6 +28,7 @@ fn files(tracks: u32, local: u32, downloading: u32) -> CollectionFiles {
         tracks,
         local,
         downloading,
+        pending: 0,
         bytes: u64::from(tracks) * 10,
         local_bytes: u64::from(local) * 10,
     }
@@ -44,6 +45,16 @@ fn a_collection_offers_what_is_missing_then_follows_the_download() {
             missing_bytes: 60,
         }
     );
+    let pending = CollectionFiles {
+        pending: 3,
+        ..files(10, 4, 0)
+    };
+    assert_eq!(pending.download_state(), CollectionState::Pending);
+    let mixed = CollectionFiles {
+        pending: 2,
+        ..files(10, 5, 1)
+    };
+    assert_eq!(mixed.download_state(), CollectionState::Downloading);
     assert_eq!(
         files(10, 5, 3).download_state(),
         CollectionState::Downloading

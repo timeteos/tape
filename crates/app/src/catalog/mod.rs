@@ -11,7 +11,7 @@ use tape_core::{
     TrackFilter, TrackQuery, TrackSort,
 };
 
-use crate::files::downloads::Failures;
+use crate::files::downloads::DownloadMarks;
 use crate::state::app::AppState;
 use crate::state::catalog_state::{CatalogState, Listing, Shown};
 use crate::store::Library;
@@ -307,12 +307,12 @@ pub(crate) fn with_local(filter: TrackFilter) -> TrackFilter {
 }
 
 /// The catalog view for `state`, as the library is now.
-/// `failures`: the files whose download failed in this session, by blob.
+/// `marks`: the files pending or failed in this session.
 /// `known`: what the listing's view has that is known to be current.
 pub(crate) async fn catalog_view(
     library: &Library,
     state: &CatalogState,
-    failures: &Failures,
+    marks: &DownloadMarks,
     known: Option<Known>,
 ) -> AppResult<CatalogViewModel> {
     log::debug!("loading catalog view {state:?}");
@@ -321,14 +321,14 @@ pub(crate) async fn catalog_view(
     let view = match (&state.page, &listing.shown) {
         (Some(Page::Album(id)), _) => CatalogViewModel::Album {
             version,
-            album: album_view(library, failures, id).await?,
+            album: album_view(library, marks, id).await?,
         },
         (Some(Page::Artist(id)), _) => CatalogViewModel::Artist {
             version,
-            artist: artist_view(library, failures, id).await?,
+            artist: artist_view(library, marks, id).await?,
         },
         (None, Shown::Tracks { sort, .. }) => {
-            track_list_view(library, failures, version, listing, sort, known).await?
+            track_list_view(library, marks, version, listing, sort, known).await?
         }
         (None, Shown::Albums { sort }) => {
             album_list_view(library, version, listing, sort, known).await?
@@ -395,7 +395,7 @@ fn listing_window<Row>(mut metadata: ListingMetadata, rows: Arc<[Row]>) -> Listi
 
 async fn track_list_view(
     library: &Library,
-    failures: &Failures,
+    marks: &DownloadMarks,
     version: CatalogVersion,
     listing: &Listing,
     sort: &crate::TrackSortSpec,
@@ -425,7 +425,7 @@ async fn track_list_view(
     let reported = reported_on(library, &rows, &local).await;
     let rows = rows
         .into_iter()
-        .map(|track| track_row_view(library, &local, failures, &reported, track))
+        .map(|track| track_row_view(library, &local, marks, &reported, track))
         .collect();
 
     Ok(CatalogViewModel::Tracks(TracksViewModel {
@@ -555,7 +555,7 @@ async fn artist_list_view(
 
 pub(crate) async fn album_view(
     library: &Library,
-    failures: &Failures,
+    marks: &DownloadMarks,
     album_id: &AlbumId,
 ) -> AppResult<AlbumViewModel> {
     let track_rows = library
@@ -586,7 +586,7 @@ pub(crate) async fn album_view(
     let discs = album_discs(&track_rows);
     let tracks = track_rows
         .into_iter()
-        .map(|track| track_row_view(library, &local, failures, &reported, track))
+        .map(|track| track_row_view(library, &local, marks, &reported, track))
         .collect();
     let files = library
         .catalog
@@ -631,7 +631,7 @@ fn album_discs(rows: &[CatalogTrackRow]) -> Vec<AlbumDiscViewModel> {
 
 pub(crate) async fn artist_view(
     library: &Library,
-    failures: &Failures,
+    marks: &DownloadMarks,
     artist_id: &ArtistId,
 ) -> AppResult<ArtistViewModel> {
     let name = library
@@ -692,7 +692,7 @@ pub(crate) async fn artist_view(
             discs: album_discs(&rows),
             tracks: rows
                 .into_iter()
-                .map(|track| track_row_view(library, &local, failures, &reported, track))
+                .map(|track| track_row_view(library, &local, marks, &reported, track))
                 .collect(),
         });
     }
@@ -776,7 +776,7 @@ async fn reported_on(
 fn track_row_view(
     library: &Library,
     local: &LocalFiles,
-    failures: &Failures,
+    marks: &DownloadMarks,
     reported: &HashMap<BlobId, Vec<FileHolder>>,
     track: CatalogTrackRow,
 ) -> TrackRowViewModel {
@@ -786,7 +786,7 @@ fn track_row_view(
         .and_then(|blob| reported.get(blob))
         .cloned()
         .unwrap_or_default();
-    let file = local.file_status(track.blob_id.as_ref(), failures);
+    let file = local.file_status(track.blob_id.as_ref(), marks);
     let artwork_path = library.artwork_path_for_view(
         track.artwork_blob_id.as_ref(),
         local.path(track.artwork_blob_id.as_ref()),
