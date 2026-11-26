@@ -139,7 +139,7 @@ pub fn export(
     };
     progress(current);
     let mut report = ExportReport::default();
-    let mut copied: HashMap<TrackId, (PathBuf, ExportTags, Option<u32>)> = HashMap::new();
+    let mut copied: HashMap<TrackId, (PathBuf, ExportTags, u32)> = HashMap::new();
     for track in tracks {
         let tags = track.tags;
         if let Some(audio) = track.audio {
@@ -173,8 +173,7 @@ pub fn export(
     progress(current);
     for playlist in playlists {
         let mut text = format!("#EXTM3U\n#PLAYLIST:{}\n", one_line(&playlist.name));
-        for (path, tags, duration) in playlist.tracks.iter().filter_map(|id| copied.get(id)) {
-            let seconds = duration.map_or(-1, i64::from);
+        for (path, tags, seconds) in playlist.tracks.iter().filter_map(|id| copied.get(id)) {
             let path: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
             text.push_str(&format!(
                 "#EXTINF:{seconds},{}\n./{}\n",

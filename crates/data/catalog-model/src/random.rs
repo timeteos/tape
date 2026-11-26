@@ -374,7 +374,7 @@ pub fn new_track(blob: u8) -> OperationKind {
     OperationKind::RegisterTrack(NewTrack {
         blob: BlobId([blob; 32]),
         size: 1000 + u64::from(blob),
-        duration_seconds: Some(180),
+        duration_seconds: 180,
         title: "Song".into(),
         artist: "Band".into(),
         album: Some("Album".into()),

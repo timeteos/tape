@@ -35,7 +35,7 @@ pub struct DeviceView {
 pub struct TrackView {
     pub blob: BlobId,
     pub size: u64,
-    pub duration_seconds: Option<u32>,
+    pub duration_seconds: u32,
     pub title: String,
     pub artist: String,
     pub album: Option<String>,

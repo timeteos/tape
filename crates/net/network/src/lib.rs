@@ -61,7 +61,7 @@ impl From<String> for PeerId {
     }
 }
 
-/// Names a protocol and its version, e.g. `tape.replication/7`.
+/// Names a protocol and its version, e.g. `tape.replication/8`.
 ///
 /// A peer that does not serve a protocol (or serves another version of it)
 /// answers [`NetworkError::NoHandler`] instead of misreading the payload.

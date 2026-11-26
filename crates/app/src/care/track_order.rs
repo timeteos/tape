@@ -351,7 +351,7 @@ fn is_suffix_tag(tail: &str) -> bool {
 
 fn pair_score(
     local: &TitleForms,
-    local_duration: Option<u32>,
+    local_duration: u32,
     remote: &TitleForms,
     remote_duration: Option<u32>,
 ) -> Option<i64> {
@@ -370,9 +370,9 @@ fn pair_score(
         return None;
     };
 
-    let duration_delta = match (local_duration, remote_duration) {
-        (Some(a), Some(b)) => {
-            let diff = a.abs_diff(b);
+    let duration_delta = match remote_duration {
+        Some(remote_duration) => {
+            let diff = local_duration.abs_diff(remote_duration);
             if diff <= 20 {
                 25 - i64::from(diff)
             } else if diff <= 60 {
@@ -392,7 +392,7 @@ mod tests {
     use super::*;
     use tape_core::{AlbumId, ArtistId, BlobId};
 
-    fn local_track(id: &str, title: &str, duration_seconds: Option<u32>) -> Track {
+    fn local_track(id: &str, title: &str, duration_seconds: u32) -> Track {
         Track {
             id: TrackId(id.into()),
             blob_id: BlobId([0; 32]),
@@ -454,17 +454,17 @@ mod tests {
     #[test]
     fn matches_mezzanine_keeping_exchange_and_parenthesized_exchange_distinct() {
         let local = vec![
-            local_track("t-a", "(Exchange)", Some(249)),
-            local_track("t-b", "Angel", Some(379)),
-            local_track("t-c", "Black Milk", Some(380)),
-            local_track("t-d", "Dissolved Girl", Some(367)),
-            local_track("t-e", "Exchange", Some(251)),
-            local_track("t-f", "Group Four", Some(493)),
-            local_track("t-g", "Inertia Creeps", Some(356)),
-            local_track("t-h", "Man Next Door", Some(355)),
-            local_track("t-i", "Mezzanine", Some(354)),
-            local_track("t-j", "Risingson", Some(298)),
-            local_track("t-k", "Teardrop", Some(329)),
+            local_track("t-a", "(Exchange)", 249),
+            local_track("t-b", "Angel", 379),
+            local_track("t-c", "Black Milk", 380),
+            local_track("t-d", "Dissolved Girl", 367),
+            local_track("t-e", "Exchange", 251),
+            local_track("t-f", "Group Four", 493),
+            local_track("t-g", "Inertia Creeps", 356),
+            local_track("t-h", "Man Next Door", 355),
+            local_track("t-i", "Mezzanine", 354),
+            local_track("t-j", "Risingson", 298),
+            local_track("t-k", "Teardrop", 329),
         ];
         let mb = release(
             "11111111-1111-1111-1111-111111111111",
@@ -511,12 +511,12 @@ mod tests {
     #[test]
     fn normalizes_diacritics_apostrophes_ampersand_and_affixes() {
         let local = vec![
-            local_track("1", "L'Été", None),
-            local_track("2", "Don't Panic", None),
-            local_track("3", "Rock & Roll", None),
-            local_track("4", "Teardrop (2019 Remaster)", None),
-            local_track("5", "05 - Angel", None),
-            local_track("6", "Black Milk - Single Edit", None),
+            local_track("1", "L'Été", 180),
+            local_track("2", "Don't Panic", 180),
+            local_track("3", "Rock & Roll", 180),
+            local_track("4", "Teardrop (2019 Remaster)", 180),
+            local_track("5", "05 - Angel", 180),
+            local_track("6", "Black Milk - Single Edit", 180),
         ];
         let mb = release(
             "11111111-1111-1111-1111-111111111111",
@@ -547,9 +547,9 @@ mod tests {
     #[test]
     fn handles_multi_disc_releases_and_sets_disc_numbers() {
         let local = vec![
-            local_track("a", "Disc Two Opener", Some(200)),
-            local_track("b", "Disc One Opener", Some(210)),
-            local_track("c", "Disc Two Closer", Some(300)),
+            local_track("a", "Disc Two Opener", 200),
+            local_track("b", "Disc One Opener", 210),
+            local_track("c", "Disc Two Closer", 300),
         ];
         let mb = release(
             "22222222-2222-2222-2222-222222222222",
@@ -588,8 +588,8 @@ mod tests {
     #[test]
     fn uses_duration_to_disambiguate_identical_titles_and_leaves_true_ties_unmatched() {
         let local_with_dur = vec![
-            local_track("short", "Untitled", Some(30)),
-            local_track("long", "Untitled", Some(240)),
+            local_track("short", "Untitled", 30),
+            local_track("long", "Untitled", 240),
         ];
         let mb_with_dur = release(
             "11111111-1111-1111-1111-111111111111",
@@ -616,9 +616,9 @@ mod tests {
         );
 
         let local_tied = vec![
-            local_track("u1", "Untitled", None),
-            local_track("u2", "Untitled", None),
-            local_track("ok", "Angel", None),
+            local_track("u1", "Untitled", 180),
+            local_track("u2", "Untitled", 180),
+            local_track("ok", "Angel", 180),
         ];
         let mb_tied = release(
             "11111111-1111-1111-1111-111111111111",
@@ -640,8 +640,8 @@ mod tests {
     #[test]
     fn flags_ambiguous_editions_when_top_candidates_disagree() {
         let local = vec![
-            local_track("a", "Alpha", None),
-            local_track("b", "Beta", None),
+            local_track("a", "Alpha", 180),
+            local_track("b", "Beta", 180),
         ];
         let uk = release(
             "11111111-1111-1111-1111-111111111111",
@@ -670,8 +670,8 @@ mod tests {
     #[test]
     fn does_not_flag_ambiguity_when_editions_produce_identical_numbers() {
         let local = vec![
-            local_track("a", "Alpha", None),
-            local_track("b", "Beta", None),
+            local_track("a", "Alpha", 180),
+            local_track("b", "Beta", 180),
         ];
         let uk = release(
             "11111111-1111-1111-1111-111111111111",
@@ -699,9 +699,9 @@ mod tests {
     #[test]
     fn prefers_deluxe_edition_matching_more_local_tracks_and_reports_no_match() {
         let local = vec![
-            local_track("a", "Alpha", None),
-            local_track("b", "Beta", None),
-            local_track("c", "Bonus", None),
+            local_track("a", "Alpha", 180),
+            local_track("b", "Beta", 180),
+            local_track("c", "Bonus", 180),
         ];
         let standard = release(
             "11111111-1111-1111-1111-111111111111",

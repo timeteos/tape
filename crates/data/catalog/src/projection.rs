@@ -280,7 +280,7 @@ async fn register_track(
                 track_key(id),
                 blob_key(track.blob),
                 track.size as i64,
-                track.duration_seconds.map(i64::from),
+                i64::from(track.duration_seconds),
                 track.title.as_str(),
                 track.artist.as_str(),
                 track.album.as_deref(),

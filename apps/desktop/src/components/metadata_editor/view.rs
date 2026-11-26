@@ -237,9 +237,7 @@ impl TapeRoot {
             .and_then(|loaded| match loaded.as_slice() {
                 [one] => Some(
                     [
-                        one.track
-                            .duration_seconds
-                            .map(|seconds| format_seconds(u64::from(seconds))),
+                        Some(format_seconds(u64::from(one.track.duration_seconds))),
                         Some(format!("Size: {}", format_bytes(one.track.size_bytes))),
                         Some(format!(
                             "Type: {}",

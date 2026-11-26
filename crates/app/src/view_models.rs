@@ -72,8 +72,8 @@ pub(crate) fn sort_first<K: Copy + PartialEq>(
 }
 
 /// A catalog length in seconds, as view models show it: milliseconds.
-pub(crate) fn duration_ms(duration_seconds: Option<u32>) -> Option<u64> {
-    duration_seconds.map(|seconds| u64::from(seconds) * 1_000)
+pub(crate) fn duration_ms(duration_seconds: u32) -> u64 {
+    u64::from(duration_seconds) * 1_000
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

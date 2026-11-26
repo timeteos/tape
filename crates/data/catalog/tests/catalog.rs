@@ -107,7 +107,7 @@ fn new_track(title: &str, album: &str, blob: u8) -> NewTrack {
     NewTrack {
         blob: ops::BlobId([blob; 32]),
         size: 4_000,
-        duration_seconds: Some(200),
+        duration_seconds: 200,
         title: title.into(),
         artist: "Daft Punk".into(),
         album: Some(album.into()),
@@ -3339,7 +3339,7 @@ async fn previous_schema_is_rejected_without_legacy_support() {
         .unwrap();
     drop(catalog);
     match Catalog::open(path).await {
-        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 25")),
+        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 26")),
         _ => panic!("schema 23 must require recreating the library"),
     }
 }
@@ -3548,7 +3548,7 @@ async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
                 TrackSort::Artist => Some(Text(row.artist.clone())),
                 TrackSort::Album => row.album.clone().map(Text),
                 TrackSort::Year => row.year.map(Year),
-                TrackSort::Duration => row.duration_seconds.map(Seconds),
+                TrackSort::Duration => Some(Seconds(row.duration_seconds)),
                 TrackSort::TagOrder => None,
                 TrackSort::TrackNumber => unreachable!(),
             };

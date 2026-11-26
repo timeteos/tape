@@ -33,7 +33,7 @@ impl<T> Lww<T> {
 pub(crate) struct TrackState {
     pub(crate) blob: BlobId,
     pub(crate) size: u64,
-    pub(crate) duration_seconds: Option<u32>,
+    pub(crate) duration_seconds: u32,
     pub(crate) title: Lww<String>,
     pub(crate) artist: Lww<String>,
     pub(crate) album: Lww<Option<String>>,

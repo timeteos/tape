@@ -972,7 +972,7 @@ impl Catalog {
                 id: TrackId(row.get(0)?),
                 blob_id: BlobId::parse_text(&blob).map_err(invalid_id)?,
                 size_bytes: row.get::<i64>(2)? as u64,
-                duration_seconds: row.get::<Option<i64>>(3)?.map(|value| value as u32),
+                duration_seconds: i64_to_u32(row.get(3)?, "duration")?,
                 title: row.get(4)?,
                 artist_id: ArtistId(row.get(5)?),
                 artist: row.get(6)?,
@@ -1083,10 +1083,7 @@ impl Catalog {
                 album_title: row.get(7)?,
                 artwork_blob_id: option_blob(row.get(8)?)?,
                 artwork_size_bytes: row.get::<Option<i64>>(9)?.map(|value| value as u64),
-                duration_seconds: row
-                    .get::<Option<i64>>(10)?
-                    .map(|value| i64_to_u32(value, "duration"))
-                    .transpose()?,
+                duration_seconds: i64_to_u32(row.get(10)?, "duration")?,
                 track_number: row.get::<Option<i64>>(11)?.map(|value| value as u32),
                 disc_number: row.get::<Option<i64>>(12)?.map(|value| value as u32),
                 year: row.get::<Option<i64>>(13)?.map(|value| value as u32),

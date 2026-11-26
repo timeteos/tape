@@ -122,7 +122,7 @@ fn prepare_writes_the_copy_and_the_embedded_cover_named_by_their_hash() {
     assert_eq!(prepared.track.album.as_deref(), Some("Post"));
     assert_eq!(prepared.track.track_number, Some(2));
     assert_eq!(prepared.track.year, Some(1995));
-    assert_eq!(prepared.track.duration_seconds, Some(1));
+    assert_eq!(prepared.track.duration_seconds, 1);
 
     let cover = prepared.cover.unwrap();
     assert_eq!(fs::read(&cover.path).unwrap(), PNG);
@@ -145,6 +145,7 @@ fn prepare_names_an_untagged_file_after_it_and_takes_its_folder_cover() {
 
     assert_eq!(prepared.track.title, "Some Song");
     assert_eq!(prepared.track.artist, "Unknown Artist");
+    assert_eq!(prepared.track.duration_seconds, 1);
     assert_eq!(prepared.audio.extension, "mp3");
     let cover = prepared.cover.unwrap();
     assert_eq!(cover.extension, "jpg");
@@ -161,6 +162,38 @@ fn the_format_is_told_by_the_content_not_the_extension() {
     let prepared = prepare(&source(&path), scratch.path()).unwrap();
 
     assert_eq!(prepared.audio.extension, "ogg");
+}
+
+#[test]
+fn prepare_reads_duration_from_the_copy_when_the_source_probe_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefixed.wav");
+    // The normalizer strips the ID3 prefix. The WAV reader expects RIFF at byte zero.
+    let mut bytes = b"ID3\x03\0\0\0\0\0\0".to_vec();
+    bytes.extend(fs::read(fixture("sine.wav")).unwrap());
+    fs::write(&path, bytes).unwrap();
+    assert!(tape_import_export::audio_properties(&path).is_none());
+
+    let prepared = prepare(&source(&path), scratch.path()).unwrap();
+
+    assert_eq!(prepared.track.duration_seconds, 1);
+    assert_eq!(prepared.track.title, "prefixed");
+}
+
+#[test]
+fn audio_without_duration_is_rejected_and_its_scratch_copy_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.wav");
+    // Mono PCM WAV with a valid format header and an empty data chunk.
+    let wav = b"RIFF\x24\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x44\xac\0\0\x88\x58\x01\0\x02\0\x10\0data\0\0\0\0";
+    fs::write(&path, wav).unwrap();
+
+    let error = prepare(&source(&path), scratch.path()).unwrap_err();
+
+    assert!(matches!(error, ImportError::Failed(message) if message.contains("audio duration")));
+    assert!(files_in(scratch.path()).is_empty());
 }
 
 #[test]

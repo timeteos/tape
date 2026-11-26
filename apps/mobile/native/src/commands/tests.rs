@@ -189,7 +189,7 @@ impl tape_app::Importer for TestImporter {
             track: tape_core::ops::NewTrack {
                 blob,
                 size: source.size,
-                duration_seconds: Some(1),
+                duration_seconds: 1,
                 title: format!("Track {index:03}"),
                 artist: "Large Artist".into(),
                 album: (index < 201).then(|| "Large Album".into()),

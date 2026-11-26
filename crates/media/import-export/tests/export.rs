@@ -136,7 +136,7 @@ fn track(audio: Option<PathBuf>, tags: ExportTags) -> ExportTrack {
         id: TrackId("0000000000000001-1".into()),
         audio,
         tags,
-        duration_seconds: Some(1),
+        duration_seconds: 1,
     }
 }
 

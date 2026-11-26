@@ -78,7 +78,7 @@ fn artist_tracks(artist: usize, random: &mut Lcg) -> Vec<(NewTrack, Option<(Blob
                 NewTrack {
                     blob: ops::BlobId(blob),
                     size: 4_000_000,
-                    duration_seconds: Some(120 + (random.next() % 300) as u32),
+                    duration_seconds: 120 + (random.next() % 300) as u32,
                     title: phrase(random, 4),
                     artist: name.clone(),
                     album: Some(format!("{title} {album}")),

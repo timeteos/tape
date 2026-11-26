@@ -12,7 +12,7 @@ async fn tops_group_current_metadata_and_keep_five_by_listens() {
             .register_tracks(vec![NewTrack {
                 blob: ops::BlobId([i; 32]),
                 size: 10,
-                duration_seconds: None,
+                duration_seconds: 180,
                 title: format!("Song {i}"),
                 artist: format!("Artist {group}"),
                 album: Some(format!("Album {group}")),
@@ -35,7 +35,7 @@ async fn tops_group_current_metadata_and_keep_five_by_listens() {
         .register_tracks(vec![NewTrack {
             blob: ops::BlobId([9; 32]),
             size: 10,
-            duration_seconds: None,
+            duration_seconds: 180,
             title: "Time only".into(),
             artist: "Other".into(),
             album: None,
@@ -86,7 +86,7 @@ async fn local_boundaries_tops_devices_and_deletion() {
         .register_tracks(vec![NewTrack {
             blob: ops::BlobId([1; 32]),
             size: 10,
-            duration_seconds: Some(200),
+            duration_seconds: 200,
             title: "Song".into(),
             artist: "Artist".into(),
             album: Some("Album".into()),

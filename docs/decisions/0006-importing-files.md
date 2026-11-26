@@ -71,6 +71,11 @@ anything is allocated from it (an MP4 `ftyp` over 4 KB, an index over
 lead to its chunk tables (`moov/trak/mdia/minf/stbl`), so that nesting
 boxes without end does not exhaust the stack.
 
+Import requires a positive duration from the audio properties. If the
+source probe cannot determine it, import probes the normalized copy. If
+neither probe succeeds, import reports a failure for that file. Duration is
+stored in whole seconds, with clips shorter than one second stored as one.
+
 The library becomes the only place for a track's metadata. The tags are
 read once, when the copy is made. Re-importing a file whose tags changed
 gives the same blob, which the library already has: the tags are not read
@@ -143,7 +148,7 @@ pub struct Source {
 }
 
 pub struct Prepared {
-    /// The fields of `RegisterTrack`, read from the tags. `track.blob` and
+    /// The fields of `RegisterTrack`, read from the audio properties and tags. `track.blob` and
     /// `track.size` are `audio`'s.
     pub track: NewTrack,
     pub audio: PreparedFile,

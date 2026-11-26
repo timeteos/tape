@@ -3690,7 +3690,7 @@ fn plain_track(blob: u8) -> tape_core::ops::NewTrack {
     tape_core::ops::NewTrack {
         blob: tape_core::ops::BlobId([blob; 32]),
         size: 10,
-        duration_seconds: None,
+        duration_seconds: 180,
         title: format!("Track {blob}"),
         artist: "Artist".to_owned(),
         album: None,

@@ -3,6 +3,7 @@
 //! (ADR 0006).
 
 use std::path::Path;
+use std::time::Duration;
 
 use lofty::config::ParseOptions;
 use lofty::picture::PictureType;
@@ -42,7 +43,7 @@ pub(crate) fn read(path: &Path) -> Fields {
         return fields(path, None, None, None);
     };
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
-    let duration = u32::try_from(tagged.properties().duration().as_secs()).ok();
+    let duration = whole_seconds(tagged.properties().duration());
     let pictures = tagged.tags().iter().flat_map(|tag| tag.pictures());
     let picture = pictures
         .clone()
@@ -51,6 +52,25 @@ pub(crate) fn read(path: &Path) -> Fields {
         .map(|picture| picture.data().to_vec())
         .filter(|data| !data.is_empty());
     fields(path, tag, duration, picture)
+}
+
+/// Read properties from the normalized copy if the source probe failed.
+pub(crate) fn audio_duration(path: &Path) -> Option<u32> {
+    let file = Probe::open(path)
+        .ok()?
+        .options(ParseOptions::new().read_tags(false))
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
+    whole_seconds(file.properties().duration())
+}
+
+fn whole_seconds(duration: Duration) -> Option<u32> {
+    if duration.is_zero() {
+        return None;
+    }
+    u32::try_from(duration.as_secs().max(1)).ok()
 }
 
 fn fields(

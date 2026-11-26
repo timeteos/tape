@@ -540,10 +540,7 @@ impl TapeRoot {
                         let invalid = eval.disc.is_err() || eval.track.is_err();
                         let error_msg = eval.track.err().or_else(|| eval.disc.err());
                         let conflict = screen.conflicts.iter().any(|(id, _)| id == &row.track_id);
-                        let duration = details
-                            .track
-                            .duration_seconds
-                            .map_or_else(|| "—".to_owned(), |s| format_seconds(u64::from(s)));
+                        let duration = format_seconds(u64::from(details.track.duration_seconds));
 
                         h_flex()
                             .id(("track-order-row", index))

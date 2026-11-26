@@ -281,7 +281,7 @@ impl Encoder {
                 self.u8(kind::REGISTER_TRACK);
                 self.bytes.extend_from_slice(&track.blob.0);
                 self.u64(track.size);
-                self.option_u32(track.duration_seconds);
+                self.u32(track.duration_seconds);
                 self.option_u32(track.track_number);
                 self.option_u32(track.disc_number);
                 self.option_u32(track.year);
@@ -569,7 +569,7 @@ impl<'a> Decoder<'a> {
             kind::REGISTER_TRACK => {
                 let blob = self.blob()?;
                 let size = self.u64()?;
-                let duration_seconds = self.option(Self::u32)?;
+                let duration_seconds = self.u32()?;
                 let track_number = self.option(Self::u32)?;
                 let disc_number = self.option(Self::u32)?;
                 let year = self.option(Self::u32)?;

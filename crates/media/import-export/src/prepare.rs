@@ -26,9 +26,17 @@ pub fn prepare(source: &Source, scratch: &Path) -> Result<Prepared, ImportError>
     let mut input = BufReader::with_capacity(BUFFER, input);
     let mut copy = Scratch::create(scratch)?;
     let format = formats::normalize(&mut input, &mut copy.writer)?;
-    let audio = copy.finish(format.extension())?;
-
     let fields = tags::read(&source.path);
+    copy.writer.flush().map_err(write_error)?;
+    let duration_seconds = fields
+        .duration_seconds
+        .or_else(|| tags::audio_duration(&copy.path))
+        .ok_or_else(|| {
+            ImportError::Failed(format!(
+                "cannot determine the audio duration of {}",
+                source.path.display()
+            ))
+        })?;
     let cover = match fields.picture {
         Some(bytes) => cover(&bytes, scratch)?,
         None => match &source.folder_cover {
@@ -37,11 +45,12 @@ pub fn prepare(source: &Source, scratch: &Path) -> Result<Prepared, ImportError>
         },
     };
 
+    let audio = copy.finish(format.extension())?;
     Ok(Prepared {
         track: NewTrack {
             blob: audio.blob,
             size: audio.size,
-            duration_seconds: fields.duration_seconds,
+            duration_seconds,
             title: fields.title,
             artist: fields.artist,
             album: fields.album,

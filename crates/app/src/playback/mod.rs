@@ -647,7 +647,7 @@ async fn current_track(
         title: track.title,
         artist: track.artist,
         album: track.album,
-        duration_ms: duration_ms(track.duration_seconds),
+        duration_ms: Some(duration_ms(track.duration_seconds)),
         artwork_path,
         cover_path,
         artwork_blob: track.cover_art,
@@ -791,7 +791,7 @@ async fn track_rows_for_queue(
                 disc_number: track.disc_number,
                 year: track.year,
                 artwork_path,
-                duration_ms: duration_ms(track.duration_seconds),
+                duration_ms: Some(duration_ms(track.duration_seconds)),
                 blob: Some(track.blob_id),
                 file,
                 // The tape holds tracks that are here: nothing to report.

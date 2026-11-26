@@ -44,7 +44,7 @@ impl LibraryTracks {
             artist: row.artist,
             album: row.album,
             cover,
-            duration_ms: duration_ms(row.duration_seconds),
+            duration_ms: Some(duration_ms(row.duration_seconds)),
         })
     }
 }

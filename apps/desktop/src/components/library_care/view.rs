@@ -820,9 +820,7 @@ fn duplicate_table(details: &[TrackDetails]) -> gpui::AnyElement {
         .child(text_row(TrackField::Year))
         .child(covers)
         .child(plain_row("Duration", &|d| {
-            d.track
-                .duration_seconds
-                .map_or_else(|| "—".to_owned(), |s| format_seconds(u64::from(s)))
+            format_seconds(u64::from(d.track.duration_seconds))
         }))
         .child(plain_row("Size", &|d| format_bytes(d.track.size_bytes)))
         .child(plain_row("Listens", &|d| d.track.listen_count.to_string()))

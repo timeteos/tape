@@ -164,10 +164,10 @@ pub(crate) fn scan(tracks: &[Track]) -> CareReport {
         while start < ts.len() {
             let mut end = start + 1;
             while end < ts.len()
-                && match (ts[start].duration_seconds, ts[end].duration_seconds) {
-                    (Some(a), Some(b)) => a.abs_diff(b) <= 2,
-                    _ => ts[start].blob_id == ts[end].blob_id,
-                }
+                && ts[start]
+                    .duration_seconds
+                    .abs_diff(ts[end].duration_seconds)
+                    <= 2
             {
                 end += 1;
             }

@@ -47,7 +47,7 @@ fn track(title: &str, blob: u8) -> NewTrack {
     NewTrack {
         blob: BlobId([blob; 32]),
         size: 1,
-        duration_seconds: None,
+        duration_seconds: 180,
         title: title.into(),
         artist: "Artist".into(),
         album: None,

@@ -103,7 +103,7 @@ async fn ask(stream: &mut tokio_rustls::client::TlsStream<TcpStream>, path: &str
 async fn without_application_authentication_only_ticket_downloads_answer() {
     let (_network, address) = server().await;
     // HTTP/1.1: answered, but nothing exists besides /t/.
-    for path in ["/ping", "/p/tape.replication/7", "/t/token/00"] {
+    for path in ["/ping", "/p/tape.replication/8", "/t/token/00"] {
         let mut stream = connect(address, b"http/1.1").await.unwrap();
         let reply = ask(&mut stream, path).await;
         assert!(reply.starts_with("HTTP/1.1 404"), "{path}: {reply:?}");

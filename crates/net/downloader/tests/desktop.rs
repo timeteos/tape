@@ -208,7 +208,7 @@ async fn a_ticket_connection_reaches_nothing_else() {
     let (sender, mut events) = mpsc::unbounded_channel();
     let downloader = DesktopDownloader::new(sender);
     let port = server.network.local_addr().port();
-    for path in ["/ping", "/p/tape.replication/7", "/blob/00"] {
+    for path in ["/ping", "/p/tape.replication/8", "/blob/00"] {
         let job = Job {
             url: format!("https://127.0.0.1:{port}{path}"),
             ..server.job("good", "other")

@@ -1,5 +1,5 @@
 use super::*;
-fn track(id: u64, title: &str, artist: &str, duration: Option<u32>, blob: u8) -> Track {
+fn track(id: u64, title: &str, artist: &str, duration: u32, blob: u8) -> Track {
     Track {
         id: tape_core::TrackId(format!("0000000000000001-{id}")),
         blob_id: tape_core::BlobId([blob; 32]),
@@ -22,11 +22,11 @@ fn track(id: u64, title: &str, artist: &str, duration: Option<u32>, blob: u8) ->
     }
 }
 #[test]
-fn exact_duplicates_ignore_metadata_and_missing_duration_is_not_evidence() {
+fn exact_duplicates_ignore_metadata_and_similar_tracks_require_close_durations() {
     let ts = vec![
-        track(1, "A", "X", None, 1),
-        track(2, "Different", "Y", None, 1),
-        track(3, "A", "X", None, 2),
+        track(1, "A", "X", 180, 1),
+        track(2, "Different", "Y", 180, 1),
+        track(3, "A", "X", 200, 2),
     ];
     let report = scan(&ts);
     let duplicates: Vec<_> = report
@@ -41,10 +41,10 @@ fn exact_duplicates_ignore_metadata_and_missing_duration_is_not_evidence() {
 #[test]
 fn duration_windows_do_not_chain_and_never_join_live_versions() {
     let ts = vec![
-        track(1, "A", "X", Some(100), 1),
-        track(2, "a", "x", Some(102), 2),
-        track(3, "A", "X", Some(104), 3),
-        track(4, "A (Live)", "X", Some(101), 4),
+        track(1, "A", "X", 100, 1),
+        track(2, "a", "x", 102, 2),
+        track(3, "A", "X", 104, 3),
+        track(4, "A (Live)", "X", 101, 4),
     ];
     let report = scan(&ts);
     let duplicates: Vec<_> = report
@@ -58,7 +58,7 @@ fn duration_windows_do_not_chain_and_never_join_live_versions() {
 }
 #[test]
 fn title_rules_preserve_current_values_for_cas_and_do_not_override_number() {
-    let mut t = track(1, "X - 01 Song", "X", Some(100), 1);
+    let mut t = track(1, "X - 01 Song", "X", 100, 1);
     let report = scan(&[t.clone()]);
     let f = report
         .findings
@@ -80,7 +80,7 @@ fn title_rules_preserve_current_values_for_cas_and_do_not_override_number() {
 #[test]
 fn credits_flag_a_split_compilation_but_not_albums_that_share_a_name() {
     let on = |id, artist, number, year| {
-        let mut t = track(id, &format!("Song {id}"), artist, None, id as u8);
+        let mut t = track(id, &format!("Song {id}"), artist, 180, id as u8);
         t.album = Some("Greatest Hits".into());
         t.track_number = Some(number);
         t.year = Some(year);
@@ -103,10 +103,10 @@ fn credits_flag_a_split_compilation_but_not_albums_that_share_a_name() {
 
 #[test]
 fn sort_names_span_albums_and_only_fill_missing_credit_fields() {
-    let mut first = track(1, "A", "Nina Simone", None, 1);
+    let mut first = track(1, "A", "Nina Simone", 180, 1);
     first.album_artist = Some("Nina Simone".into());
     first.album_artist_sort_name = Some("Simone, Nina".into());
-    let mut second = track(2, "B", "Another Singer", None, 2);
+    let mut second = track(2, "B", "Another Singer", 180, 2);
     second.album_artist = Some("Nina Simone".into());
     let report = scan(&[first.clone(), second.clone()]);
     let finding = report
@@ -137,8 +137,8 @@ fn sort_names_span_albums_and_only_fill_missing_credit_fields() {
 
 #[test]
 fn shared_title_phrase_and_numbers_are_reviewed_per_track() {
-    let mut first = track(1, "01 – Été [Radio Session]", "Band", None, 1);
-    let mut second = track(2, "Hiver [RADIO  SESSION] - 02", "Band", None, 2);
+    let mut first = track(1, "01 – Été [Radio Session]", "Band", 180, 1);
+    let mut second = track(2, "Hiver [RADIO  SESSION] - 02", "Band", 180, 2);
     first.album = Some("Seasons".into());
     second.album = first.album.clone();
     second.track_number = Some(2);
@@ -178,8 +178,8 @@ fn identical_titles_and_partial_words_do_not_create_shared_suggestions() {
         ("Blue Moon", "Blue Moon", "Seasons"),
         ("Moonlight", "Moonrise", "Moon"),
     ] {
-        let mut first = track(1, a, "Band", None, 1);
-        let mut second = track(2, b, "Band", None, 2);
+        let mut first = track(1, a, "Band", 180, 1);
+        let mut second = track(2, b, "Band", 180, 2);
         first.album = Some(album.into());
         second.album = first.album.clone();
         assert!(
@@ -193,8 +193,8 @@ fn identical_titles_and_partial_words_do_not_create_shared_suggestions() {
 
 #[test]
 fn number_patterns_preserve_existing_positions() {
-    let mut first = track(1, "01_Hello", "Band", None, 1);
-    let mut second = track(2, "02. Goodbye", "Band", None, 2);
+    let mut first = track(1, "01_Hello", "Band", 180, 1);
+    let mut second = track(2, "02. Goodbye", "Band", 180, 2);
     first.album = Some("Greetings".into());
     second.album = first.album.clone();
     first.track_number = Some(1);
@@ -214,8 +214,8 @@ fn number_patterns_preserve_existing_positions() {
 
 #[test]
 fn album_credit_can_be_removed_from_different_title_positions() {
-    let mut first = track(1, "Sunrise – Seasons – Live", "Band", None, 1);
-    let mut second = track(2, "Seasons: Sunset", "Band", None, 2);
+    let mut first = track(1, "Sunrise – Seasons – Live", "Band", 180, 1);
+    let mut second = track(2, "Seasons: Sunset", "Band", 180, 2);
     first.album = Some("Seasons".into());
     second.album = first.album.clone();
 
@@ -234,8 +234,8 @@ fn album_credit_can_be_removed_from_different_title_positions() {
 
 #[test]
 fn a_number_that_belongs_to_the_album_credit_is_not_a_track_position() {
-    let mut first = track(1, "4 Seasons - Winter", "Band", None, 1);
-    let mut second = track(2, "4 Seasons - Spring", "Band", None, 2);
+    let mut first = track(1, "4 Seasons - Winter", "Band", 180, 1);
+    let mut second = track(2, "4 Seasons - Spring", "Band", 180, 2);
     first.album = Some("4 Seasons".into());
     second.album = first.album.clone();
     let report = scan(&[first, second]);
@@ -247,8 +247,8 @@ fn a_number_that_belongs_to_the_album_credit_is_not_a_track_position() {
 
 #[test]
 fn missing_album_year_finding_targets_only_undated_tracks() {
-    let mut first = track(1, "A", "Band", None, 1);
-    let mut second = track(2, "B", "Band", None, 2);
+    let mut first = track(1, "A", "Band", 180, 1);
+    let mut second = track(2, "B", "Band", 180, 2);
     first.album = Some("Album".into());
     second.album = first.album.clone();
     second.year = Some(1999);
@@ -264,8 +264,8 @@ fn missing_album_year_finding_targets_only_undated_tracks() {
 
 #[test]
 fn missing_track_number_finding_targets_only_unnumbered_tracks() {
-    let mut first = track(1, "Angel", "Massive Attack", None, 1);
-    let mut second = track(2, "Teardrop", "Massive Attack", None, 2);
+    let mut first = track(1, "Angel", "Massive Attack", 180, 1);
+    let mut second = track(2, "Teardrop", "Massive Attack", 180, 2);
     first.album = Some("Mezzanine".into());
     second.album = first.album.clone();
     second.track_number = Some(3);
@@ -300,7 +300,7 @@ fn leaves_title_tracks_versions_and_composition_names_intact() {
             .iter()
             .enumerate()
             .map(|(n, title)| {
-                let mut t = track(n as u64, title, "Band", None, n as u8);
+                let mut t = track(n as u64, title, "Band", 180, n as u8);
                 t.album = Some(album.into());
                 t
             })

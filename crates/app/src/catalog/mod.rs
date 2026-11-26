@@ -808,7 +808,7 @@ fn track_row_view(
         disc_number: track.disc_number,
         year: track.year,
         artwork_path,
-        duration_ms: duration_ms(track.duration_seconds),
+        duration_ms: Some(duration_ms(track.duration_seconds)),
         blob: track.blob_id,
         file,
         reported_on,

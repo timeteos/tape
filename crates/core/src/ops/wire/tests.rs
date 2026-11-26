@@ -54,7 +54,7 @@ fn every_kind() -> Vec<OperationKind> {
         OperationKind::RegisterTrack(NewTrack {
             blob: BlobId([7; 32]),
             size: 12_345_678,
-            duration_seconds: Some(215),
+            duration_seconds: 215,
             title: "Song".into(),
             artist: "Band".into(),
             album: Some("Album".into()),

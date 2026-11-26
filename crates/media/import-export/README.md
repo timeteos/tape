@@ -12,7 +12,7 @@ desktop only: the desktop app adapts these functions to the app's
 - `prepare(source, scratch)`: reads the source without changing it and
   writes into `scratch` its normalized copy (its audio, without its
   metadata), hashed as it is written, and its cover; returns them with the
-  fields of its track, read from its tags (`lofty`).
+  track metadata and required duration, read with `lofty`.
 - `export(folder, tracks, playlists, progress)`: writes a catalog snapshot into
   artist/album folders, tags copies of the stored audio, and creates M3U8
   playlists. This crate owns the layout, safe names, collision numbering and

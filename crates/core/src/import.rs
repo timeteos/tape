@@ -142,7 +142,7 @@ pub struct ExportTrack {
     pub id: crate::TrackId,
     pub audio: Option<PathBuf>,
     pub tags: ExportTags,
-    pub duration_seconds: Option<u32>,
+    pub duration_seconds: u32,
 }
 
 /// A tag's display name and ordered track identifiers.
