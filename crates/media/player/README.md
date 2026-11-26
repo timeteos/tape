@@ -118,7 +118,7 @@ different rate or channel count rebuilds decoding and resumes at the saved
 position. Device loss and failed reopening both report a system Pause
 command so Playback reflects the imposed pause. If opening fails, the player
 also logs the error and stays paused until another Play. Route changes and underruns that leave the stream usable do
-not trigger recovery. System media controls are not implemented.
+not trigger recovery. System media controls are the desktop app's (`apps/desktop/src/media_controls`), not the player's.
 
 `cargo test -p tape-player --features desktop` tests the engine with the
 import fixtures, without a device. A generated ten-minute WAV checks bounded

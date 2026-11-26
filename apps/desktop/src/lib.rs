@@ -4,7 +4,7 @@ mod assets;
 mod components;
 mod helpers;
 mod icons;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod media_controls;
 mod menus;
 pub(crate) mod root;
@@ -85,10 +85,8 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
         .with_assets(UiAssets::new())
         .run(move |cx: &mut App| {
             assets::load_fonts(cx);
-            #[cfg(target_os = "linux")]
-            cx.background_executor()
-                .spawn(media_controls::run(app_shell.clone()))
-                .detach();
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            media_controls::start(app_shell.clone(), cx);
             let closing = app_shell.clone();
             cx.on_app_quit(move |_| {
                 closing.shutdown();

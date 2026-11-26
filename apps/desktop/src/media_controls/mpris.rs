@@ -1,14 +1,13 @@
 //! Linux media keys and desktop playback controls via MPRIS.
 use std::collections::HashMap;
 
-use tape_app::{
-    AppCommand, CommandSender, PlaybackCommand, PlaybackState, PlayerViewModel, StateView, TapeApp,
-    TracklistViewModel,
-};
+use tape_app::{PlaybackCommand, PlaybackState, TapeApp};
 use zbus::{
     object_server::InterfaceRef,
     zvariant::{ObjectPath, Value},
 };
+
+use super::Controls;
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER_INTERFACE: &str = "org.mpris.MediaPlayer2.Player";
@@ -33,47 +32,11 @@ async fn serve(app: TapeApp) -> zbus::Result<()> {
         .object_server()
         .interface::<_, Player>(PATH)
         .await?;
-    let mut sessions = app.watch_session();
-    loop {
-        sessions.borrow_and_update();
-        if let StateView::App(session) = app.view_state() {
-            let mut player = session.views.player.updates;
-            let mut queue = session.views.tracklist.updates;
-            loop {
-                let snapshot = Player {
-                    commands: Some(session.commands.clone()),
-                    track: player.borrow_and_update().clone(),
-                    can_next: can_next(&queue.borrow_and_update()),
-                };
-                publish(&interface, snapshot).await?;
-                let view_updated = tokio::select! {
-                    result = sessions.changed() => {
-                        if result.is_err() {
-                            return Ok(());
-                        }
-                        break;
-                    }
-                    result = player.changed() => result.is_ok(),
-                    result = queue.changed() => result.is_ok(),
-                };
-                if !view_updated {
-                    if sessions.changed().await.is_err() {
-                        return Ok(());
-                    }
-                    break;
-                }
-            }
-        } else {
-            publish(&interface, Player::default()).await?;
-            if sessions.changed().await.is_err() {
-                return Ok(());
-            }
-        }
+    let mut views = super::Views::new(app);
+    while let Some(controls) = views.next().await {
+        publish(&interface, Player(controls)).await?;
     }
-}
-
-fn can_next(queue: &TracklistViewModel) -> bool {
-    queue.added_count > 0 || queue.head.is_some_and(|head| head + 1 < queue.total_count)
+    Ok(())
 }
 
 async fn publish(interface: &InterfaceRef<Player>, next: Player) -> zbus::Result<()> {
@@ -104,9 +67,10 @@ async fn publish(interface: &InterfaceRef<Player>, next: Player) -> zbus::Result
             changed.insert("Metadata", Value::from(metadata));
         }
         let seeked = previous
+            .0
             .track
             .as_ref()
-            .zip(player.track.as_ref())
+            .zip(player.0.track.as_ref())
             .filter(|(old, new)| {
                 let expected = old.position.ms.saturating_add(if old.position.moving {
                     new.position
@@ -178,23 +142,12 @@ impl MediaPlayer {
 }
 
 #[derive(Default)]
-struct Player {
-    commands: Option<CommandSender<AppCommand>>,
-    track: Option<PlayerViewModel>,
-    can_next: bool,
-}
+struct Player(Controls);
 
 impl Player {
-    fn dispatch(&self, command: PlaybackCommand) {
-        if let Some(sender) = &self.commands
-            && let Err(error) = sender.dispatch(AppCommand::Playback(command))
-        {
-            log::debug!("desktop media command: {error}");
-        }
-    }
-
     fn track_path(&self) -> ObjectPath<'static> {
-        self.track
+        self.0
+            .track
             .as_ref()
             .filter(|track| track.track_id.is_some())
             .map(|track| {
@@ -210,61 +163,53 @@ impl Player {
 #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
 impl Player {
     fn play(&self) {
-        self.dispatch(PlaybackCommand::Resume);
+        self.0.dispatch(PlaybackCommand::Resume);
     }
     fn pause(&self) {
-        self.dispatch(PlaybackCommand::Pause);
+        self.0.dispatch(PlaybackCommand::Pause);
     }
     fn play_pause(&self) {
-        self.dispatch(PlaybackCommand::TogglePlayback);
+        self.0.dispatch(PlaybackCommand::TogglePlayback);
     }
     fn stop(&self) {
-        self.dispatch(PlaybackCommand::Stop);
+        self.0.dispatch(PlaybackCommand::Stop);
     }
     fn next(&self) {
-        if self.can_go_next() {
-            self.dispatch(PlaybackCommand::Skip);
-        }
+        self.0.next();
     }
     fn previous(&self) {
-        if self.can_go_previous() {
-            self.dispatch(PlaybackCommand::Previous);
-        }
+        self.0.previous();
     }
     fn open_uri(&self, _uri: &str) {}
 
     fn seek(&self, offset: i64) {
-        if let Some(track) = &self.track
-            && self.can_seek()
+        if let Some(track) = &self.0.track
+            && self.0.can_seek()
         {
             let position = self.position().saturating_add(offset).max(0);
             if track
                 .duration_ms
                 .is_some_and(|length| position > micros(length))
             {
-                self.next();
+                self.0.next();
             } else {
-                self.dispatch(PlaybackCommand::Seek {
-                    version: track.version,
-                    position_ms: position as u64 / 1_000,
-                });
+                self.0.seek(position as u64 / 1_000);
             }
         }
     }
 
     fn set_position(&self, track_id: ObjectPath<'_>, position: i64) {
-        if let Some(track) = &self.track
-            && self.can_seek()
+        if self.0.can_seek()
             && track_id == self.track_path()
             && position >= 0
-            && track
-                .duration_ms
+            && self
+                .0
+                .track
+                .as_ref()
+                .and_then(|track| track.duration_ms)
                 .is_none_or(|length| position <= micros(length))
         {
-            self.dispatch(PlaybackCommand::Seek {
-                version: track.version,
-                position_ms: position as u64 / 1_000,
-            });
+            self.0.seek(position as u64 / 1_000);
         }
     }
 
@@ -276,17 +221,17 @@ impl Player {
 
     #[zbus(property)]
     fn playback_status(&self) -> &'static str {
-        match self.track.as_ref().map(|track| track.state) {
-            Some(PlaybackState::Playing) => "Playing",
-            Some(PlaybackState::Paused) => "Paused",
-            _ => "Stopped",
+        match self.0.state() {
+            PlaybackState::Playing => "Playing",
+            PlaybackState::Paused => "Paused",
+            PlaybackState::Stopped => "Stopped",
         }
     }
 
     #[zbus(property)]
     fn metadata(&self) -> HashMap<&'static str, Value<'static>> {
         let mut metadata = HashMap::from([("mpris:trackid", Value::from(self.track_path()))]);
-        if let Some(track) = &self.track {
+        if let Some(track) = &self.0.track {
             metadata.insert("xesam:title", Value::from(track.title.clone()));
             metadata.insert("xesam:artist", Value::from(vec![track.artist.clone()]));
             if let Some(album) = &track.album {
@@ -308,14 +253,7 @@ impl Player {
 
     #[zbus(property(emits_changed_signal = "false"))]
     fn position(&self) -> i64 {
-        self.track.as_ref().map_or(0, |track| {
-            micros(
-                track
-                    .position
-                    .now()
-                    .min(track.duration_ms.unwrap_or(u64::MAX)),
-            )
-        })
+        micros(self.0.position_ms())
     }
 
     #[zbus(property)]
@@ -332,23 +270,23 @@ impl Player {
     }
     #[zbus(property)]
     fn can_go_next(&self) -> bool {
-        self.can_next
+        self.0.can_next
     }
     #[zbus(property)]
     fn can_go_previous(&self) -> bool {
-        self.can_play()
+        self.0.can_previous()
     }
     #[zbus(property)]
     fn can_play(&self) -> bool {
-        self.track.is_some()
+        self.0.can_play()
     }
     #[zbus(property)]
     fn can_pause(&self) -> bool {
-        self.can_seek()
+        self.0.can_seek()
     }
     #[zbus(property)]
     fn can_seek(&self) -> bool {
-        self.playback_status() != "Stopped"
+        self.0.can_seek()
     }
     #[zbus(property)]
     fn can_control(&self) -> bool {
