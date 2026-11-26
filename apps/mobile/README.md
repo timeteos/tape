@@ -37,7 +37,7 @@ apps/mobile/
   app/                    # File-based routing (Expo Router)
     _layout.tsx           # Root layout (stack: tabs, settings and now-playing modals; setup when there is no library)
     settings/             # A sheet from the bottom, opened from Home's gear; its pages push inside it
-      index.tsx           # Library, notifications, listening, storage, kept tags
+      index.tsx           # Library, appearance, downloads, kept tags, notifications (as the desktop's sections)
       library-info.tsx    # Devices and sync status, with an action to leave the library
       listening.tsx       # Listening statistics by week, month, year or all time
       storage.tsx         # Storage management
@@ -52,9 +52,10 @@ apps/mobile/
       PlayerBar.tsx       # The player above the tab bar; a tap opens Now playing
       NowPlaying.tsx      # The Now playing page: track, SeekBar, transport
       SeekBar.tsx         # Seek bar of the player
-      Tracklist.tsx       # The tracklist: history, current, next up, queue
-      CatalogPage.tsx     # Album or artist page, shared by Home, Library and Search
-      PageLayer.tsx       # An album or artist page opens over its screen, which stays mounted under it
+      Tracklist.tsx       # The tracklist: history, current, queue, next up; its header sets Repeat
+      CatalogPage.tsx     # Album or artist page, shared by Home, Library and Search; an artist's shows its albums in a grid, each opening over it
+      PageLayer.tsx       # A page (album, artist, Library listing) slides in over its screen, which stays mounted under it; a swipe right goes back
+      CatalogMenu.tsx     # The context menu of a track, an album, a tag or an artist, opened where the finger is; its tags, names and descriptions are pages of it
       scrollMemory.ts     # The scroll of a Library list: its offset for the top of the Library, kept per tag selection and sort
       Rail.tsx            # The rail of the Songs, Albums and Artists lists (ADR 0012): ticks along the listing, a touch jumps
       CatalogHeading.tsx  # The Library's heading: a tag's picture, description and download button, or the counts
@@ -62,10 +63,12 @@ apps/mobile/
       AlbumsList.tsx, ArtistsList.tsx, VirtualizedTrackList.tsx, useWindowedRows.ts
                           # The Library's lists
       albumGrid.ts        # The size of an album's cover in the grid, which the tag tiles share
-      Downloads.tsx       # Download buttons and the file actions sheet
-      Sheet.tsx           # The sheet frame and rows the action sheets share
-      TagSheets.tsx       # The tag pages of those sheets: pick, create, rename, describe, delete
-      Pill.tsx, SharedIcon.tsx, theme.ts
+      Downloads.tsx       # A file's and a collection's download marks, the downloads' button and sheet
+      Sheet.tsx           # The sheet frame the downloads and new tag sheets share
+      TagSheets.tsx       # The new tag sheet's text page
+      SharedIcon.tsx
+      theme.ts            # The desktop's light and dark colors and its fonts; Settings picks the theme, or the system's appearance
+      Text.tsx            # Text and TextInput in IBM Plex Sans: every text of the app uses these
     tape/                 # client.ts (bridge client), snapshot hook, DTO types, and the helpers of
                           # downloads, tags, devices and tab focus
   assets/                 # Images, fonts
@@ -249,7 +252,15 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    `setup.status.lastError`; the phone enters the library after joining. While
    it works, the screen shows `setup.activity` (pairing, syncing, opening).
    **Settings** opens from the gear at Home's top-right and is a screen
-   over the tabs, not a tab. **Settings → Library** lists devices and their sync status. **Leave library**
+   over the tabs, not a tab: a sheet at two thirds of the screen that grows
+   to a page of its own, under the status bar, when scrolled or pulled up
+   (`settings/_layout.tsx`); pulled down or tapped around, it goes. Its
+   sections are titled groups of rows (`SettingsList.tsx`), laid out as the
+   desktop's. A tab keeps where it was (an album's page, a Library listing)
+   while another is shown, and its button brings it back there; pressed on
+   the tab shown, the button brings it back to its root (Home, the Library's
+   menu, Search's results). The catalog has one page for all tabs: a tab left
+   gives it back, and shows its own again as it comes back. **Settings → Library** lists devices and their sync status. **Leave library**
    returns the app to setup.
 3. **Home** is the first tab. It shows rows of cards: recently played (albums,
    artists and tags), recently imported albums, albums not played in a while,
@@ -269,22 +280,28 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    one.
 6. Each catalog listing shows its full count, duration and downloaded size.
    Play and Shuffle queue local files across the full selection, including
-   rows not loaded on screen. Long-press a track, album, artist or tag for file
-   actions. The download progress button shows in the header while downloads
+   rows not loaded on screen. Tracks, albums and tags have one set of actions,
+   their context menu (`CatalogMenu.tsx`): Play next, Add to queue (while
+   there is a queue), Tags for a track or an album (checked, or an album
+   added, and made in the menu), a track's Go to album and Go to artist, a
+   tag's Keep on this phone, Rename, Edit description and Delete, then
+   Download or Remove from this phone as the files allow. A long press opens
+   it anywhere one shows (Home's cards, the Library, a page, Search's
+   results); an album's page and a tag's listing have it behind the "…" of
+   their header, and show how much is on this phone (a pie, 4/10, the size)
+   in place of a download button. An artist's menu in the Library has only
+   its files. An artist's page shows its albums in a grid, each opening its
+   page over it. A swipe to the right goes back from an album, artist or
+   listing page. The download progress button shows in the header while downloads
    are active. The sort and filter button, at the right of the header, sorts
    the listing and, under **Show**, lists **Only on this phone** (a dot on the
    button while it is on). A
-   tag's long-press actions can **Keep on this phone**: the core downloads its tracks automatically. Settings →
-   Downloads has a **Whole library** switch (every track is kept, and the tags'
-   switches hide), the tags with a switch each, and the free space to leave
+   tag's menu can **Keep on this phone**: the core downloads its tracks automatically. Settings →
+   Downloads has a **Keep the whole library** switch (every track is kept, and
+   **Keep these tags** hides), the tags with a switch each, and the free space to leave
    (1 to 20 GB); a note shows when automatic downloads stopped at that margin.
-   The same sheets manage tags (`Sheet.tsx`, `TagSheets.tsx`). A track offers
-   **Tags…** to toggle its tags or create one, and an album offers **Add to
-   tag…** in its sheet and on its page. A tag offers **Rename…**, **Edit
-   description…** and **Delete tag…**. The Show sheet ends with **New tag**.
-   With one tag selected, the Songs sort menu offers **Order** (the tag's own
-   order) and each track's sheet offers **Move up** / **Move down** past its
-   loaded neighbour.
+   With one tag selected, the Songs sort menu offers
+   **Order** (the tag's own order).
 7. The bottom player's Previous / Play-Pause / Next controls remain available
    while browsing tags or switching catalog tabs. A tap on it opens **Now
    playing** over the tabs: the artwork, a seek bar and the transport. Its

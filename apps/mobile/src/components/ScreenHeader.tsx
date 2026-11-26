@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text } from "./Text";
 import SharedIcon from "./SharedIcon";
-import { colors } from "./theme";
+import { makeStyles } from "./theme";
 
 /** The height of the header of every screen, tabs and pages alike. */
 export const HEADER_HEIGHT = 56;
@@ -25,6 +26,7 @@ export default function ScreenHeader({
   /** Where the back button goes: "Library", "Search". */
   backLabel?: string;
 }) {
+  const styles = useStyles();
   return (
     <View style={styles.header}>
       {onBack ? (
@@ -36,7 +38,7 @@ export default function ScreenHeader({
           style={({ pressed }) => [styles.back, pressed && styles.pressed]}
         >
           <View style={styles.backIcon}>
-            <SharedIcon name="chevron" size={20} color={colors.text} />
+            <SharedIcon name="chevron" size={20} />
           </View>
         </Pressable>
       ) : null}
@@ -49,7 +51,7 @@ export default function ScreenHeader({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   header: {
     alignItems: "center",
     flexDirection: "row",
@@ -71,4 +73,4 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     letterSpacing: -0.4,
   },
-});
+}));

@@ -160,6 +160,9 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("setAutoDownloadTag") { (tagId: String, keep: Bool) throws in
       try self.bridge { try nativeSetAutoDownloadTag(tagId: tagId, keep: keep) }
     }
+    AsyncFunction("setTheme") { (theme: String) throws in
+      try self.bridge { try nativeSetTheme(theme: theme) }
+    }
     AsyncFunction("setAutoDownloadMargin") { (bytes: Double) throws in
       try self.bridge { try nativeSetAutoDownloadMargin(bytes: bytes) }
     }

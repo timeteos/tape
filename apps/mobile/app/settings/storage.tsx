@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { useFocusEffect, useRouter } from "expo-router";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
+import { Text } from "@/src/components/Text";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSettingsSheet } from "@/src/components/SettingsSheet";
 import Svg, { Path } from "react-native-svg";
 
 import { act, Icon } from "@/src/components/Downloads";
@@ -9,6 +11,7 @@ import { tagScope, tapeMobileClient, type StorageKind } from "@/src/tape/client"
 import { confirmRemoval, formatBytes, tracksText } from "@/src/tape/downloads";
 import type { StorageDto } from "@/src/tape/types";
 import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
+import { makeStyles, useColors } from "@/src/components/theme";
 
 const KINDS: { kind: StorageKind; label: string }[] = [
   { kind: "album", label: "Albums" },
@@ -21,8 +24,11 @@ const KINDS: { kind: StorageKind; label: string }[] = [
  * albums, artists or tags here, the largest first, each removable.
  */
 export default function StorageScreen() {
+  const colors = useColors();
+  const styles = useStyles();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const sheet = useSettingsSheet();
   const app = useApp();
   const [kind, setKind] = useState<StorageKind>("album");
   const [storage, setStorage] = useState<StorageDto | null>(null);
@@ -62,15 +68,15 @@ export default function StorageScreen() {
           style={({ pressed }) => [styles.back, pressed && styles.pressed]}
         >
           <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
-            <Path d="M15 5l-7 7 7 7" stroke="#F4F7F5" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+            <Path d="M15 5l-7 7 7 7" stroke={colors.text} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
           </Svg>
           <Text style={styles.backText}>Settings</Text>
         </Pressable>
       </View>
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 40 + insets.bottom }]}>
+      <ScrollView {...sheet.scroll} contentContainerStyle={[styles.content, { paddingBottom: 40 + insets.bottom }]}>
         <Text style={styles.title}>Storage</Text>
         {storage == null ? (
-          error ? <Text style={styles.error}>{error}</Text> : <ActivityIndicator color="#F4F7F5" />
+          error ? <Text style={styles.error}>{error}</Text> : <ActivityIndicator color={colors.text} />
         ) : (
           <>
             {total != null && free != null ? (
@@ -80,9 +86,9 @@ export default function StorageScreen() {
                   <View style={[styles.other, { width: share(Math.max(0, total - free - tape)) }]} />
                 </View>
                 <View style={styles.legend}>
-                  <Legend color="#82AAFF" text={`Tape ${formatBytes(tape)}`} />
-                  <Legend color="#5B667A" text="Other" />
-                  <Legend color="#2B3546" text={`${formatBytes(free)} free`} />
+                  <Legend color={colors.accent} text={`Tape ${formatBytes(tape)}`} />
+                  <Legend color={colors.faint} text="Other" />
+                  <Legend color={colors.raised} text={`${formatBytes(free)} free`} />
                 </View>
               </>
             ) : (
@@ -135,7 +141,7 @@ export default function StorageScreen() {
                       }
                       style={({ pressed }) => [styles.minus, pressed && styles.pressed]}
                     >
-                      <Icon name="minus" color="#EF8080" />
+                      <Icon name="minus" color={colors.error} />
                     </Pressable>
                   </View>
                 );
@@ -148,7 +154,7 @@ export default function StorageScreen() {
                 onPress={() => act(() => confirmRemoval({ kind: "library", id: "" }, "all downloads"))}
                 style={({ pressed }) => [styles.removeAll, pressed && styles.pressed]}
               >
-                <Icon name="trash" color="#EF8080" />
+                <Icon name="trash" color={colors.error} />
                 <Text style={styles.removeAllText}>Remove all downloads…</Text>
                 <Text style={styles.small}>{formatBytes(tape)}</Text>
               </Pressable>
@@ -161,6 +167,7 @@ export default function StorageScreen() {
 }
 
 function Legend({ color, text }: { color: string; text: string }) {
+  const styles = useStyles();
   return (
     <View style={styles.legendItem}>
       <View style={[styles.swatch, { backgroundColor: color }]} />
@@ -169,33 +176,33 @@ function Legend({ color, text }: { color: string; text: string }) {
   );
 }
 
-const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: "#101214" },
-  topBar: { borderBottomColor: "#2C3440", borderBottomWidth: 1, paddingHorizontal: 10, paddingVertical: 8 },
+const useStyles = makeStyles((colors) => ({
+  screen: { flex: 1, backgroundColor: colors.background },
+  topBar: { borderBottomColor: colors.line, borderBottomWidth: 1, paddingHorizontal: 10, paddingVertical: 8 },
   back: { alignSelf: "flex-start", alignItems: "center", flexDirection: "row", gap: 4, padding: 6 },
-  backText: { color: "#F4F7F5", fontSize: 15, fontWeight: "600" },
+  backText: { color: colors.text, fontSize: 15, fontWeight: "600" },
   content: { gap: 12, padding: 16 },
-  title: { color: "#F4F7F5", fontSize: 28, fontWeight: "700" },
-  bar: { backgroundColor: "#2B3546", borderRadius: 5, flexDirection: "row", height: 10, overflow: "hidden" },
-  tape: { backgroundColor: "#82AAFF" },
-  other: { backgroundColor: "#5B667A" },
+  title: { color: colors.text, fontSize: 28, fontWeight: "700" },
+  bar: { backgroundColor: colors.raised, borderRadius: 5, flexDirection: "row", height: 10, overflow: "hidden" },
+  tape: { backgroundColor: colors.accent },
+  other: { backgroundColor: colors.faint },
   legend: { flexDirection: "row", flexWrap: "wrap", gap: 14 },
   legendItem: { alignItems: "center", flexDirection: "row", gap: 5 },
   swatch: { borderRadius: 2, height: 9, width: 9 },
-  segments: { borderColor: "#33405A", borderRadius: 8, borderWidth: 1, flexDirection: "row", overflow: "hidden" },
+  segments: { borderColor: colors.line, borderRadius: 8, borderWidth: 1, flexDirection: "row", overflow: "hidden" },
   segment: { alignItems: "center", flex: 1, paddingVertical: 8 },
-  segmentOn: { backgroundColor: "#2B3A57" },
-  segmentText: { color: "#8A95A8", fontSize: 14 },
-  section: { color: "#8A95A8", fontSize: 12, letterSpacing: 0.6, textTransform: "uppercase" },
+  segmentOn: { backgroundColor: colors.active },
+  segmentText: { color: colors.muted, fontSize: 14 },
+  section: { color: colors.muted, fontSize: 12, letterSpacing: 0.6, textTransform: "uppercase" },
   row: { alignItems: "center", flexDirection: "row", gap: 12, minHeight: 48 },
   rowText: { flex: 1, gap: 2, minWidth: 0 },
-  text: { color: "#F4F7F5", fontSize: 15 },
-  small: { color: "#8A95A8", fontSize: 12 },
-  muted: { color: "#A8B0BA", fontSize: 14 },
-  error: { color: "#FF9A9A", fontSize: 14 },
+  text: { color: colors.text, fontSize: 15 },
+  small: { color: colors.muted, fontSize: 12 },
+  muted: { color: colors.secondary, fontSize: 14 },
+  error: { color: colors.error, fontSize: 14 },
   minus: {
     alignItems: "center",
-    borderColor: "#6A3A40",
+    borderColor: colors.error,
     borderRadius: 14,
     borderWidth: 1.3,
     height: 28,
@@ -204,13 +211,13 @@ const styles = StyleSheet.create({
   },
   removeAll: {
     alignItems: "center",
-    borderTopColor: "#262E3C",
+    borderTopColor: colors.line,
     borderTopWidth: 1,
     flexDirection: "row",
     gap: 10,
     marginTop: 8,
     paddingTop: 14,
   },
-  removeAllText: { color: "#EF8080", flex: 1, fontSize: 15 },
+  removeAllText: { color: colors.error, flex: 1, fontSize: 15 },
   pressed: { opacity: 0.6 },
-});
+}));

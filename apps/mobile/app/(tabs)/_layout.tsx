@@ -5,6 +5,7 @@ import Svg, { Path } from "react-native-svg";
 import PlayerBar from "@/src/components/PlayerBar";
 import SharedIcon from "@/src/components/SharedIcon";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { fonts, useColors } from "@/src/components/theme";
 
 function HomeIcon({ color, size }: { color: ColorValue; size: number }) {
   return (
@@ -32,6 +33,7 @@ function TabBar(props: BottomTabBarProps) {
 export const unstable_settings = { initialRouteName: "index" };
 
 export default function TabLayout() {
+  const colors = useColors();
   const insets = useSafeAreaInsets();
   return (
     <Tabs
@@ -39,16 +41,17 @@ export default function TabLayout() {
       screenOptions={{
         headerShown: false,
         tabBarStyle: {
-          backgroundColor: "#101214",
-          borderTopColor: "#2C3440",
+          backgroundColor: colors.background,
+          borderTopColor: colors.line,
           borderTopWidth: 1,
           paddingTop: 8,
           paddingBottom: 8 + insets.bottom,
           height: 56 + insets.bottom,
         },
-        tabBarActiveTintColor: "#F4F7F5",
-        tabBarInactiveTintColor: "#7E8895",
+        tabBarActiveTintColor: colors.text,
+        tabBarInactiveTintColor: colors.muted,
         tabBarLabelStyle: {
+          fontFamily: fonts.sans,
           fontSize: 11,
           fontWeight: "600",
         },

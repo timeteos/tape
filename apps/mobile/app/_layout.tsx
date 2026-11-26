@@ -5,20 +5,29 @@ import {
   Stack,
 } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useColorScheme } from "react-native";
+import { useEffect } from "react";
+import { Appearance, Platform } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import "react-native-reanimated";
 
 import { useAppSnapshot } from "@/src/tape/useAppSnapshot";
+import { useColors, type Palette } from "@/src/components/theme";
 
 export default function RootLayout() {
-  const colorScheme = useColorScheme();
+  const colors = useColors();
   // The mode picks the routes, here and nowhere else: the library's screens
   // exist while a library is open (and while the state loads), setup
   // otherwise. Opening or leaving a library replaces the whole stack.
   const { state } = useAppSnapshot();
   const needsSetup = state?.state === "setup" || state?.state === "error";
+  // The theme chosen in Settings overrides the system's appearance for the
+  // whole app, native parts included (alerts, keyboard, status bar); "system"
+  // follows it again, as it changes through the day.
+  const theme = state?.state === "home" ? state.app.theme : null;
+  useEffect(() => {
+    if (theme != null) Appearance.setColorScheme(theme === "system" ? "unspecified" : theme);
+  }, [theme]);
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
@@ -27,18 +36,22 @@ export default function RootLayout() {
           the insets (the bottom one, and the top one where the screen is not
           in-tree), so nothing is counted twice on either platform. */}
       <SafeAreaView
-        style={{ flex: 1, backgroundColor: "#101214" }}
+        style={{ flex: 1, backgroundColor: colors.background }}
         edges={["top", "left", "right"]}
       >
-        <ThemeProvider
-          value={colorScheme === "dark" ? DarkTheme : DefaultTheme}
-        >
-          <Stack>
+        <ThemeProvider value={navigationTheme(colors)}>
+          <Stack screenOptions={{ statusBarStyle: statusBarStyle(colors) }}>
             <Stack.Protected guard={!needsSetup}>
               <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
               <Stack.Screen
                 name="settings"
-                options={{ headerShown: false, presentation: "modal" }}
+                options={{
+                  headerShown: false,
+                  // See-through: the sheet is drawn and moved by the screen
+                  // (`settings/_layout.tsx`), over the tabs dimmed.
+                  presentation: "transparentModal",
+                  animation: "none",
+                }}
               />
               <Stack.Screen
                 name="now-playing"
@@ -54,10 +67,38 @@ export default function RootLayout() {
               <Stack.Screen name="setup" options={{ headerShown: false }} />
             </Stack.Protected>
           </Stack>
-          <StatusBar style="auto" />
+          {/* iOS takes it from each screen (`statusBarStyle`) instead. */}
+          {Platform.OS !== "ios" ? <StatusBar style={colors.scheme === "dark" ? "light" : "dark"} /> : null}
         </ThemeProvider>
       </SafeAreaView>
     </SafeAreaProvider>
     </GestureHandlerRootView>
   );
+}
+
+/**
+ * The status bar's clock, battery and network, drawn to show on the theme's
+ * background. On iOS each screen sets it: the system's "auto" follows the
+ * phone's appearance, not the theme chosen in Tape. Elsewhere, `StatusBar`.
+ */
+function statusBarStyle(colors: Palette) {
+  if (Platform.OS !== "ios") return undefined;
+  return colors.scheme === "dark" ? "light" : "dark";
+}
+
+/** The navigation's own surfaces (behind the screens, under the modals) in the app's colors. */
+function navigationTheme(colors: Palette) {
+  const base = colors.scheme === "dark" ? DarkTheme : DefaultTheme;
+  return {
+    ...base,
+    colors: {
+      ...base.colors,
+      primary: colors.accent,
+      background: colors.background,
+      card: colors.surface,
+      text: colors.text,
+      border: colors.line,
+      notification: colors.accent,
+    },
+  };
 }

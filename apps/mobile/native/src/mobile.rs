@@ -291,6 +291,13 @@ pub fn native_set_auto_download_tag(tag_id: String, keep: bool) -> MobileBridgeR
 }
 
 #[uniffi::export]
+pub fn native_set_theme(theme: String) -> MobileBridgeResult<()> {
+    run_catching("nativeSetTheme", || {
+        with_bridge(|bridge| bridge.set_theme(&theme))
+    })
+}
+
+#[uniffi::export]
 pub fn native_set_auto_download_margin(bytes: f64) -> MobileBridgeResult<()> {
     run_catching("nativeSetAutoDownloadMargin", || {
         const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;

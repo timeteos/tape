@@ -1,21 +1,53 @@
 import { useCallback, useState } from "react";
 import { useFocusEffect, useRouter } from "expo-router";
-import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { Pressable, ScrollView, View } from "react-native";
+import { Text } from "@/src/components/Text";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { colors } from "@/src/components/theme";
+import { useSettingsSheet } from "@/src/components/SettingsSheet";
+import { LinkRow, Row, Section, Segmented, StackedRow, SwitchRow } from "@/src/components/SettingsList";
 import { tapeMobileClient } from "@/src/tape/client";
 import { formatBytes } from "@/src/tape/downloads";
 import { errorMessage, useApp, useDownloads } from "@/src/tape/useAppSnapshot";
+import type { NotificationSettingsDto, ThemeChoiceDto } from "@/src/tape/types";
+import { makeStyles } from "@/src/components/theme";
 
 const GB = 1_000_000_000;
 /** The free-space margins to choose from, as on desktop with 2 GB added. */
 const MARGINS = [1, 2, 5, 10, 20].map((gb) => gb * GB);
+/** The themes, as on desktop: "System" follows the phone's appearance. */
+const THEMES: { value: ThemeChoiceDto; label: string }[] = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+];
 
+/** What the notification permission is, in a word or two. */
+function permissionText(permission: NotificationSettingsDto["permission"]) {
+  switch (permission) {
+    case "granted":
+    case "notRequired":
+      return "Allowed";
+    case "denied":
+      return "Off in system settings";
+    case "unsupported":
+      return "Unavailable";
+    case "notDetermined":
+      return "Not asked yet";
+    default:
+      return "Checking…";
+  }
+}
+
+/**
+ * Settings, in the desktop's sections: the library and what it holds, then
+ * appearance, downloads and notifications.
+ */
 export default function Settings() {
+  const styles = useStyles();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const sheet = useSettingsSheet();
   const app = useApp();
-  const settings = app?.notificationSettings ?? null;
   const stopped = useDownloads().autoDownloadStopped;
   const [error, setError] = useState<string | null>(null);
 
@@ -29,153 +61,150 @@ export default function Settings() {
     catch (cause) { setError(errorMessage(cause)); }
   };
 
-  const permission = settings?.permission;
-  const label = permission === "granted" || permission === "notRequired" ? "Notifications allowed"
-    : permission === "denied" ? "Notifications are disabled in system settings."
-    : permission === "unsupported" ? "Notifications are unavailable."
-    : "Allow Tape to notify you about download errors.";
+  const notifications = app?.notificationSettings ?? null;
+  const margins = app == null || MARGINS.includes(app.autoDownloadMarginBytes)
+    ? MARGINS
+    : [...MARGINS, app.autoDownloadMarginBytes].sort((a, b) => a - b);
 
   return (
-    <View style={styles.safeArea}>
+    <View style={styles.screen}>
       <View style={styles.topBar}>
         <Text accessibilityRole="header" style={styles.heading}>Settings</Text>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Close Settings"
           hitSlop={8}
-          onPress={() => router.back()}
-          style={({ pressed }) => [styles.done, pressed && styles.dimmed]}
+          onPress={sheet.close}
+          style={({ pressed }) => [styles.done, pressed && styles.pressed]}
         >
           <Text style={styles.doneText}>Done</Text>
         </Pressable>
       </View>
-      <ScrollView contentContainerStyle={[styles.screen, { paddingBottom: 24 + insets.bottom }]}>
-        {app && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Library, ${app.libraryInfo.libraryName}`}
-            accessibilityHint="Shows the library's devices and lets you leave it"
-            onPress={() => router.push("/settings/library-info")}
-            style={({ pressed }) => [styles.row, pressed && styles.dimmed]}
-          >
-            <View style={styles.rowText}>
-              <Text style={styles.title}>Library</Text>
-              <Text numberOfLines={1} style={styles.muted}>{app.libraryInfo.libraryName}</Text>
-            </View>
-            <Text style={styles.chevron}>›</Text>
-          </Pressable>
+      <ScrollView {...sheet.scroll} contentContainerStyle={[styles.content, { paddingBottom: 24 + insets.bottom }]}>
+        {app == null ? (
+          <Text style={styles.muted}>Open a library to see its settings.</Text>
+        ) : (
+          <>
+            <Section title="Library">
+              <LinkRow
+                label={app.libraryInfo.libraryName}
+                detail="Devices and sync"
+                hint="Shows the library's devices and lets you leave it"
+                onPress={() => router.push("/settings/library-info")}
+              />
+              <LinkRow
+                label="Listening"
+                detail="By week, month or year"
+                onPress={() => router.push("/settings/listening")}
+              />
+              <LinkRow
+                label="Storage"
+                detail={`${formatBytes(app.tags.libraryFiles.localBytes)} of music on this phone`}
+                hint="Shows what is on this phone, to remove some of it"
+                onPress={() => router.push("/settings/storage")}
+              />
+            </Section>
+
+            <Section title="Appearance">
+              <StackedRow label="Theme">
+                <Segmented
+                  label="Theme"
+                  options={THEMES}
+                  value={app.theme}
+                  onChange={(theme) => void run(() => tapeMobileClient.setTheme(theme))}
+                />
+              </StackedRow>
+            </Section>
+
+            <Section
+              title="Downloads"
+              footer={stopped != null ? (
+                <Text accessibilityRole="alert" style={styles.warning}>
+                  {`Stopped: ${formatBytes(stopped)} more would leave less than ${formatBytes(app.autoDownloadMarginBytes)} free.`}
+                </Text>
+              ) : undefined}
+            >
+              <SwitchRow
+                label="Keep the whole library"
+                detail="Download every track to this phone"
+                value={app.autoDownloadLibrary}
+                onChange={(keep) => void run(() => tapeMobileClient.setAutoDownloadLibrary(keep))}
+              />
+              {/* The whole library is kept: a tag's choice would change nothing. */}
+              {!app.autoDownloadLibrary ? (
+                <Row
+                  label="Keep these tags"
+                  detail={app.tags.tags.length === 0 ? "No tags yet" : "Their tracks download to this phone"}
+                />
+              ) : null}
+              {!app.autoDownloadLibrary
+                ? app.tags.tags.map((tag) => (
+                    <SwitchRow
+                      key={tag.id}
+                      label={tag.name}
+                      value={tag.autoDownload}
+                      onChange={(keep) => void run(() => tapeMobileClient.setAutoDownloadTag(tag.id, keep))}
+                    />
+                  ))
+                : null}
+              <StackedRow label="Free space to leave" detail="Downloads stop before less is left">
+                <Segmented
+                  label="Free space to leave"
+                  options={margins.map((bytes) => ({ value: bytes, label: formatBytes(bytes) }))}
+                  value={app.autoDownloadMarginBytes}
+                  onChange={(bytes) => void run(() => tapeMobileClient.setAutoDownloadMargin(bytes))}
+                />
+              </StackedRow>
+            </Section>
+
+            {notifications != null ? (
+              <Section title="Notifications">
+                <Row label="Permission">
+                  {notifications.permission === "notDetermined" ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={notifications.pending}
+                      onPress={() => void run(tapeMobileClient.requestNotificationPermission)}
+                      style={({ pressed }) => [styles.allow, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.allowText}>{notifications.pending ? "Waiting…" : "Allow"}</Text>
+                    </Pressable>
+                  ) : (
+                    <Text style={styles.muted}>{permissionText(notifications.permission)}</Text>
+                  )}
+                </Row>
+                <SwitchRow
+                  label="Download errors"
+                  value={notifications.downloadErrors}
+                  onChange={(enabled) => void run(() => tapeMobileClient.setNotificationPreferences(enabled, null))}
+                />
+                <SwitchRow
+                  label="Track changes"
+                  detail="While Tape is in the background"
+                  value={notifications.nowPlaying}
+                  onChange={(enabled) => void run(() => tapeMobileClient.setNotificationPreferences(null, enabled))}
+                />
+              </Section>
+            ) : null}
+          </>
         )}
-        <Text style={styles.title}>Notifications</Text>
-        {!settings || !app ? <Text style={styles.muted}>Open a library to configure notifications.</Text> : <>
-          <Text style={styles.muted}>{label}</Text>
-          <Pressable accessibilityRole="button" disabled={settings.pending}
-            onPress={() => void run(tapeMobileClient.requestNotificationPermission)} style={styles.button}>
-            <Text style={styles.buttonText}>{settings.pending ? "Waiting for permission…" : "Allow notifications"}</Text>
-          </Pressable>
-          <View style={styles.row}>
-            <Text style={styles.text}>Download errors</Text>
-            <Switch accessibilityLabel="Download error notifications" value={settings.downloadErrors}
-              onValueChange={(enabled) => void run(() => tapeMobileClient.setNotificationPreferences(enabled, null))} />
-          </View>
-          <View style={styles.row}>
-            <Text style={styles.text}>Track changes</Text>
-            <Switch accessibilityLabel="Track change notifications" value={settings.nowPlaying}
-              onValueChange={(enabled) => void run(() => tapeMobileClient.setNotificationPreferences(null, enabled))} />
-          </View>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Listening"
-            accessibilityHint="Shows what you listened to, by week, month or year"
-            onPress={() => router.push("/settings/listening")}
-            style={({ pressed }) => [styles.row, pressed && styles.dimmed]}
-          >
-            <View>
-              <Text style={styles.title}>Listening</Text>
-              <Text style={styles.muted}>Your listening, by period</Text>
-            </View>
-            <Text style={styles.chevron}>›</Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityHint="Shows what is on this phone, to remove some of it"
-            onPress={() => router.push("/settings/storage")}
-            style={({ pressed }) => [styles.row, pressed && styles.dimmed]}
-          >
-            <View style={styles.rowText}>
-              <Text style={styles.title}>Storage</Text>
-              <Text style={styles.muted}>
-                {`${formatBytes(app.tags.libraryFiles.localBytes)} of music on this phone`}
-              </Text>
-            </View>
-            <Text style={styles.chevron}>›</Text>
-          </Pressable>
-
-          <Text style={styles.title}>Downloads</Text>
-          <View style={styles.row}>
-            <Text style={styles.text}>Whole library</Text>
-            <Switch accessibilityLabel="Keep the whole library on this phone" value={app.autoDownloadLibrary}
-              onValueChange={(keep) => void run(() => tapeMobileClient.setAutoDownloadLibrary(keep))} />
-          </View>
-          {!app.autoDownloadLibrary && <>
-            <Text style={styles.text}>Keep the tracks of these tags on this phone</Text>
-            {app.tags.tags.length === 0 && <Text style={styles.muted}>No tags yet.</Text>}
-            {app.tags.tags.map((tag) => (
-              <View key={tag.id} style={styles.row}>
-                <Text numberOfLines={1} style={styles.tagName}>{tag.name}</Text>
-                <Switch accessibilityLabel={`Keep ${tag.name} on this phone`} value={tag.autoDownload}
-                  onValueChange={(keep) => void run(() => tapeMobileClient.setAutoDownloadTag(tag.id, keep))} />
-              </View>
-            ))}
-          </>}
-          <Text style={styles.text}>Stop before free space falls under</Text>
-          <View accessibilityRole="radiogroup" style={styles.choices}>
-            {(MARGINS.includes(app.autoDownloadMarginBytes) ? MARGINS : [...MARGINS, app.autoDownloadMarginBytes].sort((a, b) => a - b)).map((bytes) => {
-              const chosen = bytes === app.autoDownloadMarginBytes;
-              return (
-                <Pressable key={bytes} accessibilityRole="radio" accessibilityState={{ checked: chosen }}
-                  accessibilityLabel={`Stop before free space falls under ${formatBytes(bytes)}`}
-                  onPress={() => void run(() => tapeMobileClient.setAutoDownloadMargin(bytes))}
-                  style={({ pressed }) => [styles.choice, chosen && styles.choiceOn, pressed && styles.dimmed]}>
-                  <Text style={[styles.choiceText, chosen && styles.choiceTextOn]}>{formatBytes(bytes)}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-          {stopped != null && (
-            <Text accessibilityRole="alert" style={styles.warning}>
-              {`Stopped: ${formatBytes(stopped)} more would leave less than ${formatBytes(app.autoDownloadMarginBytes)} free.`}
-            </Text>
-          )}
-        </>}
         {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
       </ScrollView>
     </View>
   );
 }
-const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: "#101214" },
-  topBar: { alignItems: "center", borderBottomColor: "#2C3440", borderBottomWidth: 1, flexDirection: "row", justifyContent: "space-between", minHeight: 56, paddingLeft: 24, paddingRight: 10 },
-  heading: { color: "#F4F7F5", fontSize: 17, fontWeight: "700" },
+
+const useStyles = makeStyles((colors) => ({
+  screen: { flex: 1, backgroundColor: colors.background },
+  topBar: { alignItems: "center", borderBottomColor: colors.line, borderBottomWidth: 1, flexDirection: "row", justifyContent: "space-between", minHeight: 48, paddingLeft: 20, paddingRight: 8 },
+  heading: { color: colors.text, fontSize: 17, fontWeight: "700" },
   done: { minHeight: 44, justifyContent: "center", paddingHorizontal: 12 },
   doneText: { color: colors.accent, fontSize: 17, fontWeight: "600" },
-  screen: { padding: 24, gap: 20 },
-  title: { color: "#F4F7F5", fontSize: 28, fontWeight: "700" },
-  muted: { color: "#A8B0BA", fontSize: 16 },
-  text: { color: "#F4F7F5", fontSize: 17 },
-  row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  rowText: { flex: 1, minWidth: 0 },
-  button: { backgroundColor: "#2A6EF5", padding: 16, borderRadius: 8, alignItems: "center" },
-  dimmed: { opacity: 0.6 },
-  buttonText: { color: "#FFF", fontSize: 17, fontWeight: "600" },
-  chevron: { color: "#A8B0BA", fontSize: 32 },
-  error: { color: "#FF9A9A", fontSize: 16 },
-  warning: { color: "#E8B35C", fontSize: 16 },
-  tagName: { flex: 1, marginRight: 12, fontSize: 17, color: "#F4F7F5" },
-  choices: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  choice: { minHeight: 44, minWidth: 64, paddingHorizontal: 14, borderRadius: 22, backgroundColor: colors.raised, alignItems: "center", justifyContent: "center" },
-  choiceOn: { backgroundColor: colors.accentTint, borderWidth: 1, borderColor: colors.accent },
-  choiceText: { color: colors.text, fontSize: 15, fontWeight: "600" },
-  choiceTextOn: { color: colors.accent },
-});
+  content: { padding: 16, gap: 24 },
+  muted: { color: colors.muted, fontSize: 15 },
+  pressed: { opacity: 0.6 },
+  allow: { backgroundColor: colors.accent, borderRadius: 16, minHeight: 32, justifyContent: "center", paddingHorizontal: 14 },
+  allowText: { color: colors.onAccent, fontSize: 15, fontWeight: "600" },
+  error: { color: colors.error, fontSize: 15 },
+  warning: { color: colors.warning, fontSize: 13, paddingHorizontal: 4 },
+}));

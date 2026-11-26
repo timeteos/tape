@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from "react";
-import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { Platform, Pressable, useWindowDimensions, View } from "react-native";
+import { Text } from "./Text";
 import { Image } from "expo-image";
 import { GestureDetector } from "react-native-gesture-handler";
 import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reanimated";
@@ -12,8 +13,8 @@ import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
 import SeekBar from "./SeekBar";
 import SharedIcon from "./SharedIcon";
 import { entryAt } from "./Tracklist";
-import { colors } from "./theme";
 import { usePlayerSwipes, type SwipeDirection } from "./usePlayerSwipes";
+import { makeStyles, useColors } from "./theme";
 
 const HEADER_HEIGHT = 48;
 /** What the titles, seek bar and transport need under the cover, gaps at their least. */
@@ -39,6 +40,8 @@ export default function NowPlaying({
   onDismissed: () => void;
   onOpenTracklist: () => void;
 }) {
+  const colors = useColors();
+  const styles = useStyles();
   const app = useApp();
   const player = app?.player ?? null;
   const tracklist = app?.tracklist ?? null;
@@ -53,10 +56,8 @@ export default function NowPlaying({
   const playing = player?.status === "playing";
   const hasTrack = player != null && player.trackId != null;
   const trackId = player?.trackId ?? null;
+  // The Tracklist sets it; the swipe to the next cover follows it.
   const repeat: RepeatDto = tracklist?.repeat ?? "off";
-  const nextRepeat: RepeatDto = repeat === "off" ? "all" : repeat === "all" ? "one" : "off";
-  const repeatLabel =
-    repeat === "off" ? "Repeat off" : repeat === "all" ? "Repeat all" : "Repeat one";
 
   // The tracklist's page follows the current track: its neighbours' covers come with it.
   const tracklistVersion = tracklist?.version ?? null;
@@ -156,7 +157,7 @@ export default function NowPlaying({
                 onPress={onClose}
                 style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}
               >
-                <SharedIcon name="chevronDown" size={26} color={colors.text} />
+                <SharedIcon name="chevronDown" size={26} />
               </Pressable>
               <Text accessibilityRole="header" style={styles.headerTitle}>
                 Now playing
@@ -167,7 +168,7 @@ export default function NowPlaying({
                 onPress={onOpenTracklist}
                 style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}
               >
-                <SharedIcon name="music" size={22} color={colors.text} />
+                <SharedIcon name="music" size={22} />
               </Pressable>
             </View>
             {hasTrack ? (
@@ -206,7 +207,6 @@ export default function NowPlaying({
             <SeekBar player={player} />
 
             <View style={styles.controls}>
-              <View style={styles.controlSide} />
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Previous track"
@@ -214,7 +214,7 @@ export default function NowPlaying({
                 onPress={() => act(() => tapeMobileClient.previousTrack())}
                 style={({ pressed }) => [styles.control, pressed && styles.pressed]}
               >
-                <SharedIcon name="previous" size={28} color={colors.text} />
+                <SharedIcon name="previous" size={28} />
               </Pressable>
               <Pressable
                 accessibilityRole="button"
@@ -234,20 +234,7 @@ export default function NowPlaying({
                 onPress={() => act(() => tapeMobileClient.nextTrack())}
                 style={({ pressed }) => [styles.control, pressed && styles.pressed]}
               >
-                <SharedIcon name="next" size={28} color={colors.text} />
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={repeatLabel}
-                accessibilityState={{ selected: repeat !== "off" }}
-                onPress={() => act(() => tapeMobileClient.setRepeat(nextRepeat))}
-                style={({ pressed }) => [styles.controlSide, pressed && styles.pressed]}
-              >
-                <SharedIcon
-                  name={repeat === "one" ? "repeatOne" : "repeat"}
-                  size={20}
-                  color={repeat === "off" ? colors.muted : colors.accent}
-                />
+                <SharedIcon name="next" size={28} />
               </Pressable>
             </View>
           </View>
@@ -307,6 +294,8 @@ function Cover({
   placeholder: string | null;
   size: number;
 }) {
+  const colors = useColors();
+  const styles = useStyles();
   return artwork ? (
     <Image
       accessibilityIgnoresInvertColors
@@ -323,7 +312,7 @@ function Cover({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   screen: { flex: 1 },
   page: { flex: 1, backgroundColor: colors.background },
   header: {
@@ -361,12 +350,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 16,
   },
-  controlSide: {
-    width: 44,
-    height: 44,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   control: {
     width: 56,
     height: 56,
@@ -384,4 +367,4 @@ const styles = StyleSheet.create({
   empty: { flex: 1, alignItems: "center", justifyContent: "center" },
   emptyText: { color: colors.muted, fontSize: 14 },
   pressed: { opacity: 0.6 },
-});
+}));

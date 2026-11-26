@@ -1,20 +1,25 @@
 import { useEffect, useState } from "react";
 import { Stack, useRouter } from "expo-router";
-import { ActivityIndicator, Alert, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, BackHandler, Pressable, ScrollView, View } from "react-native";
+import { Text } from "@/src/components/Text";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSettingsSheet } from "@/src/components/SettingsSheet";
 
 import SharedIcon from "@/src/components/SharedIcon";
-import { colors } from "@/src/components/theme";
 import { tapeMobileClient } from "@/src/tape/client";
 import { platformInfo, syncStatus } from "@/src/tape/devices";
 import { errorMessage, useAppSnapshot } from "@/src/tape/useAppSnapshot";
+import { makeStyles, useColors } from "@/src/components/theme";
 
 /**
  * The library's information: its devices, read only, and leaving the library.
  */
 export default function LibraryInfoScreen() {
+  const colors = useColors();
+  const styles = useStyles();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const sheet = useSettingsSheet();
   const { state } = useAppSnapshot();
   const info = state?.state === "home" ? state.app.libraryInfo : null;
   const [error, setError] = useState<string | null>(null);
@@ -81,11 +86,11 @@ export default function LibraryInfoScreen() {
           onPress={() => router.back()}
           style={({ pressed }) => [styles.back, (pressed || isLeaving) && styles.pressed]}
         >
-          <SharedIcon name="back" size={20} color={colors.text} />
+          <SharedIcon name="back" size={20} />
           <Text style={styles.backText}>Settings</Text>
         </Pressable>
       </View>
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 40 + insets.bottom }]}>
+      <ScrollView {...sheet.scroll} contentContainerStyle={[styles.content, { paddingBottom: 40 + insets.bottom }]}>
         {info == null ? (
           isLeaving ? (
             <View style={styles.leavingNotice} accessible accessibilityLiveRegion="polite" accessibilityLabel="Leaving the library">
@@ -141,7 +146,7 @@ export default function LibraryInfoScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
   topBar: { borderBottomColor: colors.line, borderBottomWidth: 1, paddingHorizontal: 10, paddingVertical: 8 },
   back: { alignSelf: "flex-start", alignItems: "center", flexDirection: "row", gap: 4, padding: 6 },
@@ -171,4 +176,4 @@ const styles = StyleSheet.create({
   },
   leaveText: { color: colors.error, fontSize: 16, fontWeight: "600" },
   pressed: { opacity: 0.6 },
-});
+}));

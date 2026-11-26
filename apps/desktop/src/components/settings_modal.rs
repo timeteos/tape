@@ -8,8 +8,8 @@ use tape_app::{
 };
 
 use crate::components::ui::{
-    OnClick, card, checkbox, chip, dialog_footer, dialog_header, field_label, h_flex, modal_layer,
-    muted_text, secondary_button, v_flex, warning_note,
+    OnClick, card, checkbox, chip, dialog_footer, dialog_header, h_flex, modal_layer, muted_text,
+    secondary_button, v_flex, warning_note,
 };
 use crate::helpers::format_bytes;
 use crate::root::{Overlay, TapeRoot};
@@ -31,64 +31,90 @@ impl TapeRoot {
     }
 
     pub(crate) fn render_settings_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let appearance = section("Appearance").child(self.setting_choices(
-            "Theme",
-            self.settings.theme,
+        let settings = &self.settings;
+        let appearance = section(
+            "Appearance",
             [
-                ("System", ThemeChoice::System),
-                ("Dark", ThemeChoice::Dark),
-                ("Light", ThemeChoice::Light),
+                row(
+                    "Theme",
+                    None,
+                    self.setting_choices(
+                        settings.theme,
+                        [
+                            ("System", ThemeChoice::System),
+                            ("Light", ThemeChoice::Light),
+                            ("Dark", ThemeChoice::Dark),
+                        ],
+                        DeviceSettingsChange::SetTheme,
+                        cx,
+                    ),
+                ),
+                row(
+                    "Text size",
+                    None,
+                    self.setting_choices(
+                        settings.text_size,
+                        [
+                            ("Small", TextSize::Small),
+                            ("Default", TextSize::Default),
+                            ("Large", TextSize::Large),
+                        ],
+                        DeviceSettingsChange::SetTextSize,
+                        cx,
+                    ),
+                ),
+                row(
+                    "Row density",
+                    None,
+                    self.setting_choices(
+                        settings.row_density,
+                        [
+                            ("Comfortable", RowDensity::Comfortable),
+                            ("Compact", RowDensity::Compact),
+                        ],
+                        DeviceSettingsChange::SetRowDensity,
+                        cx,
+                    ),
+                ),
             ],
-            DeviceSettingsChange::SetTheme,
-            cx,
-        ));
-        let display = section("Display")
-            .child(self.setting_choices(
-                "Row density",
-                self.settings.row_density,
-                [
-                    ("Comfortable", RowDensity::Comfortable),
-                    ("Compact", RowDensity::Compact),
-                ],
-                DeviceSettingsChange::SetRowDensity,
-                cx,
-            ))
-            .child(self.setting_choices(
-                "Text size",
-                self.settings.text_size,
-                [
-                    ("Small", TextSize::Small),
-                    ("Default", TextSize::Default),
-                    ("Large", TextSize::Large),
-                ],
-                DeviceSettingsChange::SetTextSize,
-                cx,
-            ))
-            .child(self.track_column_settings(cx))
-            .child(self.setting_choices(
-                "Player file info",
-                self.settings.player_file_info,
-                [("Shown", true), ("Hidden", false)],
-                DeviceSettingsChange::SetPlayerFileInfo,
-                cx,
-            ))
-            .child(self.setting_choices(
-                "Scrollbar side",
-                self.settings.rail_side,
-                [("Left", RailSide::Left), ("Right", RailSide::Right)],
-                DeviceSettingsChange::SetRailSide,
-                cx,
-            ))
-            .child(setting_checkbox(
-                "side-panel",
-                "Open albums and artists in a side panel",
-                self.settings.side_panel,
-                Box::new(cx.listener(|this, _, _, _| {
-                    let enabled = !this.settings.side_panel;
-                    this.update_settings(DeviceSettingsChange::SetSidePanel(enabled));
-                })),
-            ));
-        let body = card(520.)
+        );
+        let browsing = section(
+            "Browsing",
+            [
+                row("Track columns", None, self.track_column_settings(cx)),
+                row(
+                    "Scrollbar side",
+                    None,
+                    self.setting_choices(
+                        settings.rail_side,
+                        [("Left", RailSide::Left), ("Right", RailSide::Right)],
+                        DeviceSettingsChange::SetRailSide,
+                        cx,
+                    ),
+                ),
+                check_row(
+                    "side-panel",
+                    "Albums and artists in a side panel",
+                    Some("Instead of in place of the list"),
+                    settings.side_panel,
+                    Box::new(cx.listener(|this, _, _, _| {
+                        let enabled = !this.settings.side_panel;
+                        this.update_settings(DeviceSettingsChange::SetSidePanel(enabled));
+                    })),
+                ),
+                check_row(
+                    "player-file-info",
+                    "File info in the player",
+                    Some("Format, sample rate and bit rate of the track playing"),
+                    settings.player_file_info,
+                    Box::new(cx.listener(|this, _, _, _| {
+                        let shown = !this.settings.player_file_info;
+                        this.update_settings(DeviceSettingsChange::SetPlayerFileInfo(shown));
+                    })),
+                ),
+            ],
+        );
+        let body = card(560.)
             .child(dialog_header("Settings", None::<&str>, None))
             .child(
                 v_flex()
@@ -96,9 +122,9 @@ impl TapeRoot {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .gap_3()
+                    .gap_4()
                     .child(appearance)
-                    .child(display)
+                    .child(browsing)
                     .child(self.download_settings(cx))
                     .child(self.notification_settings(cx)),
             )
@@ -129,99 +155,77 @@ impl TapeRoot {
         }
     }
 
+    /// One choice among a few, as chips.
     fn setting_choices<T: Copy + PartialEq + 'static>(
         &self,
-        label: &'static str,
         selected: T,
         choices: impl IntoIterator<Item = (&'static str, T)>,
         set: fn(T) -> DeviceSettingsChange,
         cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        v_flex()
-            .gap_1()
-            .child(muted_text(label, label))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .children(choices.into_iter().map(|(choice, value)| {
-                        chip(
-                            choice,
-                            choice,
-                            value == selected,
-                            Box::new(cx.listener(move |this, _, _, _| {
-                                this.update_settings(set(value));
-                            })),
-                        )
-                    })),
+    ) -> gpui::AnyElement {
+        chips(choices.into_iter().map(|(choice, value)| {
+            chip(
+                choice,
+                choice,
+                value == selected,
+                Box::new(cx.listener(move |this, _, _, _| {
+                    this.update_settings(set(value));
+                })),
             )
+        }))
     }
 
-    fn track_column_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
+    /// The columns shown, each a chip on or off.
+    fn track_column_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let columns = self.settings.columns;
         let options = [
-            ("Track number", TrackColumn::Number, columns.number),
+            ("Number", TrackColumn::Number, columns.number),
             ("Artist", TrackColumn::Artist, columns.artist),
             ("Album", TrackColumn::Album, columns.album),
             ("Year", TrackColumn::Year, columns.year),
             ("Duration", TrackColumn::Duration, columns.duration),
         ];
-        v_flex().gap_1().child(field_label("Track columns")).child(
-            h_flex()
-                .flex_wrap()
-                .gap_2()
-                .children(options.map(|(label, column, visible)| {
-                    setting_checkbox(
-                        label,
-                        label,
-                        visible,
-                        Box::new(cx.listener(move |this, _, _, _| {
-                            this.update_settings(DeviceSettingsChange::SetTrackColumn {
-                                column,
-                                visible: !visible,
-                            });
-                        })),
-                    )
+        chips(options.map(|(label, column, visible)| {
+            chip(
+                label,
+                label,
+                visible,
+                Box::new(cx.listener(move |this, _, _, _| {
+                    this.update_settings(DeviceSettingsChange::SetTrackColumn {
+                        column,
+                        visible: !visible,
+                    });
                 })),
-        )
+            )
+        }))
     }
 
-    fn auto_download_tag_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
+    /// The tags whose tracks this device keeps, each a chip on or off.
+    fn auto_download_tag_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let tags = &self.tags_view.tags;
+        if tags.is_empty() {
+            return muted_text("auto-download-empty", "No tags yet.").into_any_element();
+        }
         let chosen = self
             .settings
             .auto_download_tags
             .get(&self.library_info_view.library_id);
-        v_flex()
-            .gap_2()
-            .child(muted_text(
-                "auto-download-description",
-                "Keep the tracks of these tags on this device",
-            ))
-            .when(tags.is_empty(), |this| {
-                this.child(muted_text("auto-download-empty", "No tags yet."))
-            })
-            .child(
-                h_flex()
-                    // Its own id: a tag may be named like a column.
-                    .id("auto-download-tags")
-                    .flex_wrap()
-                    .gap_2()
-                    .children(tags.iter().map(|tag| {
-                        let id = tag.id.clone();
-                        let keep = chosen.is_some_and(|chosen| chosen.contains(&id));
-                        setting_checkbox(
-                            SharedString::from(id.0.clone()),
-                            tag.name.clone(),
-                            keep,
-                            Box::new(cx.listener(move |this, _, _, _| {
-                                this.dispatch(AppCommand::Files(FileCommand::SetAutoDownloadTag {
-                                    tag: id.clone(),
-                                    keep: !keep,
-                                }));
-                            })),
-                        )
-                    })),
+        chips(tags.iter().map(|tag| {
+            let id = tag.id.clone();
+            let keep = chosen.is_some_and(|chosen| chosen.contains(&id));
+            chip(
+                // Its own id: a tag may be named like another chip.
+                SharedString::from(id.0.clone()),
+                tag.name.clone(),
+                keep,
+                Box::new(cx.listener(move |this, _, _, _| {
+                    this.dispatch(AppCommand::Files(FileCommand::SetAutoDownloadTag {
+                        tag: id.clone(),
+                        keep: !keep,
+                    }));
+                })),
             )
+        }))
     }
 
     /// What this device keeps, and how much free space to leave.
@@ -231,24 +235,31 @@ impl TapeRoot {
             .settings
             .auto_download_libraries
             .contains(&self.library_info_view.library_id);
-        section("Downloads")
-            .when(self.app_mode == TapeMode::App, |this| {
-                this.child(setting_checkbox(
-                    "auto-download-library",
-                    "Whole library",
-                    whole_library,
-                    Box::new(cx.listener(move |this, _, _, _| {
-                        this.dispatch(AppCommand::Files(FileCommand::SetAutoDownloadLibrary {
-                            keep: !whole_library,
-                        }));
-                    })),
-                ))
-                .when(!whole_library, |this| {
-                    this.child(self.auto_download_tag_settings(cx))
-                })
-            })
-            .child(self.setting_choices(
-                "Stop before free space falls under",
+        let mut rows = Vec::new();
+        if self.app_mode == TapeMode::App {
+            rows.push(check_row(
+                "auto-download-library",
+                "Keep the whole library",
+                Some("Download every track to this device"),
+                whole_library,
+                Box::new(cx.listener(move |this, _, _, _| {
+                    this.dispatch(AppCommand::Files(FileCommand::SetAutoDownloadLibrary {
+                        keep: !whole_library,
+                    }));
+                })),
+            ));
+            if !whole_library {
+                rows.push(row(
+                    "Keep these tags",
+                    Some("Their tracks download to this device"),
+                    self.auto_download_tag_settings(cx),
+                ));
+            }
+        }
+        rows.push(row(
+            "Free space to leave",
+            Some("Downloads stop before less is left"),
+            self.setting_choices(
                 margin,
                 [
                     ("1 GB", 1_000_000_000),
@@ -258,101 +269,161 @@ impl TapeRoot {
                 ],
                 DeviceSettingsChange::SetAutoDownloadMargin,
                 cx,
-            ))
-            .children(self.downloads_view.auto_download_stopped.map(|bytes| {
+            ),
+        ));
+        section("Downloads", rows).children(self.downloads_view.auto_download_stopped.map(
+            |bytes| {
                 warning_note(format!(
                     "Stopped: {} more would leave less than {} free.",
                     format_bytes(bytes),
                     format_bytes(margin)
                 ))
-            }))
+            },
+        ))
     }
 
     fn notification_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
         use NotificationPermission as Permission;
         let permission = self.status_view.notification_permission;
-        let label = match permission {
-            Permission::Granted | Permission::NotRequired => "Notifications allowed",
-            Permission::Denied => "Notifications disabled in system settings",
+        let status = match permission {
+            Permission::Granted | Permission::NotRequired => "Allowed",
+            Permission::Denied => "Disabled in system settings",
             Permission::NotDetermined => "Permission needed",
-            Permission::Unsupported => "Notifications unavailable",
-            Permission::Unknown => "Checking notification permission…",
+            Permission::Unsupported => "Unavailable on this system",
+            Permission::Unknown => "Checking…",
         };
         let preferences = self.settings.notifications;
-        section("Notifications")
-            .when(self.app_mode == TapeMode::App, |section| {
-                section.child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(muted_text("notification-status", label))
-                        .when(permission == Permission::NotDetermined, |row| {
-                            row.child(secondary_button(
-                                "notification-permission",
-                                if self.status_view.notification_permission_pending {
-                                    "Waiting for permission…"
-                                } else {
-                                    "Allow notifications"
-                                },
-                                Some(Box::new(cx.listener(|this, _, _, _| {
-                                    this.dispatch(AppCommand::Notifications(
-                                        NotificationCommand::RequestNotificationPermission,
-                                    ));
-                                }))),
-                            ))
-                        }),
+        let mut rows = Vec::new();
+        if self.app_mode == TapeMode::App {
+            let control = if permission == Permission::NotDetermined {
+                secondary_button(
+                    "notification-permission",
+                    if self.status_view.notification_permission_pending {
+                        "Waiting for permission…"
+                    } else {
+                        "Allow notifications"
+                    },
+                    Some(Box::new(cx.listener(|this, _, _, _| {
+                        this.dispatch(AppCommand::Notifications(
+                            NotificationCommand::RequestNotificationPermission,
+                        ));
+                    }))),
                 )
-            })
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(setting_checkbox(
-                        "download-errors",
-                        "Download errors",
-                        preferences.download_errors,
-                        Box::new(cx.listener(|this, _, _, _| {
-                            this.update_settings(DeviceSettingsChange::Notifications {
-                                download_errors: Some(!this.settings.notifications.download_errors),
-                                now_playing: None,
-                            });
-                        })),
-                    ))
-                    .child(setting_checkbox(
-                        "track-changes",
-                        "Track changes while Tape is unfocused",
-                        preferences.now_playing,
-                        Box::new(cx.listener(|this, _, _, _| {
-                            this.update_settings(DeviceSettingsChange::Notifications {
-                                download_errors: None,
-                                now_playing: Some(!this.settings.notifications.now_playing),
-                            });
-                        })),
-                    )),
-            )
+                .into_any_element()
+            } else {
+                muted_text("notification-status", status).into_any_element()
+            };
+            rows.push(row("Permission", None, control));
+        }
+        rows.push(check_row(
+            "download-errors",
+            "Download errors",
+            None,
+            preferences.download_errors,
+            Box::new(cx.listener(|this, _, _, _| {
+                this.update_settings(DeviceSettingsChange::Notifications {
+                    download_errors: Some(!this.settings.notifications.download_errors),
+                    now_playing: None,
+                });
+            })),
+        ));
+        rows.push(check_row(
+            "track-changes",
+            "Track changes",
+            Some("While Tape is not the front window"),
+            preferences.now_playing,
+            Box::new(cx.listener(|this, _, _, _| {
+                this.update_settings(DeviceSettingsChange::Notifications {
+                    download_errors: None,
+                    now_playing: Some(!this.settings.notifications.now_playing),
+                });
+            })),
+        ));
+        section("Notifications", rows)
     }
 }
 
-fn section(title: &'static str) -> gpui::Div {
+/// A titled group of rows, one line between each.
+fn section(title: &'static str, rows: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::Div {
+    let t = theme();
     v_flex()
-        .gap_2()
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+        .gap_1p5()
+        .child(
+            div()
+                .px(px(4.))
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.text_muted)
+                .child(title),
+        )
+        .child(
+            v_flex()
+                .rounded_md()
+                .border_1()
+                .border_color(t.border)
+                .bg(t.bg_surface)
+                .children(rows.into_iter().enumerate().map(|(index, row)| {
+                    div()
+                        .when(index > 0, |line| line.border_t_1().border_color(t.border))
+                        .child(row)
+                })),
+        )
 }
 
-fn setting_checkbox(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
+/// A setting: its name (and what it does, when that is not plain) at the
+/// left, its control at the right.
+fn row(
+    label: &'static str,
+    description: Option<&'static str>,
+    control: gpui::AnyElement,
+) -> gpui::AnyElement {
+    h_flex()
+        .gap_4()
+        .px(px(12.))
+        .py(px(8.))
+        .child(label_block(label, description))
+        .child(div().flex_none().max_w(px(300.)).child(control))
+        .into_any_element()
+}
+
+/// A setting that is on or off: the whole row toggles it.
+fn check_row(
+    id: &'static str,
+    label: &'static str,
+    description: Option<&'static str>,
     checked: bool,
     on_click: OnClick,
-) -> gpui::Stateful<gpui::Div> {
+) -> gpui::AnyElement {
     h_flex()
         .id(ElementId::Name(id.into()))
-        .p(px(4.))
-        .gap_1()
-        .rounded_sm()
+        .gap_4()
+        .px(px(12.))
+        .py(px(8.))
         .cursor_pointer()
         .hover(|style| style.bg(theme().ghost_hover))
+        .child(label_block(label, description))
         .child(checkbox(checked))
-        .child(label.into())
         .on_click(on_click)
+        .into_any_element()
+}
+
+fn label_block(label: &'static str, description: Option<&'static str>) -> gpui::Div {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_0p5()
+        .child(div().text_sm().child(label))
+        .children(
+            description.map(|text| div().text_xs().text_color(theme().text_muted).child(text)),
+        )
+}
+
+/// Chips side by side, wrapping to the right edge.
+fn chips(chips: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::AnyElement {
+    h_flex()
+        .flex_wrap()
+        .justify_end()
+        .gap_1()
+        .children(chips)
+        .into_any_element()
 }

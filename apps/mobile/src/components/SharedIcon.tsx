@@ -1,5 +1,6 @@
 import type { ColorValue } from "react-native";
 import { SvgXml } from "react-native-svg";
+import { useColors } from "./theme";
 
 // Both platforms render these files. Do not copy paths into JSX.
 const icons = {
@@ -40,11 +41,12 @@ export type SharedIconName = keyof typeof icons;
 export default function SharedIcon({
   name,
   size = 20,
-  color = "#F4F7F5",
+  color,
 }: {
   name: SharedIconName;
   size?: number;
   color?: ColorValue;
 }) {
-  return <SvgXml xml={icons[name]} width={size} height={size} color={color} />;
+  const colors = useColors();
+  return <SvgXml xml={icons[name]} width={size} height={size} color={color ?? colors.text} />;
 }

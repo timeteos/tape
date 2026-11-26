@@ -1,15 +1,16 @@
 import { useRef } from "react";
-import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
+import { FlatList, Pressable, View, type GestureResponderEvent } from "react-native";
+import { Text } from "./Text";
 import Animated, { type SharedValue } from "react-native-reanimated";
 import { TopInset } from "./CollapsingCatalog";
 import { useCatalogListScroll, type ScrollMemory } from "./scrollMemory";
 import Rail, { RAIL_WIDTH } from "./Rail";
 import SharedIcon from "./SharedIcon";
 import { CollectionBadge } from "./Downloads";
-import { colors } from "./theme";
 import { plural } from "@/src/tape/format";
 import type { ArtistDataDto, ArtistRowDto } from "@/src/tape/types";
 import { isPlaceholder, useViewableRange, useWindowedRows } from "./useWindowedRows";
+import { makeStyles, useColors } from "./theme";
 
 /** An artist's row: fixed, so that the rail knows where a row is. */
 const ARTIST_HEIGHT = 64;
@@ -36,7 +37,8 @@ export default function ArtistsList({
   /** Whether only what is on this phone is listed: it changes the empty text, and the core starts the listing anew. */
   localOnly: boolean;
   onOpen: (artist: ArtistRowDto) => void;
-  onLongPress: (artist: ArtistRowDto) => void;
+  /** A long press: the artist's menu opens where it was. */
+  onLongPress: (artist: ArtistRowDto, event: GestureResponderEvent) => void;
   onVisibleRangeChange: (start: number, end: number) => void;
   /** The listing shown, and the offsets kept for the ones seen. */
   scrollKey: string;
@@ -46,6 +48,8 @@ export default function ArtistsList({
   /** Receives the list's scroll offset. */
   scrollY: SharedValue<number>;
 }) {
+  const colors = useColors();
+  const styles = useStyles();
   const list = useRef<FlatList>(null);
   const { onLayout, scrollProps, railProps } = useCatalogListScroll({
     list,
@@ -92,7 +96,7 @@ export default function ArtistsList({
           accessibilityRole="button"
           accessibilityLabel={`Open ${artist.artistName}`}
           onPress={() => onOpen(artist)}
-          onLongPress={() => onLongPress(artist)}
+          onLongPress={(event) => onLongPress(artist, event)}
           style={({ pressed }) => [styles.artist, pressed && styles.pressed]}
         >
           <View style={styles.avatar}>
@@ -119,7 +123,7 @@ export default function ArtistsList({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   page: { flex: 1 },
   list: { paddingTop: LIST_PADDING_TOP, paddingBottom: LIST_PADDING_BOTTOM },
   artist: {
@@ -146,4 +150,4 @@ const styles = StyleSheet.create({
   empty: { color: colors.secondary, paddingVertical: 24, textAlign: "center" },
   skeleton: { height: 10, width: "50%", borderRadius: 5, backgroundColor: colors.surface },
   pressed: { opacity: 0.65 },
-});
+}));

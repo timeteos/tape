@@ -1,38 +1,218 @@
-import type { ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import React, { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { StyleSheet, useWindowDimensions, View } from "react-native";
+import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
+import Animated, { cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withSpring, withTiming } from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
+
+/** How long a page takes to come in, and to go. */
+const OPEN_MS = 320;
+const CLOSE_MS = 260;
+const MIN_CLOSE_MS = 120;
+/** The longest a page waits for its content before it slides in anyway. */
+const READY_WAIT_MS = 250;
+/** How far the screen under a page moves aside, as a share of the width. */
+const UNDER_SHIFT = 0.28;
+/** How dark the screen under a page gets. */
+const UNDER_DIM = 0.25;
+/** Past this share of the width, or this speed (px/s), a swipe goes back. */
+const BACK_RATIO = 0.33;
+const BACK_VELOCITY = 600;
+
+type Layer = {
+  /** The page has what it shows: it may slide in. */
+  markReady: () => void;
+  /** A page opened over this page: the swipe is the deeper one's. */
+  setCovered: (covered: boolean) => void;
+};
+
+const LayerContext = createContext<Layer | null>(null);
 
 /**
- * The screen an album or artist page opens over. The page does not replace
- * the screen: this stays mounted, so its lists keep their scroll positions
- * for the way back; while the page is open it is neither seen nor read by
- * screen readers (the page covers it, touches included).
+ * Called by a page with whether it has its content. It slides in once it
+ * has, so that what it shows is laid out before it moves, not while; a page
+ * that never says so slides in after a short wait.
  */
-export function UnderPage({
-  covered,
+export function usePageReady(ready: boolean) {
+  const layer = useContext(LayerContext);
+  useEffect(() => {
+    if (ready) layer?.markReady();
+  }, [layer, ready]);
+}
+
+/** [`usePageReady`] for a page that is not a component of its own. */
+export function PageReady({ ready }: { ready: boolean }) {
+  usePageReady(ready);
+  return null;
+}
+
+/**
+ * A screen and the page that opens over it (an album, an artist, a Library
+ * listing). The page comes in from the right while the screen moves a little
+ * to the left and darkens; closing does the opposite. A swipe to the right
+ * on the page takes it back with the finger: past a third of the width, or
+ * quick enough, it calls `onBack`.
+ *
+ * The screen under the page stays mounted, so its lists keep their scroll
+ * positions for the way back. While a page is over it, it is neither touched
+ * nor read by screen readers, and it is not rendered again: what changes
+ * under a page shows once the page is gone.
+ *
+ * `children` is the page, `null` when there is none. A page that closes is
+ * still shown as it last was while it slides out: what its props would
+ * become once closed (the catalog's next view, an empty target) never shows.
+ */
+export function PageLayers({
+  under,
+  onBack,
   children,
 }: {
-  covered: boolean;
-  children: ReactNode;
+  under: ReactNode;
+  onBack: () => void;
+  children: ReactNode | null;
 }) {
+  const open = children != null;
+  const { width } = useWindowDimensions();
+  // Whether the page is on screen: from the moment it opens until it is out.
+  const [present, setPresent] = useState(open);
+  if (open && !present) setPresent(true);
+  // The page has its content, or has waited long enough: it slides in.
+  const [ready, setReady] = useState(false);
+  if (!open && ready) setReady(false);
+  // Each opening is a page of its own: one opened again while it closes is
+  // not the closing one.
+  const [opened, setOpened] = useState({ open, count: 0 });
+  if (opened.open !== open) setOpened({ open, count: open ? opened.count + 1 : opened.count });
+  const [covered, setCovered] = useState(false);
+
+  // A page over this one's page, in a layer inside it.
+  const parent = useContext(LayerContext);
+  useEffect(() => {
+    if (parent == null) return;
+    parent.setCovered(present);
+    return () => parent.setCovered(false);
+  }, [parent, present]);
+  const [layer] = useState<Layer>(() => ({ markReady: () => setReady(true), setCovered }));
+
+  useEffect(() => {
+    if (!open || ready) return;
+    const timer = setTimeout(() => setReady(true), READY_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [open, ready]);
+
+  const progress = useSharedValue(0);
+  // Where the page was when the finger took it.
+  const dragStart = useSharedValue(1);
+  useEffect(() => {
+    if (open && ready) {
+      // A frame for the page's views to be put on screen before it moves.
+      const frame = requestAnimationFrame(() => {
+        progress.set(withTiming(1, { duration: OPEN_MS, easing: Easing.out(Easing.cubic) }));
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    if (open) {
+      // Opened again while it closed: it waits where it is for its content.
+      cancelAnimation(progress);
+    } else if (present) {
+      // From where it is: a page swiped most of the way goes quickly.
+      const duration = Math.max(MIN_CLOSE_MS, CLOSE_MS * progress.get());
+      progress.set(
+        withTiming(0, { duration, easing: Easing.out(Easing.cubic) }, (finished) => {
+          "worklet";
+          if (finished) scheduleOnRN(setPresent, false);
+        }),
+      );
+    }
+  }, [open, ready, present, progress]);
+
+  const swipe = usePanGesture({
+    enabled: open && ready && !covered,
+    // To the right only; a vertical drag scrolls the page.
+    activeOffsetX: 16,
+    failOffsetY: [-12, 12],
+    onActivate: () => {
+      "worklet";
+      cancelAnimation(progress);
+      dragStart.set(progress.get());
+    },
+    onUpdate: (event) => {
+      "worklet";
+      progress.set(Math.min(1, Math.max(0, dragStart.get() - event.translationX / width)));
+    },
+    onDeactivate: (event) => {
+      "worklet";
+      const back =
+        !event.canceled &&
+        (event.translationX > width * BACK_RATIO || (event.translationX > 0 && event.velocityX > BACK_VELOCITY));
+      if (back) {
+        // The page closes from where the finger left it.
+        scheduleOnRN(onBack);
+      } else {
+        progress.set(withSpring(1, { damping: 26, stiffness: 260 }));
+      }
+    },
+  });
+
+  const underStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: -progress.get() * width * UNDER_SHIFT }],
+  }));
+  const dimStyle = useAnimatedStyle(() => ({ opacity: progress.get() * UNDER_DIM }));
+  const overStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: (1 - progress.get()) * width }],
+  }));
+
   return (
-    <View
-      accessibilityElementsHidden={covered}
-      importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
-      style={[styles.under, covered && styles.covered]}
-    >
-      {children}
+    <View style={styles.fill}>
+      <Animated.View
+        accessibilityElementsHidden={present}
+        importantForAccessibility={present ? "no-hide-descendants" : "auto"}
+        // The page is over it, touches included: on Android too, where a
+        // touch could go through its empty areas.
+        style={[styles.fill, present && styles.untouched, underStyle]}
+      >
+        <Covered covered={present}>{under}</Covered>
+      </Animated.View>
+      {present ? (
+        <>
+          <Animated.View style={[StyleSheet.absoluteFill, styles.dim, styles.untouched, dimStyle]} />
+          <GestureDetector gesture={swipe}>
+            <Animated.View style={[StyleSheet.absoluteFill, !open && styles.untouched, overStyle]}>
+              <LayerContext value={layer}>
+                <Frozen key={opened.count} frozen={!open}>{children}</Frozen>
+              </LayerContext>
+            </Animated.View>
+          </GestureDetector>
+        </>
+      ) : null}
     </View>
   );
 }
 
-/** The page, over the whole of the screen. */
-export function OverPage({ children }: { children: ReactNode }) {
-  return <View style={StyleSheet.absoluteFill}>{children}</View>;
-}
+/**
+ * Its children as they last were while `frozen`: the parent's new props do
+ * not reach them. Their own state and the app's snapshot still update them.
+ */
+const Frozen = React.memo(
+  function Frozen({ children }: { frozen: boolean; children: ReactNode }) {
+    return children;
+  },
+  (_, next) => next.frozen,
+);
+
+/**
+ * The screen under a page, not rendered again while `covered`, from the
+ * render that covers it on: it still takes the props of that render (a list
+ * told that it is covered stops asking for rows).
+ */
+const Covered = React.memo(
+  function Covered({ children }: { covered: boolean; children: ReactNode }) {
+    return children;
+  },
+  (previous, next) => previous.covered && next.covered,
+);
 
 const styles = StyleSheet.create({
-  under: { flex: 1 },
-  // The page is over it, touches included: on Android too, where a touch
-  // could go through its empty areas.
-  covered: { pointerEvents: "none" },
+  fill: { flex: 1 },
+  dim: { backgroundColor: "#000" },
+  untouched: { pointerEvents: "none" },
 });

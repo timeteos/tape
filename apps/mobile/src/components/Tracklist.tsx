@@ -6,27 +6,24 @@ import React, {
   useRef,
   useState,
 } from "react";
-import {
-  Image,
-  Modal,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Image, Modal, Pressable, StyleSheet, View } from "react-native";
+import { Text } from "./Text";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
-import type { TracklistVersion } from "tape-mobile-bridge";
+import type { RepeatDto, TracklistVersion } from "tape-mobile-bridge";
 import { act } from "@/src/components/Downloads";
 import { tapeMobileClient } from "@/src/tape/client";
 import { formatTime, plural } from "@/src/tape/format";
 import type { TracklistDto, TracklistEntryDto } from "@/src/tape/types";
 import { imageUri } from "@/src/tape/useAppSnapshot";
 import SharedIcon from "./SharedIcon";
-import { colors } from "./theme";
+import { fonts, makeStyles, useColors } from "./theme";
 
 const ROW_HEIGHT = 56;
+/** The repeat modes, as the button reads them out, and the one a tap turns to. */
+const REPEAT_LABELS: Record<RepeatDto, string> = { off: "Repeat off", all: "Repeat all", one: "Repeat one" };
+const NEXT_REPEAT: Record<RepeatDto, RepeatDto> = { off: "all", all: "one", one: "off" };
 const HEADER_HEIGHT = 48;
 /** Rows the core sends in one page (a page follows the current track by default). */
 const PAGE_ROWS = 50;
@@ -156,6 +153,8 @@ export default function Tracklist({
   paused: boolean;
   onBack: () => void;
 }) {
+  const colors = useColors();
+  const styles = useStyles();
   const layout = useMemo(() => buildLayout(tracklist), [tracklist]);
   const list = useRef<FlashListRef<number>>(null);
   const [actions, setActions] = useState<Actions | null>(null);
@@ -305,7 +304,7 @@ export default function Tracklist({
           onPress={onBack}
           style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}
         >
-          <SharedIcon name="chevronLeft" size={26} color={colors.text} />
+          <SharedIcon name="chevronLeft" size={26} />
         </Pressable>
         <View style={styles.headerText}>
           <Text accessibilityRole="header" style={styles.headerTitle}>
@@ -313,6 +312,21 @@ export default function Tracklist({
           </Text>
           <Text style={styles.headerCount}>{plural(layout.total, "track")}</Text>
         </View>
+        {/* Off, then the whole tracklist, then the current track, then off. */}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={REPEAT_LABELS[tracklist.repeat]}
+          accessibilityHint="Changes the repeat mode"
+          accessibilityState={{ selected: tracklist.repeat !== "off" }}
+          onPress={() => act(() => tapeMobileClient.setRepeat(NEXT_REPEAT[tracklist.repeat]))}
+          style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}
+        >
+          <SharedIcon
+            name={tracklist.repeat === "one" ? "repeatOne" : "repeat"}
+            size={20}
+            color={tracklist.repeat === "off" ? colors.muted : colors.accent}
+          />
+        </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Scroll to the current track"
@@ -400,6 +414,7 @@ function PositionList({
 }
 
 function SectionHeader({ segment }: { segment: Segment }) {
+  const styles = useStyles();
   const clear =
     segment.role === "queue"
       ? { label: "Clear queue", run: () => tapeMobileClient.clearQueue() }
@@ -436,6 +451,7 @@ const PlaceholderRow = React.memo(function PlaceholderRow({
 }: {
   position: number;
 }) {
+  const styles = useStyles();
   return (
     <View style={styles.row}>
       <View style={styles.artwork} />
@@ -471,6 +487,8 @@ const TracklistRow = React.memo(
     onSwap: (version: TracklistVersion, first: number, second: number) => void;
     onRemove: (version: TracklistVersion, position: number) => void;
   }) {
+    const colors = useColors();
+    const styles = useStyles();
     const current = role === "current";
     const here = entry.file === "local";
     const removable = role === "queue";
@@ -593,6 +611,7 @@ function RowActions({
   onRemove: (version: TracklistVersion, position: number) => void;
   onClose: () => void;
 }) {
+  const styles = useStyles();
   const insets = useSafeAreaInsets();
   const move = (to: "up" | "down") => {
     if (target == null) return;
@@ -650,6 +669,7 @@ function ActionRow({
   disabled?: boolean;
   onPress: () => void;
 }) {
+  const styles = useStyles();
   return (
     <Pressable
       accessibilityRole="button"
@@ -663,12 +683,12 @@ function ActionRow({
         pressed && styles.pressed,
       ]}
     >
-      <Text style={[styles.actionText, danger && { color: colors.error }]}>{text}</Text>
+      <Text style={[styles.actionText, danger && styles.danger]}>{text}</Text>
     </Pressable>
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
   header: {
     flexDirection: "row",
@@ -738,12 +758,13 @@ const styles = StyleSheet.create({
     color: colors.muted,
     fontSize: 12,
     marginLeft: 12,
+    fontFamily: fonts.mono,
     fontVariant: ["tabular-nums"],
   },
   dimmed: { opacity: 0.45 },
   skeleton: { height: 10, borderRadius: 5, backgroundColor: colors.surface },
   skeletonShort: { width: "30%", marginTop: 8 },
-  dim: { flex: 1, backgroundColor: "rgba(0, 0, 0, 0.6)" },
+  dim: { flex: 1, backgroundColor: colors.scrim },
   sheet: {
     backgroundColor: colors.surface,
     borderTopLeftRadius: 16,
@@ -771,7 +792,8 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     minHeight: 48,
   },
+  danger: { color: colors.error },
   actionText: { color: colors.text, fontSize: 15 },
   disabled: { opacity: 0.35 },
   pressed: { opacity: 0.65 },
-});
+}));

@@ -1,18 +1,21 @@
 import { useRouter } from "expo-router";
-import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { Image, Pressable, View } from "react-native";
+import { Text } from "./Text";
 
 import { act } from "@/src/components/Downloads";
 import { tapeMobileClient } from "@/src/tape/client";
 import { usePlayerPosition } from "@/src/tape/usePlayerPosition";
 import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
 import SharedIcon from "./SharedIcon";
-import { colors } from "./theme";
+import { makeStyles, useColors } from "./theme";
 
 /**
  * The player, above the tab bar of every tab. Its buttons drive playback; a
  * tap anywhere else opens the Now playing screen.
  */
 export default function PlayerBar() {
+  const colors = useColors();
+  const styles = useStyles();
   const router = useRouter();
   const player = useApp()?.player ?? null;
   const position = usePlayerPosition(player, 500);
@@ -102,7 +105,7 @@ export default function PlayerBar() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   player: { backgroundColor: colors.surface },
   progressTrack: { backgroundColor: colors.line, height: 2 },
   progressFill: { backgroundColor: colors.accent, height: 2 },
@@ -147,4 +150,4 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   pressed: { opacity: 0.6 },
-});
+}));

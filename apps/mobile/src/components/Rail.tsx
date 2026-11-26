@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, View } from "react-native";
+import { Text } from "./Text";
 import {
   GestureDetector,
   useCompetingGestures,
@@ -15,8 +16,8 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
-import { colors } from "./theme";
 import type { RailDto } from "@/src/tape/types";
+import { makeStyles, useColors } from "./theme";
 
 /**
  * The width of the area that reacts to the finger: the lists leave it free at
@@ -96,6 +97,7 @@ export default function Rail({
   onScrollTo: (offset: number) => void;
   /** Told when a drag along the rail starts and ends. */
 }) {
+  const styles = useStyles();
   const height = viewport;
   const [touched, setTouched] = useState<number | null>(null);
   const pointer = useSharedValue(-1);
@@ -286,6 +288,8 @@ function Tick({
   pointer: SharedValue<number>;
   current: SharedValue<number>;
 }) {
+  const colors = useColors();
+  const styles = useStyles();
   const style = useAnimatedStyle(() => {
     const length = place.get().length;
     const y = length * share;
@@ -302,7 +306,7 @@ function Tick({
   return <Animated.View pointerEvents="none" style={[styles.tick, style]} />;
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   rail: { position: "absolute", right: 0, width: RAIL_WIDTH },
   tick: {
     position: "absolute",
@@ -329,4 +333,4 @@ const styles = StyleSheet.create({
     backgroundColor: colors.raised,
   },
   cardText: { color: colors.text, fontSize: 14 },
-});
+}));

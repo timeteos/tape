@@ -1,10 +1,10 @@
 import SharedIcon from "./SharedIcon";
-import React, { useEffect, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import React, { useState } from "react";
+import { Alert, Pressable, ScrollView, View } from "react-native";
+import { Text } from "./Text";
 import Svg, { Circle, Path, Rect } from "react-native-svg";
 
-import { ActionRow, MUTED, RED, SheetFrame, SheetTitle, TEXT } from "./Sheet";
-import { TagPickerView, TextEntryView } from "./TagSheets";
+import { SheetFrame, SheetTitle } from "./Sheet";
 
 import { tapeMobileClient, type Scope } from "@/src/tape/client";
 import {
@@ -16,26 +16,9 @@ import {
   tracksText,
   unavailable,
 } from "@/src/tape/downloads";
-import {
-  confirmDeleteTag,
-  MAX_TAG_DESCRIPTION_CHARS,
-  MAX_TAG_NAME_CHARS,
-  normalizeTagDescription,
-} from "@/src/tape/tags";
-import type {
-  AppDto,
-  CollectionFilesDto,
-  DownloadPlanDto,
-  RemovalPlanDto,
-  TagDto,
-  TrackRowDto,
-} from "@/src/tape/types";
-import { errorMessage, useApp, useDevices, useDownloads, useReceived } from "@/src/tape/useAppSnapshot";
-
-// The downloads' colors, as in the validated mock.
-const BLUE = "#82AAFF";
-const WARN = "#E8B35C";
-const DIM = "#566072";
+import type { CollectionFilesDto, TrackRowDto } from "@/src/tape/types";
+import { errorMessage, useDevices, useDownloads, useReceived } from "@/src/tape/useAppSnapshot";
+import { fonts, makeStyles, useColors } from "./theme";
 
 /** Runs a download action; a failure is shown. */
 export function act(action: () => Promise<unknown>) {
@@ -50,7 +33,9 @@ const PATHS = {
   minus: "M4 7h6",
 } as const;
 
-export function Icon({ name, size = 14, color = TEXT }: { name: keyof typeof PATHS; size?: number; color?: string }) {
+export function Icon({ name, size = 14, color }: { name: keyof typeof PATHS; size?: number; color?: string }) {
+  const colors = useColors();
+  color ??= colors.text;
   return (
     <Svg width={size} height={size} viewBox="0 0 14 14" fill="none">
       <Path d={PATHS[name]} stroke={color} strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" />
@@ -60,16 +45,19 @@ export function Icon({ name, size = 14, color = TEXT }: { name: keyof typeof PAT
 
 /** No device can provide the file now. */
 function OffIcon({ size = 14 }: { size?: number }) {
+  const colors = useColors();
   return (
     <Svg width={size} height={size} viewBox="0 0 14 14" fill="none">
-      <Circle cx={7} cy={7} r={5} stroke={DIM} strokeWidth={1.5} />
-      <Path d="M3.5 10.5l7-7" stroke={DIM} strokeWidth={1.5} strokeLinecap="round" />
+      <Circle cx={7} cy={7} r={5} stroke={colors.faint} strokeWidth={1.5} />
+      <Path d="M3.5 10.5l7-7" stroke={colors.faint} strokeWidth={1.5} strokeLinecap="round" />
     </Svg>
   );
 }
 
 /** Some of a collection's files are here. */
-function HalfDisc({ size = 12, color = MUTED }: { size?: number; color?: string }) {
+function HalfDisc({ size = 12, color }: { size?: number; color?: string }) {
+  const colors = useColors();
+  color ??= colors.muted;
   return (
     <Svg width={size} height={size} viewBox="0 0 14 14" fill="none">
       <Circle cx={7} cy={7} r={5} stroke={color} strokeWidth={1.5} />
@@ -86,7 +74,7 @@ function HalfDisc({ size = 12, color = MUTED }: { size?: number; color?: string 
 export function ProgressRing({
   size,
   share,
-  color = BLUE,
+  color,
   stop = false,
 }: {
   size: number;
@@ -94,6 +82,8 @@ export function ProgressRing({
   color?: string;
   stop?: boolean;
 }) {
+  const colors = useColors();
+  color ??= colors.accent;
   const circumference = 2 * Math.PI * 5.5;
   return (
     <Svg width={size} height={size} viewBox="0 0 14 14" fill="none">
@@ -126,6 +116,7 @@ export function ProgressRing({
  * provide it. Only this icon renders again as bytes arrive.
  */
 export const TrackFileIcon = React.memo(function TrackFileIcon({ track }: { track: TrackRowDto }) {
+  const colors = useColors();
   const received = useReceived(track.file === "downloading" ? track.blob : null);
   const devices = useDevices();
   switch (track.file) {
@@ -134,9 +125,9 @@ export const TrackFileIcon = React.memo(function TrackFileIcon({ track }: { trac
     case "downloading":
       return <ProgressRing size={16} share={received} />;
     case "failed":
-      return <SharedIcon name="warning" size={14} color={RED} />;
+      return <SharedIcon name="warning" size={14} color={colors.error} />;
     case "missing":
-      return <SharedIcon name="warning" size={14} color={WARN} />;
+      return <SharedIcon name="warning" size={14} color={colors.warning} />;
     case "remote":
       return unavailable(track, devices) ? <OffIcon /> : <SharedIcon name="download" size={14} />;
   }
@@ -162,9 +153,51 @@ export function fileLabel(track: TrackRowDto) {
 
 /** A small mark on an album: ✓ all here, half-disc some, nothing when none. */
 export function CollectionBadge({ files }: { files: CollectionFilesDto }) {
-  if (files.allHere) return <SharedIcon name="check" size={12} color={MUTED} />;
+  const colors = useColors();
+  if (files.allHere) return <SharedIcon name="check" size={12} color={colors.muted} />;
   if (files.local > 0) return <HalfDisc />;
   return null;
+}
+
+/** A pie: the share filled clockwise from the top, in a circle. */
+function Pie({ share, size, color }: { share: number; size: number; color: string }) {
+  const r = 5.5;
+  const angle = Math.min(share, 1) * 2 * Math.PI;
+  const x = 7 + r * Math.sin(angle);
+  const y = 7 - r * Math.cos(angle);
+  return (
+    <Svg width={size} height={size} viewBox="0 0 14 14" fill="none">
+      <Circle cx={7} cy={7} r={r} stroke={color} strokeWidth={1.3} />
+      {share >= 1 ? (
+        <Circle cx={7} cy={7} r={r} fill={color} />
+      ) : share > 0 ? (
+        <Path d={`M7 7V${7 - r}A${r} ${r} 0 ${angle > Math.PI ? 1 : 0} 1 ${x} ${y}Z`} fill={color} />
+      ) : null}
+    </Svg>
+  );
+}
+
+/**
+ * How much of a collection is on this phone: a pie, its tracks here of all
+ * ("4/10") and what they take. It only tells: the collection's menu
+ * downloads and removes.
+ */
+export function CollectionSummary({ files }: { files: CollectionFilesDto }) {
+  const colors = useColors();
+  const styles = useStyles();
+  if (files.tracks === 0) return null;
+  const downloading = files.downloading > 0;
+  return (
+    <View
+      accessible
+      accessibilityLabel={`${files.local} of ${tracksText(files.tracks)} on this phone, ${formatBytes(files.localBytes)}${downloading ? ", downloading" : ""}`}
+      style={styles.summary}
+    >
+      <Pie share={files.local / files.tracks} size={14} color={downloading ? colors.accent : colors.secondary} />
+      <Text style={styles.summaryCount}>{`${files.local}/${files.tracks}`}</Text>
+      <Text style={styles.summarySize}>{formatBytes(files.localBytes)}</Text>
+    </View>
+  );
 }
 
 /**
@@ -173,6 +206,7 @@ export function CollectionBadge({ files }: { files: CollectionFilesDto }) {
  * collection), ✓ when all is here (a tap offers removal).
  */
 export function CollectionButton({ scope, name, files }: { scope: Scope; name: string; files: CollectionFilesDto }) {
+  const styles = useStyles();
   const { downloadState: state, local, tracks } = files;
   if (state.kind === "empty") return null;
   const remove = () => act(() => confirmRemoval(scope, name));
@@ -220,341 +254,6 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
   );
 }
 
-// --- Long-press actions ---------------------------------------------------
-
-export type ActionsTarget = {
-  scope: Scope;
-  name: string;
-  /** The tag of a long press on a tag: its own actions come with the files'. */
-  tag?: TagDto;
-  /** A page to open on, in place of the actions. */
-  page?: "addToTag";
-};
-
-/** The pages of the sheet besides its actions. */
-type Page = "tags" | "addToTag" | "newTag" | "rename" | "description";
-
-/** What "Play next" and "Add to queue" take: a track, an album or one tag. */
-function queueSource(scope: Scope): { kind: "track" | "album" | "tag"; id: string } | null {
-  if (scope.kind === "track" || scope.kind === "album") return { kind: scope.kind, id: scope.id };
-  if (scope.kind === "tags") {
-    const ids = JSON.parse(scope.id) as string[];
-    if (ids.length === 1) return { kind: "tag", id: ids[0] };
-  }
-  return null;
-}
-
-/** Whether some of a scope's files are on this phone, removable or kept. */
-function isLocal(plan: RemovalPlanDto) {
-  return plan.tracks > 0 || plan.autoKept > 0 || plan.playing != null;
-}
-
-/** Rows asked for around a track whose neighbour is not loaded. */
-const NEIGHBOUR_WINDOW = 100;
-
-/**
- * Where the track stands in the one tag the songs are listed by: its
- * neighbours when they are loaded, to move it past one of them. At the edge
- * of the loaded rows that is not the listing's, a neighbour exists but is
- * not loaded: `wanted` is then the range to ask the core for.
- */
-function tagOrderNeighbours(app: AppDto | null, trackId: string) {
-  const data = app?.library.data;
-  const selected = app?.library.listingTags ?? [];
-  if (data?.kind !== "track" || data.sortAttribute !== "tagOrder" || selected.length !== 1) return null;
-  const index = data.rows.findIndex((row) => row.id === trackId);
-  if (index < 0) return null;
-  const position = data.visibleStart + index;
-  const previous = data.rows[index - 1] ?? null;
-  const next = data.rows[index + 1] ?? null;
-  const missing = (previous == null && position > 0) || (next == null && position < data.totalCount - 1);
-  return {
-    tagId: selected[0],
-    previous,
-    next,
-    wanted: missing
-      ? { start: Math.max(0, position - NEIGHBOUR_WINDOW), end: Math.min(data.totalCount, position + NEIGHBOUR_WINDOW + 1) }
-      : null,
-  };
-}
-
-/**
- * The actions of a track, an album, an artist or a tag: both verbs of its
- * files, with their sizes from the plans (download what is missing, remove
- * what is here), then those of the library: tags and their order. Choosing
- * the tags, a name or a description turns the sheet to that page.
- */
-export function FileActions({ target, onClose }: { target: ActionsTarget | null; onClose: () => void }) {
-  const { content, ownScroll, onBack } = useFileActions(target, onClose);
-  return (
-    <SheetFrame visible={target != null} ownScroll={ownScroll} onClose={onClose} onBack={onBack}>
-      {content}
-    </SheetFrame>
-  );
-}
-
-/**
- * The pages of [`FileActions`] without their frame: what the sheet shows for
- * `target` (nothing for `null`), whether the frame scrolls it itself, and what
- * the system's back button does. A sheet that has a page of its own for the
- * actions (the Library's "Show") uses this inside its frame: a modal is never
- * opened over a modal.
- */
-export function useFileActions(target: ActionsTarget | null, onClose: () => void) {
-  const app = useApp();
-  const queue = target == null ? null : queueSource(target.scope);
-  // The plans of the target they were counted for.
-  const [counted, setCounted] = useState<{
-    target: ActionsTarget;
-    plans?: { download: DownloadPlanDto; removal: RemovalPlanDto };
-    error?: string;
-  } | null>(null);
-  useEffect(() => {
-    if (target == null) return;
-    let current = true;
-    Promise.all([tapeMobileClient.planDownload(target.scope), tapeMobileClient.planRemoval(target.scope)]).then(
-      ([download, removal]) => current && setCounted({ target, plans: { download, removal } }),
-      (error) => current && setCounted({ target, error: errorMessage(error) }),
-    );
-    return () => {
-      current = false;
-    };
-  }, [target]);
-  const plans = counted?.target === target ? counted.plans : undefined;
-  const failure = counted?.target === target ? counted.error : undefined;
-
-  // The page chosen for the target it was chosen on: another target starts
-  // on its own.
-  const [chosen, setChosen] = useState<{ target: ActionsTarget; page: Page | null } | null>(null);
-  const page: Page | null = chosen?.target === target ? chosen.page : (target?.page ?? null);
-  const turnTo = (next: Page | null) => target != null && setChosen({ target, page: next });
-
-  const choose = (action: () => Promise<unknown>) => {
-    onClose();
-    act(action);
-  };
-
-  const scope = target?.scope;
-  const trackId = scope?.kind === "track" ? scope.id : null;
-  const albumId = scope?.kind === "album" ? scope.id : null;
-  // The tag as it is now: the one pressed may have been renamed or deleted since.
-  const tags = app?.tags.tags;
-  const tag = target?.tag != null ? tags?.find((known) => known.id === target.tag?.id) : undefined;
-  const tagGone = target?.tag != null && tags != null && tag == null;
-  useEffect(() => {
-    if (tagGone) onClose();
-  }, [tagGone, onClose]);
-
-  // A neighbour past the loaded rows is asked for while the sheet is open.
-  const order = trackId != null ? tagOrderNeighbours(app, trackId) : null;
-  const wantedStart = order?.wanted?.start;
-  const wantedEnd = order?.wanted?.end;
-  const catalogVersion = app?.library.version;
-  useEffect(() => {
-    if (catalogVersion == null || wantedStart == null || wantedEnd == null) return;
-    act(() => tapeMobileClient.dispatchLibrary({
-      kind: "setRange", version: catalogVersion, start: wantedStart, end: wantedEnd,
-    }));
-  }, [catalogVersion, wantedStart, wantedEnd]);
-
-  // Back a page; from the page the sheet opened on, it closes.
-  const goBack = () => {
-    if (page === "addToTag" && target?.page === "addToTag") onClose();
-    else turnTo(page === "newTag" ? (trackId != null ? "tags" : "addToTag") : null);
-  };
-
-  let content: React.ReactNode;
-  if (target != null && page === "tags" && trackId != null) {
-    content = (
-      <TagPickerView
-        title="Tags"
-        subtitle={target.name}
-        tags={tags ?? []}
-        checked={app?.trackTags.trackId === trackId ? new Set(app.trackTags.tagIds) : null}
-        toggle
-        onBack={goBack}
-        onPick={(picked) => act(() => tapeMobileClient.toggleTrackTag(trackId, picked.id))}
-        onNew={() => turnTo("newTag")}
-      />
-    );
-  } else if (target != null && page === "addToTag" && albumId != null) {
-    content = (
-      <TagPickerView
-        title="Add to tag"
-        subtitle={target.name}
-        tags={tags ?? []}
-        checked={null}
-        toggle={false}
-        onBack={goBack}
-        onPick={(picked) => choose(() => tapeMobileClient.addAlbumToTag(picked.id, albumId))}
-        onNew={() => turnTo("newTag")}
-      />
-    );
-  } else if (target != null && page === "newTag" && (trackId != null || albumId != null)) {
-    content = (
-      <TextEntryView
-        key={`newTag:${target.scope.kind}:${target.scope.id}`}
-        title="New tag"
-        placeholder="Tag name"
-        submitLabel="Create"
-        maxLength={MAX_TAG_NAME_CHARS}
-        onBack={goBack}
-        onSubmit={(name) => {
-          // The tag and its first content are created in one command.
-          act(() =>
-            tapeMobileClient.createTag(
-              name,
-              trackId != null ? { kind: "track", id: trackId } : { kind: "album", id: albumId! },
-            ),
-          );
-          // A track's tags stay open, with the new one; an album's sheet is done.
-          if (trackId != null) turnTo("tags");
-          else onClose();
-        }}
-      />
-    );
-  } else if (target != null && page === "rename" && tag != null) {
-    content = (
-      <TextEntryView
-        key={`rename:${tag.id}`}
-        title="Rename tag"
-        placeholder="Tag name"
-        initialValue={tag.name}
-        submitLabel="Rename"
-        maxLength={MAX_TAG_NAME_CHARS}
-        onBack={goBack}
-        onSubmit={(name) => {
-          if (name !== tag.name) act(() => tapeMobileClient.renameTag(tag.id, name));
-          onClose();
-        }}
-      />
-    );
-  } else if (target != null && page === "description" && tag != null) {
-    content = (
-      <TextEntryView
-        key={`description:${tag.id}`}
-        title="Description"
-        message="Leave it empty to remove the description."
-        placeholder="Add a description"
-        initialValue={tag.description ?? ""}
-        submitLabel="Save"
-        multiline
-        allowEmpty
-        normalize={normalizeTagDescription}
-        maxLength={MAX_TAG_DESCRIPTION_CHARS}
-        onBack={goBack}
-        onSubmit={(description) => {
-          act(() => tapeMobileClient.setTagDescription(tag.id, description === "" ? null : description));
-          onClose();
-        }}
-      />
-    );
-  } else {
-    content = (
-      <>
-        <SheetTitle>{target?.name}</SheetTitle>
-        {failure != null ? (
-          <Text style={[styles.muted, { color: RED }]}>{failure}</Text>
-        ) : plans == null ? (
-          <Text style={styles.muted}>Counting the files…</Text>
-        ) : (
-          <>
-            {queue != null && (app?.tracklist.totalCount ?? 0) > 0 && isLocal(plans.removal) ? (
-              <>
-                <ActionRow icon={<SharedIcon name="download" size={14} />} text="Play next" onPress={() => choose(() => tapeMobileClient.queueSource(queue.kind, queue.id, true))} />
-                {(app?.tracklist.queueLen ?? 0) > 0 ? (
-                  <ActionRow icon={<SharedIcon name="download" size={14} />} text="Add to queue" onPress={() => choose(() => tapeMobileClient.queueSource(queue.kind, queue.id, false))} />
-                ) : null}
-              </>
-            ) : null}
-            {plans.download.tracks > 0 && target != null ? (
-              <ActionRow
-                icon={<SharedIcon name="download" size={14} />}
-                text={`Download ${tracksText(plans.download.tracks)}`}
-                detail={formatBytes(plans.download.bytes)}
-                onPress={() => choose(() => requestDownload(target.scope))}
-              />
-            ) : null}
-            {isLocal(plans.removal) && target != null ? (
-              <ActionRow
-                icon={<Icon name="trash" color={RED} />}
-                text="Remove from this phone"
-                detail={plans.removal.tracks > 0 ? formatBytes(plans.removal.bytes) : undefined}
-                danger
-                onPress={() => choose(() => confirmRemoval(target.scope, target.name))}
-              />
-            ) : null}
-            {plans.download.tracks === 0 && !isLocal(plans.removal) ? (
-              <Text style={styles.muted}>Nothing to download or remove.</Text>
-            ) : null}
-          </>
-        )}
-        {trackId != null && order?.previous != null ? (
-          <ActionRow
-            icon={<Chevron turn="-90deg" />}
-            text="Move up"
-            onPress={() => choose(() => tapeMobileClient.moveTracksInTag(order.tagId, [trackId], "before", order.previous!.id))}
-          />
-        ) : null}
-        {trackId != null && order?.next != null ? (
-          <ActionRow
-            icon={<Chevron turn="90deg" />}
-            text="Move down"
-            onPress={() => choose(() => tapeMobileClient.moveTracksInTag(order.tagId, [trackId], "after", order.next!.id))}
-          />
-        ) : null}
-        {trackId != null ? (
-          <ActionRow
-            icon={<SharedIcon name="tag" size={14} />}
-            text="Tags…"
-            onPress={() => {
-              turnTo("tags");
-              act(() => tapeMobileClient.loadTrackTags(trackId));
-            }}
-          />
-        ) : null}
-        {albumId != null ? (
-          <ActionRow icon={<SharedIcon name="tag" size={14} />} text="Add to tag…" onPress={() => turnTo("addToTag")} />
-        ) : null}
-        {tag != null ? (
-          <>
-            {/* The whole library is kept: a tag's choice would change nothing. */}
-            {!app?.autoDownloadLibrary ? (
-              <ActionRow
-                icon={<SharedIcon name={tag.autoDownload ? "close" : "download"} size={14} />}
-                text={tag.autoDownload ? "Stop keeping on this phone" : "Keep on this phone"}
-                onPress={() => choose(() => tapeMobileClient.setAutoDownloadTag(tag.id, !tag.autoDownload))}
-              />
-            ) : null}
-            <ActionRow icon={<SharedIcon name="tag" size={14} />} text="Rename…" onPress={() => turnTo("rename")} />
-            <ActionRow icon={<SharedIcon name="tag" size={14} />} text="Edit description…" onPress={() => turnTo("description")} />
-            <ActionRow
-              icon={<Icon name="trash" color={RED} />}
-              text="Delete tag…"
-              danger
-              onPress={() => confirmDeleteTag(tag, onClose)}
-            />
-          </>
-        ) : null}
-      </>
-    );
-  }
-  return {
-    content,
-    ownScroll: page === "tags" || page === "addToTag",
-    onBack: page != null ? goBack : undefined,
-  };
-}
-
-/** An arrow pointing up (`-90deg`) or down. */
-function Chevron({ turn }: { turn: string }) {
-  return (
-    <View style={{ transform: [{ rotate: turn }] }}>
-      <SharedIcon name="chevron" size={14} />
-    </View>
-  );
-}
-
 // --- The top bars' button and the overview --------------------------------
 
 /**
@@ -563,6 +262,7 @@ function Chevron({ turn }: { turn: string }) {
  * so that nothing moves when it appears.
  */
 export function DownloadsButton() {
+  const styles = useStyles();
   const downloads = useDownloads();
   const [open, setOpen] = useState(false);
   const close = () => {
@@ -595,6 +295,8 @@ export function DownloadsButton() {
 
 /** What remains, the files running and those that failed. */
 function DownloadsSheet({ onClose }: { onClose: () => void }) {
+  const colors = useColors();
+  const styles = useStyles();
   const downloads = useDownloads();
   return (
     <SheetFrame ownScroll onClose={onClose}>
@@ -607,7 +309,7 @@ function DownloadsSheet({ onClose }: { onClose: () => void }) {
         ) : null}
       </View>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sheetList}>
-        {downloads.paused ? <Text style={[styles.muted, { color: WARN }]}>{downloads.paused}</Text> : null}
+        {downloads.paused ? <Text style={[styles.muted, { color: colors.warning }]}>{downloads.paused}</Text> : null}
         <Text style={styles.muted}>
           {downloads.remaining === 0
             ? "Nothing left to download"
@@ -629,16 +331,16 @@ function DownloadsSheet({ onClose }: { onClose: () => void }) {
               hitSlop={10}
               onPress={() => act(() => cancelDownloads({ kind: "file", id: file.blob }))}
             >
-              <SharedIcon name="close" size={14} color={MUTED} />
+              <SharedIcon name="close" size={14} color={colors.muted} />
             </Pressable>
           </View>
         ))}
         {downloads.failures.map((file) => (
           <View key={file.blob} style={styles.fileRow}>
-            <SharedIcon name="warning" size={14} color={RED} />
+            <SharedIcon name="warning" size={14} color={colors.error} />
             <View style={styles.fileText}>
               <Text numberOfLines={1} style={styles.actionText}>{file.title}</Text>
-              <Text numberOfLines={2} style={[styles.small, { color: RED }]}>{file.reason}</Text>
+              <Text numberOfLines={2} style={[styles.small, { color: colors.error }]}>{file.reason}</Text>
             </View>
             <Pressable
               accessibilityRole="button"
@@ -650,45 +352,48 @@ function DownloadsSheet({ onClose }: { onClose: () => void }) {
             </Pressable>
           </View>
         ))}
-        <Text style={[styles.small, { color: DIM }]}>Downloads continue in the background.</Text>
+        <Text style={[styles.small, { color: colors.faint }]}>Downloads continue in the background.</Text>
       </ScrollView>
     </SheetFrame>
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   pressed: { opacity: 0.6 },
   collection: { flexDirection: "row", alignItems: "center", gap: 12 },
   round: {
     alignItems: "center",
-    borderColor: "#3C4960",
+    borderColor: colors.lineStrong,
     borderRadius: 20,
     borderWidth: 1.5,
     height: 40,
     justifyContent: "center",
     width: 40,
   },
-  roundOn: { backgroundColor: "#33456A", borderColor: "#3F5683" },
-  info: { color: MUTED, fontSize: 12 },
+  roundOn: { backgroundColor: colors.active, borderColor: colors.lineStrong },
+  info: { color: colors.muted, fontSize: 12 },
+  summary: { alignItems: "center", flexDirection: "row", gap: 8 },
+  summaryCount: { color: colors.text, fontFamily: fonts.mono, fontSize: 13 },
+  summarySize: { color: colors.muted, fontFamily: fonts.mono, fontSize: 13 },
   sheetHeader: { alignItems: "baseline", flexDirection: "row", justifyContent: "space-between" },
   sheetList: { gap: 8, paddingBottom: 8 },
-  link: { color: BLUE, fontSize: 14 },
-  muted: { color: MUTED, fontSize: 13 },
-  small: { color: MUTED, fontSize: 12 },
-  actionText: { color: TEXT, fontSize: 15 },
+  link: { color: colors.accent, fontSize: 14 },
+  muted: { color: colors.muted, fontSize: 13 },
+  small: { color: colors.muted, fontSize: 12 },
+  actionText: { color: colors.text, fontSize: 15 },
   fileRow: {
     alignItems: "center",
-    borderTopColor: "#262E3C",
+    borderTopColor: colors.line,
     borderTopWidth: 1,
     flexDirection: "row",
     gap: 10,
     paddingTop: 8,
   },
   fileText: { flex: 1, gap: 3, minWidth: 0 },
-  bar: { backgroundColor: "#33405A", borderRadius: 2, height: 3, overflow: "hidden" },
-  barFill: { backgroundColor: BLUE, height: 3 },
+  bar: { backgroundColor: colors.line, borderRadius: 2, height: 3, overflow: "hidden" },
+  barFill: { backgroundColor: colors.accent, height: 3 },
   slot: { alignItems: "center", height: 36, justifyContent: "center", width: 36 },
   slotButton: { alignItems: "center", height: 36, justifyContent: "center", width: 36 },
   slotArrow: { position: "absolute" },
-  dot: { backgroundColor: RED, borderRadius: 3, height: 6, position: "absolute", right: 3, top: 3, width: 6 },
-});
+  dot: { backgroundColor: colors.error, borderRadius: 3, height: 6, position: "absolute", right: 3, top: 3, width: 6 },
+}));

@@ -70,6 +70,36 @@ pub struct NotificationSettingsDto {
     pub now_playing: bool,
 }
 
+/// The theme this device chose (`tape_app::ThemeChoice`, the desktop's
+/// setting): the system's appearance, or always light or dark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemeDto {
+    System,
+    Light,
+    Dark,
+}
+
+impl From<tape_app::ThemeChoice> for ThemeDto {
+    fn from(value: tape_app::ThemeChoice) -> Self {
+        match value {
+            tape_app::ThemeChoice::System => Self::System,
+            tape_app::ThemeChoice::Light => Self::Light,
+            tape_app::ThemeChoice::Dark => Self::Dark,
+        }
+    }
+}
+
+impl From<ThemeDto> for tape_app::ThemeChoice {
+    fn from(value: ThemeDto) -> Self {
+        match value {
+            ThemeDto::System => Self::System,
+            ThemeDto::Light => Self::Light,
+            ThemeDto::Dark => Self::Dark,
+        }
+    }
+}
+
 /// The app's views. Each field is sent again alone when it changes
 /// (`crate::observer`), under its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +108,7 @@ pub struct AppDto {
     pub notification_settings: NotificationSettingsDto,
     pub auto_download_library: bool,
     pub auto_download_margin_bytes: u64,
+    pub theme: ThemeDto,
     pub player: Option<PlayerDto>,
     pub home: Option<HomeDto>,
     pub library: LibraryViewDto,
@@ -143,6 +174,7 @@ impl TryFrom<AppView> for AppDto {
                 .auto_download_libraries
                 .contains(&value.library_info.view.library_id),
             auto_download_margin_bytes: settings.auto_download_margin_bytes,
+            theme: settings.theme.into(),
             player: value.player.view.map(PlayerDto::from),
             home: value.home.view.map(HomeDto::from),
             library: LibraryViewDto::new(value.catalog.view, value.tags.view.local_only)?,

@@ -213,6 +213,10 @@ export async function setAutoDownloadLibrary(keep: boolean): Promise<void> {
 export async function setAutoDownloadTag(tagId: string, keep: boolean): Promise<void> {
   await TapeMobileBridgeModule.setAutoDownloadTag(tagId, keep);
 }
+/** Choose the theme: the system's appearance, or always light or dark. */
+export async function setTheme(theme: "system" | "light" | "dark"): Promise<void> {
+  await TapeMobileBridgeModule.setTheme(theme);
+}
 /** Set the free-space margin in whole bytes. */
 export async function setAutoDownloadMargin(bytes: number): Promise<void> {
   await TapeMobileBridgeModule.setAutoDownloadMargin(bytes);

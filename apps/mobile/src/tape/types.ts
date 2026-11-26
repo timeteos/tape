@@ -92,6 +92,9 @@ export type TrackRowDto = {
   title: string;
   album: string;
   artist: string;
+  /** The pages "Go to album" and "Go to artist" open; `null` when it has none. */
+  albumId: string | null;
+  artistId: string | null;
   artworkPath: string | null;
   durationLabel: string;
   /** The audio file: `DownloadsDto.running` is keyed by it. */
@@ -438,6 +441,8 @@ export type AppDto = {
   autoDownloadLibrary: boolean;
   /** Free space automatic downloads leave, in bytes. */
   autoDownloadMarginBytes: number;
+  /** The theme this device chose, as the desktop's setting. */
+  theme: ThemeChoiceDto;
   player: PlayerDto | null;
   home: HomeDto | null;
   library: LibraryViewDto;
@@ -469,3 +474,6 @@ export type AppStateDto =
   | { state: "error"; app: StatusDto }
   | { state: "setup"; app: SetupDto }
   | { state: "home"; app: AppDto };
+
+/** `ThemeDto`: the system's appearance, or always light or dark. */
+export type ThemeChoiceDto = "system" | "light" | "dark";
