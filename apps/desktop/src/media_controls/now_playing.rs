@@ -1,7 +1,12 @@
 //! macOS media keys and the Now Playing widget via MediaPlayer
-//! (`MPRemoteCommandCenter`, `MPNowPlayingInfoCenter`). MediaPlayer calls the
-//! handlers on the main thread, where the controls are updated too.
-use std::{cell::RefCell, path::PathBuf, ptr::NonNull, rc::Rc};
+//! (`MPRemoteCommandCenter`, `MPNowPlayingInfoCenter`). The controls are
+//! published from the main thread; Apple does not promise which thread calls
+//! the command handlers, so they share the controls behind a mutex.
+use std::{
+    path::PathBuf,
+    ptr::NonNull,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use block2::RcBlock;
 use objc2::{AnyThread, rc::Retained, runtime::AnyObject};
@@ -20,14 +25,14 @@ use tape_app::{PlaybackCommand, PlaybackState, TapeApp};
 use super::Controls;
 
 pub(super) async fn run(app: TapeApp) {
-    let controls = Rc::new(RefCell::new(Controls::default()));
+    let controls = Arc::new(Mutex::new(Controls::default()));
     let mut now_playing = NowPlaying::bind(&controls);
     let mut views = super::Views::new(app);
     while let Some(next) = views.next().await {
-        *controls.borrow_mut() = next;
-        now_playing.publish(&controls.borrow());
+        // No lock is held while MediaPlayer is called: it may call a handler.
+        now_playing.publish(&next);
+        *controls.lock().unwrap_or_else(PoisonError::into_inner) = next;
     }
-    now_playing.publish(&Controls::default());
 }
 
 /// The bound commands and the current artwork.
@@ -42,7 +47,7 @@ type Enabled = fn(&Controls) -> bool;
 type Action = fn(&Controls, &MPRemoteCommandEvent) -> bool;
 
 impl NowPlaying {
-    fn bind(controls: &Rc<RefCell<Controls>>) -> Self {
+    fn bind(controls: &Arc<Mutex<Controls>>) -> Self {
         // SAFETY: the shared command center and its commands may be used from
         // the main thread, where this runs.
         let center = unsafe { MPRemoteCommandCenter::sharedCommandCenter() };
@@ -82,7 +87,8 @@ impl NowPlaying {
                 let handler = RcBlock::new(move |event: NonNull<MPRemoteCommandEvent>| {
                     // SAFETY: MediaPlayer passes a valid event for the call.
                     let event = unsafe { event.as_ref() };
-                    if action(&controls.borrow(), event) {
+                    let controls = controls.lock().unwrap_or_else(PoisonError::into_inner);
+                    if action(&controls, event) {
                         MPRemoteCommandHandlerStatus::Success
                     } else {
                         MPRemoteCommandHandlerStatus::CommandFailed
@@ -173,6 +179,7 @@ impl NowPlaying {
 
 impl Drop for NowPlaying {
     fn drop(&mut self) {
+        self.publish(&Controls::default());
         for (command, target, _) in &self.targets {
             unsafe {
                 command.removeTarget(Some(target));
@@ -194,8 +201,16 @@ fn load_artwork(path: &std::path::Path) -> Option<Retained<MPMediaItemArtwork>> 
     let image =
         NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path.to_str()?))?;
     let size = image.size();
-    let handler = RcBlock::new(move |_: NSSize| NonNull::from(&*image));
-    // SAFETY: the handler keeps the image alive and returns it.
+    // MediaPlayer raises an Objective-C exception for an empty size.
+    if !(size.width > 0.0 && size.height > 0.0) {
+        return None;
+    }
+    // Returned autoreleased (+0), as an Objective-C block returns an object:
+    // valid for the caller even if the artwork is released meanwhile.
+    let handler = RcBlock::new(move |_: NSSize| {
+        NonNull::new(Retained::autorelease_return(image.clone())).expect("a retained image")
+    });
+    // SAFETY: the handler returns a valid, autoreleased image.
     Some(unsafe {
         MPMediaItemArtwork::initWithBoundsSize_requestHandler(
             MPMediaItemArtwork::alloc(),

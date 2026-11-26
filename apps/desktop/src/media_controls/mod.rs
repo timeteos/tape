@@ -2,10 +2,6 @@
 //! widget. Every platform watches the same player view model and sends the
 //! same playback commands; only the system API differs (MPRIS on Linux,
 //! MediaPlayer on macOS).
-#![cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    allow(dead_code, unused_variables)
-)]
 #[cfg(target_os = "linux")]
 mod mpris;
 #[cfg(target_os = "macos")]
@@ -126,8 +122,8 @@ impl Views {
         views
     }
 
-    /// The current controls, then the controls after each change; `None` once
-    /// the app closes.
+    /// The current controls, then the controls after each change. `None` only
+    /// if the app's session channel closes, which it does not while `app` lives.
     async fn next(&mut self) -> Option<Controls> {
         if !std::mem::take(&mut self.fresh) && self.wait().await? {
             self.load();
