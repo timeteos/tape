@@ -7,7 +7,8 @@ pub mod search;
 pub mod tags;
 
 pub use app::{
-    AppDto, AppStateDto, NotificationSettingsDto, OnboardingDto, SetupActivityDto, ThemeDto,
+    AppDto, AppStateDto, NotificationSettingsDto, OnboardingDto, RailSideDto, SetupActivityDto,
+    ThemeDto,
 };
 pub use home::*;
 pub use library::*;

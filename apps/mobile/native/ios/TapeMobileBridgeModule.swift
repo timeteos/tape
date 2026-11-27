@@ -127,6 +127,9 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("setTheme") { (theme: String) throws in
       try self.bridge { try nativeSetTheme(theme: theme) }
     }
+    AsyncFunction("setRailSide") { (side: String) throws in
+      try self.bridge { try nativeSetRailSide(side: side) }
+    }
     AsyncFunction("setAutoDownloadMargin") { (bytes: Double) throws in
       try self.bridge { try nativeSetAutoDownloadMargin(bytes: bytes) }
     }
@@ -139,6 +142,11 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("clearDownloadFailures") { () throws in
       try self.bridge { try nativeClearDownloadFailures() }
     }
+
+    AsyncFunction("deleteTracks") { (scope: String, id: String) throws in
+      try self.bridge { try nativeDeleteTracks(scope: scope, id: id) }
+    }
+
     AsyncFunction("deleteFiles") { (scope: String, id: String) throws in
       try self.bridge { try nativeDeleteFiles(scope: scope, id: id) }
     }

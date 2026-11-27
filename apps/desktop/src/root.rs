@@ -19,7 +19,7 @@ use tape_app::{
 
 use crate::components::metadata_editor::EditorOrigin;
 use crate::components::side_panel::{DetailView, SidePanel};
-use tape_core::{AlbumId, TrackId};
+use tape_core::{AlbumId, ArtistId, TrackId};
 
 use crate::components::rail::Rails;
 use crate::components::scrollbar::ScrollbarState;
@@ -196,14 +196,14 @@ pub(crate) struct TagPicker {
 #[derive(Debug, Clone)]
 pub(crate) struct TrackContextMenuContext {
     pub(crate) track_id: TrackId,
-    pub(crate) panel_page: Option<Page>,
-    pub(crate) catalog_version: tape_app::CatalogVersion,
+    pub(crate) row_page: Option<Page>,
+    pub(crate) album_id: Option<AlbumId>,
+    pub(crate) artist_id: Option<ArtistId>,
     pub(crate) track_title: String,
     /// What downloading and removing act on: the selection, if the row is
     /// in it, else the track.
     pub(crate) tracks: Vec<TrackId>,
-    /// Whether the track's file is on this device: play and queue are
-    /// offered only then.
+    /// Whether the track's file is on this device: only then can it be queued.
     pub(crate) playable: bool,
     pub(crate) position: gpui::Point<Pixels>,
     /// What downloading and removing `tracks` would do, once counted.

@@ -12,8 +12,8 @@ use tape_core::{AlbumSort, AlbumSortOrder, Placement, TagId, TrackId, TrackSort,
 
 use crate::dto::{
     AlbumSortAttributeDto, AppStateDto, DownloadPlanDto, LibraryGroupByDto, ListeningStatsDto,
-    RemovalPlanDto, RepeatDto, StatsPeriodDto, StorageDto, ThemeDto, TrackSortAttributeDto,
-    WidgetPlayerDto, WidgetTransport,
+    RailSideDto, RemovalPlanDto, RepeatDto, StatsPeriodDto, StorageDto, ThemeDto,
+    TrackSortAttributeDto, WidgetPlayerDto, WidgetTransport,
 };
 use crate::observer::{ObserverHandle, SnapshotCallback, WidgetPlayerCallback};
 use crate::{MobileBridgeError, MobileBridgeResult};
@@ -152,6 +152,7 @@ fn track_sort(attribute: TrackSortAttributeDto) -> TrackSort {
         TrackSortAttributeDto::TagOrder => TrackSort::TagOrder,
         TrackSortAttributeDto::Title => TrackSort::Title,
         TrackSortAttributeDto::Artist => TrackSort::Artist,
+        TrackSortAttributeDto::TrackNumber => TrackSort::TrackNumber,
         TrackSortAttributeDto::Album => TrackSort::Album,
         TrackSortAttributeDto::Year => TrackSort::Year,
         TrackSortAttributeDto::AlbumYear => TrackSort::AlbumYear,
@@ -534,6 +535,15 @@ impl MobileBridge {
         ))
     }
 
+    /// Choose the scrollbar side: `"left"` or `"right"`.
+    pub fn set_rail_side(&self, side: &str) -> MobileBridgeResult<()> {
+        let side: RailSideDto = serde_json::from_value(serde_json::Value::from(side))
+            .map_err(|_| MobileBridgeError::new(format!("unknown scrollbar side: {side}")))?;
+        self.dispatch_app(AppCommand::UpdateDeviceSettings(
+            DeviceSettingsChange::SetRailSide(side.into()),
+        ))
+    }
+
     pub fn set_auto_download_margin(&self, bytes: u64) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::UpdateDeviceSettings(
             DeviceSettingsChange::SetAutoDownloadMargin(bytes),
@@ -557,6 +567,10 @@ impl MobileBridge {
     /// downloads' message, or the status' last error.
     pub fn delete_files(&self, scope: DownloadScope) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::Files(FileCommand::DeleteFiles(scope)))
+    }
+
+    pub fn delete_tracks(&self, scope: DownloadScope) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Catalog(CatalogCommand::DeleteTracks(scope)))
     }
 
     pub fn plan_download(&self, scope: DownloadScope) -> MobileBridgeResult<DownloadPlanDto> {

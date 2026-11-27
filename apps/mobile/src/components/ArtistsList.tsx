@@ -4,7 +4,8 @@ import { Text } from "./Text";
 import Animated, { type SharedValue } from "react-native-reanimated";
 import { TopInset } from "./CollapsingCatalog";
 import { useCatalogListScroll, type ScrollMemory } from "./scrollMemory";
-import Rail, { RAIL_WIDTH } from "./Rail";
+import Rail, { railPadding } from "./Rail";
+import { useRailSide } from "@/src/tape/useAppSnapshot";
 import SharedIcon from "./SharedIcon";
 import { CollectionBadge } from "./Downloads";
 import { plural } from "@/src/tape/format";
@@ -50,6 +51,7 @@ export default function ArtistsList({
 }) {
   const colors = useColors();
   const styles = useStyles();
+  const railSide = useRailSide();
   const list = useRef<FlatList>(null);
   const { onLayout, scrollProps, railProps } = useCatalogListScroll({
     list,
@@ -85,7 +87,7 @@ export default function ArtistsList({
       contentContainerStyle={styles.list}
       renderItem={({ item: artist }) =>
         isPlaceholder(artist) ? (
-          <View style={styles.artist}>
+          <View style={[styles.artist, railPadding[railSide]]}>
             <View style={styles.avatar} />
             <View style={styles.info}>
               <View style={styles.skeleton} />
@@ -97,7 +99,7 @@ export default function ArtistsList({
           accessibilityLabel={`Open ${artist.artistName}`}
           onPress={() => onOpen(artist)}
           onLongPress={(event) => onLongPress(artist, event)}
-          style={({ pressed }) => [styles.artist, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.artist, railPadding[railSide], pressed && styles.pressed]}
         >
           <View style={styles.avatar}>
             <SharedIcon name="person" size={20} color={colors.muted} />
@@ -118,7 +120,7 @@ export default function ArtistsList({
       }
       ListEmptyComponent={<Text style={styles.empty}>{localOnly ? "Nothing on this phone yet." : "No artists match this selection."}</Text>}
     />
-    <Rail rail={artists.rail} {...railProps} />
+    <Rail rail={artists.rail} side={railSide} {...railProps} />
     </View>
   );
 }
@@ -131,9 +133,7 @@ const useStyles = makeStyles((colors) => ({
     alignItems: "center",
     gap: 14,
     height: ARTIST_HEIGHT,
-    paddingLeft: 16,
-    // The rail has the room on the right.
-    paddingRight: RAIL_WIDTH,
+    paddingHorizontal: 16,
   },
   avatar: {
     width: 44,

@@ -24,8 +24,9 @@ fn track_menu(ids: &[&str], playable: bool) -> TrackContextMenuContext {
     let tracks: Vec<TrackId> = ids.iter().map(|id| TrackId((*id).to_owned())).collect();
     TrackContextMenuContext {
         track_id: tracks[0].clone(),
-        panel_page: None,
-        catalog_version: CatalogVersion::default(),
+        row_page: None,
+        album_id: None,
+        artist_id: None,
         track_title: "Sing".to_owned(),
         tracks,
         playable,
@@ -41,15 +42,14 @@ fn the_menu_of_one_track_ends_with_the_deletion() {
     assert_eq!(
         lines(&entries),
         [
-            "Play",
             "Play next",
             "Add to queue",
             "-",
+            "Tags…",
+            "Edit metadata…",
+            "-",
             "~Download",
             "~Remove from this device",
-            "-",
-            "Edit metadata…",
-            "Tags…",
             "-",
             "Delete from library…",
         ]
@@ -67,13 +67,13 @@ fn the_menu_of_one_track_ends_with_the_deletion() {
     );
     // Without a queue, "Add to queue" is omitted.
     assert_eq!(
-        lines(&track_entries(&track_menu(&["a"], true), true, false))[..3],
-        ["Play", "Play next", "-"]
+        lines(&track_entries(&track_menu(&["a"], true), true, false))[..2],
+        ["Play next", "-"]
     );
-    // A track that is not here is not played or queued.
+    // A remote track cannot be queued.
     assert_eq!(
         lines(&track_entries(&track_menu(&["a"], false), true, true))[..3],
-        ["~Play", "~Play next", "~Add to queue"]
+        ["~Play next", "~Add to queue", "-"]
     );
 }
 
@@ -84,8 +84,8 @@ fn the_menu_of_a_selection_adds_to_a_tag_and_deletes_them_all() {
         lines(&entries),
         [
             "~3 tracks selected",
-            "Edit 3 tracks…",
             "Add to tag…",
+            "Edit 3 tracks…",
             "-",
             "~Download",
             "~Remove from this device",
@@ -118,7 +118,7 @@ fn files(tracks: u32, local: u32) -> CollectionFiles {
 }
 
 #[test]
-fn the_menu_of_an_album_queues_downloads_tags_and_deletes() {
+fn the_menu_of_an_album_queues_tags_downloads_and_deletes() {
     let album = AlbumRowViewModel {
         id: AlbumId("m".to_owned()),
         title: "Moon Safari".to_owned(),
@@ -136,20 +136,28 @@ fn the_menu_of_an_album_queues_downloads_tags_and_deletes() {
         [
             "Play next",
             "Add to queue",
-            "Download",
-            "Remove from this device",
             "-",
             "Add to tag…",
+            "-",
+            "Download",
+            "Remove from this device",
             "-",
             "Delete from library…",
         ]
     );
-    // Nothing here and nothing to play: only the tag and the deletion act, and Add to queue is hidden.
+    // With no local tracks or queue, Play next is disabled.
     let mut empty = menu.clone();
     empty.album.files = files(10, 0);
     assert_eq!(
-        lines(&album_entries(&empty, false, false))[..3],
-        ["~Play next", "Download", "~Remove from this device"]
+        lines(&album_entries(&empty, false, false))[..6],
+        [
+            "~Play next",
+            "-",
+            "Add to tag…",
+            "-",
+            "Download",
+            "~Remove from this device"
+        ]
     );
 }
 
@@ -172,6 +180,7 @@ fn the_menu_of_a_tag_ends_with_its_deletion() {
         [
             "Play next",
             "Add to queue",
+            "-",
             "~Download tag",
             "Remove from this device",
             "-",
@@ -179,8 +188,8 @@ fn the_menu_of_a_tag_ends_with_its_deletion() {
         ]
     );
     assert_eq!(
-        lines(&tag_entries(&menu, true, false))[..2],
-        ["Play next", "~Download tag"]
+        lines(&tag_entries(&menu, true, false))[..3],
+        ["Play next", "-", "~Download tag"]
     );
     let Some(Entry::Item { action, .. }) = entries.last() else {
         panic!("no last item");
@@ -232,16 +241,43 @@ fn the_entries_count_and_weigh_the_tracks() {
 }
 
 #[test]
-fn play_from_the_panel_keeps_the_artist_source() {
+fn track_navigation_skips_the_rows_current_detail() {
     let mut menu = track_menu(&["a"], true);
-    menu.panel_page = Some(Page::Artist(ArtistId::from("artist")));
-    assert!(track_entries(&menu, false, false).contains(&Entry::item(
-        "Play",
-        true,
-        MenuAction::Play {
-            track: menu.track_id,
-            panel_page: menu.panel_page,
-            catalog_version: menu.catalog_version,
-        },
-    )));
+    let album = Page::Album(AlbumId::from("album"));
+    let artist = Page::Artist(ArtistId::from("artist"));
+    menu.album_id = Some(AlbumId::from("album"));
+    menu.artist_id = Some(ArtistId::from("artist"));
+
+    let entries = track_entries(&menu, true, false);
+    assert_eq!(
+        lines(&entries)[..6],
+        [
+            "Play next",
+            "-",
+            "Go to album",
+            "Go to artist",
+            "-",
+            "Tags…"
+        ]
+    );
+    for page in [album.clone(), artist.clone()] {
+        menu.row_page = Some(page.clone());
+        let entries = track_entries(&menu, true, false);
+        assert_eq!(
+            entries.contains(&Entry::item(
+                "Go to album",
+                true,
+                MenuAction::OpenDetail(album.clone())
+            )),
+            page != album
+        );
+        assert_eq!(
+            entries.contains(&Entry::item(
+                "Go to artist",
+                true,
+                MenuAction::OpenDetail(artist.clone())
+            )),
+            page != artist
+        );
+    }
 }

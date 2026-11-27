@@ -4,7 +4,8 @@ import { Text } from "./Text";
 import Animated, { type SharedValue } from "react-native-reanimated";
 import { TopInset } from "./CollapsingCatalog";
 import { useCatalogListScroll, type ScrollMemory } from "./scrollMemory";
-import Rail, { RAIL_WIDTH } from "./Rail";
+import Rail, { railPadding } from "./Rail";
+import { useRailSide } from "@/src/tape/useAppSnapshot";
 import {
   CAPTION_HEIGHT,
   COVER_RADIUS,
@@ -54,6 +55,7 @@ export default function AlbumsList({
   scrollY: SharedValue<number>;
 }) {
   const styles = useStyles();
+  const railSide = useRailSide();
   const width = useCoverWidth();
   // A line is as high whatever its albums: the rail knows where a row is.
   const cell = { width, height: width + CAPTION_HEIGHT };
@@ -91,7 +93,7 @@ export default function AlbumsList({
       keyExtractor={(a) => (isPlaceholder(a) ? a.id : a.albumId)}
       onViewableItemsChanged={onViewableItemsChanged}
       viewabilityConfig={VIEWABILITY}
-      contentContainerStyle={styles.list}
+      contentContainerStyle={[styles.list, railPadding[railSide]]}
       columnWrapperStyle={styles.columns}
       renderItem={({ item: album }) =>
         isPlaceholder(album) ? (
@@ -114,7 +116,7 @@ export default function AlbumsList({
       }
       ListEmptyComponent={<Text style={styles.empty}>{localOnly ? "Nothing on this phone yet." : "No albums match this selection."}</Text>}
     />
-    <Rail rail={albums.rail} {...railProps} />
+    <Rail rail={albums.rail} side={railSide} {...railProps} />
     </View>
   );
 }
@@ -122,7 +124,7 @@ export default function AlbumsList({
 const useStyles = makeStyles((colors) => ({
   page: { flex: 1 },
   // The rail has the room on the right.
-  list: { paddingLeft: GRID_GUTTER, paddingRight: RAIL_WIDTH, paddingTop: LIST_PADDING_TOP, paddingBottom: LIST_PADDING_BOTTOM },
+  list: { paddingHorizontal: GRID_GUTTER, paddingTop: LIST_PADDING_TOP, paddingBottom: LIST_PADDING_BOTTOM },
   columns: { gap: GRID_GAP },
   album: { marginBottom: GRID_ROW_GAP },
   art: {

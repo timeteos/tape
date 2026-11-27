@@ -142,8 +142,10 @@ The play queue panel is not a catalog listing: it has a plain scrollbar
 
 ### The mobile rail
 
-`apps/mobile/src/components/Rail.tsx` draws the same rail on the right edge of
-the Songs, Albums and Artists lists, whose native scroll indicator is hidden:
+`apps/mobile/src/components/Rail.tsx` draws the same rail on the edge selected
+in Appearance → Catalog scrollbar (`RailSide`: by default on the right on a
+phone, on the left on desktop). The Songs, Albums and Artists
+lists hide the native scroll indicator:
 
 - **Data.** The bridge sends `ListingRail` with each of the three listings
   (`RailDto`: `step`, and one label or `null` per tick). The labels are
@@ -162,15 +164,13 @@ the Songs, Albums and Artists lists, whose native scroll indicator is hidden:
   fixed height (a line of two albums, whatever its covers or captions): tick
   `i` goes to offset `top + floor(i·step / columns) · rowHeight`, held within
   the scrollable range. The current tick is that of the first line on screen.
-- **Touch.** The lists leave the rail's width free at their right, so nothing
-  tappable is under it. A tap on the rail puts the nearest tick's row at the
-  top (the first tick, the top of the list); a drag keeps doing so, once it is
-  vertical: a swipe that starts on the rail and goes sideways is the pager's
-  (which keeps still while a drag runs). The ticks grow near the finger as on
-  the desktop, and a card to the left of the rail shows the label of the
-  nearest tick, with a light haptic when it changes. The jump is a plain scroll: the windowed
-  list asks the core for the rows there as for any scroll (its viewability
-  callback, after a short rest), and draws placeholders meanwhile.
+- **Touch.** The lists leave the rail's width free on its side. A tap on the
+  rail puts the nearest tick's row at the top (the first tick, the top of the
+  list). A vertical drag keeps doing so. A sideways swipe belongs to the
+  pager. Ticks grow inward near the finger, and a card on the list side of
+  the rail shows the nearest tick's label, with a light haptic when it
+  changes. A jump scrolls the list, which asks the core for the rows there
+  through its viewability callback and draws placeholders meanwhile.
 
 - **To do: the rail held by a finger.** A drag that starts with the heading
   and Play bar shown keeps the rail where it was, under them, while the jumps

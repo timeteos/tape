@@ -36,9 +36,11 @@ import type {
   ArtistAlbumDto,
   LibraryDataDto,
   LibraryViewDto,
+  RailSideDto,
   TrackRowDto,
 } from "@/src/tape/types";
 import { fonts, makeStyles, useColors } from "./theme";
+import { railPadding, RAIL_WIDTH } from "./Rail";
 
 /** An album or artist page. */
 export type CatalogPageTarget = {
@@ -359,6 +361,7 @@ function CatalogPageView(props: Props & { onOpenAlbum?: (target: CatalogPageTarg
             ) : (
               <TrackRow
                 track={item.track}
+                railSide={app?.railSide ?? "right"}
                 // An album's tracks go by their number, and name their artist
                 // only where it is not the album's.
                 number={target.kind === "album" ? item.track.trackNumber : undefined}
@@ -391,6 +394,7 @@ function Artwork({ path, size }: { path: string | null; size: number }) {
 
 const TrackRow = React.memo(function TrackRow({
   track,
+  railSide,
   number,
   showArtist,
   highlighted,
@@ -400,6 +404,7 @@ const TrackRow = React.memo(function TrackRow({
   onLongPress,
 }: {
   track: TrackRowDto;
+  railSide: RailSideDto;
   /** On an album page: its number there (`null` untagged); elsewhere none. */
   number: number | null | undefined;
   showArtist: boolean;
@@ -412,6 +417,11 @@ const TrackRow = React.memo(function TrackRow({
   const colors = useColors();
   const styles = useStyles();
   const local = track.file === "local";
+  const fileSlot = (
+    <View style={styles.trackAction}>
+      <TrackFileIcon track={track} />
+    </View>
+  );
   return (
     <Pressable
       // What is on this phone plays; a tap on another row acts on its file.
@@ -420,10 +430,12 @@ const TrackRow = React.memo(function TrackRow({
       onLongPress={(event) => onLongPress(menuAt(trackSubject(track), event))}
       style={({ pressed }) => [
         styles.trackRow,
+        railPadding[railSide],
         highlighted && styles.highlighted,
         pressed && styles.pressed,
       ]}
     >
+      {railSide === "right" && fileSlot}
       <View style={[styles.trackIcon, number !== undefined && styles.trackNumber]}>
         {local && (current || number === undefined) ? (
           <SharedIcon
@@ -444,9 +456,7 @@ const TrackRow = React.memo(function TrackRow({
         ) : null}
       </View>
       <Text style={styles.duration}>{track.durationLabel}</Text>
-      <View style={styles.trackAction}>
-        <TrackFileIcon track={track} />
-      </View>
+      {railSide === "left" && fileSlot}
     </Pressable>
   );
 });
@@ -472,20 +482,18 @@ const useStyles = makeStyles((colors) => ({
   trackRow: {
     alignItems: "center",
     flexDirection: "row",
-    gap: 10,
     minHeight: 56,
-    paddingHorizontal: 16,
     paddingVertical: 8,
   },
   highlighted: { backgroundColor: colors.accentTint },
-  trackIcon: { width: 16, alignItems: "center" },
+  trackIcon: { width: 16, alignItems: "center", marginRight: 10 },
   trackNumber: { width: 22 },
   number: { color: colors.muted, fontSize: 13, fontFamily: fonts.mono, fontVariant: ["tabular-nums"] },
   rowTitle: { color: colors.text, fontSize: 15 },
   rowSubtitle: { color: colors.muted, fontSize: 12 },
   currentText: { color: colors.accent },
   remoteText: { color: colors.muted },
-  duration: { color: colors.muted, fontSize: 12, fontFamily: fonts.mono, fontVariant: ["tabular-nums"] },
-  trackAction: { width: 28, alignItems: "center" },
+  duration: { marginLeft: 10, color: colors.muted, fontSize: 12, fontFamily: fonts.mono, fontVariant: ["tabular-nums"] },
+  trackAction: { width: RAIL_WIDTH, alignItems: "center" },
   pressed: { opacity: 0.6 },
 }));

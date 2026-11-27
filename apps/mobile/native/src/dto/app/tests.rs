@@ -294,6 +294,7 @@ fn removal_plans_count_the_files_an_automatic_download_tag_keeps() {
             "tracks": 2,
             "bytes": 4096,
             "lastCopies": 1,
+            "scopeTracks": 5,
             "autoKept": 3,
             "playing": "t",
         })

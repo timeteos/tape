@@ -149,6 +149,7 @@ pub enum TrackSortAttributeDto {
     Artist,
     Year,
     AlbumYear,
+    TrackNumber,
     Duration,
 }
 
@@ -218,14 +219,20 @@ fn tick_label(value: &SortValue) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SortKeyDto<T> {
+    pub attribute: T,
+    pub ascending: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TrackDataDto {
     pub total_count: u32,
     pub visible_start: u32,
     pub visible_end: u32,
     pub rows: Vec<TrackRowDto>,
     pub rail: RailDto,
-    pub sort_attribute: TrackSortAttributeDto,
-    pub sort_ascending: bool,
+    pub sort: Vec<SortKeyDto<TrackSortAttributeDto>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,8 +264,7 @@ pub struct AlbumDataDto {
     pub visible_end: u32,
     pub rows: Vec<AlbumRowDto>,
     pub rail: RailDto,
-    pub sort_attribute: AlbumSortAttributeDto,
-    pub sort_ascending: bool,
+    pub sort: Vec<SortKeyDto<AlbumSortAttributeDto>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -426,6 +432,7 @@ impl From<tape_app::DownloadPlan> for DownloadPlanDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemovalPlanDto {
+    pub scope_tracks: u32,
     pub tracks: u32,
     pub bytes: u64,
     /// Files no other member reported having: deleted all the same.
@@ -439,6 +446,7 @@ pub struct RemovalPlanDto {
 impl From<tape_app::RemovalPlan> for RemovalPlanDto {
     fn from(value: tape_app::RemovalPlan) -> Self {
         Self {
+            scope_tracks: value.scope_tracks,
             tracks: value.tracks,
             bytes: value.bytes,
             last_copies: value.last_copies,
@@ -760,7 +768,6 @@ impl TryFrom<tape_app::TracksViewModel> for TrackDataDto {
 
     fn try_from(value: tape_app::TracksViewModel) -> MobileBridgeResult<Self> {
         let (visible_start, visible_end) = range_bounds(value.window.metadata.visible_range)?;
-        let first_sort = value.sort[0];
         Ok(Self {
             total_count: u32::try_from(value.window.metadata.total_count)?,
             visible_start,
@@ -773,8 +780,14 @@ impl TryFrom<tape_app::TracksViewModel> for TrackDataDto {
                 .map(TrackRowDto::from)
                 .collect(),
             rail: (&value.window.metadata.rail).try_into()?,
-            sort_attribute: first_sort.sort.into(),
-            sort_ascending: first_sort.ascending,
+            sort: value
+                .sort
+                .iter()
+                .map(|key| SortKeyDto {
+                    attribute: key.sort.into(),
+                    ascending: key.ascending,
+                })
+                .collect(),
         })
     }
 }
@@ -788,7 +801,8 @@ impl From<TrackSort> for TrackSortAttributeDto {
             TrackSort::Duration => Self::Duration,
             TrackSort::Year => Self::Year,
             TrackSort::AlbumYear => Self::AlbumYear,
-            TrackSort::Album | TrackSort::TrackNumber => Self::Album,
+            TrackSort::Album => Self::Album,
+            TrackSort::TrackNumber => Self::TrackNumber,
         }
     }
 }
@@ -810,7 +824,6 @@ impl TryFrom<tape_app::AlbumsViewModel> for AlbumDataDto {
 
     fn try_from(value: tape_app::AlbumsViewModel) -> MobileBridgeResult<Self> {
         let (visible_start, visible_end) = range_bounds(value.window.metadata.visible_range)?;
-        let first_sort = value.sort[0];
         Ok(Self {
             total_count: u32::try_from(value.window.metadata.total_count)?,
             visible_start,
@@ -823,8 +836,14 @@ impl TryFrom<tape_app::AlbumsViewModel> for AlbumDataDto {
                 .map(AlbumRowDto::from)
                 .collect(),
             rail: (&value.window.metadata.rail).try_into()?,
-            sort_attribute: first_sort.sort.into(),
-            sort_ascending: first_sort.ascending,
+            sort: value
+                .sort
+                .iter()
+                .map(|key| SortKeyDto {
+                    attribute: key.sort.into(),
+                    ascending: key.ascending,
+                })
+                .collect(),
         })
     }
 }

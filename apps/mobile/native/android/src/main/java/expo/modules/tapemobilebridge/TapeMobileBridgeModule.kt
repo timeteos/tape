@@ -96,10 +96,12 @@ class TapeMobileBridgeModule : Module() {
             bridge { ensureOpen(); nativeSetAutoDownloadTag(tagId, keep) }
         }
         AsyncFunction("setTheme") { theme: String -> bridge { ensureOpen(); nativeSetTheme(theme) } }
+        AsyncFunction("setRailSide") { side: String -> bridge { ensureOpen(); nativeSetRailSide(side) } }
         AsyncFunction("setAutoDownloadMargin") { bytes: Double -> bridge { ensureOpen(); nativeSetAutoDownloadMargin(bytes) } }
         AsyncFunction("cancelDownloads") { scope: String, id: String -> bridge { ensureOpen(); nativeCancelDownloads(scope, id) } }
         AsyncFunction("cancelAllDownloads") { bridge { ensureOpen(); nativeCancelAllDownloads() } }
         AsyncFunction("clearDownloadFailures") { bridge { ensureOpen(); nativeClearDownloadFailures() } }
+        AsyncFunction("deleteTracks") { scope: String, id: String -> bridge { ensureOpen(); nativeDeleteTracks(scope, id) } }
         AsyncFunction("deleteFiles") { scope: String, id: String -> bridge { ensureOpen(); nativeDeleteFiles(scope, id) } }
         AsyncFunction("planDownload") { scope: String, id: String -> bridge { ensureOpen(); nativePlanDownload(scope, id) } }
         AsyncFunction("planRemoval") { scope: String, id: String -> bridge { ensureOpen(); nativePlanRemoval(scope, id) } }

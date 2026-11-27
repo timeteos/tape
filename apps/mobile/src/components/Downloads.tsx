@@ -153,7 +153,7 @@ export function ProgressRing({
 // --- A track's file -------------------------------------------------------
 
 /**
- * Where a track's file is: nothing when here; to download; a spinner while
+ * Where a track's file is: a small check when here; to download; a spinner while
  * starting or waiting for its first byte, then a ring per byte; failed;
  * missing; or no device can provide it. Only this icon renders again as bytes
  * arrive.
@@ -164,7 +164,8 @@ export const TrackFileIcon = React.memo(function TrackFileIcon({ track }: { trac
   const devices = useDevices();
   switch (track.file) {
     case "local":
-      return null;
+      // As on desktop, smaller and fainter than the icons that ask for a tap.
+      return <SharedIcon name="check" size={11} color={colors.faint} />;
     case "pending":
       return <ProgressRing size={16} share={null} />;
     case "downloading":

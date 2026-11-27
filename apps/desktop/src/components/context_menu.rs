@@ -5,9 +5,8 @@ use gpui::{
     App, Context, Entity, MouseDownEvent, Pixels, Point, SharedString, Window, div, px, rems,
 };
 use tape_app::{
-    AlbumRowViewModel, AppCommand, CatalogVersion, CollectionFiles, DownloadPlan, DownloadScope,
-    FileStatus, Order, Page, PlaybackCommand, QueueSource, RemovalPlan, TagViewModel,
-    TrackRowViewModel,
+    AlbumRowViewModel, AppCommand, CatalogViewModel, CollectionFiles, DownloadPlan, DownloadScope,
+    FileStatus, Page, PlaybackCommand, QueueSource, RemovalPlan, TagViewModel, TrackRowViewModel,
 };
 use tape_core::{TagId, TrackId};
 
@@ -23,11 +22,7 @@ use crate::theme::theme;
 /// What a menu item does when clicked.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum MenuAction {
-    Play {
-        track: TrackId,
-        panel_page: Option<Page>,
-        catalog_version: CatalogVersion,
-    },
+    OpenDetail(Page),
     Queue {
         source: QueueSource,
         next: bool,
@@ -235,14 +230,11 @@ fn track_entries(menu: &TrackContextMenuContext, can_queue: bool, has_queue: boo
         let count = menu.tracks.len();
         [
             Entry::Label(format!("{count} tracks selected").into()),
+            pick_tag(TagTarget::Tracks(menu.tracks.clone()), "Add to tag…"),
             Entry::item(
                 format!("Edit {count} tracks…"),
                 true,
                 MenuAction::Edit(menu.tracks.clone()),
-            ),
-            pick_tag(
-                TagTarget::Tracks(menu.tracks.clone()),
-                "Add to tag…",
             ),
             Entry::Separator,
         ]
@@ -261,50 +253,45 @@ fn track_entries(menu: &TrackContextMenuContext, can_queue: bool, has_queue: boo
                 },
             )
         };
-        let mut entries = vec![
-            Entry::item(
-                "Play",
-                menu.playable,
-                MenuAction::Play {
-                    track: menu.track_id.clone(),
-                    panel_page: menu.panel_page.clone(),
-                    catalog_version: menu.catalog_version,
-                },
-            ),
-            queue("Play next", true),
-        ];
+        let mut entries = vec![queue("Play next", true)];
         if has_queue {
             entries.push(queue("Add to queue", false));
         }
+        let navigation = [
+            ("Go to album", menu.album_id.clone().map(Page::Album)),
+            ("Go to artist", menu.artist_id.clone().map(Page::Artist)),
+        ]
+        .into_iter()
+        .filter_map(|(label, page)| {
+            let page = page.filter(|page| Some(page) != menu.row_page.as_ref())?;
+            Some(Entry::item(label, true, MenuAction::OpenDetail(page)))
+        });
         entries.push(Entry::Separator);
-        entries.extend(files);
+        let before_navigation = entries.len();
+        entries.extend(navigation);
+        if entries.len() > before_navigation {
+            entries.push(Entry::Separator);
+        }
         entries.extend([
+            pick_tag(TagTarget::Track(menu.track_id.clone()), "Tags…"),
             Entry::item(
                 "Edit metadata…",
                 true,
                 MenuAction::Edit(menu.tracks.clone()),
             ),
-            pick_tag(
-                TagTarget::Track(menu.track_id.clone()),
-                "Tags…",
-            ),
             Entry::Separator,
-            delete,
         ]);
+        entries.extend(files);
+        entries.push(delete);
         entries
     }
 }
 
-/// What the menus of an album and of a tag share: queueing it, and its
-/// files on this device. `download`: the label of the download entry.
-fn collection_entries(
+fn collection_queue_entries(
     files: &CollectionFiles,
     can_queue: bool,
     has_queue: bool,
     source: QueueSource,
-    scope: DownloadScope,
-    name: String,
-    download: &str,
 ) -> Vec<Entry> {
     let queue = |label, next| {
         Entry::item(
@@ -320,7 +307,16 @@ fn collection_entries(
     if has_queue {
         entries.push(queue("Add to queue", false));
     }
-    entries.extend([
+    entries
+}
+
+fn collection_file_entries(
+    files: &CollectionFiles,
+    scope: DownloadScope,
+    name: String,
+    download: &str,
+) -> [Entry; 2] {
+    [
         Entry::item(
             download.to_owned(),
             files.tracks > files.local + files.downloading + files.pending,
@@ -331,22 +327,18 @@ fn collection_entries(
             files.local > 0,
             MenuAction::Remove { scope, name },
         ),
-    ]);
-    entries
+    ]
 }
 
 fn album_entries(menu: &AlbumContextMenu, can_queue: bool, has_queue: bool) -> Vec<Entry> {
     let album = &menu.album;
     let name = format!("\"{}\"", album.title);
     let scope = DownloadScope::Album(album.id.clone());
-    let mut entries = collection_entries(
+    let mut entries = collection_queue_entries(
         &album.files,
         can_queue,
         has_queue,
         QueueSource::Album(album.id.clone()),
-        scope.clone(),
-        name.clone(),
-        "Download",
     );
     entries.extend([
         Entry::Separator,
@@ -358,6 +350,15 @@ fn album_entries(menu: &AlbumContextMenu, can_queue: bool, has_queue: bool) -> V
                 position: menu.position,
             },
         ),
+        Entry::Separator,
+    ]);
+    entries.extend(collection_file_entries(
+        &album.files,
+        scope.clone(),
+        name.clone(),
+        "Download",
+    ));
+    entries.extend([
         Entry::Separator,
         Entry::item(
             "Delete from library…",
@@ -371,15 +372,19 @@ fn album_entries(menu: &AlbumContextMenu, can_queue: bool, has_queue: bool) -> V
 fn tag_entries(menu: &TagContextMenu, can_queue: bool, has_queue: bool) -> Vec<Entry> {
     let tag = &menu.tag;
     let name = format!("\"{}\"", tag.name);
-    let mut entries = collection_entries(
+    let mut entries = collection_queue_entries(
         &tag.files,
         can_queue,
         has_queue,
         QueueSource::Tag(tag.id.clone()),
+    );
+    entries.push(Entry::Separator);
+    entries.extend(collection_file_entries(
+        &tag.files,
         DownloadScope::Tags(vec![tag.id.clone()]),
         name.clone(),
         "Download tag",
-    );
+    ));
     entries.extend([
         Entry::Separator,
         Entry::item(
@@ -400,11 +405,12 @@ impl TapeRoot {
     pub(crate) fn track_context_menu_opener(
         track: &TrackRowViewModel,
         panel_page: Option<Page>,
-        catalog_version: CatalogVersion,
         cx: &mut Context<Self>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
         let track_id = track.id.clone();
         let track_title = track.title.clone();
+        let album_id = track.album_id.clone();
+        let artist_id = track.artist_id.clone();
         // Only a track whose file is on this device can be played or queued.
         let playable = matches!(track.file, FileStatus::Local(_));
         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -416,8 +422,15 @@ impl TapeRoot {
             };
             let menu = TrackContextMenuContext {
                 track_id: track_id.clone(),
-                panel_page: panel_page.clone(),
-                catalog_version,
+                row_page: panel_page.clone().or_else(|| match &this.catalog_view {
+                    CatalogViewModel::Album { album, .. } => Some(Page::Album(album.id.clone())),
+                    CatalogViewModel::Artist { artist, .. } => {
+                        Some(Page::Artist(artist.id.clone()))
+                    }
+                    _ => None,
+                }),
+                album_id: album_id.clone(),
+                artist_id: artist_id.clone(),
                 track_title: track_title.clone(),
                 tracks: tracks.clone(),
                 playable,
@@ -506,15 +519,7 @@ impl TapeRoot {
 
     fn run_menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            MenuAction::Play {
-                track,
-                panel_page,
-                catalog_version,
-            } => self.play(
-                Order::StartingAt(track),
-                panel_page.as_ref(),
-                catalog_version,
-            ),
+            MenuAction::OpenDetail(page) => self.open_detail(page, cx),
             MenuAction::Queue { source, next } => {
                 self.dispatch(AppCommand::Playback(if next {
                     PlaybackCommand::PlayNext(source)

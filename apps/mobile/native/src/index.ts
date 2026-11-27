@@ -4,6 +4,7 @@ import type {
   LibraryCommand,
   PlaybackCommand,
   PlayerVersion,
+  RailSideDto,
   RepeatDto,
   TracklistVersion,
 } from "./library-command";
@@ -26,6 +27,7 @@ export type {
   PlayerVersion,
   RepeatDto,
   LibraryGroupByDto,
+  RailSideDto,
   TrackSortAttributeDto,
   AlbumSortAttributeDto,
   LibraryCommand,
@@ -212,6 +214,11 @@ export async function setAutoDownloadTag(tagId: string, keep: boolean): Promise<
 export async function setTheme(theme: "system" | "light" | "dark"): Promise<void> {
   await TapeMobileBridgeModule.setTheme(theme);
 }
+
+/** Choose the side of the scrollbar in listings. */
+export async function setRailSide(side: RailSideDto): Promise<void> {
+  await TapeMobileBridgeModule.setRailSide(side);
+}
 /** Set the free-space margin in whole bytes. */
 export async function setAutoDownloadMargin(bytes: number): Promise<void> {
   await TapeMobileBridgeModule.setAutoDownloadMargin(bytes);
@@ -225,6 +232,11 @@ export async function cancelAllDownloads(): Promise<void> {
 export async function clearDownloadFailures(): Promise<void> {
   await TapeMobileBridgeModule.clearDownloadFailures();
 }
+
+export async function deleteTracks(scope: string, id: string): Promise<void> {
+  await TapeMobileBridgeModule.deleteTracks(scope, id);
+}
+
 export async function deleteFiles(scope: string, id: string): Promise<void> {
   await TapeMobileBridgeModule.deleteFiles(scope, id);
 }

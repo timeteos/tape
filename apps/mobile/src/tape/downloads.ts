@@ -3,7 +3,7 @@ import { router } from "expo-router";
 
 import { tapeMobileClient, type Scope } from "./client";
 import type { DeviceDto, DownloadPlanDto, RemovalPlanDto, TrackRowDto } from "./types";
-import { currentApp } from "./useAppSnapshot";
+import { currentApp, errorMessage } from "./useAppSnapshot";
 
 /** "46.0 MB", "1.4 GB", as on desktop. */
 export function formatBytes(bytes: number): string {
@@ -141,4 +141,25 @@ export async function confirmRemoval(scope: Scope, name: string) {
           },
         ]),
   ]);
+}
+
+/** Confirms deletion of the scope from the library on every device. */
+export async function confirmDeleteTracks(scope: Scope, name: string) {
+  const { scopeTracks } = await tapeMobileClient.planRemoval(scope);
+  Alert.alert(
+    `Delete "${name}"?`,
+    `This deletes ${tracksText(scopeTracks)} from the library on all your devices, and ${scopeTracks === 1 ? "its file" : "their files"} on this device. This cannot be undone.`,
+    [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: () => {
+          tapeMobileClient.deleteTracks(scope.kind, scope.id).catch((error: unknown) => {
+            Alert.alert("Could not delete from library", errorMessage(error));
+          });
+        },
+      },
+    ],
+  );
 }

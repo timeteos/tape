@@ -2,7 +2,7 @@ import type { AlbumSortAttributeDto, CatalogVersion, TrackSortAttributeDto } fro
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { useLocalSearchParams } from "expo-router";
 import { useSharedValue } from "react-native-reanimated";
-import { ActivityIndicator, BackHandler, Image, Modal, PixelRatio, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, BackHandler, Image, PixelRatio, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { Text } from "@/src/components/Text";
 
 import AlbumsList from "@/src/components/AlbumsList";
@@ -12,12 +12,12 @@ import { DownloadsButton } from "@/src/components/Downloads";
 import { PageLayers, PageReady } from "@/src/components/PageLayer";
 import { ScrollMemory } from "@/src/components/scrollMemory";
 import PlayBar from "@/src/components/PlayBar";
+import { Item, PopupMenu, Separator, usePopupMenuStyles, type PopupAnchor } from "@/src/components/PopupMenu";
 import ScreenHeader from "@/src/components/ScreenHeader";
 import SharedIcon, { type SharedIconName } from "@/src/components/SharedIcon";
 import CatalogHeading from "@/src/components/CatalogHeading";
 import { CollapsingCatalogTop } from "@/src/components/CollapsingCatalog";
-import { COVER_RADIUS, GRID_GAP, GRID_GUTTER } from "@/src/components/albumGrid";
-import { RAIL_WIDTH } from "@/src/components/Rail";
+import { COVER_RADIUS, GRID_GAP } from "@/src/components/albumGrid";
 import { SheetFrame } from "@/src/components/Sheet";
 import { NewTagView } from "@/src/components/TagSheets";
 import {
@@ -259,15 +259,13 @@ export default function LibraryScreen() {
                   <ScreenHeader title={title} onBack={back} backLabel="Library"
                     trailing={<><DownloadsButton />{listing && catalogVersion != null && <SortFilterButton
                       sort={listing.kind === "track" ? {
-                        options: bindSort(tag ? [TAG_ORDER_SORT, ...TRACK_SORTS] : TRACK_SORTS,
+                        options: bindSort(trackSortOptions(listing.sort, tag != null),
                           (attribute, ascending) => runAction(() => tapeMobileClient.dispatchLibrary({ kind: "sortTracks", version: catalogVersion, attribute, ascending }))),
-                        attribute: listing.sortAttribute,
-                        ascending: listing.sortAscending,
+                        keys: listing.sort,
                       } : listing.kind === "album" ? {
                         options: bindSort(ALBUM_SORTS, (attribute, ascending) =>
                           runAction(() => tapeMobileClient.dispatchLibrary({ kind: "sortAlbums", version: catalogVersion, attribute, ascending }))),
-                        attribute: listing.sortAttribute,
-                        ascending: listing.sortAscending,
+                        keys: listing.sort,
                       } : null}
                       localOnly={localOnly}
                       onLocalOnly={(next) => runAction(() => tapeMobileClient.dispatchLibrary({ kind: "setLocalOnly", localOnly: next }))}
@@ -451,6 +449,12 @@ type SortOption<T extends string = string> = {
   directionless?: boolean;
 };
 
+function trackSortOptions(sort: { attribute: TrackSortAttributeDto }[], tagged: boolean) {
+  const year = sort.find(({ attribute }) => attribute === "year" || attribute === "albumYear")?.attribute ?? "year";
+  const options = TRACK_SORTS.map((option) => option.value === "year" ? { ...option, value: year } : option);
+  return tagged ? [TAG_ORDER_SORT, ...options] : options;
+}
+
 function bindSort<T extends string>(
   options: SortOption<T>[],
   apply: (attribute: T, ascending: boolean) => void,
@@ -468,22 +472,20 @@ function SortFilterButton({
 }: {
   sort: {
     options: (SortOption & { apply: (ascending: boolean) => void })[];
-    attribute: string;
-    ascending: boolean | null;
+    keys: { attribute: string; ascending: boolean }[];
   } | null;
   localOnly: boolean;
   onLocalOnly: (localOnly: boolean) => void;
 }) {
   const colors = useColors();
   const styles = useStyles();
+  const rowStyles = usePopupMenuStyles();
   const button = useRef<ComponentRef<typeof Pressable>>(null);
-  const { width, height } = useWindowDimensions();
-  const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(
-    null,
-  );
+  const [anchor, setAnchor] = useState<PopupAnchor | null>(null);
+  const close = () => setAnchor(null);
   const open = () =>
-    button.current?.measureInWindow((x, y, w, h) =>
-      setAnchor({ top: y + h + 6, right: width - (x + w) }),
+    button.current?.measureInWindow((x, y, width, height) =>
+      setAnchor({ x: x + width / 2, y: y + height }),
     );
   return (
     <>
@@ -498,81 +500,54 @@ function SortFilterButton({
         <SharedIcon name="sliders" size={18} />
         {localOnly && <View style={styles.filterDot} />}
       </Pressable>
-      <Modal transparent visible={anchor != null} onRequestClose={() => setAnchor(null)}>
-        <Pressable
-          accessibilityLabel="Close sort and filter menu"
-          style={StyleSheet.absoluteFill}
-          onPress={() => setAnchor(null)}
-        />
-        {anchor && (
-          // Scrolls where the screen ends before it does.
-          <ScrollView
-            bounces={false}
-            style={[styles.menu, anchor, { maxHeight: height - anchor.top - MENU_MARGIN }]}
-          >
-            {sort && (
-              <>
-                <Text style={styles.menuHeader}>Sort by</Text>
-                {sort.options.map((option) => {
-                  const active = option.value === sort.attribute;
-                  return (
-                    <Pressable
-                      key={option.value}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: active }}
-                      onPress={() => {
-                        setAnchor(null);
-                        if (!active) option.apply(true);
-                        else if (sort.ascending != null && !option.directionless)
-                          option.apply(!sort.ascending);
-                      }}
-                      style={({ pressed }) => [
-                        styles.menuRow,
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <View style={styles.menuCheck}>
-                        {active && (
-                          <SharedIcon name="check" size={16} color={colors.accent} />
-                        )}
-                      </View>
-                      <Text style={styles.menuLabel}>{option.label}</Text>
-                      {active && sort.ascending != null && !option.directionless && (
-                        <Text style={styles.menuDirection}>
-                          {sort.ascending ? "↑" : "↓"}
-                        </Text>
-                      )}
-                    </Pressable>
-                  );
-                })}
-                <View style={styles.menuSeparator} />
-              </>
-            )}
-            <Text style={styles.menuHeader}>Show</Text>
-            <Pressable
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked: localOnly }}
-              onPress={() => {
-                setAnchor(null);
-                onLocalOnly(!localOnly);
-              }}
-              style={({ pressed }) => [styles.menuRow, pressed && styles.pressed]}
-            >
-              <View style={styles.menuCheck}>
-                {localOnly && (
-                  <SharedIcon name="check" size={16} color={colors.accent} />
-                )}
-              </View>
-              <Text style={styles.menuLabel}>Only on this phone</Text>
-            </Pressable>
-          </ScrollView>
-        )}
-      </Modal>
+      <PopupMenu anchor={anchor} align="right" onClose={close}>
+        <ScrollView bounces={false} style={styles.sortList}>
+          {sort && (
+            <>
+              <Text accessibilityRole="header" style={styles.sortHeading}>Sort by</Text>
+              {sort.options.map((option) => {
+                const index = sort.keys.findIndex(({ attribute }) => attribute === option.value);
+                const key = sort.keys[index];
+                const active = index === 0;
+                return (
+                  <Item
+                    key={option.value}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    icon={active && <SharedIcon name="check" size={16} color={colors.accent} />}
+                    text={option.label}
+                    trailing={key != null && (
+                      <Text style={[rowStyles.size, active ? styles.sortRankActive : styles.sortRank]}>
+                        {option.directionless ? "" : key.ascending ? "↑" : "↓"}{index + 1}
+                      </Text>
+                    )}
+                    onPress={() => {
+                      close();
+                      if (!active) option.apply(true);
+                      else if (!option.directionless) option.apply(!key.ascending);
+                    }}
+                  />
+                );
+              })}
+              <Separator />
+            </>
+          )}
+          <Text accessibilityRole="header" style={styles.sortHeading}>Show</Text>
+          <Item
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: localOnly }}
+            icon={localOnly && <SharedIcon name="check" size={16} color={colors.accent} />}
+            text="Only on this phone"
+            onPress={() => {
+              close();
+              onLocalOnly(!localOnly);
+            }}
+          />
+        </ScrollView>
+      </PopupMenu>
     </>
   );
 }
-/** The room the sort and filter menu leaves under it, at least. */
-const MENU_MARGIN = 24;
 const useStyles = makeStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
   // It clips: the heading and the Play bar scroll up out of it, under the header.
@@ -585,7 +560,9 @@ const useStyles = makeStyles((colors) => ({
   },
   text: { color: colors.text },
   routed: { ...StyleSheet.absoluteFill, backgroundColor: colors.background },
-  home: { paddingLeft: GRID_GUTTER, paddingRight: RAIL_WIDTH, paddingBottom: 24, gap: 12 },
+  // No rail here: the same margin on both sides, about 3 mm (19 pt at the
+  // ~160 pt per inch of phones).
+  home: { paddingHorizontal: 19, paddingBottom: 24, gap: 12 },
   row: { flexDirection: "row", alignItems: "center", gap: 12,
     minHeight: 52, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
   rowLabel: { color: colors.text, fontSize: 18, fontWeight: "600" },
@@ -609,33 +586,10 @@ const useStyles = makeStyles((colors) => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  menu: {
-    position: "absolute",
-    minWidth: 190,
-    paddingVertical: 6,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.line,
-    backgroundColor: colors.raised,
-  },
-  menuHeader: {
-    color: colors.muted,
-    fontSize: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-  },
-  menuRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    height: 44,
-    paddingHorizontal: 14,
-  },
-  menuSeparator: {
-    height: StyleSheet.hairlineWidth,
-    marginVertical: 6,
-    backgroundColor: colors.line,
-  },
+  sortList: { flexGrow: 0, flexShrink: 1 },
+  sortHeading: { color: colors.muted, fontSize: 12, paddingHorizontal: 16, paddingVertical: 6 },
+  sortRank: { color: colors.faint },
+  sortRankActive: { color: colors.accent, fontWeight: "700" },
   // On the rim, clear of the icon.
   filterDot: {
     position: "absolute",
@@ -648,9 +602,6 @@ const useStyles = makeStyles((colors) => ({
     borderColor: colors.background,
     backgroundColor: colors.accent,
   },
-  menuCheck: { width: 16 },
-  menuLabel: { flex: 1, color: colors.text, fontSize: 15 },
-  menuDirection: { color: colors.accent, fontSize: 16, fontWeight: "700" },
   pressed: { opacity: 0.65 },
   error: { color: colors.error, fontSize: 12, padding: 10 },
 }));
