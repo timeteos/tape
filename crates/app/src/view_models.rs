@@ -578,9 +578,10 @@ pub struct LibraryInfoViewModel {
     pub devices_message: Option<String>,
 }
 
-/// The device's downloads, for the top bar and its overview: files (audio
-/// and covers) left and done since the queue was last empty, the running
-/// ones, this session's failures. Published a few times a second at most.
+/// The device's audio downloads, for the top bar and its overview: audio
+/// files left and done since the queue was last empty, the running ones, and
+/// this session's failures. Covers download silently. Published a few times a
+/// second at most.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DownloadsViewModel {
     /// Files remain, or failures the user has not dismissed
@@ -606,11 +607,11 @@ pub struct DownloadsViewModel {
     pub auto_download_stopped: Option<u64>,
 }
 
-/// A file being downloaded: bytes received of its size.
+/// An audio file being downloaded: bytes received of its size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningFile {
     pub blob: BlobId,
-    /// Its track's title (a cover: its album's).
+    /// Its track's title.
     pub title: String,
     pub received: u64,
     pub size: u64,

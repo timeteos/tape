@@ -60,7 +60,8 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
     }
     if let Some(network) = &device.network {
         let mut progress = network.downloads.state();
-        let stopped = tokio::time::timeout(DOWNLOADS_STOP, progress.wait_for(|d| d.is_idle()));
+        let stopped =
+            tokio::time::timeout(DOWNLOADS_STOP, progress.wait_for(|d| d.is_queue_empty()));
         if stopped.await.is_err() {
             log::warn!("leaving: downloads still running");
         }

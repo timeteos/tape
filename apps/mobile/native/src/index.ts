@@ -262,8 +262,8 @@ export async function previousTrack(): Promise<void> { await TapeMobileBridgeMod
 
 export async function requestNotificationPermission(): Promise<void> { await TapeMobileBridgeModule.requestNotificationPermission(); }
 export async function refreshNotificationPermission(): Promise<void> { await TapeMobileBridgeModule.refreshNotificationPermission(); }
-export async function setNotificationPreferences(downloadErrors: boolean | null, nowPlaying: boolean | null): Promise<void> {
-  await TapeMobileBridgeModule.setNotificationPreferences(downloadErrors, nowPlaying);
+export async function setNotificationPreferences(downloadErrors: boolean): Promise<void> {
+  await TapeMobileBridgeModule.setNotificationPreferences(downloadErrors);
 }
 
 export async function confirmTracklistReplacement(requestId: string, replace: boolean): Promise<void> {

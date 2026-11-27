@@ -45,6 +45,7 @@ fn host_failures_settle_submissions_but_leave_active_unknown() {
         url: "http://peer/blob".into(),
         destination: "/files/blob".into(),
         size: 7,
+        silent: false,
     }]);
     assert_eq!(
         receiver.try_recv().unwrap(),
@@ -208,10 +209,12 @@ fn job_preserves_paths_urls_and_large_sizes() {
         url: "https://[::1]:4400/t/ticket/blob".into(),
         destination: "/data/files/a \"song\".flac".into(),
         size: 1_u64 << 40,
+        silent: true,
     };
     let record = DownloadJob::from(&job);
     assert_eq!(record.id, job.id.to_text());
     assert_eq!(record.url, job.url);
     assert_eq!(record.destination, job.destination.to_str().unwrap());
     assert_eq!(record.size, job.size);
+    assert!(record.silent);
 }

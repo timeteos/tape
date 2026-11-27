@@ -300,3 +300,26 @@ fn removal_plans_count_the_files_an_automatic_download_tag_keeps() {
         })
     );
 }
+
+#[test]
+fn notification_settings_dto_omits_now_playing_on_mobile() {
+    let dto = NotificationSettingsDto::new(
+        &StatusViewModel {
+            notification_permission: tape_app::NotificationPermission::Granted,
+            notification_permission_pending: false,
+            ..Default::default()
+        },
+        NotificationPreferences {
+            download_errors: true,
+            now_playing: false,
+        },
+    );
+    assert_eq!(
+        serde_json::to_value(dto).unwrap(),
+        serde_json::json!({
+            "permission": "granted",
+            "pending": false,
+            "downloadErrors": true,
+        })
+    );
+}

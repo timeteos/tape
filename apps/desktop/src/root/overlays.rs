@@ -21,6 +21,7 @@ pub(crate) enum Overlay {
     Search(SearchPalette),
     NewTag(NewTag),
     Settings,
+    ConfirmFilesDir(std::path::PathBuf),
     LibraryInfo,
     Downloads,
     LibraryOnboarding(LibraryOnboarding),
@@ -79,9 +80,11 @@ impl Overlay {
     }
 
     /// Whether it opens over what is shown instead of replacing it: a menu,
-    /// and the editor opened from Library care, which stays under it.
+    /// the files-folder confirmation over Settings, and the editor opened from
+    /// Library care, which stays under it.
     fn opens_over(&self) -> bool {
         self.is_menu()
+            || matches!(self, Self::ConfirmFilesDir(_))
             || matches!(self, Self::Editor(editor) if matches!(editor.origin, EditorOrigin::Care(_) | EditorOrigin::CareYear(_) | EditorOrigin::Artist { source: ArtistRenameOrigin::Care(_), .. }))
     }
 }
@@ -173,6 +176,7 @@ impl TapeRoot {
             Overlay::Downloads => {
                 self.dispatch(AppCommand::Files(FileCommand::ClearDownloadFailures));
             }
+            Overlay::Settings => self.files_dir_error = None,
             Overlay::LibraryInfo => self.leave_armed_at = None,
             Overlay::LibraryOnboarding(LibraryOnboarding::Import) => {
                 self.ui_generation += 1;
@@ -236,6 +240,7 @@ impl TapeRoot {
             Overlay::Search(search) => self.render_search_modal(search, window, cx),
             Overlay::NewTag(tag) => self.render_new_tag_modal(tag, cx),
             Overlay::Settings => self.render_settings_modal(cx),
+            Overlay::ConfirmFilesDir(target) => self.render_files_dir_modal(target, cx),
             Overlay::LibraryInfo => self.render_library_info_modal(cx),
             Overlay::Downloads => self.render_downloads_modal(cx),
             Overlay::LibraryOnboarding(onboarding) => {

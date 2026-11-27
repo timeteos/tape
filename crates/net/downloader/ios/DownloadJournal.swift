@@ -12,6 +12,7 @@ struct DownloadJournal {
     let destination: String
     let size: UInt64
     let url: String
+    let silent: Bool
     var phase: Phase = .running
     var success: Bool?
     var reason = ""
@@ -37,7 +38,7 @@ struct DownloadJournal {
 
   static func restore(_ data: Data) throws -> Self {
     let disk = try JSONDecoder().decode(Disk.self, from: data)
-    guard disk.version == 3 else {
+    guard disk.version == 4 else {
       throw NSError(domain: "TapeDownloadJournal", code: 1,
         userInfo: [NSLocalizedDescriptionKey: "Unsupported journal version"])
     }
@@ -56,10 +57,10 @@ struct DownloadJournal {
       next[entry.attempt] = entry
     }
     // All fields are JSON primitives; encoding cannot fail.
-    return try! JSONEncoder().encode(Disk(version: 3, entries: next))
+    return try! JSONEncoder().encode(Disk(version: 4, entries: next))
   }
-  func submit(id: String, destination: String, size: UInt64, url: String) -> [Effect] {
-    let entry = Entry(id: id, attempt: UUID().uuidString, destination: destination, size: size, url: url)
+  func submit(id: String, destination: String, size: UInt64, url: String, silent: Bool) -> [Effect] {
+    let entry = Entry(id: id, attempt: UUID().uuidString, destination: destination, size: size, url: url, silent: silent)
     guard !entries.values.contains(where: { $0.id == id && $0.phase == .running }) else {
       return [.rejected(entry, "Download already running")]
     }

@@ -91,7 +91,7 @@ impl AppNotifications {
             return;
         }
         self.settings.read(|settings| {
-            if settings.notifications.now_playing {
+            if settings.notifications.now_playing && !cfg!(any(target_os = "ios", target_os = "android")) {
                 self.set_slot(
                     0,
                     Some(Notification {
@@ -143,7 +143,9 @@ impl AppNotifications {
                 sent[index] = item.revision;
                 let preferences = self.settings.read(|settings| settings.notifications);
                 let enabled = [
-                    preferences.now_playing && !self.window_active.load(Ordering::Relaxed),
+                    preferences.now_playing
+                        && !cfg!(any(target_os = "ios", target_os = "android"))
+                        && !self.window_active.load(Ordering::Relaxed),
                     preferences.download_errors,
                 ][index];
                 if item.notification.is_some() && !enabled {
@@ -174,9 +176,8 @@ impl AppNotifications {
 
 /// New failures of audio files are alerted at most once per five seconds
 /// while files remain, and always summarized when none remains. Progress
-/// ticks never repeat alerts. Covers that fail are only listed in the
-/// downloads view: a missing picture is not worth a notification. The count
-/// is that of the audio failures listed (capped).
+/// ticks never repeat alerts. Covers download silently and never alert. The
+/// count is that of the audio failures listed (capped).
 #[derive(Default)]
 pub(crate) struct DownloadAlerts {
     /// The file of the latest failure alerted, and how many were listed then.

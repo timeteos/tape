@@ -103,6 +103,8 @@ pub(crate) struct TapeRoot {
     pub(crate) track_tags: TrackTagsViewModel,
     pub(crate) status_view: StatusViewModel,
     pub(crate) settings: DeviceSettings,
+    pub(crate) files_dir: crate::files_dir::FilesDirConfig,
+    pub(crate) files_dir_error: Option<String>,
     pub(crate) library_info_view: LibraryInfoViewModel,
     pub(crate) listening_stats_view: tape_app::ListeningStatsViewModel,
     pub(crate) stats_period: tape_app::StatsPeriod,
@@ -256,7 +258,11 @@ pub(crate) enum ProgressInteractionState {
 }
 
 impl TapeRoot {
-    pub(crate) fn new(app_shell: TapeApp, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        app_shell: TapeApp,
+        files_dir: crate::files_dir::FilesDirConfig,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Subscribe before reading the initial state so no transition is missed.
         let sessions = app_shell.watch_session();
         let state = app_shell.view_state();
@@ -277,6 +283,8 @@ impl TapeRoot {
             track_tags: TrackTagsViewModel::default(),
             status_view: Default::default(),
             settings: Default::default(),
+            files_dir_error: files_dir.error.clone(),
+            files_dir,
             library_info_view: Default::default(),
             downloads_view: Default::default(),
             listening_stats_view: Default::default(),

@@ -34,14 +34,17 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
         val destination = File(inputData.getString(DESTINATION) ?: return Result.failure())
         val size = inputData.getLong(SIZE, -1)
         val url = inputData.getString(URL) ?: return Result.failure()
+        val silent = inputData.getBoolean(SILENT, false)
         var call: Call? = null
         return try {
             require(size >= 0 && destination.isAbsolute) { "invalid download job" }
             val request = Request.Builder().url(url).build()
             require(request.url.isHttps) { "ticket URL must use HTTPS" }
             call = client.newCall(request)
-            val notifications = DownloadNotifications.get(applicationContext)
-            setForeground(notifications.begin(id.toString(), size) { setForegroundAsync(it) })
+            val notifications = if (silent) null else DownloadNotifications.get(applicationContext)
+            if (notifications != null) {
+                setForeground(notifications.begin(id.toString(), size) { setForegroundAsync(it) })
+            }
             val transfer = call
             suspendCancellableCoroutine { continuation ->
                 continuation.invokeOnCancellation { transfer.cancel() }
@@ -70,7 +73,7 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
                                             if (now - lastProgress >= PROGRESS_EVERY_MS || bytes == size) {
                                                 lastProgress = now
                                                 setProgressAsync(workDataOf(BYTES to bytes))
-                                                notifications.bytes(id.toString(), bytes)
+                                                notifications?.bytes(id.toString(), bytes)
                                             }
                                         }
                                     }
@@ -93,7 +96,7 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
             call?.cancel()
             failure(error)
         } finally {
-            DownloadNotifications.get(applicationContext).leave(id.toString())
+            if (!silent) DownloadNotifications.get(applicationContext).leave(id.toString())
         }
     }
 
@@ -107,6 +110,7 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
         const val DESTINATION = "destination"
         const val URL = "url"
         const val SIZE = "size"
+        const val SILENT = "silent"
         const val BYTES = "bytes"
         const val REASON = "reason"
         const val KIND = "kind"

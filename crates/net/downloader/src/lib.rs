@@ -41,6 +41,9 @@ pub struct Job {
     pub destination: PathBuf,
     /// Its size: a downloader that can stops beyond it.
     pub size: u64,
+    /// Silent background transfer (covers): no OS progress notification,
+    /// foreground service notice, or Live Activity.
+    pub silent: bool,
 }
 
 /// How a job ended. Each accepted job has one outcome, even when cancelled

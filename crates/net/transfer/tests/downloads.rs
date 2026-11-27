@@ -267,7 +267,11 @@ impl Store for MemoryStore {
 
     fn destination(&self, wanted: &Wanted, extension: Option<&str>) -> PathBuf {
         let name = format!("{}.{}", wanted.blob, extension.unwrap_or("bin"));
-        self.dir.join("audio").join(name)
+        let folder = match wanted.kind {
+            FileKind::Audio => "audio",
+            FileKind::Artwork => "artwork",
+        };
+        self.dir.join(folder).join(name)
     }
 
     fn begin<'a>(
@@ -317,6 +321,7 @@ impl Store for MemoryStore {
         let row = match self.rows.lock().unwrap().get(&blob) {
             Some((Row::Downloading, path, size)) => Some(InProgress {
                 blob,
+                kind: kind_of_path(path),
                 path: path.clone(),
                 size: *size,
             }),
@@ -335,11 +340,20 @@ impl Store for MemoryStore {
             .filter(|(_, (row, _, _))| *row == Row::Downloading)
             .map(|(blob, (_, path, size))| InProgress {
                 blob: *blob,
+                kind: kind_of_path(path),
                 path: path.clone(),
                 size: *size,
             })
             .collect();
         Box::pin(async move { rows })
+    }
+}
+
+fn kind_of_path(path: &Path) -> FileKind {
+    if path.components().any(|component| component.as_os_str() == "artwork") {
+        FileKind::Artwork
+    } else {
+        FileKind::Audio
     }
 }
 
@@ -1419,4 +1433,150 @@ async fn a_file_asked_for_again_leaves_the_failures() {
     until(&phone.downloads, |state| state.failures.len() == 1).await;
     phone.downloads.clear_failures();
     until(&phone.downloads, |state| state.failures.is_empty()).await;
+}
+
+fn cover(bytes: &[u8]) -> Wanted {
+    Wanted {
+        blob: blob_of(bytes),
+        kind: FileKind::Artwork,
+        size: bytes.len() as u64,
+    }
+}
+
+#[tokio::test]
+async fn covers_download_silently_without_indicators_or_failures() {
+    let network = network();
+    let (track, art_ok, art_fail) = (song(1), song(2), song(3));
+    let laptop = server(&network.add_node("laptop"), &[&track, &art_ok], MEMBERS);
+    let mut phone = setup(&network, vec![("laptop", &laptop)]);
+    let gate = Arc::new(Semaphore::new(0));
+    phone.gate = Some(gate.clone());
+    let phone = phone.start(tempfile::tempdir().unwrap());
+
+    let before = phone.downloads.state().borrow().generation;
+    assert_eq!(phone.request(vec![cover(&art_ok), cover(&art_fail)]).await, 0);
+    eventually("cover job never submitted", || {
+        phone.downloader.submitted.lock().unwrap().len() == 1
+    })
+    .await;
+    // Running cover and failed cover leave the visible download state completely idle,
+    // while queue occupancy still blocks background auto-downloads until the cover finishes.
+    let state = phone.downloads.state().borrow().clone();
+    assert!(state.is_idle());
+    assert!(state.silent_active);
+    assert!(!state.is_queue_empty());
+    assert!(!state.can_start_background());
+    assert!(
+        !phone
+            .downloads
+            .request_if_idle(vec![wanted(&track)], phone.members.clone())
+            .await
+    );
+    assert_eq!((state.remaining, state.remaining_bytes, state.done, state.done_bytes), (0, 0, 0, 0));
+    assert!(state.running.is_empty());
+    assert!(state.failures.is_empty());
+    assert!(phone.downloader.submitted.lock().unwrap()[0].silent);
+
+    // Finishing the cover bumps generation (so the UI reloads artwork) while staying idle.
+    gate.add_permits(1);
+    until(&phone.downloads, |state| state.generation > before).await;
+    eventually("cover never marked present", || {
+        phone.store.row(blob_of(&art_ok)) == Some(Row::Present)
+    })
+    .await;
+    let state = phone.downloads.state().borrow().clone();
+    assert!(state.is_idle());
+    assert!(state.is_queue_empty());
+    assert!(state.can_start_background());
+    assert_eq!((state.done, state.done_bytes), (0, 0));
+    assert!(state.failures.is_empty());
+
+    // Mixed batch: only the audio file appears in counts and gets a non-silent job.
+    let art_two = song(4);
+    let laptop2 = server(&network.add_node("tablet"), &[&track, &art_two], MEMBERS);
+    let mut phone2 = setup(&network, vec![("tablet", &laptop2)]);
+    let gate2 = Arc::new(Semaphore::new(0));
+    phone2.gate = Some(gate2.clone());
+    let phone2 = phone2.start(tempfile::tempdir().unwrap());
+    assert_eq!(phone2.request(vec![wanted(&track), cover(&art_two)]).await, 1);
+    eventually("both jobs never submitted", || {
+        phone2.downloader.submitted.lock().unwrap().len() == 2
+    })
+    .await;
+    let state = phone2.downloads.state().borrow().clone();
+    assert_eq!(state.remaining, 1);
+    assert_eq!(state.remaining_bytes, track.len() as u64);
+    assert_eq!(state.running.len(), 1);
+    assert!(state.running.contains_key(&blob_of(&track)));
+    let submitted = phone2.downloader.submitted.lock().unwrap().clone();
+    assert!(!submitted.iter().find(|j| j.id == blob_of(&track)).unwrap().silent);
+    assert!(submitted.iter().find(|j| j.id == blob_of(&art_two)).unwrap().silent);
+    gate2.add_permits(2);
+    let state = idle(&phone2.downloads).await;
+    assert_eq!((state.done, state.done_bytes), (1, track.len() as u64));
+    eventually("mixed cover never finished", || {
+        phone2.store.row(blob_of(&art_two)) == Some(Row::Present)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn active_cover_leftover_at_start_stays_silent() {
+    let network = network();
+    let dir = tempfile::tempdir().unwrap();
+    let art = song(9);
+    let path = dir.path().join("artwork").join("cover.jpg");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"part").unwrap();
+    let mut phone = setup(&network, vec![]);
+    phone.rows = vec![(
+        blob_of(&art),
+        Row::Downloading,
+        path.clone(),
+        art.len() as u64,
+    )];
+    phone.active = vec![(blob_of(&art), path.clone())];
+    let phone = phone.start(dir);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let state = phone.downloads.state().borrow().clone();
+    assert!(state.is_idle());
+    assert!(state.running.is_empty());
+    assert_eq!(state.remaining_bytes, 0);
+}
+
+#[tokio::test]
+async fn cover_no_space_does_not_pause_unrelated_audio() {
+    let network = network();
+    let (track, art) = (song(11), song(12));
+    let laptop = server(&network.add_node("laptop"), &[&track, &art], MEMBERS);
+    let mut phone = setup(&network, vec![("laptop", &laptop)]);
+    let gate = Arc::new(Semaphore::new(0));
+    phone.gate = Some(gate.clone());
+    let phone = phone.start(tempfile::tempdir().unwrap());
+    phone
+        .downloader
+        .failures
+        .lock()
+        .unwrap()
+        .insert(blob_of(&art), Failure::NoSpace);
+
+    assert_eq!(phone.request(vec![wanted(&track), cover(&art)]).await, 1);
+    // Cover fails immediately with NoSpace; audio stays running and unpaused.
+    eventually("cover failure never settled", || {
+        !phone.downloads.state().borrow().silent_active
+    })
+    .await;
+    let state = phone.downloads.state().borrow().clone();
+    assert_eq!(state.paused, None);
+    assert_eq!(state.remaining, 1);
+    assert!(state.running.contains_key(&blob_of(&track)));
+    assert!(state.failures.is_empty());
+
+    // Releasing the gate lets the audio download finish normally.
+    gate.add_permits(1);
+    let state = idle(&phone.downloads).await;
+    assert_eq!(state.paused, None);
+    assert_eq!(state.done, 1);
+    assert!(state.failures.is_empty());
+    assert_eq!(phone.store.row(blob_of(&track)), Some(Row::Present));
 }

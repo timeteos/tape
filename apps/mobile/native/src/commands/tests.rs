@@ -944,6 +944,16 @@ fn the_observer_pushes_the_state_then_only_what_changed() {
         m["patch"]["autoDownloadMarginBytes"] == 20_000_000_000_u64
     });
 
+    bridge.set_notification_preferences(false).unwrap();
+    let patch = received("download error notifications disabled", &|m| {
+        m["patch"]["notificationSettings"]["downloadErrors"] == false
+    });
+    assert!(
+        patch["patch"]["notificationSettings"]
+            .get("nowPlaying")
+            .is_none()
+    );
+
     dispatch_library(&bridge, LibraryCommand::SetLocalOnly { local_only: true });
     received("the local-only filter", &|m| {
         m["patch"]["library"]["localOnly"] == true

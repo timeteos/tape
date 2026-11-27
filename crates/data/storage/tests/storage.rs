@@ -262,12 +262,12 @@ async fn imported_sources_are_remembered_by_path() {
 #[tokio::test]
 async fn paths_inside_the_root_are_stored_relative_and_the_others_are_not() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let path = root.join("device.db");
-    let storage = Storage::open(&path).await.unwrap();
+    let files_root = dir.path().join("files");
+    let path = dir.path().join("device.db");
+    let storage = Storage::open(&path, &files_root).await.unwrap();
     let inside = BlobId([1; 32]);
     let outside = BlobId([2; 32]);
-    let new_path = root.join("files/new");
+    let new_path = files_root.join("audio/new");
     let outside_path = Path::new("/music/out");
     storage
         .record(&[
@@ -283,7 +283,7 @@ async fn paths_inside_the_root_are_stored_relative_and_the_others_are_not() {
         .await
         .unwrap();
     let connection = database.connect().unwrap();
-    for (blob, expected) in [(inside, "files/new"), (outside, "/music/out")] {
+    for (blob, expected) in [(inside, "audio/new"), (outside, "/music/out")] {
         let mut rows = connection
             .query(
                 "SELECT path FROM storage WHERE blob_id = ?1",
@@ -324,7 +324,10 @@ async fn a_database_from_an_older_build_is_rejected() {
         )
         .await
         .unwrap();
-    let error = Storage::open(&path).await.err().unwrap();
+    let error = Storage::open(&path, &dir.path().join("files"))
+        .await
+        .err()
+        .unwrap();
     assert!(
         error
             .to_string()

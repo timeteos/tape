@@ -508,7 +508,7 @@ fn wait_for_covers(app: &TapeApp, catalog_path: &Path) -> Result<usize, String> 
                 .map_err(|error| error.to_string())?;
             catalog.covers().await.map_err(|error| error.to_string())?
         };
-        let storage = tape_storage::Storage::open(&app.config().db_path)
+        let storage = tape_storage::Storage::open(&app.config().db_path, &app.config().files_path)
             .await
             .map_err(|error| error.to_string())?;
         let mut pending: Vec<_> = covers.iter().map(|cover| cover.blob_id).collect();

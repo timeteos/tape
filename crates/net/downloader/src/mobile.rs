@@ -36,6 +36,7 @@ pub struct DownloadJob {
     pub url: String,
     pub destination: String,
     pub size: u64,
+    pub silent: bool,
 }
 impl From<&Job> for DownloadJob {
     fn from(job: &Job) -> Self {
@@ -44,6 +45,7 @@ impl From<&Job> for DownloadJob {
             url: job.url.clone(),
             destination: job.destination.to_string_lossy().into_owned(),
             size: job.size,
+            silent: job.silent,
         }
     }
 }

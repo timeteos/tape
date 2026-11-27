@@ -111,8 +111,8 @@ class TapeMobileBridgeModule : Module() {
         }
         AsyncFunction("requestNotificationPermission") { bridge { ensureOpen(); nativeRequestNotificationPermission() } }
         AsyncFunction("refreshNotificationPermission") { bridge { ensureOpen(); nativeRefreshNotificationPermission() } }
-        AsyncFunction("setNotificationPreferences") { downloadErrors: Boolean?, nowPlaying: Boolean? ->
-            bridge { ensureOpen(); nativeSetNotificationPreferences(downloadErrors, nowPlaying) }
+        AsyncFunction("setNotificationPreferences") { downloadErrors: Boolean ->
+            bridge { ensureOpen(); nativeSetNotificationPreferences(downloadErrors) }
         }
         AsyncFunction("nextTrack") { bridge { ensureOpen(); nativeNextTrack() } }
         AsyncFunction("previousTrack") { bridge { ensureOpen(); nativePreviousTrack() } }

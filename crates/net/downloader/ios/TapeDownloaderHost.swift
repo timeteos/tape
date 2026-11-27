@@ -35,7 +35,7 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
       do { state = try DownloadJournal.restore(Data(contentsOf: journal)) }
       catch { NSLog("[tape-downloader] discarding unreadable/old journal: %@", String(describing: error)) }
     }
-    for entry in state.entries.values where entry.phase == .running {
+    for entry in state.entries.values where entry.phase == .running && !entry.silent {
       progress.register(entry.attempt, size: entry.size)
     }
     let config = URLSessionConfiguration.background(withIdentifier: Self.sessionID)
@@ -100,7 +100,7 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
         knownTasks[entry.attempt] = task
         failures += execute(state.taskCreated(entry))
       case .resume(let attempt):
-        if let entry = state.entry(attempt), progress.jobs[attempt] == nil {
+        if let entry = state.entry(attempt), !entry.silent, progress.jobs[attempt] == nil {
           progress.register(attempt, size: entry.size); progressDirty = true; idleSince = nil
         }
         if let task = knownTasks[attempt], task.state == .suspended { task.resume() }
@@ -191,7 +191,7 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
     }
   }
   public func submit(token: Int64, jobs: [DownloadJob]) throws -> [DownloadOutcome] {
-    if !jobs.isEmpty {
+    if jobs.contains(where: { !$0.silent }) {
       UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
     return control.sync {
@@ -207,7 +207,7 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
                                           reason: "Download destination outside the app", kind: .local))
           continue
         }
-        failures += execute(state.submit(id: job.id, destination: destination, size: job.size, url: job.url))
+        failures += execute(state.submit(id: job.id, destination: destination, size: job.size, url: job.url, silent: job.silent))
       }
       publishProgress()
       return failures

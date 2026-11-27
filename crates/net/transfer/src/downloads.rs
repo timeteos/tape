@@ -67,16 +67,23 @@ pub struct DownloadState {
     pub paused: Option<String>,
     /// Cancelled jobs whose downloader has yet to finish.
     pub cancelling: bool,
+    /// Whether any silent file (artwork) is queued, waiting for a ticket, or running.
+    pub silent_active: bool,
 }
 
 impl DownloadState {
-    /// Nothing queued.
+    /// No visible (audio) files queued.
     pub fn is_idle(&self) -> bool {
         self.remaining == 0
     }
 
+    /// Nothing queued at all (neither visible audio nor silent artwork).
+    pub fn is_queue_empty(&self) -> bool {
+        self.remaining == 0 && !self.silent_active
+    }
+
     pub fn can_start_background(&self) -> bool {
-        self.is_idle() && self.paused.is_none() && !self.cancelling
+        self.is_queue_empty() && self.paused.is_none() && !self.cancelling
     }
 }
 
@@ -283,6 +290,12 @@ struct Answer {
     result: Result<Ticket, String>,
 }
 
+/// Covers download silently: only audio files show in the download indicator,
+/// progress counts, failure list, and platform download notifications.
+fn is_visible(kind: FileKind) -> bool {
+    kind == FileKind::Audio
+}
+
 impl<N: Network> Engine<N> {
     async fn run(
         mut self,
@@ -348,10 +361,9 @@ impl<N: Network> Engine<N> {
         let active: HashSet<BlobId> = active.into_iter().collect();
         for row in self.store.in_progress().await {
             if active.contains(&row.blob) {
-                // Its kind does not matter: it is never asked again.
                 let wanted = Wanted {
                     blob: row.blob,
-                    kind: FileKind::Audio,
+                    kind: row.kind,
                     size: row.size,
                 };
                 self.queue(wanted, None);
@@ -388,23 +400,24 @@ impl<N: Network> Engine<N> {
             .partition(|wanted| self.stopping.contains(&wanted.blob));
         let mut absent = self.store.absent(others).await;
         absent.extend(again);
-        let mut newly_queued = Vec::new();
+        let mut visible_queued = Vec::new();
         for wanted in absent {
             if self.files.contains_key(&wanted.blob) {
                 continue;
             }
-            newly_queued.push(wanted.blob);
+            if is_visible(wanted.kind) {
+                visible_queued.push(wanted.blob);
+            }
             self.queue(wanted, Some(Arc::clone(&sources)));
         }
-        let queued = newly_queued.len();
-        // A file queued: resumed, and shown pending before any ticket round-trip.
-        if queued > 0 {
+        // A visible file queued: resumed, and shown pending before any ticket round-trip.
+        if !visible_queued.is_empty() {
             self.state.paused = None;
             self.state.generation += 1;
-            self.store.queued(&newly_queued);
+            self.store.queued(&visible_queued);
         }
         self.dispatch().await;
-        queued
+        visible_queued.len()
     }
 
     /// Ask a ticket for every waiting file, from the next member of its
@@ -563,7 +576,9 @@ impl<N: Network> Engine<N> {
                 // The device got it meanwhile (imported, or downloaded for
                 // another request).
                 Ok(false) => {
-                    self.store.dequeued(&[blob]);
+                    if is_visible(wanted.kind) {
+                        self.store.dequeued(&[blob]);
+                    }
                     self.done(blob);
                     continue;
                 }
@@ -572,15 +587,17 @@ impl<N: Network> Engine<N> {
                     continue;
                 }
             }
+            let visible = is_visible(wanted.kind);
             jobs.push(Job {
                 id: blob,
                 url: ticket_url(address, &ticket.token, blob),
                 destination: path.clone(),
                 size: wanted.size,
+                silent: !visible,
             });
-            let started = !self.reports_progress;
+            let started = !self.reports_progress || !visible;
             self.set_running(blob, Some(peer.clone()), path, started);
-            if started {
+            if started && visible {
                 self.store.started(blob);
             }
         }
@@ -605,7 +622,11 @@ impl<N: Network> Engine<N> {
         if self.stopping.remove(&blob) {
             self.abandon(blob).await;
             // Re-requested while stopping or paused back to waiting: mark pending again.
-            if self.files.contains_key(&blob) {
+            if self
+                .files
+                .get(&blob)
+                .is_some_and(|tracked| is_visible(tracked.wanted.kind))
+            {
                 self.store.queued(&[blob]);
             }
             self.dispatch().await;
@@ -618,12 +639,13 @@ impl<N: Network> Engine<N> {
                 Phase::Running { peer, path, .. } => Some((
                     peer.clone(),
                     path.clone(),
+                    tracked.wanted.kind,
                     tracked.wanted.size,
                     tracked.sources.clone(),
                 )),
                 _ => None,
             });
-        let Some((peer, path, size, sources)) = running else {
+        let Some((peer, path, kind, size, sources)) = running else {
             // Not one of ours (it ended while the app was away): its file
             // says how it ended.
             if !self.files.contains_key(&blob)
@@ -674,7 +696,13 @@ impl<N: Network> Engine<N> {
                         self.try_elsewhere(blob, peer.as_ref(), reason);
                     }
                     Failure::Local(reason) => self.fail(blob, reason),
-                    Failure::NoSpace => self.pause(blob),
+                    Failure::NoSpace => {
+                        if is_visible(kind) {
+                            self.pause(blob);
+                        } else {
+                            self.fail(blob, NO_SPACE.to_owned());
+                        }
+                    }
                 }
             }
         }
@@ -715,7 +743,11 @@ impl<N: Network> Engine<N> {
                     phase: Phase::Running { .. },
                     ..
                 }) => running.push(blob),
-                Some(_) => dequeued.push(blob),
+                Some(tracked) => {
+                    if is_visible(tracked.wanted.kind) {
+                        dequeued.push(blob);
+                    }
+                }
                 None => {}
             }
         }
@@ -723,8 +755,8 @@ impl<N: Network> Engine<N> {
             self.store.dequeued(&dequeued);
             self.state.generation += 1;
         }
-        // Nothing left to pause.
-        if self.files.is_empty() {
+        // Nothing visible left to pause.
+        if self.state.remaining == 0 {
             self.state.paused = None;
         }
         if !running.is_empty() {
@@ -741,14 +773,16 @@ impl<N: Network> Engine<N> {
     /// request. `blob` is the file that found the disk full.
     fn pause(&mut self, blob: BlobId) {
         self.state.paused = Some(NO_SPACE.to_owned());
-        let running: Vec<(BlobId, bool)> = (self.files.iter())
+        let running: Vec<(BlobId, bool, bool)> = (self.files.iter())
             .filter_map(|(running, tracked)| match &tracked.phase {
-                Phase::Running { peer, .. } => Some((*running, peer.is_none())),
+                Phase::Running { peer, .. } => {
+                    Some((*running, peer.is_none(), is_visible(tracked.wanted.kind)))
+                }
                 _ => None,
             })
             .collect();
         let mut others = Vec::new();
-        for (running, adopted) in running {
+        for (running, adopted, visible) in running {
             // `blob` has ended; the others end when the downloader says so,
             // and their rows go then.
             if running != blob {
@@ -762,7 +796,7 @@ impl<N: Network> Engine<N> {
                 self.set_waiting(running);
                 // `blob`'s row was already abandoned before `pause`; restore its
                 // pending marker right away (the others restore theirs on cancel end).
-                if running == blob {
+                if running == blob && visible {
                     self.state.generation += 1;
                     self.store.queued(&[running]);
                 }
@@ -781,16 +815,15 @@ impl<N: Network> Engine<N> {
             self.fail(blob, reason);
             return;
         };
-        let was_running = self
-            .files
-            .get(&blob)
-            .is_some_and(|tracked| matches!(tracked.phase, Phase::Running { .. }));
+        let visible_running = self.files.get(&blob).is_some_and(|tracked| {
+            is_visible(tracked.wanted.kind) && matches!(tracked.phase, Phase::Running { .. })
+        });
         if let Some(tracked) = self.files.get_mut(&blob) {
             tracked.tried.push(peer.clone());
             tracked.last_error = Some(reason);
         }
         self.set_waiting(blob);
-        if was_running {
+        if visible_running {
             self.store.queued(&[blob]);
         }
     }
@@ -798,20 +831,23 @@ impl<N: Network> Engine<N> {
     // ---- The queue and its counters --------------------------------------
 
     fn queue(&mut self, wanted: Wanted, sources: Option<Arc<dyn Sources>>) {
-        if self.files.is_empty() {
-            self.state.batch_id += 1;
-            self.state.done = 0;
-            self.state.done_bytes = 0;
-            self.state.transferred_bytes = 0;
+        if is_visible(wanted.kind) {
+            if self.state.remaining == 0 {
+                self.state.batch_id += 1;
+                self.state.done = 0;
+                self.state.done_bytes = 0;
+                self.state.transferred_bytes = 0;
+            }
+            let before = self.state.failures.len();
+            self.state
+                .failures
+                .retain(|failure| failure.blob != wanted.blob);
+            if self.state.failures.len() != before {
+                self.state.generation += 1;
+            }
+            self.state.remaining += 1;
+            self.state.remaining_bytes += wanted.size;
         }
-        let before = self.state.failures.len();
-        self.state
-            .failures
-            .retain(|failure| failure.blob != wanted.blob);
-        if self.state.failures.len() != before {
-            self.state.generation += 1;
-        }
-        self.state.remaining_bytes += wanted.size;
         self.files.insert(
             wanted.blob,
             Tracked {
@@ -840,15 +876,20 @@ impl<N: Network> Engine<N> {
                 path,
                 started,
             };
-            self.state.running.insert(blob, (0, tracked.wanted.size));
+            if is_visible(tracked.wanted.kind) {
+                self.state.running.insert(blob, (0, tracked.wanted.size));
+            }
         }
     }
 
     /// Out of the queue.
     fn take(&mut self, blob: BlobId) -> Option<Tracked> {
         let tracked = self.files.remove(&blob)?;
-        self.state.remaining_bytes -= tracked.wanted.size;
-        self.state.running.remove(&blob);
+        if is_visible(tracked.wanted.kind) {
+            self.state.remaining -= 1;
+            self.state.remaining_bytes -= tracked.wanted.size;
+            self.state.running.remove(&blob);
+        }
         Some(tracked)
     }
 
@@ -858,7 +899,9 @@ impl<N: Network> Engine<N> {
             .running
             .get(&blob)
             .map_or(0, |(received, _)| *received);
-        if let Some(tracked) = self.take(blob) {
+        if let Some(tracked) = self.take(blob)
+            && is_visible(tracked.wanted.kind)
+        {
             if matches!(tracked.phase, Phase::Running { .. }) {
                 self.state.transferred_bytes += tracked.wanted.size.saturating_sub(already);
             }
@@ -871,11 +914,12 @@ impl<N: Network> Engine<N> {
         let Some(tracked) = self.take(blob) else {
             return;
         };
-        if matches!(tracked.phase, Phase::Waiting | Phase::Asking { .. }) {
+        let visible = is_visible(tracked.wanted.kind);
+        if visible && matches!(tracked.phase, Phase::Waiting | Phase::Asking { .. }) {
             self.store.dequeued(&[blob]);
         }
-        if (tracked.sources.as_ref()).is_some_and(|sources| sources.background()) {
-            log::debug!("background download of {blob:?} failed: {reason}");
+        if !visible || (tracked.sources.as_ref()).is_some_and(|sources| sources.background()) {
+            log::debug!("silent/background download of {blob:?} failed: {reason}");
             return;
         }
         self.state.failures.push(FailedFile {
@@ -892,7 +936,7 @@ impl<N: Network> Engine<N> {
 
     async fn begin(&mut self, wanted: &Wanted, path: &Path) -> Result<bool, String> {
         let begun = self.store.begin(wanted, path).await;
-        if begun == Ok(true) {
+        if begun == Ok(true) && is_visible(wanted.kind) {
             self.state.generation += 1;
         }
         begun
@@ -910,7 +954,10 @@ impl<N: Network> Engine<N> {
 
     /// O(running + failures): the counters are kept as files change phase.
     fn publish(&mut self) {
-        self.state.remaining = self.files.len();
+        self.state.silent_active = self
+            .files
+            .values()
+            .any(|tracked| !is_visible(tracked.wanted.kind));
         self.state.cancelling = !self.stopping.is_empty();
         let state = &self.state;
         self.published.send_if_modified(|published| {
