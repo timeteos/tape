@@ -195,17 +195,31 @@ fn repeat_one_is_the_players_and_next_moves_on() {
 }
 
 #[test]
-fn history_can_be_swapped_but_only_upcoming_can_be_removed() {
+fn non_current_entries_can_be_swapped_and_removed() {
     let mut tracklist = Tracklist::new();
     tracklist.create_list(list(5), 1, None);
-    assert!(tracklist.swap(0, 3), "history can be swapped");
-    assert!(tracklist.swap(0, 3));
-    assert!(!tracklist.swap(1, 3), "the current track");
-    assert!(!tracklist.swap(2, 5), "past the end");
-    assert!(tracklist.swap(2, 4));
-    assert_eq!(tracklist.upcoming(5), vec![5, 4, 3]);
-    assert_eq!(tracklist.remove(3), Some(4));
-    assert_eq!(tracklist.remove(1), None);
+    tracklist.play_next(&[99]);
+    // Tape: [1 (history), 2 (current, head=1), 99 (queue), 3, 4, 5 (next up)]
+    assert!(tracklist.swap(0, 4), "history can be swapped");
+    assert!(tracklist.swap(0, 4));
+    assert!(!tracklist.swap(1, 4), "the current track");
+    assert!(!tracklist.swap(2, 6), "past the end");
+    assert!(tracklist.swap(3, 5));
+    assert_eq!(tracklist.upcoming(5), vec![99, 5, 4, 3]);
+
+    // Remove from Next up, then from History (head and queue shift left together).
+    assert_eq!(tracklist.remove(4), Some(4));
+    assert_eq!(tracklist.remove(1), None, "the current track");
+    assert_eq!(tracklist.remove(0), Some(1), "history can be removed");
+    assert_eq!(tracklist.head(), Some(0));
+    assert_eq!(tracklist.current(), Some(2));
+    assert_eq!(tracklist.read_history(0..5), Vec::<u32>::new());
+    assert_eq!(tracklist.read_queue(0..5), vec![99]);
+    assert_eq!(tracklist.upcoming(5), vec![99, 5, 3]);
+
+    // Remove from Queue.
+    assert_eq!(tracklist.remove(1), Some(99));
+    assert_eq!(tracklist.queue_len(), 0);
     assert_eq!(tracklist.upcoming(5), vec![5, 3]);
 }
 

@@ -283,7 +283,12 @@ pub(crate) fn album_tracks(id: &AlbumId) -> TrackQuery {
 fn artist_tracks(id: &ArtistId) -> TrackQuery {
     TrackQuery::new()
         .filter(TrackFilter::artist(id.clone()))
-        .sort([TrackSort::Album, TrackSort::TrackNumber, TrackSort::Title])
+        .sort([
+            TrackSort::AlbumYear,
+            TrackSort::Album,
+            TrackSort::TrackNumber,
+            TrackSort::Title,
+        ])
 }
 
 fn library_tracks(listing: &Listing, sort: &crate::TrackSortSpec) -> TrackQuery {

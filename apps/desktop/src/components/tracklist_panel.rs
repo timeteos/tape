@@ -363,9 +363,6 @@ impl TapeRoot {
         let head = self.tracklist_view.head;
         let is_current = head == Some(position);
         let is_history = head.is_some_and(|head| position < head);
-        let queue_start = head.map_or(0, |head| head + 1);
-        let is_in_queue =
-            position >= queue_start && position < queue_start + self.tracklist_view.queue_len;
         let paused = self
             .player_view
             .as_ref()
@@ -457,14 +454,14 @@ impl TapeRoot {
                     ),
             )
             .child(tag_button)
-            .when(is_in_queue, |this| {
+            .when(!is_current, |this| {
                 this.child(
                     div()
                         .flex_none()
                         .invisible()
                         .group_hover(group.clone(), |style| style.visible())
                         .child(ghost_icon_button(
-                            ("tracklist-queue-remove", index),
+                            ("tracklist-entry-remove", index),
                             Icon::Close,
                             cx.listener(move |this, _, _, cx| {
                                 this.dispatch(AppCommand::Playback(

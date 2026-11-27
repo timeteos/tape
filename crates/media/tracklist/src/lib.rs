@@ -483,9 +483,9 @@ impl<T: Track> Tracklist<T> {
             Ok(true)
         })
     }
-    /// Remove an upcoming entry (`p >= after_head`).
+    /// Remove any non-current entry on the tape (`p < len && Some(p) != head`).
     pub fn remove(&mut self, p: usize) -> Option<T> {
-        if p >= self.len() || p < self.after_head() {
+        if p >= self.len() || Some(p) == self.head() {
             return None;
         }
         self.edit(|c, s| {
@@ -493,6 +493,11 @@ impl<T: Track> Tracklist<T> {
             execute(c, "DELETE FROM sequence WHERE pos=?", [p as i64])?;
             shift(c, p + 1, -1)?;
             s.len -= 1;
+            if let Some(h) = s.head
+                && p < h
+            {
+                s.head = Some(h - 1);
+            }
             if s.queue_end > p {
                 s.queue_end -= 1;
             }

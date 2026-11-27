@@ -50,6 +50,7 @@ impl TapeRoot {
             .gap_1()
             .child(
                 div()
+                    .when(compact, |name| name.pr(px(28.)))
                     .text_2xl()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(t.text_primary)

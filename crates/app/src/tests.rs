@@ -4318,6 +4318,88 @@ fn an_album_page_lists_its_discs() {
 }
 
 #[test]
+fn an_artist_page_sorts_albums_by_album_year() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let track = |blob: u8, album: &str, album_artist: &str, year: Option<u32>, number: u32| {
+        let mut track = plain_track(blob);
+        track.artist = "Artist".to_owned();
+        track.album_artist = Some(album_artist.to_owned());
+        track.album = Some(album.to_owned());
+        track.year = year;
+        track.track_number = Some(number);
+        track
+    };
+    let library = open_library(&app);
+    app.inner
+        .runtime
+        .block_on(library.catalog.register_tracks_with_covers(vec![
+            (track(1, "Alpha", "Artist", Some(2020), 1), None),
+            (track(2, "Gamma", "Artist", Some(2005), 1), None),
+            (track(3, "Zeta", "Artist", Some(1998), 1), None),
+            // Two distinct albums with the same year and title (different album artists)
+            // must stay grouped contiguously in both display and playback order.
+            (track(4, "Beta", "Comp A", Some(2005), 1), None),
+            (track(5, "Beta", "Comp B", Some(2005), 1), None),
+            (track(6, "Beta", "Comp A", Some(2005), 2), None),
+            (track(7, "Beta", "Comp B", Some(2005), 2), None),
+        ]))
+        .unwrap();
+    let artist_id = app
+        .inner
+        .runtime
+        .block_on(library.catalog.tracks(tape_core::TrackQuery::new()))
+        .unwrap()[0]
+        .artist_id
+        .clone();
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::OpenArtist(artist_id.clone())),
+    );
+    let shown = wait_for(
+        view.views.catalog.updates.clone(),
+        |shown| matches!(shown, crate::CatalogViewModel::Artist { artist: page, .. } if page.id == artist_id),
+    );
+    let crate::CatalogViewModel::Artist { artist: page, .. } = shown else {
+        unreachable!()
+    };
+    let ordered: Vec<_> = page
+        .albums
+        .iter()
+        .map(|album| (album.name.as_str(), album.year, album.tracks.len()))
+        .collect();
+    assert_eq!(
+        ordered,
+        [
+            ("Zeta", Some(1998), 1),
+            ("Beta", Some(2005), 2),
+            ("Beta", Some(2005), 2),
+            ("Gamma", Some(2005), 1),
+            ("Alpha", Some(2020), 1),
+        ]
+    );
+    // Playback order must match the grouped display order without interleaving the two "Beta" albums.
+    let displayed_ids: Vec<_> = page
+        .albums
+        .iter()
+        .flat_map(|album| album.tracks.iter().map(|t| t.id.clone()))
+        .collect();
+    let playback_ids = app
+        .inner
+        .runtime
+        .block_on(
+            library
+                .catalog
+                .track_ids(crate::catalog::collection_tracks(&crate::Page::Artist(
+                    artist_id,
+                ))),
+        )
+        .unwrap();
+    assert_eq!(playback_ids, displayed_ids);
+}
+
+#[test]
 fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
     let (_dir, app, view) = app_with_two_local_tracks();
     let catalog = view.views.catalog.updates.clone();

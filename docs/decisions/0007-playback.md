@@ -118,7 +118,7 @@ The tracklist operations are:
 | `next()`, `previous()`, `jump(position)` | Move only `head` along `L`; never change tracklist order |
 | `bring_next(position)` | Move an upcoming entry to `head + 1` and make it current (native player catch-up on concurrent edits) |
 | `swap(a, b)` | Exchange any two non-current entries in `L`; `queue_end` stays put |
-| `remove(position)` | Remove an upcoming entry (`position > head`) |
+| `remove(position)` | Remove any non-current entry (`position != head`) |
 | `clear_queue()` | Remove `L[head + 1..queue_end]`; keep history, current and Next up |
 | `clear_upcoming()` (UI Clear) | Remove all upcoming entries (`L[head + 1..]`); keep history, current occurrence and playback position |
 | `clear()` | Empty all stored entries; used for a complete reset |

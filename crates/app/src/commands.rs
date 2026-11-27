@@ -239,7 +239,7 @@ pub enum PlaybackCommand {
         first: usize,
         second: usize,
     },
-    /// Remove an upcoming entry at this position of the tracklist.
+    /// Remove a non-current entry at this position of the tracklist.
     RemoveTracklistEntry {
         version: crate::TracklistVersion,
         position: usize,

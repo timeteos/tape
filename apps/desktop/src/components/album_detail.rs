@@ -56,9 +56,10 @@ impl TapeRoot {
                 div()
                     .w(px(ALBUM_ARTWORK_SIZE))
                     .when(compact, |cover| cover.max_w_full().aspect_ratio(1.))
-                    .when(!compact, |cover| cover.h(px(ALBUM_ARTWORK_SIZE)))
+                    .when(!compact, |cover| {
+                        cover.h(px(ALBUM_ARTWORK_SIZE)).rounded_lg()
+                    })
                     .flex_none()
-                    .rounded_lg()
                     .text_xl()
             },
         );
@@ -82,14 +83,17 @@ impl TapeRoot {
         let details = v_flex()
             .when(compact, |text| {
                 text.flex_grow(1.)
-                    .flex_basis(px(TEXT_MIN_WIDTH))
+                    .flex_basis(px(TEXT_MIN_WIDTH + 24.))
                     .min_w_0()
                     .max_w_full()
+                    .px(px(12.))
+                    .pt(px(12.))
             })
             .justify_center()
             .gap_2()
             .child(
                 div()
+                    .when(compact, |title| title.pr(px(28.)))
                     .text_2xl()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(t.text_primary)
@@ -180,8 +184,8 @@ impl TapeRoot {
         let album_header = div()
             .w_full()
             .flex()
-            .gap_4()
-            .when(compact, |header| header.flex_wrap())
+            .when(!compact, |header| header.px(px(12.)).gap_4())
+            .when(compact, |header| header.flex_wrap().gap_y(px(4.)))
             .child(artwork)
             .child(details);
 
@@ -232,8 +236,8 @@ impl TapeRoot {
                     .child(
                         v_flex()
                             .w_full()
-                            .when(!compact, catalog_gutters)
-                            .py(px(12.))
+                            .when(!compact, |body| catalog_gutters(body).py(px(12.)))
+                            .when(compact, |body| body.pb(px(12.)))
                             .gap_4()
                             .when(!compact, |body| {
                                 body.child(div().px(px(12.)).child(Self::detail_back_button(
@@ -242,7 +246,7 @@ impl TapeRoot {
                                     cx,
                                 )))
                             })
-                            .child(div().px(px(12.)).child(album_header))
+                            .child(album_header)
                             .child(tracks),
                     ),
             )

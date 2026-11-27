@@ -497,6 +497,7 @@ impl SqlBuilder {
 /// The fields of the `ORDER BY` of a track listing.
 fn track_order_fields(sort: &[TrackSortOrder]) -> String {
     let mut fields = Vec::new();
+    let mut album_direction = None;
     for sort in sort {
         let direction = if sort.ascending { "ASC" } else { "DESC" };
         match sort.sort {
@@ -506,12 +507,20 @@ fn track_order_fields(sort: &[TrackSortOrder]) -> String {
             }
             TrackSort::Title => fields.push(format!("tracks.title COLLATE NOCASE {direction}")),
             // An album's title is its tracks' `album`.
-            TrackSort::Album => fields.push(format!("tracks.album COLLATE NOCASE {direction}")),
+            TrackSort::Album => {
+                album_direction = Some(direction);
+                fields.push(format!("tracks.album COLLATE NOCASE {direction}"));
+            }
             TrackSort::Year => fields.push(format!("tracks.year {direction}")),
             TrackSort::AlbumYear => fields.push(format!("sort_album.year {direction}")),
             TrackSort::Artist => fields.push(format!("tracks.artist_sort {direction}")),
             TrackSort::Duration => fields.push(format!("tracks.duration_seconds {direction}")),
             TrackSort::TrackNumber => {
+                // Keep distinct albums that share a title contiguous before
+                // ordering by disc and track number.
+                if let Some(album_dir) = album_direction.take() {
+                    fields.push(format!("tracks.album_id {album_dir}"));
+                }
                 fields.push(format!("tracks.disc_number {direction}"));
                 fields.push(format!("tracks.track_number {direction}"));
             }

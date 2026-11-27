@@ -47,6 +47,11 @@ impl Model {
     }
 
     fn removed(&mut self, at: usize) {
+        if let Some(head) = self.head
+            && at < head
+        {
+            self.head = Some(head - 1);
+        }
         if self.queue_end > at {
             self.queue_end -= 1;
         }
@@ -311,7 +316,7 @@ fn step(rng: &mut StdRng, model: &mut Model, tracklist: &mut Tracklist<u32>) -> 
         }
         12 => {
             let position = any_position(rng);
-            let expected = model.is_ahead(position).then(|| {
+            let expected = (position < len && Some(position) != model.head).then(|| {
                 let track = model.tape.remove(position);
                 model.removed(position);
                 track

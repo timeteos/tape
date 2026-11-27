@@ -169,7 +169,7 @@ export async function swapTracklistEntries(
   await dispatchPlayback({ kind: "swapTracklistEntries", version, first, second });
 }
 
-/** Remove an upcoming entry at `position` at `version`. */
+/** Remove a non-current entry at `position` at `version` (including history). */
 export async function removeTracklistEntry(
   version: TracklistVersion,
   position: number,

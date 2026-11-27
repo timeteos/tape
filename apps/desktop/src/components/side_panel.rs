@@ -9,7 +9,7 @@ use tape_app::{AppCommand, CatalogCommand, Page, PanelViewModel};
 use crate::components::album_grid::{CARD_GAP, MIN_CARD_SIZE};
 use crate::components::rail::HIT_WIDTH;
 use crate::components::tooltip::Tooltip;
-use crate::components::ui::{WindowCorners, ghost_icon_button, h_flex, v_flex};
+use crate::components::ui::{WindowCorners, ghost_icon_button, v_flex};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -205,21 +205,19 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let close = h_flex()
-            .h(px(32.))
-            .flex_none()
-            .justify_end()
-            .px(px(10.))
-            .child(
-                div()
-                    .id("side-panel-close-control")
-                    .tooltip(Tooltip::builder("Close side panel".into(), Vec::new()))
-                    .child(ghost_icon_button(
-                        "close-side-panel",
-                        Icon::Close,
-                        cx.listener(|this, _, _, cx| this.close_side_panel(cx)),
-                    )),
-            );
+        let close = div()
+            .id("side-panel-close-control")
+            .absolute()
+            .top(px(8.))
+            .right(px(8.))
+            .rounded_sm()
+            .bg(t.bg_panel)
+            .tooltip(Tooltip::builder("Close side panel".into(), Vec::new()))
+            .child(ghost_icon_button(
+                "close-side-panel",
+                Icon::Close,
+                cx.listener(|this, _, _, cx| this.close_side_panel(cx)),
+            ));
         let resize_edge = div()
             .id("side-panel-resize")
             .absolute()
@@ -259,9 +257,8 @@ impl TapeRoot {
                     cx.notify();
                 }
             }))
-            .child(close)
-            .child(Self::sidebar_divider())
             .child(self.render_side_panel_item(DetailView::Panel, cx))
+            .child(close)
             .child(resize_edge)
             .into_any_element()
     }

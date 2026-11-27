@@ -306,8 +306,8 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    while browsing tags or switching catalog tabs. A tap on it opens **Now
    playing** over the tabs: the artwork, a seek bar and the transport. Its
    tracklist button opens the **Tracklist** as a second page: history, the
-   current track, Next up and the queue. A long-press on a row offers **Move
-   up** and **Move down** (and **Remove from queue** for a queued track);
+   current track, Next up and the queue. A long-press on a non-current row
+   offers **Move up**, **Move down** and **Remove from tracklist**;
    **Clear** and **Clear queue** empty the sections, and **Current** scrolls
    back to the playing track. A down button, the back
    button or a swipe down closes it. Playback never streams or downloads.

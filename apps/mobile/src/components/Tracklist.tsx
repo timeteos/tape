@@ -137,7 +137,6 @@ function following(tracklist: TracklistDto) {
 type Actions = {
   version: TracklistVersion;
   position: number;
-  removable: boolean;
   up: number | null;
   down: number | null;
   title: string;
@@ -491,12 +490,11 @@ const TracklistRow = React.memo(
     const styles = useStyles();
     const current = role === "current";
     const here = entry.file === "local";
-    const removable = role === "queue";
     // The actions of the long-press sheet, for assistive technology.
     const accessibilityActions = [
       ...(up != null ? [{ name: "moveUp", label: "Move up" }] : []),
       ...(down != null ? [{ name: "moveDown", label: "Move down" }] : []),
-      ...(removable ? [{ name: "remove", label: "Remove from queue" }] : []),
+      ...(!current ? [{ name: "remove", label: "Remove from tracklist" }] : []),
     ];
     return (
       <Pressable
@@ -533,7 +531,6 @@ const TracklistRow = React.memo(
                 onActions({
                   version,
                   position: entry.position,
-                  removable,
                   up,
                   down,
                   title: entry.title,
@@ -643,9 +640,9 @@ function RowActions({
           disabled={target?.down == null}
           onPress={() => move("down")}
         />
-        {target?.removable && (
+        {target != null && (
           <ActionRow
-            text="Remove from queue"
+            text="Remove from tracklist"
             danger
             onPress={() => {
               onClose();
