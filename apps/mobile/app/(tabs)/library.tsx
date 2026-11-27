@@ -46,6 +46,7 @@ const GROUPS = [
 ] as const satisfies readonly { kind: string; label: string; icon: SharedIconName }[];
 type Group = (typeof GROUPS)[number]["kind"];
 type Destination = { kind: Group } | { kind: "tag"; id: string };
+type ListingData = Extract<LibraryDataDto, { kind: Group }>;
 
 /** A tag's own order of its songs: it has no direction. */
 const TAG_ORDER_SORT = { value: "tagOrder", label: "Order", directionless: true } as const;
@@ -99,7 +100,6 @@ export default function LibraryScreen() {
   }
   const localOnly = snapshot?.library.localOnly ?? false;
   const catalogVersion = snapshot?.library.version ?? null;
-  const scrollKey = snapshot?.library.scrollKey ?? null;
   /** Opens a listing, with `withPage` open over it. */
   const open = useCallback((next: Destination, withPage: CatalogPageTarget | null = null) => {
     setPage(withPage);
@@ -172,6 +172,25 @@ export default function LibraryScreen() {
       ? data : null
     : destination && listingTags === null && data?.kind === destination.kind ? data : null;
   const destinationKey = destination?.kind === "tag" ? `tag:${destination.id}` : destination?.kind;
+  const view = snapshot?.library;
+  const scrollKey = view?.scrollKey;
+  const [lastListing, setLastListing] = useState<{
+    key: string;
+    data: ListingData;
+    view: LibraryViewDto;
+    scrollKey: string;
+  } | null>(null);
+  // Another tab can replace the shared catalog while this destination stays
+  // open. Keep its list mounted so the native scroll position survives.
+  const liveListing = destinationKey != null && listing != null && view != null && scrollKey != null;
+  const unavailable = destination?.kind === "tag" && ready && !tag;
+  const savedListing = lastListing?.key === destinationKey && ready &&
+    (liveListing || (!unavailable && actionError == null)) ? lastListing : null;
+  if (liveListing && (lastListing?.view !== view || lastListing.key !== destinationKey)) {
+    setLastListing({ key: destinationKey, data: listing, view, scrollKey });
+  } else if (!liveListing && savedListing == null && lastListing != null) {
+    setLastListing(null);
+  }
   const error = actionError ?? snapshot?.status.lastError ?? app.error;
   const player = snapshot?.player;
   const playTrack = (track: TrackRowDto) => runAction(() => tapeMobileClient.playTrack(track.id));
@@ -232,7 +251,7 @@ export default function LibraryScreen() {
         {destination ? (
           <View key={destinationKey} style={styles.routed}>
             {/* The listing slides in once its rows are there. */}
-            <PageReady ready={listing != null || actionError != null} />
+            <PageReady ready={savedListing != null || actionError != null || unavailable} />
             <PageLayers
               onBack={closePage}
               under={
@@ -258,24 +277,24 @@ export default function LibraryScreen() {
                       <MoreButton label={`${tag.name} actions`} onPress={(event) => setMenu(menuAt(tagSubject(tag), event))} />
                     ) : null}</>}
                   />
-                  {listing && snapshot && catalogVersion != null && scrollKey != null ? (
+                  {savedListing ? (
                     <LibraryListing
                       key={destinationKey}
-                      listing={listing}
-                      catalogVersion={catalogVersion}
-                      scrollKey={scrollKey}
-                      localOnly={localOnly}
-                      header={snapshot.library.header}
+                      listing={savedListing.data}
+                      catalogVersion={savedListing.view.version}
+                      scrollKey={savedListing.scrollKey}
+                      localOnly={savedListing.view.localOnly}
+                      header={savedListing.view.header}
                       tag={tag}
                       scrollMemory={scrollMemory}
-                      covered={page != null || focus !== "here"}
+                      covered={!liveListing || page != null || focus !== "here"}
                       currentTrackId={player?.trackId ?? null}
                       onPlay={playTrack}
                       runAction={runAction}
                       onOpen={openPage}
                       onMenu={setMenu}
                     />
-                  ) : page ? null : actionError || (destination.kind === "tag" && snapshot && !tag) ? (
+                  ) : page ? null : actionError || unavailable ? (
                     <View style={styles.centered}>
                       <Text accessibilityRole="alert" style={styles.error}>{actionError ?? "This tag is no longer available."}</Text>
                       {tag || destination.kind !== "tag" ? (
@@ -337,7 +356,7 @@ function LibraryListing({
   listing, catalogVersion, scrollKey, localOnly, header, tag, scrollMemory, covered, currentTrackId,
   onPlay, runAction, onOpen, onMenu,
 }: {
-  listing: Extract<LibraryDataDto, { kind: Group }>;
+  listing: ListingData;
   catalogVersion: CatalogVersion;
   scrollKey: string;
   localOnly: boolean;
@@ -378,7 +397,12 @@ function LibraryListing({
     onVisibleRangeChange: requestRange,
   };
   return (
-    <View style={styles.catalog}>
+    <View
+      style={styles.catalog}
+      pointerEvents={covered ? "none" : "auto"}
+      accessibilityElementsHidden={covered}
+      importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
+    >
       {listing.kind === "track" ? (
         <VirtualizedTrackList {...common} trackData={listing} currentTrackId={currentTrackId}
           onPlay={onPlay} onLongPress={(track, event) => onMenu(menuAt(trackSubject(track), event))} />
