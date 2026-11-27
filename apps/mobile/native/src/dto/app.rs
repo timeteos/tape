@@ -67,7 +67,6 @@ pub struct NotificationSettingsDto {
     pub permission: String,
     pub pending: bool,
     pub download_errors: bool,
-    pub now_playing: bool,
 }
 
 /// The theme this device chose (`tape_app::ThemeChoice`, the desktop's
@@ -182,7 +181,6 @@ impl NotificationSettingsDto {
             .into(),
             pending: status.notification_permission_pending,
             download_errors: preferences.download_errors,
-            now_playing: preferences.now_playing,
         }
     }
 }

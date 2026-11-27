@@ -158,11 +158,29 @@ impl AppStore {
         }
     }
 
+    fn is_artwork_path(&self, blob: &BlobId, path: &Path) -> bool {
+        path.parent()
+            .is_some_and(|parent| self.paths.artwork_original_path(blob, None).parent() == Some(parent))
+    }
+
+    fn in_progress_entry(&self, file: StoredFile) -> InProgress {
+        let kind = if self.is_artwork_path(&file.blob, &file.path) {
+            FileKind::Artwork
+        } else {
+            FileKind::Audio
+        };
+        InProgress {
+            blob: file.blob,
+            kind,
+            path: file.path,
+            size: file.size,
+        }
+    }
+
     /// Thumbnails make covers quick to show; the original is enough without
     /// them.
     async fn make_thumbnails(&self, blob: BlobId, path: &Path) {
-        let extension = path.extension().and_then(|extension| extension.to_str());
-        if self.path(blob, FileKind::Artwork, extension) != path {
+        if !self.is_artwork_path(&blob, path) {
             return;
         }
         let Ok(metadata) = tokio::fs::metadata(path).await else {
@@ -279,7 +297,7 @@ impl Store for AppStore {
     fn downloading(&self, blob: BlobId) -> TransferFuture<'_, Option<InProgress>> {
         Box::pin(async move {
             let file = self.files.get(blob).await.ok()??;
-            (file.status == Status::Downloading).then(|| in_progress(file))
+            (file.status == Status::Downloading).then(|| self.in_progress_entry(file))
         })
     }
 
@@ -290,7 +308,7 @@ impl Store for AppStore {
                 .await
                 .unwrap_or_default()
                 .into_iter()
-                .map(in_progress)
+                .map(|file| self.in_progress_entry(file))
                 .collect()
         })
     }
@@ -325,14 +343,6 @@ impl Store for AppStore {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&blob);
         let _ = self.changes.send(RowChange::Began(blob));
-    }
-}
-
-fn in_progress(file: StoredFile) -> InProgress {
-    InProgress {
-        blob: file.blob,
-        path: file.path,
-        size: file.size,
     }
 }
 

@@ -686,7 +686,7 @@ const useStyles = makeStyles((colors) => ({
     paddingHorizontal: 10,
   },
   // A round 36 button, as the header's sort button, its rim on the gutter.
-  more: { alignItems: "center", height: 36, justifyContent: "center", marginRight: 10, width: 36 },
+  more: { alignItems: "center", borderRadius: 18, height: 36, justifyContent: "center", marginRight: 10, width: 36 },
   multiline: { minHeight: 96, paddingTop: 10, textAlignVertical: "top" },
   problem: { color: colors.error, fontSize: 12 },
   create: { alignItems: "center", backgroundColor: colors.accent, borderRadius: 8, justifyContent: "center", minHeight: 40 },

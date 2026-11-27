@@ -573,11 +573,14 @@ is that of the screen, not of the queue.
   some or all from the counts, and while `downloading > 0` a ring at
   `local_bytes / bytes`: it moves per file, not per byte (a track's ring
   moves per byte, from `running`).
-- `DownloadsViewModel`: `active` (files remain, or failures not dismissed),
-  `remaining`, `remaining_bytes`, `done`, `done_bytes`, `running` (blob,
-  title, received, size), `failures` (blob, title, reason, device names for
-  peer ids), `paused`, and `message` (the last request's or removal's
-  outcome). Titles are looked up once per file shown (a cover: its album's).
+- `DownloadsViewModel`: audio downloads only (covers download silently
+  without UI indicators, failure entries, or OS download notifications, while
+  still bumping `generation` on completion so views reload artwork). `active`
+  (audio files remain, or failures not dismissed), `remaining`,
+  `remaining_bytes`, `done`, `done_bytes`, `running` (blob, title, received,
+  size), `failures` (blob, title, reason, device names for peer ids), `paused`,
+  and `message` (the last request's or removal's outcome). Titles are looked up
+  once per track shown.
 
 **Commands and plans.**
 

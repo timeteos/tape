@@ -50,6 +50,7 @@ internal class DownloadNotifications private constructor(private val context: Co
     }
 
     @Synchronized fun register(jobs: List<Pair<String, Long>>) {
+        if (jobs.isEmpty()) return
         jobs.forEach { (id, size) -> progress.register(id, size) }
         save()
     }

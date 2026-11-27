@@ -43,9 +43,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("unknown app '{}'; expected 'tape'", args.app).into());
     }
 
-    let db_path = args.db.unwrap_or_else(default_device_db_path);
-    log::info!("using device database {}", db_path.display());
+    let db_path = args.db.clone().unwrap_or_else(default_device_db_path);
+    let files_dir = tape_ui::files_dir::resolve(&db_path, args.db.is_some());
+    log::info!(
+        "using device database {} (files: {})",
+        db_path.display(),
+        files_dir.current.display()
+    );
     let mut config = TapeAppConfig::new(args.machine_id.unwrap_or_else(machine_id), db_path);
+    config.files_path = files_dir.current.clone();
     config.sync = !args.offline;
     config.opens_on_home = true;
     config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
@@ -62,7 +68,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             ..TapeAppServices::default()
         },
     )?;
-    tape_ui::run(app)?;
+    tape_ui::run(app, files_dir)?;
     Ok(())
 }
 

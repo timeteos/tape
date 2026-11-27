@@ -53,6 +53,7 @@ pub struct Wanted {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InProgress {
     pub blob: BlobId,
+    pub kind: FileKind,
     pub path: PathBuf,
     pub size: u64,
 }

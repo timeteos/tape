@@ -78,6 +78,7 @@ impl Server {
             url: self.url(token, self.blob),
             destination: self.dir.path().join("downloads").join(name),
             size: self.bytes.len() as u64,
+            silent: false,
         }
     }
 }

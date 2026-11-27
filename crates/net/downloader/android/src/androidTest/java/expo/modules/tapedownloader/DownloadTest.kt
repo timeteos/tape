@@ -40,8 +40,8 @@ class DownloadTest {
         server.shutdown()
         folder.deleteRecursively()
     }
-    private fun job(size: Long, name: String = UUID.randomUUID().toString()) = DownloadJob(
-        "blake3:${name.replace("-", "").repeat(2)}", server.url("/t/token/blob").toString(), File(folder, name).absolutePath, size)
+    private fun job(size: Long, name: String = UUID.randomUUID().toString(), silent: Boolean = false) = DownloadJob(
+        "blake3:${name.replace("-", "").repeat(2)}", server.url("/t/token/blob").toString(), File(folder, name).absolutePath, size, silent)
     private fun outcome(): Outcome = requireNotNull(outcomes.poll(30, TimeUnit.SECONDS)) { "no download outcome" }
     private fun waitFor(condition: () -> Boolean) {
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
@@ -319,6 +319,21 @@ class DownloadTest {
         assertFalse(ended.success)
         assertFalse(File(job.destination).exists())
         assertEquals(1, server.requestCount)
+    }
+    @Test fun silentDownloadsShowNoNotificationOrProgress() {
+        val size = 32 * 1024L
+        server.enqueue(MockResponse().setBody("x".repeat(size.toInt()))
+            .throttleBody(4096, 50, TimeUnit.MILLISECONDS))
+        val cover = job(size).copy(silent = true)
+        val notifications = DownloadNotifications.get(context)
+        val beforeTotal = notifications.snapshot().total
+        assertTrue(controller.submit(listOf(cover)).isEmpty())
+        val manager = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE)
+            as android.app.NotificationManager
+        assertTrue(manager.activeNotifications.none { it.id == DownloadNotifications.ID })
+        assertEquals(Outcome(cover.id, true, ""), outcome())
+        assertEquals(beforeTotal, notifications.snapshot().total)
+        assertTrue(manager.activeNotifications.none { it.id == DownloadNotifications.ID })
     }
     @Test fun outcomeSurvivesHostRestartAndIsNotDeliveredTwice() {
         server.enqueue(MockResponse().setBody("music").setBodyDelay(500, TimeUnit.MILLISECONDS))

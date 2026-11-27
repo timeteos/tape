@@ -1,16 +1,19 @@
 //! Device settings with selectable descriptions and status messages.
 
 use gpui::prelude::*;
-use gpui::{Context, ElementId, FontWeight, SharedString, Window, div, px};
+use gpui::{Context, ElementId, FontWeight, PathPromptOptions, SharedString, Window, div, px};
+use std::path::PathBuf;
 use tape_app::{
     AppCommand, DeviceSettingsChange, FileCommand, NotificationCommand, NotificationPermission,
     OnboardingCommand, RailSide, RowDensity, TapeMode, TextSize, ThemeChoice, TrackColumn,
 };
 
+use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{
     OnClick, card, checkbox, chip, dialog_footer, dialog_header, h_flex, modal_layer, muted_text,
-    secondary_button, v_flex, warning_note,
+    primary_button, secondary_button, v_flex, warning_note,
 };
+use crate::files_dir;
 use crate::helpers::format_bytes;
 use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
@@ -126,6 +129,7 @@ impl TapeRoot {
                     .child(appearance)
                     .child(browsing)
                     .child(self.download_settings(cx))
+                    .child(self.files_dir_settings(cx))
                     .child(self.notification_settings(cx)),
             )
             .child(dialog_footer(
@@ -282,6 +286,140 @@ impl TapeRoot {
         ))
     }
 
+    fn files_dir_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let current = self.files_dir.current.display().to_string();
+        let description = if self.files_dir.overridden_by_cli {
+            format!("{current} (overridden by --db)")
+        } else {
+            current
+        };
+        let control = if self.files_dir.overridden_by_cli {
+            muted_text("files-dir-locked", "Managed externally").into_any_element()
+        } else {
+            let mut buttons = h_flex().gap_1p5();
+            if !self.files_dir.is_default() {
+                let default = self.files_dir.default.clone();
+                buttons = buttons.child(secondary_button(
+                    "reset-files-dir",
+                    "Reset",
+                    Some(Box::new(cx.listener(move |this, _, window, cx| {
+                        this.request_files_dir_change(default.clone(), window, cx);
+                    }))),
+                ));
+            }
+            buttons
+                .child(secondary_button(
+                    "change-files-dir",
+                    "Change…",
+                    Some(Box::new(cx.listener(|this, _, window, cx| {
+                        this.pick_files_dir(window, cx);
+                    }))),
+                ))
+                .into_any_element()
+        };
+        section(
+            "Files",
+            [row("Files folder", Some(description.as_str()), control)],
+        )
+        .children(self.files_dir_error.clone().map(warning_note))
+    }
+
+    fn pick_files_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files_dir_error = None;
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose files folder".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let folder = match receiver.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Err(error)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.files_dir_error = Some(error.to_string());
+                        cx.notify();
+                    });
+                    return;
+                }
+                _ => return,
+            };
+            if let Some(folder) = folder {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.request_files_dir_change(folder, window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn request_files_dir_change(
+        &mut self,
+        target: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match files_dir::validate_target(&self.files_dir.current, &target) {
+            Ok(()) => {
+                self.files_dir_error = None;
+                self.open_overlay(Overlay::ConfirmFilesDir(target), window, cx);
+            }
+            Err(error) => {
+                self.files_dir_error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn render_files_dir_modal(
+        &self,
+        target: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        let close = |cx: &mut Context<Self>| {
+            Box::new(cx.listener(|this, _, window, cx| this.close_overlay(window, cx))) as OnClick
+        };
+        let confirmed = target.to_path_buf();
+        let body = format!(
+            "Move downloaded audio and artwork files to:\n{}\n\n\
+             Tape will restart to apply the change.",
+            target.display()
+        );
+        let card = card(460.)
+            .child(dialog_header("Move files folder?", None::<&str>, None))
+            .child(
+                div()
+                    .id("files-dir-confirm-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .text_color(t.text_muted)
+                    .child(selectable_text("files-dir-confirm-text", body)),
+            )
+            .child(dialog_footer(
+                None,
+                [
+                    secondary_button("files-dir-cancel", "Cancel", Some(close(cx))),
+                    primary_button(
+                        "files-dir-confirm",
+                        "Move and restart",
+                        Some(Box::new(cx.listener(move |this, _, window, cx| {
+                            match this.files_dir.schedule_move(&confirmed) {
+                                Ok(()) => cx.restart(),
+                                Err(error) => {
+                                    this.close_overlay(window, cx);
+                                    this.files_dir_error = Some(error);
+                                    cx.notify();
+                                }
+                            }
+                        }))),
+                    ),
+                ],
+            ));
+        modal_layer("files-dir-modal", card, Some(close(cx)))
+    }
+
     fn notification_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
         use NotificationPermission as Permission;
         let permission = self.status_view.notification_permission;
@@ -374,14 +512,14 @@ fn section(title: &'static str, rows: impl IntoIterator<Item = gpui::AnyElement>
 /// left, its control at the right.
 fn row(
     label: &'static str,
-    description: Option<&'static str>,
+    description: Option<&str>,
     control: gpui::AnyElement,
 ) -> gpui::AnyElement {
     h_flex()
         .gap_4()
         .px(px(12.))
         .py(px(8.))
-        .child(label_block(label, description))
+        .child(label_block(label, description.map(|text| text.to_owned().into())))
         .child(div().flex_none().max_w(px(300.)).child(control))
         .into_any_element()
 }
@@ -401,13 +539,13 @@ fn check_row(
         .py(px(8.))
         .cursor_pointer()
         .hover(|style| style.bg(theme().ghost_hover))
-        .child(label_block(label, description))
+        .child(label_block(label, description.map(SharedString::from)))
         .child(checkbox(checked))
         .on_click(on_click)
         .into_any_element()
 }
 
-fn label_block(label: &'static str, description: Option<&'static str>) -> gpui::Div {
+fn label_block(label: &'static str, description: Option<SharedString>) -> gpui::Div {
     v_flex()
         .flex_1()
         .min_w_0()

@@ -379,7 +379,6 @@ export type NotificationSettingsDto = {
   permission: "granted" | "notRequired" | "notDetermined" | "denied" | "unsupported" | "unknown";
   pending: boolean;
   downloadErrors: boolean;
-  nowPlaying: boolean;
 };
 
 export type SearchArtistDto = {

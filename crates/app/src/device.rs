@@ -70,7 +70,7 @@ impl Device {
         services: &TapeAppServices,
     ) -> AppResult<Self> {
         log::info!("opening config store {}", config.db_path.display());
-        let store = ConfigStore::open(config.db_path.clone())
+        let store = ConfigStore::open_with_files(config.db_path.clone(), config.files_path.clone())
             .await
             .map_err(|error| AppError::Failed(format!("failed to open config store: {error}")))?;
         let settings = RuntimeNode::named("device.settings", store.device_settings().await);

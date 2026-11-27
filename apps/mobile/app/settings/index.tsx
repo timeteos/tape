@@ -188,13 +188,7 @@ export default function Settings() {
                 <SwitchRow
                   label="Download errors"
                   value={notifications.downloadErrors}
-                  onChange={(enabled) => void run(() => tapeMobileClient.setNotificationPreferences(enabled, null))}
-                />
-                <SwitchRow
-                  label="Track changes"
-                  detail="While Tape is in the background"
-                  value={notifications.nowPlaying}
-                  onChange={(enabled) => void run(() => tapeMobileClient.setNotificationPreferences(null, enabled))}
+                  onChange={(enabled) => void run(() => tapeMobileClient.setNotificationPreferences(enabled))}
                 />
               </Section>
             ) : null}

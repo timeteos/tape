@@ -207,15 +207,11 @@ impl MobileBridge {
             NotificationCommand::RefreshNotificationPermission,
         ))
     }
-    pub fn set_notification_preferences(
-        &self,
-        download_errors: Option<bool>,
-        now_playing: Option<bool>,
-    ) -> MobileBridgeResult<()> {
+    pub fn set_notification_preferences(&self, download_errors: bool) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::UpdateDeviceSettings(
             DeviceSettingsChange::Notifications {
-                download_errors,
-                now_playing,
+                download_errors: Some(download_errors),
+                now_playing: None,
             },
         ))
     }

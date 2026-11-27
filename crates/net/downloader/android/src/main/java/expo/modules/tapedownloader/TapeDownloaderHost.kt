@@ -26,7 +26,7 @@ object TapeDownloaderHost : DownloaderHost {
             { blob, bytes -> downloaderProgress(token, blob, bytes.toULong()) })
     }
     override fun submit(token: Long, jobs: List<NativeJob>): List<DownloadOutcome> =
-        controller.submit(jobs.map { DownloadJob(it.id, it.url, it.destination, it.size.toLong()) })
+        controller.submit(jobs.map { DownloadJob(it.id, it.url, it.destination, it.size.toLong(), it.silent) })
             .map(::native)
     override fun cancel(token: Long, ids: List<String>) { controller.cancel(ids) }
     override fun active(token: Long): List<String>? = controller.active()

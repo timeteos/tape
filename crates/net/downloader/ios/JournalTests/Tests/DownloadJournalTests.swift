@@ -42,7 +42,7 @@ final class DownloadJournalTests: XCTestCase {
       }
     }
     @discardableResult func submit() -> String {
-      execute(state.submit(id: "blob", destination: "/destination", size: 7, url: "https://peer/t/blob"))
+      execute(state.submit(id: "blob", destination: "/destination", size: 7, url: "https://peer/t/blob", silent: false))
       return state.entries.values.first(where: { $0.phase == .running })?.attempt ?? ""
     }
     func cancel() { execute(state.cancel(ids: ["blob"])) }
@@ -82,7 +82,7 @@ final class DownloadJournalTests: XCTestCase {
   func testKillBeforePersistLeavesNoRunningEntry() {
     let h = Harness()
     guard case .create(let entry) = h.state.submit(id: "blob", destination: "/destination",
-      size: 7, url: "https://peer/t/blob").first! else { return XCTFail("create expected") }
+      size: 7, url: "https://peer/t/blob", silent: false).first! else { return XCTFail("create expected") }
     _ = h.state.taskCreated(entry) // suspended task tagged, persistence not executed
     XCTAssertTrue(h.state.entries.isEmpty)
     XCTAssertNil(h.disk)
@@ -158,9 +158,15 @@ final class DownloadJournalTests: XCTestCase {
     XCTAssertEqual(h.outcomes.map(\.reason), ["offline", "offline"])
   }
   func testOldAndUnreadableJournalsAreRejected() {
-    for text in ["{}", "{\"version\":2,\"entries\":{}}", "garbage"] {
+    for text in ["{}", "{\"version\":2,\"entries\":{}}", "{\"version\":3,\"entries\":{}}", "garbage"] {
       XCTAssertThrowsError(try DownloadJournal.restore(Data(text.utf8)))
     }
+  }
+  func testSilentFlagPersistsAcrossRestore() throws {
+    let h = Harness()
+    h.execute(h.state.submit(id: "cover", destination: "/cover", size: 7, url: "https://peer/t/cover", silent: true))
+    let restored = try DownloadJournal.restore(h.disk!)
+    XCTAssertEqual(restored.entries.values.first?.silent, true)
   }
   func testResponseValidationDiscardsInvalidFilesWithoutMoving() {
     for (status, response, bytes, reason) in [
@@ -191,7 +197,7 @@ final class DownloadJournalTests: XCTestCase {
   }
   func testMultipleMissingTasksSettleOnceEach() {
     let h = Harness(); _ = h.submit()
-    h.execute(h.state.submit(id: "second", destination: "/second", size: 7, url: "https://peer/t/second"))
+    h.execute(h.state.submit(id: "second", destination: "/second", size: 7, url: "https://peer/t/second", silent: false))
     h.execute(h.state.reconcile([], now: 0))
     h.execute(h.state.tick(now: 10))
     h.retry()

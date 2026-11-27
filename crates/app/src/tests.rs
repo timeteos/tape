@@ -2356,7 +2356,11 @@ fn joining_a_library_downloads_its_covers_and_nothing_else() {
     });
     std::thread::sleep(Duration::from_millis(500));
     assert!(file_row(&phone, audio).is_none(), "the audio came too");
-    assert_eq!(downloaded(&phone).0, 1);
+    // Covers download silently: no download indicator or audio count, while generation bumps.
+    let (done, first_generation) = downloaded(&phone);
+    assert_eq!(done, 0);
+    assert!(first_generation > 0);
+    assert!(!phone_view.views.downloads.updates.borrow().active);
     // The laptop has every cover: nothing was requested there.
     assert_eq!(downloaded(&laptop), (0, 0));
 
@@ -2371,8 +2375,11 @@ fn joining_a_library_downloads_its_covers_and_nothing_else() {
     until_synced("the cover back on the phone", || has_file(&phone, cover));
     std::thread::sleep(Duration::from_millis(500));
     assert!(file_row(&phone, audio).is_none(), "the audio came too");
-    // A new batch: the cover alone.
-    assert_eq!(downloaded(&phone).0, 1);
+    // Still silent: no audio count, while generation advances again.
+    let (done, second_generation) = downloaded(&phone);
+    assert_eq!(done, 0);
+    assert!(second_generation > first_generation);
+    assert!(!phone_view.views.downloads.updates.borrow().active);
 
     // An actual lost file is restored even when its storage row remains.
     let file = file_row(&phone, cover).unwrap();
@@ -2637,7 +2644,10 @@ fn files_left_being_written_are_settled_at_start_without_network() {
         .build()
         .unwrap();
     let files = runtime
-        .block_on(tape_storage::Storage::open(&app_dir.join("tape.db")))
+        .block_on(tape_storage::Storage::open(
+            &app_dir.join("tape.db"),
+            &app_dir.join("files"),
+        ))
         .unwrap();
     let present = runtime
         .block_on(files.with_status(tape_storage::Status::Present))

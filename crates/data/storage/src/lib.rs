@@ -13,10 +13,10 @@
 //! Every file is in the app's own folders: downloads, the copies made at
 //! import, covers (ADR 0006).
 //!
-//! The data root is the folder of the device database. A path inside it is
-//! stored relative to it, so that the data folder can move (iOS moves it
-//! when the app is installed over itself); any other path is stored
-//! absolute. Callers only see absolute paths.
+//! Paths inside the files folder (`files_root`) are stored relative to it, so
+//! the blobs folder can move (both on iOS reinstalls and when the user changes
+//! the desktop files folder); any other path is stored absolute. Callers only
+//! see absolute paths.
 //!
 //! The device database also remembers the sources imported on this device
 //! ([`ImportedSource`]), so that importing a folder again skips the files
@@ -118,10 +118,12 @@ pub struct Storage {
 }
 
 impl Storage {
-    pub async fn open(path: &Path) -> StorageResult<Self> {
+    pub async fn open(path: &Path, files_root: &Path) -> StorageResult<Self> {
         let db = schema::open(path).await?;
-        let root = path.parent().map(Path::to_owned).unwrap_or_default();
-        Ok(Self { db, root })
+        Ok(Self {
+            db,
+            root: files_root.to_owned(),
+        })
     }
 
     pub fn database(&self) -> &Db {

@@ -2,6 +2,7 @@
 
 mod assets;
 mod components;
+pub mod files_dir;
 mod helpers;
 mod icons;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -80,7 +81,7 @@ actions!(tape_ui, [ToggleFrameOverlay, ResetFrameOverlayStats]);
 
 pub const DESKTOP_APP_ID: &str = "com.timo_obrecht.tape";
 
-pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
+pub fn run(app_shell: TapeApp, files_dir: files_dir::FilesDirConfig) -> Result<(), UiError> {
     gpui_platform::application()
         .with_assets(UiAssets::new())
         .run(move |cx: &mut App| {
@@ -174,7 +175,7 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                     #[cfg(feature = "frame-overlay")]
                     window.set_debug_frame_overlay_mode(gpui::DebugFrameOverlayMode::Full);
                     app_shell.set_window_active(window.is_window_active());
-                    let view = cx.new(|cx| TapeRoot::new(app_shell, cx));
+                    let view = cx.new(|cx| TapeRoot::new(app_shell, files_dir, cx));
                     view.focus_handle(cx).focus(window, cx);
                     // Restore focus to the nearest surviving ancestor when
                     // an input or selectable text leaves the element tree.

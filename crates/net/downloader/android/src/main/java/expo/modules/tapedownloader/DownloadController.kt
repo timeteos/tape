@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-internal data class DownloadJob(val id: String, val url: String, val destination: String, val size: Long)
+internal data class DownloadJob(val id: String, val url: String, val destination: String, val size: Long, val silent: Boolean)
 /** `kind` (a [FailureKind]) says whose side a failure was on; unused on success. */
 internal data class Outcome(val id: String, val success: Boolean, val reason: String,
                             val kind: String = FailureKind.PEER)
@@ -86,7 +86,8 @@ internal class DownloadController(context: Context) {
                 require(job.size >= 0 && File(job.destination).isAbsolute)
                 val request = OneTimeWorkRequestBuilder<DownloadWorker>()
                     .setInputData(workDataOf(DownloadWorker.BLOB to job.id, DownloadWorker.URL to job.url,
-                        DownloadWorker.DESTINATION to job.destination, DownloadWorker.SIZE to job.size))
+                        DownloadWorker.DESTINATION to job.destination, DownloadWorker.SIZE to job.size,
+                        DownloadWorker.SILENT to job.silent))
                     .addTag(DownloadWorker.TAG).addTag(DownloadWorker.BLOB_TAG + job.id)
                     .addTag(DownloadWorker.PATH_TAG + job.destination)
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
@@ -97,14 +98,17 @@ internal class DownloadController(context: Context) {
                 null
             }
         }
-        // Register the entire submission before any worker starts: queued files
+        // Register non-silent submissions before any worker starts: queued files
         // contribute to the denominator, not only the three currently copying.
-        notifications.register(requests.map { (job, request) -> request.id.toString() to job.size })
+        notifications.register(
+            requests.filterNot { (job, _) -> job.silent }
+                .map { (job, request) -> request.id.toString() to job.size }
+        )
         for ((job, request) in requests) {
             try {
                 work.enqueueUniqueWork(job.id, ExistingWorkPolicy.KEEP, request).result.get()
             } catch (error: Exception) {
-                notifications.failed(request.id.toString())
+                if (!job.silent) notifications.failed(request.id.toString())
                 failures.add(Outcome(job.id, false, error.message ?: "could not enqueue download", FailureKind.LOCAL))
             }
         }

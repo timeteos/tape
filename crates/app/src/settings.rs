@@ -325,10 +325,12 @@ pub struct NotificationPreferences {
 }
 
 impl Default for NotificationPreferences {
+    /// Track-change notifications are off on mobile: phones already show the
+    /// playing track in the system media controls.
     fn default() -> Self {
         Self {
             download_errors: true,
-            now_playing: true,
+            now_playing: !cfg!(any(target_os = "ios", target_os = "android")),
         }
     }
 }

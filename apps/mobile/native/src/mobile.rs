@@ -407,12 +407,9 @@ pub fn native_refresh_notification_permission() -> MobileBridgeResult<()> {
     })
 }
 #[uniffi::export]
-pub fn native_set_notification_preferences(
-    download_errors: Option<bool>,
-    now_playing: Option<bool>,
-) -> MobileBridgeResult<()> {
+pub fn native_set_notification_preferences(download_errors: bool) -> MobileBridgeResult<()> {
     run_catching("nativeSetNotificationPreferences", || {
-        with_bridge(|bridge| bridge.set_notification_preferences(download_errors, now_playing))
+        with_bridge(|bridge| bridge.set_notification_preferences(download_errors))
     })
 }
 
