@@ -82,8 +82,7 @@ impl TapeRoot {
             .and_then(|selected| self.tags_view.tags.iter().find(|tag| tag.id == selected[0]));
         // Inside the gutters, padded as the sort row under it, with no line
         // between them.
-        let play = self.render_play_buttons("content-play", totals.downloaded_bytes > 0, None, cx);
-        let heading = |title, large| {
+        let heading = |large| {
             div()
                 .min_w_0()
                 .truncate()
@@ -91,9 +90,43 @@ impl TapeRoot {
                 .when(!large, |title| title.text_size(rems(15. / 16.)))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(t.text_primary)
-                .child(title)
+                .child(title.clone())
         };
-        let row = h_flex().w_full().flex_none().px(px(12.));
+        let row = || h_flex().w_full().flex_none().px(px(12.));
+        let play = |cx: &mut Context<Self>| {
+            self.render_play_buttons("content-play", totals.downloaded_bytes > 0, None, cx)
+        };
+        let compact_row = |folded, cx: &mut Context<Self>| {
+            row()
+                .h(px(if folded { FOLDED_HEIGHT } else { 40. }))
+                .gap_3()
+                .when(folded, |row| {
+                    row.children(tag.map(|tag| self.render_tag_thumbnail(tag)))
+                })
+                .child(heading(false))
+                .children(self.render_listing_summary())
+                .child(div().flex_1())
+                .child(play(cx))
+        };
+        let open_row = |cx: &mut Context<Self>| {
+            let row = row().py(px(12.)).gap_4();
+            let play = play(cx);
+            if let Some((tag, header)) = tag.zip(self.tag_header.as_ref()) {
+                let size = self.tag_artwork_size(window);
+                row.child(self.render_tag_artwork(tag, size, cx))
+                    .child(self.render_tag_header_edit(header, play, window, cx))
+            } else {
+                row.child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .child(heading(true))
+                        .children(self.render_listing_summary())
+                        .child(play),
+                )
+            }
+        };
         let folded = selected.is_some() && self.content_header_minimized(window, cx);
         // A fold or an opening animates; a header that shows with its view
         // (another tag's included) does not.
@@ -115,76 +148,61 @@ impl TapeRoot {
             }
         });
         self.tag_header_fold.set(fold);
-        let row = if folded {
-            // Scrolled into the tracks: the header is one line, so that the
-            // list has the room. Back at the top, it opens again.
-            row.h(px(FOLDED_HEIGHT))
-                .gap_3()
-                .children(tag.map(|tag| self.render_tag_thumbnail(tag)))
-                .child(heading(title, false))
-                .children(self.render_listing_summary())
-                .child(div().flex_1())
-                .child(play)
-        } else if selected.is_none() {
-            row.h(px(40.))
-                .gap_3()
-                .child(heading(title, false))
-                .children(self.render_listing_summary())
-                .child(div().flex_1())
-                .child(play)
-        } else {
-            let row = row.py(px(12.)).gap_4();
-            if let Some((tag, header)) = tag.zip(self.tag_header.as_ref()) {
-                let size = self.tag_artwork_size(window);
-                row.child(self.render_tag_artwork(tag, size, cx))
-                    .child(self.render_tag_header_edit(header, play, window, cx))
+        let row = if fold.is_some_and(|fold| fold.moved) {
+            // The expanded header fits the padded artwork or the summary and play buttons.
+            let open_height = if tag.is_some() && self.tag_header.is_some() {
+                self.tag_artwork_size(window) + 24.
             } else {
-                row.child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
-                        .child(heading(title, true))
-                        .children(self.render_listing_summary())
-                        .child(play),
-                )
-            }
-        };
-        // The open header's height, about: one tag's picture, padded, or the
-        // title, summary and Play buttons of several tags or of Untagged.
-        let open_height = if tag.is_some() && self.tag_header.is_some() {
-            self.tag_artwork_size(window) + 24.
-        } else {
-            OPEN_TEXT_HEIGHT
-        };
-        let row = match fold {
-            Some(HeaderFold {
-                folded,
-                moved: true,
-                ..
-            }) => div()
+                OPEN_TEXT_HEIGHT
+            };
+            let (from, to) = if folded {
+                (open_height, FOLDED_HEIGHT)
+            } else {
+                (FOLDED_HEIGHT, open_height)
+            };
+            let animation =
+                || Animation::new(Duration::from_millis(FOLD_MS)).with_easing(ease_in_out);
+            let direction = usize::from(folded);
+            let animated_row = |is_folded, id, row| {
+                let departing = folded != is_folded;
+                div()
+                    .id(id)
+                    .w_full()
+                    .when(departing, |row| row.absolute().top_0().left_0())
+                    .child(row)
+                    .with_animation((id, direction), animation(), move |row, delta| {
+                        let opacity = if departing {
+                            (1. - 2. * delta).max(0.)
+                        } else {
+                            (2. * delta - 1.).max(0.)
+                        };
+                        row.opacity(opacity).when(opacity == 0., |row| row.hidden())
+                    })
+            };
+            div()
+                .relative()
                 .w_full()
                 .overflow_hidden()
-                .child(row)
+                .child(animated_row(false, "tag-header-open", open_row(cx)))
+                .child(animated_row(
+                    true,
+                    "tag-header-folded",
+                    compact_row(true, cx),
+                ))
                 .with_animation(
-                    ("tag-header-fold", usize::from(folded)),
-                    Animation::new(Duration::from_millis(FOLD_MS)).with_easing(ease_in_out),
+                    ("tag-header-fold", direction),
+                    animation(),
                     move |header, delta| {
-                        if folded {
-                            // It shrinks from the open header to its line.
-                            header.min_h(px(open_height + (FOLDED_HEIGHT - open_height) * delta))
-                        } else if delta < 1. {
-                            // It grows from its line, and shows.
-                            header
-                                .max_h(px(FOLDED_HEIGHT + (open_height - FOLDED_HEIGHT) * delta))
-                                .opacity(0.6 + 0.4 * delta)
-                        } else {
-                            header
-                        }
+                        header.when(delta < 1., |header| {
+                            header.h(px(from + (to - from) * delta))
+                        })
                     },
                 )
-                .into_any_element(),
-            _ => row.into_any_element(),
+                .into_any_element()
+        } else if folded || selected.is_none() {
+            compact_row(folded, cx).into_any_element()
+        } else {
+            open_row(cx).into_any_element()
         };
         Some(
             catalog_gutters(div().w_full().flex_none())

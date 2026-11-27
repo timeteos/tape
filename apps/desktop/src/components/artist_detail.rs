@@ -47,30 +47,41 @@ impl TapeRoot {
         let id = artist.id.clone();
         let header = v_flex()
             .w_full()
-            .gap_1()
+            .gap_3()
             .child(
-                div()
-                    .when(compact, |name| name.pr(px(28.)))
-                    .text_2xl()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(t.text_primary)
-                    .child(selectable_text("artist-name", artist.name.clone())),
+                v_flex()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .when(compact, |name| name.pr(px(28.)))
+                            .text_2xl()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child(selectable_text("artist-name", artist.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(t.text_muted)
+                            .child(selectable_text(
+                                "artist-counts",
+                                format!("{} albums · {track_count} tracks", artist.albums.len()),
+                            )),
+                    ),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(t.text_muted)
-                    .child(selectable_text(
-                        "artist-counts",
-                        format!("{} albums · {track_count} tracks", artist.albums.len()),
-                    )),
-            )
-            .child(div().py(px(4.)).child(self.render_play_buttons(
+            .children(self.render_collection_files(
+                "artist-files",
+                DownloadScope::Artist(artist.id.clone()),
+                format!("\"{}\"", artist.name),
+                &artist.files,
+                cx,
+            ))
+            .child(self.render_play_buttons(
                 "artist-play",
                 artist.files.local > 0,
                 panel_page.as_ref(),
                 cx,
-            )))
+            ))
             .child(h_flex().when(id.0 != "unknown-artist", |this| {
                 this.child(secondary_button(
                     "artist-rename",
@@ -92,14 +103,7 @@ impl TapeRoot {
                         },
                     ))),
                 ))
-            }))
-            .children(self.render_collection_files(
-                "artist-files",
-                DownloadScope::Artist(artist.id.clone()),
-                format!("\"{}\"", artist.name),
-                &artist.files,
-                cx,
-            ));
+            }));
 
         v_flex()
             .flex_1()

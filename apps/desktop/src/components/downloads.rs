@@ -68,15 +68,9 @@ impl TapeRoot {
         let CollectionFiles {
             local,
             tracks,
-            downloading,
-            pending,
+            local_bytes,
             ..
         } = *files;
-        let row = h_flex()
-            .flex_wrap()
-            .gap_2()
-            .text_xs()
-            .text_color(t.text_muted);
         let download = |label: String, cx: &mut Context<Self>| {
             let scope = scope.clone();
             link_button(
@@ -99,16 +93,35 @@ impl TapeRoot {
                 }))),
             )
         };
-        let row = match files.download_state() {
+        let state = files.download_state();
+        let (indicator, count_id, status) = match state {
             CollectionState::Empty => return None,
+            CollectionState::Partial { .. } => (
+                progress_ring(12., Some(fraction(local.into(), tracks.into())), t.accent)
+                    .into_any_element(),
+                10usize,
+                None,
+            ),
+            CollectionState::Pending => (
+                spinner((id, 3usize), 12., t.accent).into_any_element(),
+                13,
+                Some("Starting…"),
+            ),
+            CollectionState::Downloading => (
+                progress_ring(12., Some(fraction(local_bytes, files.bytes)), t.accent)
+                    .into_any_element(),
+                11,
+                Some("Downloading"),
+            ),
+            CollectionState::AllHere => (icon(Icon::Check, 12., t.icon_muted), 12, None),
+        };
+        let actions = h_flex().ml(px(-6.));
+        let actions = match state {
+            CollectionState::Empty => unreachable!(),
             CollectionState::Partial {
                 missing_tracks,
                 missing_bytes,
-            } => row
-                .child(selectable_text(
-                    (id, 10usize),
-                    format!("{local} of {tracks} on this device"),
-                ))
+            } => actions
                 .child(download(
                     format!(
                         "Download {missing_tracks} · {}",
@@ -117,58 +130,51 @@ impl TapeRoot {
                     cx,
                 ))
                 .when(local > 0, |row| row.child(remove(cx))),
-            CollectionState::Pending => {
-                let scope = scope.clone();
-                row.child(spinner((id, 3usize), 12., t.accent))
-                    .child(selectable_text(
-                        (id, 13usize),
-                        format!(
-                            "Starting {} · {local} of {tracks} on this device",
-                            tracks_text(pending as usize)
-                        ),
-                    ))
-                    .child(link_button(
-                        (id, 2usize),
-                        "Cancel",
-                        Some(Box::new(cx.listener(move |this, _, _, cx| {
-                            this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
-                                scope.clone(),
-                            )));
-                            cx.notify();
-                        }))),
-                    ))
-            }
-            CollectionState::Downloading => {
-                let scope = scope.clone();
-                let progress = fraction(files.local_bytes, files.bytes);
-                row.child(progress_ring(12., Some(progress), t.accent))
-                    .child(selectable_text(
-                        (id, 11usize),
-                        format!(
-                            "Downloading {} · {local} of {tracks} on this device",
-                            tracks_text((downloading + pending) as usize)
-                        ),
-                    ))
-                    .child(link_button(
-                        (id, 2usize),
-                        "Cancel",
-                        Some(Box::new(cx.listener(move |this, _, _, cx| {
-                            this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
-                                scope.clone(),
-                            )));
-                            cx.notify();
-                        }))),
-                    ))
-            }
-            CollectionState::AllHere => row
-                .child(icon(Icon::Check, 12., t.icon_muted))
-                .child(selectable_text(
-                    (id, 12usize),
-                    format!("On this device · {}", format_bytes(files.local_bytes)),
-                ))
-                .child(remove(cx)),
+            CollectionState::Pending | CollectionState::Downloading => actions.child(link_button(
+                (id, 2usize),
+                "Cancel",
+                Some(Box::new(cx.listener(move |this, _, _, cx| {
+                    this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
+                        scope.clone(),
+                    )));
+                    cx.notify();
+                }))),
+            )),
+            CollectionState::AllHere => actions.child(remove(cx)),
         };
-        Some(row.into_any_element())
+
+        Some(
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .text_xs()
+                .text_color(t.text_muted)
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap_2()
+                        .child(indicator)
+                        .children(status)
+                        .child(
+                            mono(div())
+                                .text_color(t.text_secondary)
+                                .child(selectable_text(
+                                    (id, count_id),
+                                    format!("{local}/{tracks}"),
+                                )),
+                        )
+                        .when(local_bytes > 0, |row| {
+                            row.child(
+                                mono(div()).child(selectable_text(
+                                    (id, 14usize),
+                                    format_bytes(local_bytes),
+                                )),
+                            )
+                        }),
+                )
+                .child(actions)
+                .into_any_element(),
+        )
     }
 
     /// The downloads' button in the window header, while there are some:
@@ -178,7 +184,9 @@ impl TapeRoot {
         let downloads = &self.downloads_view;
         let running_received: u64 = downloads.running.iter().map(|file| file.received).sum();
         let transferred = downloads.done_bytes.saturating_add(running_received);
-        let total = downloads.done_bytes.saturating_add(downloads.remaining_bytes);
+        let total = downloads
+            .done_bytes
+            .saturating_add(downloads.remaining_bytes);
         let paused = downloads.paused.is_some();
         let starting = !paused && downloads.remaining > 0 && transferred == 0;
         let done = fraction(transferred, total);
@@ -242,7 +250,9 @@ impl TapeRoot {
         let downloads = &self.downloads_view;
         let running_received: u64 = downloads.running.iter().map(|file| file.received).sum();
         let total_files = downloads.done + downloads.remaining;
-        let total_bytes = downloads.done_bytes.saturating_add(downloads.remaining_bytes);
+        let total_bytes = downloads
+            .done_bytes
+            .saturating_add(downloads.remaining_bytes);
         let transferred_bytes = downloads
             .done_bytes
             .saturating_add(running_received)
@@ -374,8 +384,7 @@ impl TapeRoot {
                     .child(selectable_text("downloads-paused", paused))
             }))
             .children(
-                (downloads.message.clone())
-                    .map(|message| muted_text("downloads-message", message)),
+                (downloads.message.clone()).map(|message| muted_text("downloads-message", message)),
             );
 
         let queued_count = downloads.remaining.saturating_sub(downloads.running.len());
@@ -494,8 +503,11 @@ impl TapeRoot {
                         !paused && !downloads.running.is_empty() && queued_count > 0,
                         |this| {
                             this.child(
-                                muted_text("downloads-queued", format!("{queued_count} more queued"))
-                                    .py(px(4.)),
+                                muted_text(
+                                    "downloads-queued",
+                                    format!("{queued_count} more queued"),
+                                )
+                                .py(px(4.)),
                             )
                         },
                     )
@@ -511,15 +523,13 @@ impl TapeRoot {
                         .children(failures)
                     }),
             )
-            .children(
-                cancel_all.map(|button| {
-                    dialog_footer(None, [button])
-                        .px(px(10.))
-                        .pt(px(8.))
-                        .border_t_1()
-                        .border_color(t.divider)
-                }),
-            );
+            .children(cancel_all.map(|button| {
+                dialog_footer(None, [button])
+                    .px(px(10.))
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(t.divider)
+            }));
 
         modal_layer(
             "downloads-modal",

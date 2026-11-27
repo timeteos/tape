@@ -12,8 +12,8 @@ use crate::components::selectable_text::selectable_text;
 use crate::components::side_panel::DetailView;
 use crate::components::tooltip::Tooltip;
 use crate::components::track_list::artwork;
-use crate::components::ui::{link_button, v_flex};
-use crate::helpers::with_year;
+use crate::components::ui::{h_flex, link_button, v_flex};
+use crate::helpers::{format_total_duration, tracks_text};
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
@@ -80,79 +80,46 @@ impl TapeRoot {
             })
             .child(artwork);
 
-        let details = v_flex()
-            .when(compact, |text| {
-                text.flex_grow(1.)
-                    .flex_basis(px(TEXT_MIN_WIDTH + 24.))
-                    .min_w_0()
-                    .max_w_full()
-                    .px(px(12.))
-                    .pt(px(12.))
-            })
-            .justify_center()
-            .gap_2()
-            .child(
-                div()
-                    .when(compact, |title| title.pr(px(28.)))
-                    .text_2xl()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(t.text_primary)
-                    .child(selectable_text("album-title", album.name.clone())),
-            )
-            .child(
-                div()
-                    .text_base()
-                    .text_color(t.text_secondary)
-                    .child(selectable_text(
-                        "album-artist-year",
-                        with_year(album.artist_name.clone(), album.year),
-                    )),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(t.text_muted)
-                    .child(selectable_text(
-                        "album-track-count",
-                        format!("{} tracks", album.tracks.len()),
-                    )),
-            )
-            .child(self.render_play_buttons(
-                "album-play",
-                album.files.local > 0,
-                panel_page.as_ref(),
-                cx,
-            ))
+        let duration_ms: u64 = album
+            .tracks
+            .iter()
+            .filter_map(|track| track.duration_ms)
+            .sum();
+        let mut meta = Vec::with_capacity(3);
+        meta.extend(album.year.map(|year| year.to_string()));
+        meta.push(tracks_text(album.tracks.len()));
+        meta.push(format_total_duration(duration_ms / 1_000));
+
+        let actions = h_flex()
+            .ml(px(-6.))
             .when(
                 album.files.local > 0 && self.tracklist_view.total_count > 0,
-                |column| {
+                |row| {
                     let has_queue = self.tracklist_view.queue_len > 0;
-                    column.child(
-                        div().flex().flex_wrap().gap_2().children(
-                            [(true, "Play next"), (false, "Add to queue")]
-                                .into_iter()
-                                .filter(|(next, _)| *next || has_queue)
-                                .map(|(next, label)| {
-                                    let id = album.id.clone();
-                                    link_button(
-                                        ("album-queue", next as usize),
-                                        label,
-                                        Some(Box::new(cx.listener(move |this, _, _, cx| {
-                                            let source = QueueSource::Album(id.clone());
-                                            this.dispatch(AppCommand::Playback(if next {
-                                                PlaybackCommand::PlayNext(source)
-                                            } else {
-                                                PlaybackCommand::AddToQueue(source)
-                                            }));
-                                            cx.notify();
-                                        }))),
-                                    )
-                                }),
-                        ),
+                    row.children(
+                        [(true, "Play next"), (false, "Add to queue")]
+                            .into_iter()
+                            .filter(|(next, _)| *next || has_queue)
+                            .map(|(next, label)| {
+                                let id = album.id.clone();
+                                link_button(
+                                    ("album-queue", next as usize),
+                                    label,
+                                    Some(Box::new(cx.listener(move |this, _, _, cx| {
+                                        let source = QueueSource::Album(id.clone());
+                                        this.dispatch(AppCommand::Playback(if next {
+                                            PlaybackCommand::PlayNext(source)
+                                        } else {
+                                            PlaybackCommand::AddToQueue(source)
+                                        }));
+                                        cx.notify();
+                                    }))),
+                                )
+                            }),
                     )
                 },
             )
-            .child(div().flex().child({
+            .child({
                 let id = album.id.clone();
                 let tracks: Vec<_> = album.tracks.iter().map(|t| t.id.clone()).collect();
                 link_button(
@@ -171,14 +138,58 @@ impl TapeRoot {
                         cx.notify();
                     }))),
                 )
-            }))
+            });
+
+        let details = v_flex()
+            .when(compact, |text| {
+                text.flex_grow(1.)
+                    .flex_basis(px(TEXT_MIN_WIDTH + 24.))
+                    .min_w_0()
+                    .max_w_full()
+                    .px(px(12.))
+                    .py(px(12.))
+            })
+            .justify_center()
+            .gap_3()
+            .child(
+                v_flex()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .when(compact, |title| title.pr(px(28.)))
+                            .text_2xl()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child(selectable_text("album-title", album.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(t.text_primary)
+                            .child(selectable_text("album-artist", album.artist_name.clone())),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(t.text_muted)
+                            .child(selectable_text("album-meta", meta.join(" · "))),
+                    ),
+            )
             .children(self.render_collection_files(
                 "album-files",
                 DownloadScope::Album(album.id.clone()),
                 format!("\"{}\"", album.name),
                 &album.files,
                 cx,
-            ));
+            ))
+            .child(self.render_play_buttons(
+                "album-play",
+                album.files.local > 0,
+                panel_page.as_ref(),
+                cx,
+            ))
+            .child(actions);
 
         // Wrap the details below the cover when the panel gets narrow.
         let album_header = div()
@@ -237,8 +248,9 @@ impl TapeRoot {
                         v_flex()
                             .w_full()
                             .when(!compact, |body| catalog_gutters(body).py(px(12.)))
+                            // In the panel, the tracks start right under the cover.
                             .when(compact, |body| body.pb(px(12.)))
-                            .gap_4()
+                            .when(!compact, |body| body.gap_4())
                             .when(!compact, |body| {
                                 body.child(div().px(px(12.)).child(Self::detail_back_button(
                                     "album-detail-back",
