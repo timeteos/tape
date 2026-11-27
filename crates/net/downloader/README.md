@@ -120,7 +120,7 @@ the requested URL or the job fails. Transfer's hash check guarantees content.
 
 URLSession owns temporary files and OS scheduling. One Live Activity displays
 aggregate byte progress, track counts and failures for overlapping submissions.
-The Expo plugin `apps/mobile/plugins/with-download-activity.js` adds the WidgetKit
+The Expo plugin `apps/mobile/plugins/with-ios-widgets.js` adds the WidgetKit
 extension and Live Activity support during prebuild. The activity ends once the
 batch settles; background-session completion waits for the final activity update.
 If Live Activities are unavailable, one optional completion notification covers

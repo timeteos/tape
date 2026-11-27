@@ -3,6 +3,7 @@ package expo.modules.tapeplayer
 import uniffi.tapeplayer.*
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -63,7 +64,16 @@ object TapePlayerHost : PlayerHost {
     }
     override fun play(token: Long) = post(token) {
         if (token == this.token) {
-            if (engine != null && service == null) context.startService(Intent(context, TapePlaybackService::class.java))
+            if (engine != null && service == null) {
+                val intent = Intent(context, TapePlaybackService::class.java)
+                try {
+                    context.startService(intent)
+                } catch (background: IllegalStateException) {
+                    // Cold playback from a background trigger (e.g. a home-screen widget tap).
+                    if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+                    else throw background
+                }
+            }
             engine?.play()
         }
     }

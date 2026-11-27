@@ -1,0 +1,85 @@
+import Foundation
+import TapeDownloaderNative
+import TapePlayerNative
+import UIKit
+
+private final class RuntimeWidgetObserver: WidgetPlayerObserver, @unchecked Sendable {
+  func onWidgetPlayerChanged(player: WidgetPlayerDto?) throws {
+    if let player {
+      PlayerWidgetStore.save(
+        title: player.title,
+        artist: player.artist,
+        album: player.album,
+        isPlaying: player.playing,
+        artworkPath: player.artworkPath
+      )
+    } else {
+      PlayerWidgetStore.clear()
+    }
+  }
+}
+
+/// Process-wide native entry point into Rust, usable both from the Expo module
+/// and headlessly from background AppIntents (widgets) before React Native starts.
+public final class TapeMobileRuntime: @unchecked Sendable {
+  public static let shared = TapeMobileRuntime()
+
+  private let openLock = NSLock()
+  private var isOpen = false
+
+  private init() {}
+
+  public func ensureOpen() throws {
+    let identity = {
+      (UIDevice.current.identifierForVendor?.uuidString ?? "unknown", TapeDeviceName.current())
+    }
+    let (id, name) = Thread.isMainThread ? identity() : DispatchQueue.main.sync(execute: identity)
+    openLock.lock()
+    defer { openLock.unlock() }
+    if isOpen { return }
+    let manager = FileManager.default
+    let base = try manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                               appropriateFor: nil, create: true).appendingPathComponent("tape")
+    var files = base.appendingPathComponent("files")
+    let cache = try manager.url(for: .cachesDirectory, in: .userDomainMask,
+                                appropriateFor: nil, create: true).appendingPathComponent("tape")
+    try manager.createDirectory(at: files, withIntermediateDirectories: true)
+    try manager.createDirectory(at: cache, withIntermediateDirectories: true)
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try files.setResourceValues(values)
+    TapeDownloaderHost.install()
+    TapePlayerHost.install()
+    try nativeOpen(machineId: "ios-\(id)", deviceName: name,
+                   dbPath: base.appendingPathComponent("tape.db").path,
+                   filesPath: files.path, cachePath: cache.path)
+    try nativeObserveWidgetPlayer(observer: RuntimeWidgetObserver())
+    isOpen = true
+  }
+
+  /// Dispatches an explicit transport command, waits (bounded in Rust) for the
+  /// player view to settle, and persists the resulting snapshot before returning.
+  public func performTransport(_ action: String) throws {
+    let transport: WidgetTransport
+    switch action {
+    case "play": transport = .play
+    case "pause": transport = .pause
+    case "next": transport = .next
+    case "previous": transport = .previous
+    default: return
+    }
+    try ensureOpen()
+    if let player = try nativeWidgetTransport(action: transport) {
+      PlayerWidgetStore.save(
+        title: player.title,
+        artist: player.artist,
+        album: player.album,
+        isPlaying: player.playing,
+        artworkPath: player.artworkPath,
+        sync: true
+      )
+    } else {
+      PlayerWidgetStore.clear(sync: true)
+    }
+  }
+}
