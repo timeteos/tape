@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use tape_app::TapeAppConfig;
 
 use crate::commands::{parse_collection_kind, parse_scope};
-use crate::dto::StatsPeriodDto;
+use crate::dto::{StatsPeriodDto, WidgetPlayerDto, WidgetTransport};
 use crate::{MobileBridge, MobileBridgeError, MobileBridgeResult, open_android_app_shell};
 
 static BRIDGE: OnceLock<Mutex<Option<Arc<MobileBridge>>>> = OnceLock::new();
@@ -248,7 +248,7 @@ pub fn native_play_collection(kind: String, id: String, random: bool) -> MobileB
 #[uniffi::export]
 pub fn native_toggle_playback() -> MobileBridgeResult<()> {
     run_catching("nativeTogglePlayback", || {
-        with_bridge(|bridge| bridge.toggle_playback())
+        cloned_bridge()?.toggle_playback()
     })
 }
 
@@ -410,15 +410,45 @@ pub fn native_set_notification_preferences(
 
 #[uniffi::export]
 pub fn native_next_track() -> MobileBridgeResult<()> {
-    run_catching("nativeNextTrack", || {
-        with_bridge(|bridge| bridge.next_track())
-    })
+    run_catching("nativeNextTrack", || cloned_bridge()?.next_track())
 }
 
 #[uniffi::export]
 pub fn native_previous_track() -> MobileBridgeResult<()> {
-    run_catching("nativePreviousTrack", || {
-        with_bridge(|bridge| bridge.previous_track())
+    run_catching("nativePreviousTrack", || cloned_bridge()?.previous_track())
+}
+
+#[uniffi::export]
+pub fn native_widget_transport(
+    action: WidgetTransport,
+) -> MobileBridgeResult<Option<WidgetPlayerDto>> {
+    run_catching("nativeWidgetTransport", || {
+        cloned_bridge()?.widget_transport(action)
+    })
+}
+
+#[uniffi::export(with_foreign)]
+pub trait WidgetPlayerObserver: Send + Sync {
+    fn on_widget_player_changed(
+        &self,
+        player: Option<WidgetPlayerDto>,
+    ) -> Result<(), MobileBridgeError>;
+}
+
+#[uniffi::export]
+pub fn native_observe_widget_player(
+    observer: Arc<dyn WidgetPlayerObserver>,
+) -> MobileBridgeResult<()> {
+    run_catching("nativeObserveWidgetPlayer", || {
+        let callback = Arc::new(move |player: Option<WidgetPlayerDto>| {
+            if let Err(error) = observer.on_widget_player_changed(player) {
+                log::warn!("widget player observer failed: {error}");
+            }
+        });
+        with_bridge(|bridge| {
+            bridge.start_observing_widget_player(callback);
+            Ok(())
+        })
     })
 }
 

@@ -126,7 +126,7 @@ export PATH=/opt/homebrew/bin:$HOME/.cargo/bin:$PATH
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 # From apps/mobile:
 bun install
-npx expo prebuild --platform ios --no-install
+npx expo prebuild --platform ios --clean --no-install
 (cd ios && pod install)
 npx expo run:ios --configuration Release --device "iPhone 17" --no-bundler
 # If Expo's final Simulator opening fails due to macOS automation permissions:

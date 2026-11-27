@@ -23,10 +23,13 @@ use tokio::sync::watch;
 use crate::dto::{
     AppStateDto, DownloadsDto, HomeDto, LibraryInfoDto, LibraryViewDto, NotificationSettingsDto,
     PlayerDto, SearchDto, StatusDto, TagsDto, ThemeDto, TrackTagsDto, TracklistDto,
+    WidgetPlayerDto,
 };
 
 /// Called with each message, a JSON text.
 pub type SnapshotCallback = Arc<dyn Fn(String) + Send + Sync>;
+/// Called with the widget's compact player state whenever it changes.
+pub type WidgetPlayerCallback = Arc<dyn Fn(Option<WidgetPlayerDto>) + Send + Sync>;
 
 /// Changes this close together go in one message.
 const COALESCE: Duration = Duration::from_millis(16);
@@ -35,11 +38,15 @@ const STOP_CHECK: Duration = Duration::from_millis(250);
 
 pub struct ObserverHandle {
     stop: Arc<AtomicBool>,
+    cancel: Option<watch::Sender<bool>>,
 }
 
 impl ObserverHandle {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(cancel) = &self.cancel {
+            let _ = cancel.send(true);
+        }
     }
 }
 
@@ -59,7 +66,86 @@ pub fn start(shell: TapeApp, callback: SnapshotCallback) -> ObserverHandle {
             log::info!("observer thread exiting");
         })
         .expect("failed to spawn observer thread");
-    ObserverHandle { stop }
+    ObserverHandle { stop, cancel: None }
+}
+
+pub fn start_widget_player(shell: TapeApp, callback: WidgetPlayerCallback) -> ObserverHandle {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    std::thread::Builder::new()
+        .name("widget-player-observer".into())
+        .spawn(move || {
+            match tokio::runtime::Builder::new_current_thread().build() {
+                Ok(runtime) => runtime.block_on(observe_widget_player(shell, cancel_rx, callback)),
+                Err(error) => log::error!("cannot start the widget observer: {error}"),
+            }
+            log::info!("widget observer thread exiting");
+        })
+        .expect("failed to spawn widget observer thread");
+    ObserverHandle {
+        stop,
+        cancel: Some(cancel_tx),
+    }
+}
+
+async fn observe_widget_player(
+    shell: TapeApp,
+    mut cancel: watch::Receiver<bool>,
+    callback: WidgetPlayerCallback,
+) {
+    let mut session = shell.watch_session();
+    let mut last_sent: Option<Option<WidgetPlayerDto>> = None;
+    let mut emit = |next: Option<WidgetPlayerDto>| {
+        if last_sent.as_ref() != Some(&next) {
+            last_sent = Some(next.clone());
+            callback(next);
+        }
+    };
+    while !*cancel.borrow() {
+        session.borrow_and_update();
+        let mut player_updates = match shell.view_state() {
+            StateView::Loading => None,
+            StateView::Onboarding(_) | StateView::Error(_) => {
+                emit(None);
+                None
+            }
+            StateView::App(app) => {
+                let mut rx = app.views.player.updates.clone();
+                let current = rx.borrow_and_update().clone();
+                emit(WidgetPlayerDto::from_view(current.as_ref()));
+                Some(rx)
+            }
+        };
+        loop {
+            tokio::select! {
+                _ = cancel.changed() => {
+                    if *cancel.borrow() {
+                        return;
+                    }
+                }
+                changed = session.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    break;
+                }
+                changed = async {
+                    match player_updates.as_mut() {
+                        Some(rx) => rx.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    if let Some(rx) = player_updates.as_mut() {
+                        let current = rx.borrow_and_update().clone();
+                        emit(WidgetPlayerDto::from_view(current.as_ref()));
+                    }
+                }
+            }
+        }
+    }
 }
 
 async fn observe(shell: TapeApp, stop: Arc<AtomicBool>, callback: SnapshotCallback) {

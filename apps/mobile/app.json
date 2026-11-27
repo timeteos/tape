@@ -115,7 +115,7 @@
       "expo-image",
       "expo-status-bar",
       "expo-web-browser",
-      "./plugins/with-download-activity"
+      "./plugins/with-ios-widgets"
     ],
     "experiments": {
       "typedRoutes": true,

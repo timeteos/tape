@@ -1,12 +1,9 @@
 package expo.modules.tapemobilebridge
 
 import uniffi.tapemobile.*
-import uniffi.tapenotifications.installNotificationHost
-import android.provider.Settings
 import androidx.core.os.bundleOf
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
-import java.io.File
 
 /** JavaScript sees Rust's error message as before, not the generated class. */
 internal inline fun <T> bridge(block: () -> T): T =
@@ -120,42 +117,9 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("previousTrack") { bridge { ensureOpen(); nativePreviousTrack() } }
     }
 
-    @Synchronized
     private fun ensureOpen() {
-        if (isOpen) {
-            return
-        }
-
         val context = appContext.reactContext
             ?: throw IllegalStateException("React context is not available")
-        val baseDir = File(context.filesDir, "tape")
-        val filesDir = File(baseDir, "files")
-        val cacheDir = File(context.cacheDir, "tape")
-        if (!filesDir.exists() && !filesDir.mkdirs()) {
-            throw IllegalStateException("Could not create Tape files directory: ${filesDir.absolutePath}")
-        }
-        if (!cacheDir.exists() && !cacheDir.mkdirs()) {
-            throw IllegalStateException("Could not create Tape cache directory: ${cacheDir.absolutePath}")
-        }
-
-        val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
-        val deviceId = "android-${androidId ?: "unknown"}"
-        val deviceName = TapeDeviceName.current(context)
-        val dbPath = File(baseDir, "tape.db").absolutePath
-
-        expo.modules.tapediscovery.TapeMulticastLock.acquire(context)
-        expo.modules.tapeplayer.TapePlayerHost.install(context)
-        expo.modules.tapedownloader.TapeDownloaderHost.install(context)
-        installNotificationHost(TapeNotificationHost(context.applicationContext, appContext))
-        nativeOpen(deviceId, deviceName, dbPath, filesDir.absolutePath, cacheDir.absolutePath)
-        isOpen = true
-    }
-
-    companion object {
-        private var isOpen = false
-
-        init {
-            System.loadLibrary("tape_mobile")
-        }
+        TapeMobileRuntime.ensureOpen(context, appContext)
     }
 }

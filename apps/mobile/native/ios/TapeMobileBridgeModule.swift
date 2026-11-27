@@ -1,7 +1,4 @@
 import ExpoModulesCore
-import UIKit
-import TapeDownloaderNative
-import TapePlayerNative
 
 private final class BridgeException: Exception, @unchecked Sendable {
   init(_ reason: String) {
@@ -18,43 +15,13 @@ private final class BridgeObserver: SnapshotObserver, @unchecked Sendable {
 }
 
 public class TapeMobileBridgeModule: Module {
-  private let openLock = NSLock()
-  private var isOpen = false
-
   private func bridge<T>(_ body: () throws -> T) throws -> T {
     do {
-      try ensureOpen()
+      try TapeMobileRuntime.shared.ensureOpen()
       return try body()
     } catch MobileBridgeError.Failure(let reason) {
       throw BridgeException(reason)
     }
-  }
-
-  private func ensureOpen() throws {
-    let identity = {
-      (UIDevice.current.identifierForVendor?.uuidString ?? "unknown", TapeDeviceName.current())
-    }
-    let (id, name) = Thread.isMainThread ? identity() : DispatchQueue.main.sync(execute: identity)
-    openLock.lock()
-    defer { openLock.unlock() }
-    if isOpen { return }
-    let manager = FileManager.default
-    let base = try manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                               appropriateFor: nil, create: true).appendingPathComponent("tape")
-    var files = base.appendingPathComponent("files")
-    let cache = try manager.url(for: .cachesDirectory, in: .userDomainMask,
-                                appropriateFor: nil, create: true).appendingPathComponent("tape")
-    try manager.createDirectory(at: files, withIntermediateDirectories: true)
-    try manager.createDirectory(at: cache, withIntermediateDirectories: true)
-    var values = URLResourceValues()
-    values.isExcludedFromBackup = true
-    try files.setResourceValues(values)
-    TapeDownloaderHost.install()
-    TapePlayerHost.install()
-    try nativeOpen(machineId: "ios-\(id)", deviceName: name,
-                   dbPath: base.appendingPathComponent("tape.db").path,
-                   filesPath: files.path, cachePath: cache.path)
-    isOpen = true
   }
 
   public func definition() -> ModuleDefinition {

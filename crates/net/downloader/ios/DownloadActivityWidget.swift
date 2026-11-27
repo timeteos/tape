@@ -2,9 +2,10 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-@main
-struct TapeDownloadsWidget: Widget {
-  var body: some WidgetConfiguration {
+public struct TapeDownloadsWidget: Widget {
+  public init() {}
+
+  public var body: some WidgetConfiguration {
     ActivityConfiguration(for: DownloadActivityAttributes.self) { context in
       VStack(alignment: .leading, spacing: 10) {
         Label(context.state.finished ? "Downloads finished" : "Downloading music", systemImage: "arrow.down.circle.fill")

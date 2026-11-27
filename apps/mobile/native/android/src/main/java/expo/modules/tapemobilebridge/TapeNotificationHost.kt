@@ -17,10 +17,14 @@ import expo.modules.kotlin.AppContext
 import expo.modules.interfaces.permissions.PermissionsStatus
 import uniffi.tapenotifications.*
 
-internal class TapeNotificationHost(private val context: Context, private val appContext: AppContext) : NotificationHost {
+internal class TapeNotificationHost(private val context: Context, @Volatile private var appContext: AppContext?) : NotificationHost {
     private val manager = NotificationManagerCompat.from(context)
     private val preferences = context.getSharedPreferences("tape-notifications", Context.MODE_PRIVATE)
     private val channelId = "tape-events"
+
+    fun attachAppContext(appContext: AppContext) {
+        this.appContext = appContext
+    }
 
     override fun permissionStatus(): String {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -37,8 +41,9 @@ internal class TapeNotificationHost(private val context: Context, private val ap
             return
         }
         Handler(Looper.getMainLooper()).post {
-            val permissions = appContext.permissions
-            if (permissions == null || appContext.currentActivity == null) {
+            val expo = appContext
+            val permissions = expo?.permissions
+            if (permissions == null || expo.currentActivity == null) {
                 completeNotificationPermission(requestId, "unsupported")
             } else {
                 try {

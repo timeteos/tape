@@ -34,6 +34,43 @@ pub struct PlayerDto {
     pub cover_path: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum WidgetTransport {
+    Play,
+    Pause,
+    Next,
+    Previous,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct WidgetPlayerDto {
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    /// True only while playback position is actively advancing (false when paused, stopped, or interrupted).
+    pub playing: bool,
+    /// Path to the existing 256px artwork thumbnail, if cached on disk.
+    pub artwork_path: Option<String>,
+}
+
+impl WidgetPlayerDto {
+    pub fn from_view(player: Option<&PlayerViewModel>) -> Option<Self> {
+        let player = player.filter(|p| p.track_id.is_some())?;
+        Some(Self {
+            title: player.title.clone(),
+            artist: player.artist.clone(),
+            album: player.album.clone(),
+            playing: player.position.moving,
+            artwork_path: player
+                .artwork_path
+                .as_ref()
+                .map(|path| path.display().to_string()),
+        })
+    }
+}
+
 impl From<PlayerViewModel> for PlayerDto {
     fn from(value: PlayerViewModel) -> Self {
         Self {

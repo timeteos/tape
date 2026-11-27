@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use tape_app::{
     AppCommand, AppView, CatalogCommand, CatalogVersion, CollectionKind, CommandView,
@@ -12,8 +13,9 @@ use tape_core::{AlbumSort, AlbumSortOrder, Placement, TagId, TrackId, TrackSort,
 use crate::dto::{
     AlbumSortAttributeDto, AppStateDto, DownloadPlanDto, LibraryGroupByDto, ListeningStatsDto,
     RemovalPlanDto, RepeatDto, StatsPeriodDto, StorageDto, ThemeDto, TrackSortAttributeDto,
+    WidgetPlayerDto, WidgetTransport,
 };
-use crate::observer::{ObserverHandle, SnapshotCallback};
+use crate::observer::{ObserverHandle, SnapshotCallback, WidgetPlayerCallback};
 use crate::{MobileBridgeError, MobileBridgeResult};
 
 /// A scope from the UI: its kind (`track`, `file`, `album`, `artist`,
@@ -174,9 +176,15 @@ fn playback_order(random: bool) -> Order {
     }
 }
 
+/// Wait budget for cold-started headless transport commands while the library opens.
+const COLD_START_WAIT: Duration = Duration::from_secs(5);
+/// Bounded wait for a widget transport command to settle in the player view.
+const WIDGET_SETTLE_WAIT: Duration = Duration::from_secs(2);
+
 pub struct MobileBridge {
     shell: TapeApp,
     observer: Mutex<Option<ObserverHandle>>,
+    widget_observer: Mutex<Option<ObserverHandle>>,
 }
 
 impl MobileBridge {
@@ -184,6 +192,7 @@ impl MobileBridge {
         Self {
             shell,
             observer: Mutex::new(None),
+            widget_observer: Mutex::new(None),
         }
     }
 
@@ -576,14 +585,76 @@ impl MobileBridge {
     }
 
     pub fn next_track(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Playback(PlaybackCommand::Skip))
+        self.dispatch_app_when_ready(AppCommand::Playback(PlaybackCommand::Skip))
     }
     pub fn previous_track(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Playback(PlaybackCommand::Previous))
+        self.dispatch_app_when_ready(AppCommand::Playback(PlaybackCommand::Previous))
     }
 
     pub fn toggle_playback(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Playback(PlaybackCommand::TogglePlayback))
+        self.dispatch_app_when_ready(AppCommand::Playback(PlaybackCommand::TogglePlayback))
+    }
+
+    /// Dispatches an explicit widget transport command once the library is ready
+    /// and waits (bounded) for the resulting player view update before returning.
+    pub fn widget_transport(
+        &self,
+        action: WidgetTransport,
+    ) -> MobileBridgeResult<Option<WidgetPlayerDto>> {
+        let app = self.app_command_view_when_ready()?;
+        let mut updates = app.views.player.updates.clone();
+        let before = updates.borrow_and_update().clone();
+        let command = match action {
+            WidgetTransport::Play => PlaybackCommand::Resume,
+            WidgetTransport::Pause => PlaybackCommand::Pause,
+            WidgetTransport::Next => PlaybackCommand::Skip,
+            WidgetTransport::Previous => PlaybackCommand::Previous,
+        };
+        app.commands.dispatch(AppCommand::Playback(command))?;
+        let already_settled = match action {
+            WidgetTransport::Play => before
+                .as_ref()
+                .is_none_or(|player| player.track_id.is_none() || player.position.moving),
+            WidgetTransport::Pause => before.as_ref().is_none_or(|player| !player.position.moving),
+            WidgetTransport::Next | WidgetTransport::Previous => before
+                .as_ref()
+                .is_none_or(|player| player.track_id.is_none()),
+        };
+        if already_settled {
+            return Ok(WidgetPlayerDto::from_view(before.as_ref()));
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .map_err(|error| {
+                crate::MobileBridgeError::new(format!("cannot wait for widget transport: {error}"))
+            })?;
+        let settled = runtime.block_on(async move {
+            let mut current = before;
+            let _ = tokio::time::timeout(WIDGET_SETTLE_WAIT, async {
+                loop {
+                    if updates.changed().await.is_err() {
+                        break;
+                    }
+                    current = updates.borrow_and_update().clone();
+                    let done = match action {
+                        WidgetTransport::Play => {
+                            current.as_ref().is_none_or(|player| player.position.moving)
+                        }
+                        WidgetTransport::Pause => current
+                            .as_ref()
+                            .is_none_or(|player| !player.position.moving),
+                        WidgetTransport::Next | WidgetTransport::Previous => true,
+                    };
+                    if done {
+                        break;
+                    }
+                }
+            })
+            .await;
+            current
+        });
+        Ok(WidgetPlayerDto::from_view(settled.as_ref()))
     }
 
     pub fn clear_queue(&self) -> MobileBridgeResult<()> {
@@ -609,9 +680,66 @@ impl MobileBridge {
         }
     }
 
+    /// Push compact player updates for the OS widget; stays active without JS.
+    pub fn start_observing_widget_player(&self, callback: WidgetPlayerCallback) {
+        let mut slot = self
+            .widget_observer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(previous) = slot.take() {
+            previous.stop();
+        }
+        *slot = Some(crate::observer::start_widget_player(
+            self.shell.clone(),
+            callback,
+        ));
+    }
+
     fn dispatch_app(&self, command: AppCommand) -> MobileBridgeResult<()> {
         self.app_command_view()?.commands.dispatch(command)?;
         Ok(())
+    }
+
+    fn dispatch_app_when_ready(&self, command: AppCommand) -> MobileBridgeResult<()> {
+        self.app_command_view_when_ready()?
+            .commands
+            .dispatch(command)?;
+        Ok(())
+    }
+
+    fn app_command_view_when_ready(&self) -> MobileBridgeResult<CommandView<AppCommand, AppView>> {
+        match self.shell.view_state() {
+            StateView::App(app) => return Ok(app),
+            StateView::Loading => {}
+            _ => {
+                return Err(crate::MobileBridgeError::new(
+                    "app commands are not available in the active mode",
+                ));
+            }
+        }
+        let shell = self.shell.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .map_err(|error| {
+                crate::MobileBridgeError::new(format!("cannot wait for app readiness: {error}"))
+            })?;
+        runtime.block_on(async move {
+            let mut session = shell.watch_session();
+            let _ = tokio::time::timeout(COLD_START_WAIT, async {
+                loop {
+                    session.borrow_and_update();
+                    if !matches!(shell.view_state(), StateView::Loading) {
+                        break;
+                    }
+                    if session.changed().await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .await;
+        });
+        self.app_command_view()
     }
 
     fn dispatch_onboarding(&self, command: OnboardingCommand) -> MobileBridgeResult<()> {
