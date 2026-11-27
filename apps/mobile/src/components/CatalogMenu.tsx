@@ -141,6 +141,8 @@ function isLocal(removal: RemovalPlanDto) {
 const MENU_WIDTH = 300;
 /** The room the menu keeps from the screen's edges and from the finger. */
 const MARGIN = 12;
+/** Minimum vertical space a text-input page needs before lifting above the keyboard. */
+const MIN_FORM_HEIGHT = 260;
 const CLOSE_MS = 120;
 /** How much the app behind the menu is blurred (iOS). */
 const BLUR = 20;
@@ -275,28 +277,31 @@ function MenuCard({
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardHeight();
-  const [height, setHeight] = useState<number | null>(null);
-  // Whether the card opened under the finger: it stays on that side as its
-  // pages change size.
-  const [below, setBelow] = useState<boolean | null>(null);
 
-  // Under the finger and to its right, or above it, or to its left, as
-  // there is room; never out of the screen, nor under the keyboard.
+  // Decide the vertical side once on mount from the finger's position: the
+  // menu is shorter than half the screen, so there is room below in the top
+  // half and above in the bottom half. Anchoring via flex alignment avoids
+  // measuring height first, so the card opens in place without jumping.
   const top0 = insets.top + MARGIN;
   const bottom0 = window.height - Math.max(insets.bottom, keyboard) - MARGIN;
-  const cardHeight = height ?? 0;
-  const fitsBelow = target.y + MARGIN + cardHeight <= bottom0;
-  if (height != null && below == null) setBelow(fitsBelow);
-  const under = below ?? fitsBelow;
-  const wanted = under ? target.y + MARGIN : target.y - MARGIN - cardHeight;
-  const top = Math.max(top0, Math.min(wanted, bottom0 - cardHeight));
+  const available = Math.max(0, bottom0 - top0);
+  const [under] = useState(() => target.y <= (top0 + bottom0) / 2);
+
+  // If a text page opens the keyboard while the card is below the finger and
+  // leaves too little room underneath, lift the card to sit above the keyboard.
+  const liftForKeyboard = under && keyboard > 0 && bottom0 - (target.y + MARGIN) < MIN_FORM_HEIGHT;
+  const alignBottom = !under || liftForKeyboard;
+  const paddingTop = alignBottom ? 0 : Math.max(0, Math.min(available, target.y + MARGIN - top0));
+  const paddingBottom = under ? 0 : Math.max(0, Math.min(available, bottom0 - (target.y - MARGIN)));
+  const maxHeight = Math.max(0, available - paddingTop - paddingBottom);
+
   const right = target.x + MENU_WIDTH + MARGIN <= window.width;
   const left = right
     ? Math.max(MARGIN, target.x)
     : Math.max(MARGIN, Math.min(target.x - MENU_WIDTH, window.width - MENU_WIDTH - MARGIN));
+  const originX = Math.round((Math.max(0, Math.min(MENU_WIDTH, target.x - left)) / MENU_WIDTH) * 100);
 
   const progress = useSharedValue(0);
-  const measured = height != null;
   // Called once the menu is out; its latest, so that a render meanwhile does
   // not restart the animation.
   const gone = useRef(onGone);
@@ -312,10 +317,10 @@ function MenuCard({
           if (finished) scheduleOnRN(finish);
         }),
       );
-    } else if (measured) {
+    } else {
       progress.set(withSpring(1, { damping: 22, stiffness: 320, mass: 0.7 }));
     }
-  }, [closing, measured, progress, finish]);
+  }, [closing, progress, finish]);
 
   const scrimStyle = useAnimatedStyle(() => ({ opacity: Math.min(progress.get(), 1) }));
   const blurProps = useAnimatedProps(() => ({ intensity: Math.min(progress.get(), 1) * BLUR }));
@@ -340,36 +345,49 @@ function MenuCard({
           }}
         />
       </Animated.View>
-      <Animated.View
-        accessibilityViewIsModal
-        // Its pages change its size; its first placement is not a move.
-        layout={measured ? LinearTransition.duration(180) : undefined}
-        onLayout={(event) => setHeight(event.nativeEvent.layout.height)}
+      <View
+        pointerEvents="box-none"
         style={[
-          styles.card,
-          { top, left, maxHeight: bottom0 - top0, transformOrigin: `${right ? "left" : "right"} ${under ? "top" : "bottom"}` },
-          cardStyle,
+          styles.slot,
+          {
+            top: top0,
+            left,
+            height: available,
+            paddingTop,
+            paddingBottom,
+            justifyContent: alignBottom ? "flex-end" : "flex-start",
+          },
         ]}
       >
-        {view === "actions" ? (
-          <Actions subject={subject} app={app} counted={counted} page={page} choose={choose} onOpen={onOpen} onPage={setView} onTags={() => {
-            setView("tags");
-            if (subject.kind === "track") act(() => tapeMobileClient.loadTrackTags(subject.id));
-          }} />
-        ) : view === "tags" ? (
-          <Tags
-            subject={subject}
-            app={app}
-            // Opened on its tags, the menu has no page to go back to.
-            onBack={target.start === "tags" ? null : () => setView("actions")}
-            onNew={() => setView("newTag")}
-          />
-        ) : view === "newTag" ? (
-          <NewTag subject={subject} onBack={() => setView("tags")} />
-        ) : (
-          <TagText subject={subject} app={app} field={view} onBack={() => setView("actions")} onDone={onClose} />
-        )}
-      </Animated.View>
+        <Animated.View
+          accessibilityViewIsModal
+          layout={LinearTransition.duration(180)}
+          style={[
+            styles.card,
+            { maxHeight, transformOrigin: `${originX}% ${alignBottom ? "100%" : "0%"}` },
+            cardStyle,
+          ]}
+        >
+          {view === "actions" ? (
+            <Actions subject={subject} app={app} counted={counted} page={page} choose={choose} onOpen={onOpen} onPage={setView} onTags={() => {
+              setView("tags");
+              if (subject.kind === "track") act(() => tapeMobileClient.loadTrackTags(subject.id));
+            }} />
+          ) : view === "tags" ? (
+            <Tags
+              subject={subject}
+              app={app}
+              // Opened on its tags, the menu has no page to go back to.
+              onBack={target.start === "tags" ? null : () => setView("actions")}
+              onNew={() => setView("newTag")}
+            />
+          ) : view === "newTag" ? (
+            <NewTag subject={subject} onBack={() => setView("tags")} />
+          ) : (
+            <TagText subject={subject} app={app} field={view} onBack={() => setView("actions")} onDone={onClose} />
+          )}
+        </Animated.View>
+      </View>
     </View>
   );
 }
@@ -795,9 +813,13 @@ const useStyles = makeStyles((colors) => ({
     backgroundColor: Platform.OS !== "ios" ? colors.scrim
       : colors.scheme === "dark" ? "rgba(0, 0, 0, 0.3)" : "rgba(26, 20, 16, 0.1)",
   },
-  card: {
+  slot: {
     position: "absolute",
     width: MENU_WIDTH,
+  },
+  card: {
+    width: MENU_WIDTH,
+    flexShrink: 1,
     paddingVertical: 6,
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
