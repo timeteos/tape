@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Image } from "expo-image";
 import {
   ActivityIndicator,
@@ -30,10 +30,12 @@ import {
 import { tapeMobileClient } from "@/src/tape/client";
 import { pressFile } from "@/src/tape/downloads";
 import { plural } from "@/src/tape/format";
+import type { TabFocus } from "@/src/tape/useTabFocus";
 import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
 import type {
   ArtistAlbumDto,
   LibraryDataDto,
+  LibraryViewDto,
   TrackRowDto,
 } from "@/src/tape/types";
 import { fonts, makeStyles, useColors } from "./theme";
@@ -74,37 +76,61 @@ type Props = {
   onAlbum?: (album: CatalogPageTarget | null) => void;
 };
 
-/**
- * Keeps the catalog on the page a tab wants, while the tab is `active`: shows
- * it when the catalog shows another one, closes the catalog's page when the
- * tab wants none. The catalog has one page for all tabs: only the tab shown
- * acts on it, so a tab left never undoes what the next one asked for, and a
- * tab coming back shows its own page again.
- */
+// Tabs share the catalog. A new tab's commands follow any already sent by the old one.
+let catalogNavigation = Promise.resolve();
+
+/** Restores a tab's base view before its page, and returns whether to suspend automatic back navigation. */
 export function useShownPage(
-  active: boolean,
+  ready: boolean,
+  focus: TabFocus,
   wanted: CatalogPageTarget | null,
-  data: LibraryDataDto | undefined,
+  library: LibraryViewDto | undefined,
   onError: (error: unknown) => void,
+  showBase?: () => Promise<void>,
 ) {
-  const failed = useRef(onError);
-  useEffect(() => {
-    failed.current = onError;
-  });
-  // The page the catalog shows, if any.
-  const showing =
-    data?.kind === "albumDetail" ? `album:${data.albumId}` : data?.kind === "artistDetail" ? `artist:${data.artistId}` : null;
+  // A screen over the tabs leaves this tab in charge of the catalog.
+  const active = ready && focus !== "away";
   const kind = wanted?.kind ?? null;
   const id = wanted?.id ?? null;
+  const shownBase = useRef<typeof showBase>(undefined);
+  const [beforeBase, setBeforeBase] = useState<LibraryViewDto["version"] | null>(null);
+  const readVersion = useEffectEvent(() => library?.version ?? null);
+  const failed = useEffectEvent(onError);
+  // A returning tab can briefly see its own page from the previous tab. Wait
+  // for the restored page before treating a change to the base view as a dismissal.
+  const restoring = beforeBase != null && wanted != null &&
+    (library?.version === beforeBase || pageData(wanted, library?.data) == null);
+  if (!restoring && beforeBase != null) setBeforeBase(null);
+
+  // The tab's navigation drives commands. Snapshots confirm what was shown.
   useEffect(() => {
-    if (!active) return;
-    if (kind == null || id == null) {
-      if (showing != null) tapeMobileClient.closePage().catch((error) => failed.current(error));
-    } else if (showing !== `${kind}:${id}`) {
-      const show = kind === "album" ? tapeMobileClient.showAlbum : tapeMobileClient.showArtist;
-      show(id).catch((error) => failed.current(error));
+    if (!active) {
+      shownBase.current = undefined;
+      return;
     }
-  }, [active, kind, id, showing]);
+    let cancelled = false;
+    catalogNavigation = catalogNavigation.then(async () => {
+      if (cancelled) return;
+      const restoreBase = showBase != null && showBase !== shownBase.current;
+      shownBase.current = showBase;
+      if (restoreBase) {
+        if (id != null) setBeforeBase(readVersion());
+        await showBase();
+      }
+      if (cancelled) return;
+      if (kind === "album" && id != null) await tapeMobileClient.showAlbum(id);
+      else if (kind === "artist" && id != null) await tapeMobileClient.showArtist(id);
+      else if (!restoreBase) await tapeMobileClient.closePage();
+    }).catch((error) => {
+      if (!cancelled) {
+        setBeforeBase(null);
+        failed(error);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [active, kind, id, showBase]);
+
+  return focus !== "here" || restoring;
 }
 
 /** The catalog's data when it shows `target`, else `null`. */

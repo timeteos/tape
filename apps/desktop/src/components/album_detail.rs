@@ -54,10 +54,9 @@ impl TapeRoot {
             gpui::ObjectFit::Cover,
             move || {
                 div()
-                    .w(px(ALBUM_ARTWORK_SIZE))
-                    .when(compact, |cover| cover.max_w_full().aspect_ratio(1.))
+                    .when(compact, |cover| cover.w_full().aspect_ratio(1.))
                     .when(!compact, |cover| {
-                        cover.h(px(ALBUM_ARTWORK_SIZE)).rounded_lg()
+                        cover.size(px(ALBUM_ARTWORK_SIZE)).rounded_lg()
                     })
                     .flex_none()
                     .text_xl()
@@ -65,10 +64,16 @@ impl TapeRoot {
         );
         let artwork = div()
             .id("album-cover")
+            // In the panel, the cover keeps its size beside the text (which
+            // takes the line's free space), and fills the panel's width when
+            // the text wraps under it: alone on its line, it gets all of it.
             .when(compact, |cover| {
-                cover.w(px(ALBUM_ARTWORK_SIZE)).max_w_full()
+                cover
+                    .flex_grow(1.)
+                    .flex_basis(px(ALBUM_ARTWORK_SIZE))
+                    .max_w_full()
             })
-            .flex_none()
+            .when(!compact, |cover| cover.flex_none())
             .when_some(album.cover, |cover, blob| {
                 let thumbnail = album.artwork_path.clone();
                 cover
@@ -88,9 +93,12 @@ impl TapeRoot {
         let mut meta = Vec::with_capacity(3);
         meta.extend(album.year.map(|year| year.to_string()));
         meta.push(tracks_text(album.tracks.len()));
-        meta.push(format_total_duration(duration_ms / 1_000));
+        if duration_ms > 0 {
+            meta.push(format_total_duration(duration_ms / 1_000));
+        }
 
         let actions = h_flex()
+            .flex_wrap()
             .ml(px(-6.))
             .when(
                 album.files.local > 0 && self.tracklist_view.total_count > 0,
@@ -142,7 +150,8 @@ impl TapeRoot {
 
         let details = v_flex()
             .when(compact, |text| {
-                text.flex_grow(1.)
+                // Grows far more than the cover beside it, see the cover.
+                text.flex_grow(1000.)
                     .flex_basis(px(TEXT_MIN_WIDTH + 24.))
                     .min_w_0()
                     .max_w_full()

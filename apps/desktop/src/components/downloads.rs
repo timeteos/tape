@@ -94,28 +94,25 @@ impl TapeRoot {
             )
         };
         let state = files.download_state();
-        let (indicator, count_id, status) = match state {
+        let (indicator, status) = match state {
             CollectionState::Empty => return None,
             CollectionState::Partial { .. } => (
                 progress_ring(12., Some(fraction(local.into(), tracks.into())), t.accent)
                     .into_any_element(),
-                10usize,
                 None,
             ),
             CollectionState::Pending => (
                 spinner((id, 3usize), 12., t.accent).into_any_element(),
-                13,
                 Some("Starting…"),
             ),
             CollectionState::Downloading => (
                 progress_ring(12., Some(fraction(local_bytes, files.bytes)), t.accent)
                     .into_any_element(),
-                11,
                 Some("Downloading"),
             ),
-            CollectionState::AllHere => (icon(Icon::Check, 12., t.icon_muted), 12, None),
+            CollectionState::AllHere => (icon(Icon::Check, 12., t.icon_muted), None),
         };
-        let actions = h_flex().ml(px(-6.));
+        let actions = h_flex().flex_wrap().ml(px(-6.));
         let actions = match state {
             CollectionState::Empty => unreachable!(),
             CollectionState::Partial {
@@ -158,10 +155,7 @@ impl TapeRoot {
                         .child(
                             mono(div())
                                 .text_color(t.text_secondary)
-                                .child(selectable_text(
-                                    (id, count_id),
-                                    format!("{local}/{tracks}"),
-                                )),
+                                .child(selectable_text((id, 10usize), format!("{local}/{tracks}"))),
                         )
                         .when(local_bytes > 0, |row| {
                             row.child(

@@ -1,5 +1,5 @@
 import type { AlbumSortAttributeDto, CatalogVersion, TrackSortAttributeDto } from "tape-mobile-bridge";
-import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { useLocalSearchParams } from "expo-router";
 import { useSharedValue } from "react-native-reanimated";
 import { ActivityIndicator, BackHandler, Image, Modal, PixelRatio, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
@@ -105,6 +105,12 @@ export default function LibraryScreen() {
     setPage(withPage);
     setDestination(next);
   }, []);
+  const showDestination = useCallback((dest: Destination) => {
+    setActionError(null);
+    return tapeMobileClient.dispatchLibrary(dest.kind === "tag"
+      ? { kind: "showTag", tagId: dest.id }
+      : { kind: "showGroup", group: dest.kind });
+  }, []);
   const seenBrowse = useRef<string | undefined>(undefined);
   useEffect(() => {
     // A Home shortcut opens the same destination as tapping the tile; the
@@ -124,15 +130,15 @@ export default function LibraryScreen() {
   // The album open over an artist's page, for the page it was opened on.
   const [opened, setOpened] = useState<{ on: CatalogPageTarget; album: CatalogPageTarget } | null>(null);
   const album = opened != null && opened.on === page ? opened.album : null;
-  // Restore this tab's listing before restoring the detail page over it.
   const focus = useTabFocus();
-  useEffect(() => {
-    if (!ready || focus !== "here" || destination == null) return;
-    runAction(() => tapeMobileClient.dispatchLibrary(destination.kind === "tag"
-      ? { kind: "showTag", tagId: destination.id }
-      : { kind: "showGroup", group: destination.kind }));
-  }, [ready, focus, destination, runAction]);
-  useShownPage(ready && focus === "here", album ?? page, snapshot?.library.data, (error) => setActionError(errorMessage(error)));
+  const showListing = useMemo(
+    () => destination == null ? undefined : () => showDestination(destination),
+    [destination, showDestination],
+  );
+  const pageCovered = useShownPage(
+    ready, focus, album ?? page, snapshot?.library,
+    (error) => setActionError(errorMessage(error)), showListing,
+  );
   const back = useCallback(() => {
     setDestination(null);
     setActionError(null);
@@ -273,7 +279,8 @@ export default function LibraryScreen() {
                     <View style={styles.centered}>
                       <Text accessibilityRole="alert" style={styles.error}>{actionError ?? "This tag is no longer available."}</Text>
                       {tag || destination.kind !== "tag" ? (
-                        <Pressable accessibilityRole="button" onPress={() => open(destination)}>
+                        <Pressable accessibilityRole="button"
+                          onPress={() => void showDestination(destination).catch((error) => setActionError(errorMessage(error)))}>
                           <Text style={styles.text}>Try again</Text>
                         </Pressable>
                       ) : null}
@@ -291,7 +298,7 @@ export default function LibraryScreen() {
                   currentTrackId={player?.trackId ?? null}
                   isPlaying={player?.status === "playing"}
                   error={actionError}
-                  covered={focus !== "here"}
+                  covered={pageCovered}
                   backLabel={title}
                   onBack={closePage}
                   album={album}

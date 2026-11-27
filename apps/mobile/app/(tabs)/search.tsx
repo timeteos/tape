@@ -100,9 +100,8 @@ export default function SearchScreen() {
   const hasResults = sections.length > 0;
 
   // --- Album and artist pages ---------------------------------------------
-  // A page shows the catalog's album or artist view, which the Library tab
-  // shares. While this tab is away or no page is open, the library listing
-  // it showed before comes back.
+  // Search results have their own view. Closing a detail page restores the
+  // catalog's underlying view, which can be Home or a library listing.
 
   useEffect(() => {
     if (!focused) inputRef.current?.blur();
@@ -124,7 +123,9 @@ export default function SearchScreen() {
   }, [entered]);
 
   // The catalog shows this tab's page while the tab is there.
-  useShownPage(app != null && focus === "here", album ?? page, app?.library.data, (error) => setPageError(errorMessage(error)));
+  const pageCovered = useShownPage(
+    app != null, focus, album ?? page, app?.library, (error) => setPageError(errorMessage(error)),
+  );
 
   const openPage = useCallback((target: CatalogPageTarget) => {
     Keyboard.dismiss();
@@ -309,7 +310,7 @@ export default function SearchScreen() {
             currentTrackId={app.player?.trackId ?? null}
             isPlaying={app.player?.status === "playing"}
             error={pageError}
-            covered={focus !== "here"}
+            covered={pageCovered}
             backLabel="Search"
             onBack={closePage}
             album={album}

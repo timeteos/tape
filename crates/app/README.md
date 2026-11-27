@@ -158,12 +158,12 @@ Search and catalog are different projections:
 - The catalog commands change `CatalogState` (`src/state/catalog_state.rs`), which the catalog
   view projection follows.
 
-`CatalogState` holds the listing and the details opened as a page or in the side panel:
+`CatalogState` holds the base view (Home or a listing) and the details opened as a page or in the side panel:
 
 ```rust
 struct CatalogState { version: CatalogVersion, library: Listing, page: Option<Page>, panel: Option<Page> }
 struct Listing { shown: Shown, local_only: bool, range: Range<usize> }
-enum Shown { Tracks { selection: Option<TagSelection>, sort }, Albums { sort }, Artists }
+enum Shown { Home, Tracks { selection: Option<TagSelection>, sort }, Albums { sort }, Artists }
 enum Page { Album(AlbumId), Artist(ArtistId) }
 ```
 
@@ -177,7 +177,7 @@ catalog query leaves the current projections in place. Query errors are reported
 Every listing comes by ranges of rows ([ADR 0012](../../docs/decisions/0012-paged-listings-and-rail.md)):
 the view holds the `range` the UI asked for, at most `MAX_ROWS` rows whatever range is asked, with
 the listing's `total_count` and `totals`; covers and file counts are looked up for those rows only.
-A page opens over the listing, which it leaves untouched. Each listing's view also has a `rail`
+A page opens over the base view, which it leaves untouched. Each listing's view also has a `rail`
 (`ListingRail { step, ticks }`): the value of the first sort key (`SortValue`: text, year, duration)
 at rows `0, step, 2*step, ...`, at most `RAIL_TICKS` of them, for a navigation rail
 (`Catalog::track_rail`, `album_rail`, `artist_rail`; none for a track number or a tag's order). It
@@ -186,13 +186,13 @@ keys) does (`catalog::Known`). Every catalog view publishes a `CatalogVersion` t
 ([ADR 0015](../../docs/decisions/0015-state-versioned-commands.md)), bumped on view, filter, sort,
 or page changes and preserved across paging and data refreshes.
 
-- `Show(RequestType)` selects an All Music grouping or a tag track list, keeping the current
+- `Show(RequestType)` selects Home, an All Music grouping, or a tag track list, keeping the current
   `local_only` flag. It closes any detail page and restores the view's last window if its
   `(shown, local_only)` spec still matches. Deleting the last selected tag returns to the last All Music grouping.
 - `SetLocalOnly(bool)` toggles the "only on this device" filter on the current listing and closes
   any detail page.
 - `SetRange { version, range }` asks for other rows of the current listing. Applied only when
-  `version` matches `CatalogState::version` and no detail page is open.
+  `version` matches `CatalogState::version` and a listing is shown.
 - `SortTracks { version, first }`, `SortAlbums { version, first }` put a key, in the
   given order, first in the listing's sort and remember it for the view: its key leaves the place it
   had, or the last key goes; a trailing track number stays in place and the preceding
@@ -225,7 +225,7 @@ or page changes and preserved across paging and data refreshes.
 - `TagCommand::MoveTracks { tag_id, track_ids, placement }` moves tracks of a tag (keeping
   their order relative to each other) just before or after a track of it (`Placement`); the
   listing follows.
-- `OpenAlbum`, `OpenArtist` open a page; `ClosePage` goes back to the listing as it was. Album and
+- `OpenAlbum`, `OpenArtist` open a page. `ClosePage` restores Home or the listing as it was. Album and
   artist pages ignore tag selection and `local_only` and show the whole album or artist.
 - `ShowInPanel(Page)` and `HidePanel` open and close an album or artist beside the listing.
   The library projection publishes the detail in `AppView::panel` and refreshes it when data changes.

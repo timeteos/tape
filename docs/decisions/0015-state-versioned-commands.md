@@ -74,7 +74,7 @@ Each domain publishes its current token in its view model:
 
 | Domain | Published in | Bumps when | Does **not** bump when |
 |---|---|---|---|
-| `CatalogVersion` | `ListingMetadata::version`, `CatalogViewModel::Album { version, .. }`, `CatalogViewModel::Artist { version, .. }` (`CatalogViewModel::version()`) | Displayed listing, tag selection, `local_only`, sort order, or open detail page changes (including `Show`, `SetLocalOnly`, `SortTracks`, `SortAlbums`, `OpenAlbum`, `OpenArtist`, `ClosePage`, and `ShowInPanel` when it closes an open page) | `SetRange` paging, panel open/close while no page was open, background data/download/cover refreshes |
+| `CatalogVersion` | `HomeViewModel::version`, `ListingMetadata::version`, `CatalogViewModel::Album { version, .. }`, `CatalogViewModel::Artist { version, .. }` (`CatalogViewModel::version()`) | Base view (Home or a listing), tag selection, `local_only`, sort order, or open detail page changes (including `Show`, `SetLocalOnly`, `SortTracks`, `SortAlbums`, `OpenAlbum`, `OpenArtist`, `ClosePage`, and `ShowInPanel` when it closes an open page) | `SetRange` paging, panel open/close while no page was open, background data/download/cover refreshes |
 | `TracklistVersion` | `TracklistViewModel::version` | Tracklist structure changes (head advances, play source, insert, remove, swap, clear) | `ReadTracklistPage` paging, file-status or track-metadata refreshes |
 | `PlayerVersion` | `PlayerViewModel::version` | Loaded track `Occurrence` changes (different track, or a different occurrence of the same track, or cleared to `None`) | Position ticks, `Seek`, `Pause`/`Resume`, or queueing tracks after the current track |
 
@@ -91,11 +91,11 @@ A command requires a `Version<S>` if and only if its meaning depends on the
 state currently shown on screen:
 
 - **Requires `CatalogVersion`:**
-  - `CatalogCommand::SetRange { version, range }` (also requires no page open)
+  - `CatalogCommand::SetRange { version, range }` (requires a listing, so it is dropped on Home or a detail page)
   - `CatalogCommand::SortTracks { version, first }` (also requires no page open)
   - `CatalogCommand::SortAlbums { version, first }` (also requires no page open)
-  - `PlaybackCommand::Play { version, order }` (checked when the controller
-    captures the view's query, before queueing to the playback worker)
+  - `PlaybackCommand::Play { version, order }` (dropped on Home, checked when the controller
+    captures the view's query before queueing to the playback worker)
 - **Requires `TracklistVersion`:**
   - `PlaybackCommand::ActivateTracklistEntry { version, position }`
   - `PlaybackCommand::SwapTracklistEntries { version, first, second }`

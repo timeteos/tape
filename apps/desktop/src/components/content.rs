@@ -1,8 +1,8 @@
 use gpui::prelude::*;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui::{Animation, AnimationExt, Context, Focusable, Window, div, ease_in_out, px, rems};
+use gpui::{Context, Focusable, Window, div, ease_in_out, px, rems};
 
 use tape_app::{
     AppCommand, CatalogViewModel, Order, Page, TagCommand, clicked_sort, default_track_sort,
@@ -28,20 +28,17 @@ use crate::root::tags::{DESCRIPTION_LIMIT, collapsed};
 use crate::theme::theme;
 
 /// How long a tag's header takes to fold or open.
-const FOLD_MS: u64 = 360;
+const FOLD_DURATION: Duration = Duration::from_millis(360);
 /// The folded header's height.
 const FOLDED_HEIGHT: f32 = 48.;
-/// The open header of several tags (or of Untagged): its text, padded.
-const OPEN_TEXT_HEIGHT: f32 = 100.;
 
-/// A tag's header at the last render: the tags it was for, folded or open,
-/// and whether it came to that state by a fold or an opening, which animates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The tag header at the last render, including any fold or opening in progress.
+#[derive(Clone, Copy)]
 pub(crate) struct HeaderFold {
     /// A hash of the tags listed: another listing's header shows with it.
     tags: u64,
     folded: bool,
-    moved: bool,
+    started: Option<Instant>,
 }
 
 impl TapeRoot {
@@ -121,6 +118,24 @@ impl TapeRoot {
                 )
             }
         };
+        let measured_open_row = |cx: &mut Context<Self>| {
+            let root = cx.entity();
+            div()
+                .on_children_prepainted(move |bounds, _, cx| {
+                    root.read(cx)
+                        .tag_header_open_height
+                        .set(bounds[0].size.height.as_f32());
+                })
+                .id("tag-header-open")
+                .w_full()
+                .child(open_row(cx))
+        };
+        let folded_row = |cx: &mut Context<Self>| {
+            div()
+                .id("tag-header-folded")
+                .w_full()
+                .child(compact_row(true, cx))
+        };
         let folded = selected.is_some() && self.content_header_minimized(window, cx);
         // A fold or an opening animates; a header that shows with its view
         // (another tag's included) does not.
@@ -133,70 +148,59 @@ impl TapeRoot {
             HeaderFold {
                 tags,
                 folded,
-                moved: match self.tag_header_fold.get() {
-                    Some(last) if last.tags != tags => false,
-                    Some(last) if last.folded != folded => true,
-                    Some(last) => last.moved,
-                    None => false,
+                started: match self.tag_header_fold.get() {
+                    Some(last) if last.tags == tags && !cx.reduce_motion() => {
+                        if last.folded != folded {
+                            Some(Instant::now())
+                        } else {
+                            last.started.filter(|start| start.elapsed() < FOLD_DURATION)
+                        }
+                    }
+                    _ => {
+                        self.tag_header_open_height.set(FOLDED_HEIGHT);
+                        None
+                    }
                 },
             }
         });
         self.tag_header_fold.set(fold);
-        let row = if fold.is_some_and(|fold| fold.moved) {
-            // The expanded header fits the padded artwork or the summary and play buttons.
-            let open_height = if tag.is_some() && self.tag_header.is_some() {
-                self.tag_artwork_size(window) + 24.
-            } else {
-                OPEN_TEXT_HEIGHT
-            };
-            let (from, to) = if folded {
-                (open_height, FOLDED_HEIGHT)
-            } else {
-                (FOLDED_HEIGHT, open_height)
-            };
-            let animation =
-                || Animation::new(Duration::from_millis(FOLD_MS)).with_easing(ease_in_out);
-            let direction = usize::from(folded);
-            let animated_row = |is_folded, id, row| {
-                let departing = folded != is_folded;
-                div()
-                    .id(id)
-                    .w_full()
-                    .when(departing, |row| row.absolute().top_0().left_0())
-                    .child(row)
-                    .with_animation((id, direction), animation(), move |row, delta| {
-                        let opacity = if departing {
-                            (1. - 2. * delta).max(0.)
-                        } else {
-                            (2. * delta - 1.).max(0.)
-                        };
-                        row.opacity(opacity).when(opacity == 0., |row| row.hidden())
-                    })
-            };
+        let row = if let Some(start) = fold.and_then(|fold| fold.started) {
+            window.request_animation_frame();
+            let progress =
+                ease_in_out((start.elapsed().as_secs_f32() / FOLD_DURATION.as_secs_f32()).min(1.));
+            let compactness = if folded { progress } else { 1. - progress };
+            let open_height = self.tag_header_open_height.get();
+            let height = open_height + (FOLDED_HEIGHT - open_height) * compactness;
+            let open_opacity = (1. - 2. * compactness).max(0.);
+            let folded_opacity = (2. * compactness - 1.).max(0.);
             div()
                 .relative()
                 .w_full()
+                .h(px(height))
                 .overflow_hidden()
-                .child(animated_row(false, "tag-header-open", open_row(cx)))
-                .child(animated_row(
-                    true,
-                    "tag-header-folded",
-                    compact_row(true, cx),
-                ))
-                .with_animation(
-                    ("tag-header-fold", direction),
-                    animation(),
-                    move |header, delta| {
-                        header.when(delta < 1., |header| {
-                            header.h(px(from + (to - from) * delta))
-                        })
-                    },
+                .child(
+                    measured_open_row(cx)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .opacity(open_opacity)
+                        .when(open_opacity == 0., |row| row.hidden()),
+                )
+                .child(
+                    folded_row(cx)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .opacity(folded_opacity)
+                        .when(folded_opacity == 0., |row| row.hidden()),
                 )
                 .into_any_element()
-        } else if folded || selected.is_none() {
-            compact_row(folded, cx).into_any_element()
+        } else if selected.is_none() {
+            compact_row(false, cx).into_any_element()
+        } else if folded {
+            folded_row(cx).into_any_element()
         } else {
-            open_row(cx).into_any_element()
+            measured_open_row(cx).into_any_element()
         };
         Some(
             catalog_gutters(div().w_full().flex_none())

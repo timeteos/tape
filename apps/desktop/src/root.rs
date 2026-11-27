@@ -118,10 +118,10 @@ pub(crate) struct TapeRoot {
     /// The library export: running, or what came of the last one.
     pub(crate) export: Option<crate::components::library_export::Export>,
     pub(crate) tag_header: Option<crate::root::tags::TagHeader>,
-    /// Whether a tag's header was folded at the last render, and whether
-    /// that state came by folding or opening it (which animates) rather than
-    /// with the view: `None` when no tag's header shows.
+    /// The visible tag header's fold state.
     pub(crate) tag_header_fold: Cell<Option<crate::components::content::HeaderFold>>,
+    /// The open tag header's last measured height.
+    pub(crate) tag_header_open_height: Cell<f32>,
     /// Bumped by every opening of the editor, Library care or a cover
     /// search, and by a session change: an async answer counts only if its
     /// generation is still shown.
@@ -288,6 +288,7 @@ impl TapeRoot {
             export: None,
             tag_header: None,
             tag_header_fold: Cell::new(None),
+            tag_header_open_height: Cell::new(0.),
             ui_generation: 0,
             selection: selection::Selection::default(),
             is_filter_panel_open: true,
@@ -369,6 +370,9 @@ impl Render for TapeRoot {
         self.update_side_panel_layout(window);
         let side_panel_width = self.side_panel_width(window);
         let side_panel_full = self.is_side_panel_full_view();
+        if side_panel_full || self.app_mode != TapeMode::App {
+            self.tag_header_fold.set(None);
+        }
 
         // The outermost element is a transparent backdrop that provides an
         // invisible resize border around the visible window. When using

@@ -71,16 +71,13 @@ export default function HomeScreen() {
   // The album open over an artist's page, for the page it was opened on.
   const [opened, setOpened] = useState<{ on: CatalogPageTarget; album: CatalogPageTarget } | null>(null);
   const album = opened != null && opened.on === page ? opened.album : null;
-  // Restore the tab's Home view and any detail page when it regains focus.
   const focus = useTabFocus();
   useTabRoot(() => setPage(null));
   const focused = focus === "here";
-  useEffect(() => {
-    if (!focused || !ready) return;
-    tapeMobileClient.showHome().catch((failure) => setError(errorMessage(failure)));
-  }, [focused, ready]);
-
-  useShownPage(ready && focused, album ?? page, data, (failure) => setError(errorMessage(failure)));
+  const pageCovered = useShownPage(
+    ready, focus, album ?? page, app?.library,
+    (failure) => setError(errorMessage(failure)), tapeMobileClient.showHome,
+  );
 
   const closePage = useCallback(() => {
     setError(null);
@@ -189,7 +186,7 @@ export default function HomeScreen() {
             currentTrackId={player?.trackId ?? null}
             isPlaying={player?.status === "playing"}
             error={error}
-            covered={focus !== "here"}
+            covered={pageCovered}
             backLabel="Home"
             onBack={closePage}
             album={album}
