@@ -71,7 +71,7 @@ pub(crate) enum PlaybackRequest {
 
 impl PlaybackRequest {
     /// Called by the controller, before it handles subsequent navigation.
-    /// Returns `None` when a catalog-versioned command is stale.
+    /// Returns `None` when a play command is stale or its view has no rows.
     pub(crate) fn capture(
         state: &crate::state::catalog_state::CatalogState,
         command: PlaybackCommand,
@@ -82,7 +82,7 @@ impl PlaybackRequest {
                     return None;
                 }
                 return Some(Self::Play {
-                    source: crate::catalog::listing_tracks_query(state),
+                    source: crate::catalog::listing_tracks_query(state)?,
                     intent: play_intent(state, &order),
                     order,
                 });

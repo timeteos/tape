@@ -154,8 +154,9 @@ fn resolve_tags(
     tags: &[crate::TagViewModel],
     group: GroupBy,
 ) -> Option<RequestType> {
-    let RequestType::TagView(selection) = request else {
-        return None;
+    let selection = match request {
+        RequestType::TagView(selection) => selection,
+        RequestType::Home | RequestType::FullLibrary(_) => return None,
     };
     let mut ids = selection.ids().to_vec();
     ids.retain(|id| tags.iter().any(|tag| &tag.id == id));
@@ -170,6 +171,7 @@ fn resolve_tags(
 
 pub(crate) fn shown(settings: &DeviceSettings, request: RequestType) -> Shown {
     match request {
+        RequestType::Home => Shown::Home,
         RequestType::FullLibrary(GroupBy::Artist) => Shown::Artists,
         RequestType::FullLibrary(GroupBy::Album) => Shown::Albums {
             sort: settings
@@ -231,9 +233,10 @@ pub(crate) fn known_of(view: &CatalogViewModel) -> Option<Known> {
 /// The tracks the catalog shows for `state`, all of them, in their order.
 /// The albums and artists listings list their tracks in one fixed order.
 /// The track listing takes the rows asked for; playback adds `local()`.
-pub(crate) fn listing_tracks_query(state: &CatalogState) -> TrackQuery {
-    match (&state.page, &state.library.shown) {
+pub(crate) fn listing_tracks_query(state: &CatalogState) -> Option<TrackQuery> {
+    Some(match (&state.page, &state.library.shown) {
         (Some(page), _) => collection_tracks(page),
+        (None, Shown::Home) => return None,
         (None, Shown::Tracks { sort, .. }) => library_tracks(&state.library, sort),
         (None, Shown::Albums { .. } | Shown::Artists) => TrackQuery::new()
             .filter(track_filter(None, state.library.local_only))
@@ -243,7 +246,7 @@ pub(crate) fn listing_tracks_query(state: &CatalogState) -> TrackQuery {
                 TrackSort::TrackNumber,
                 TrackSort::Title,
             ]),
-    }
+    })
 }
 
 /// The album or artist page open, if it has no track left (deleted here or
@@ -332,6 +335,9 @@ pub(crate) async fn catalog_view(
             version,
             artist: artist_view(library, marks, id).await?,
         },
+        (None, Shown::Home) => {
+            CatalogViewModel::Home(crate::home::home_view(library, version).await?)
+        }
         (None, Shown::Tracks { sort, .. }) => {
             track_list_view(library, marks, version, listing, sort, known).await?
         }
@@ -827,6 +833,7 @@ fn range_offset(start: usize) -> u32 {
 
 fn catalog_view_summary(view: &CatalogViewModel) -> String {
     match view {
+        CatalogViewModel::Home(_) => "home".to_owned(),
         CatalogViewModel::Tracks(view) => format!("tracks rows={}", view.window.rows.len()),
         CatalogViewModel::Albums(view) => format!("albums rows={}", view.window.rows.len()),
         CatalogViewModel::Album { album, .. } => format!("album tracks={}", album.tracks.len()),

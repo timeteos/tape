@@ -54,10 +54,10 @@ export default function HomeScreen() {
   const snapshot = useAppSnapshot();
   const app = snapshot.state?.state === "home" ? snapshot.state.app : null;
   const ready = app != null;
-  // Home is dropped from the snapshot while the tab is not shown; the last one
-  // stays here to show while the fresh one arrives.
+  // Keep Home visible under a detail page and while its next view loads.
   const [lastHome, setLastHome] = useState<HomeDto | null>(null);
-  const fresh = app?.home ?? null;
+  const data = app?.library.data;
+  const fresh = data?.kind === "home" ? data : null;
   if (fresh != null && fresh !== lastHome) setLastHome(fresh);
   if (!ready && lastHome != null) setLastHome(null);
   const home = fresh ?? lastHome;
@@ -71,23 +71,16 @@ export default function HomeScreen() {
   // The album open over an artist's page, for the page it was opened on.
   const [opened, setOpened] = useState<{ on: CatalogPageTarget; album: CatalogPageTarget } | null>(null);
   const album = opened != null && opened.on === page ? opened.album : null;
-  // Home publishes while this tab is shown. Its page stays while another tab
-  // is shown, and comes back with the tab; its button, pressed here, closes it.
+  // Restore the tab's Home view and any detail page when it regains focus.
   const focus = useTabFocus();
   useTabRoot(() => setPage(null));
   const focused = focus === "here";
   useEffect(() => {
     if (!focused || !ready) return;
     tapeMobileClient.showHome().catch((failure) => setError(errorMessage(failure)));
-    return () => {
-      // Not shown, not computed.
-      void tapeMobileClient.hideHome().catch(() => {});
-    };
   }, [focused, ready]);
 
-  // The catalog shows this tab's page while the tab is there; closing it
-  // brings back the library listing the Library tab showed before.
-  useShownPage(ready && focus === "here", album ?? page, app?.library.data, (failure) => setError(errorMessage(failure)));
+  useShownPage(ready && focused, album ?? page, data, (failure) => setError(errorMessage(failure)));
 
   const closePage = useCallback(() => {
     setError(null);

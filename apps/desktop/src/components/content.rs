@@ -51,13 +51,7 @@ impl TapeRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        // Home has no header: the listing under it, with its title and Play
-        // buttons, is not shown.
-        let listing = self
-            .catalog_view
-            .listing()
-            .filter(|_| self.home_view.is_none());
-        let Some(listing) = listing else {
+        let Some(listing) = self.catalog_view.listing() else {
             // No tag's header shows: the next one shows with its view.
             self.tag_header_fold.set(None);
             return None;

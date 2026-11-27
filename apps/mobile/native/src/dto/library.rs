@@ -8,6 +8,7 @@ use tape_app::{
 use tape_core::{AlbumSort, TrackSort};
 
 use crate::MobileBridgeResult;
+use crate::dto::HomeDto;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +39,7 @@ pub struct LibraryHeaderDto {
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum LibraryDataDto {
     Error { title: String, message: String },
+    Home(HomeDto),
     Track(TrackDataDto),
     Album(AlbumDataDto),
     AlbumDetail(AlbumDetailDto),
@@ -50,11 +52,10 @@ pub enum LibraryDataDto {
 pub struct LibraryViewDto {
     pub version: CatalogVersion,
     /// Canonical scroll-restoration key for listings (view, full sort spec,
-    /// and `local_only`), or `None` for album/artist detail pages.
+    /// and `local_only`), absent on Home and detail pages.
     pub scroll_key: Option<String>,
     pub header: LibraryHeaderDto,
-    /// The tag selection the listing was read under: `None` is all the music,
-    /// and also what a page (an album, an artist) has. It can differ for a
+    /// The tag selection the listing was read under. It can differ for a
     /// moment from `TagsDto`'s, which is patched separately.
     pub listing_tags: Option<Vec<String>>,
     pub selected_track_id: Option<String>,
@@ -639,6 +640,7 @@ fn listing_scroll_key(value: &CatalogViewModel) -> Option<String> {
     Some(match value {
         CatalogViewModel::Tracks(v) => {
             let scope = match &listing.request {
+                RequestType::Home => return None,
                 RequestType::FullLibrary(_) => "all".to_owned(),
                 RequestType::TagView(selection) => format!(
                     "tags:{}",
@@ -668,7 +670,9 @@ fn listing_scroll_key(value: &CatalogViewModel) -> Option<String> {
             format!("albums|{local}|{sort}")
         }
         CatalogViewModel::Artists(_) => format!("artists|{local}"),
-        CatalogViewModel::Album { .. } | CatalogViewModel::Artist { .. } => return None,
+        CatalogViewModel::Home(_)
+        | CatalogViewModel::Album { .. }
+        | CatalogViewModel::Artist { .. } => return None,
     })
 }
 
@@ -703,6 +707,7 @@ impl TryFrom<CatalogViewModel> for LibraryDataDto {
 
     fn try_from(value: CatalogViewModel) -> MobileBridgeResult<Self> {
         Ok(match value {
+            CatalogViewModel::Home(value) => Self::Home(value.into()),
             CatalogViewModel::Tracks(value) => Self::Track(value.try_into()?),
             CatalogViewModel::Albums(value) => Self::Album(value.try_into()?),
             CatalogViewModel::Album { album, .. } => Self::AlbumDetail(album.try_into()?),
@@ -1009,7 +1014,7 @@ fn tracklist_entries(
         .collect()
 }
 
-fn header_for(selected: LibraryGroupByDto) -> LibraryHeaderDto {
+fn header_for(selected: Option<LibraryGroupByDto>) -> LibraryHeaderDto {
     LibraryHeaderDto {
         duration_seconds: 0,
         downloaded_bytes: 0,
@@ -1020,7 +1025,7 @@ fn header_for(selected: LibraryGroupByDto) -> LibraryHeaderDto {
         ]
         .into_iter()
         .map(|(kind, label)| LibraryGroupOptionDto {
-            selected: kind == selected,
+            selected: selected.as_ref() == Some(&kind),
             kind,
             label: label.to_owned(),
         })
@@ -1028,12 +1033,13 @@ fn header_for(selected: LibraryGroupByDto) -> LibraryHeaderDto {
     }
 }
 
-fn catalog_group(value: &CatalogViewModel) -> LibraryGroupByDto {
-    match value {
+fn catalog_group(value: &CatalogViewModel) -> Option<LibraryGroupByDto> {
+    Some(match value {
+        CatalogViewModel::Home(_) => return None,
         CatalogViewModel::Tracks(_) => LibraryGroupByDto::Track,
         CatalogViewModel::Albums(_) | CatalogViewModel::Album { .. } => LibraryGroupByDto::Album,
         CatalogViewModel::Artists(_) | CatalogViewModel::Artist { .. } => LibraryGroupByDto::Artist,
-    }
+    })
 }
 
 fn duration_label(duration_ms: Option<u64>) -> String {

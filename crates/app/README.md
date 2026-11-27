@@ -128,20 +128,16 @@ publishing a node (the mobile statistics screen reads it so). Calendar and SQL
 grouping use the current local UTC offset for the entire range, so historical
 hours and days across DST are approximate.
 
-Home is its own state and view beside the catalog (`src/home.rs`), not a listing: `AppState::home_shown`
-says whether it is shown and `home` is its view (`HomeViewModel`), `None` while it is not. `AppCommand::ShowHome`
-shows it and `AppCommand::HideHome` hides it (flag down and view `None` at once, in the command): the
-UI sends `HideHome` when the page is left, and no listing, page or tag command hides it. It touches neither the
-`CatalogState` nor the tag selection, so the listing under it stays live and comes back as it was. It
-covers the whole library whatever the tag selection and `local_only`. Its view holds at most `HOME_ITEMS`
-of each section: what was played (`play_intents`, newest first), the albums last imported, the albums
-listened to as much as two whole plays but not for 30 days (`forgotten`, the most listened first, from
-`plays`) and the tags last added to. One task per session computes it, only while it is shown, when the
-data changed (`data_changed`) or a play intent or a listen was recorded (`AppState::plays_changed`, which
-wakes nothing else); the view is published only if the flag is still up, checked under the flag's lock.
-`TapeAppConfig::opens_on_home` makes the library open on it, computed before the first view (desktop;
-mobile has none). Mobile shows Home as its first tab, with `ShowHome` while the tab is shown and
-`HideHome` when it is not.
+Home is a catalog state requested with `CatalogCommand::Show(RequestType::Home)`.
+It covers the whole library, with no tag selection or listing. The catalog
+projection publishes `CatalogViewModel::Home` on the catalog channel and
+refreshes it on data changes, play intents and listens while it is shown.
+The view holds at most `HOME_ITEMS` per section. It shows recent play intents,
+recently imported albums, albums with the equivalent of two or more full listens
+and no listens in the past 30 days, and recently updated tags. Closing an album or artist
+opened from Home returns to Home. Desktop sets `TapeAppConfig::opens_on_home`
+to compute Home before publishing the first library view. Mobile requests
+Home when its tab gains focus.
 
 The catalog, tags and search views are projections (`src/projection.rs`): a command never computes
 them. It changes what to show (`CatalogState`, the text searched) or the library's data, says so

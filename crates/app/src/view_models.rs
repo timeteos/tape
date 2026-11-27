@@ -118,6 +118,7 @@ pub struct PlayerViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogViewModel {
+    Home(HomeViewModel),
     Tracks(TracksViewModel),
     Albums(AlbumsViewModel),
     Album {
@@ -162,6 +163,7 @@ pub const HOME_ITEMS: u32 = 40;
 /// whole library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HomeViewModel {
+    pub version: crate::CatalogVersion,
     /// Newest first, at most [`HOME_ITEMS`].
     pub played: Vec<PlayedViewModel>,
     /// Albums whose first track was imported last, newest first.
@@ -218,6 +220,7 @@ impl CatalogViewModel {
     /// Version of the catalog state that produced this view (ADR 0015).
     pub fn version(&self) -> crate::CatalogVersion {
         match self {
+            Self::Home(view) => view.version,
             Self::Tracks(view) => view.window.metadata.version,
             Self::Albums(view) => view.window.metadata.version,
             Self::Artists(view) => view.window.metadata.version,
@@ -230,7 +233,7 @@ impl CatalogViewModel {
             Self::Tracks(view) => Some(&view.window.metadata),
             Self::Albums(view) => Some(&view.window.metadata),
             Self::Artists(view) => Some(&view.window.metadata),
-            Self::Album { .. } | Self::Artist { .. } => None,
+            Self::Home(_) | Self::Album { .. } | Self::Artist { .. } => None,
         }
     }
 }

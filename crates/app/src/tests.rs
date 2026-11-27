@@ -585,14 +585,16 @@ fn a_library_opens_on_the_home_page_when_the_app_has_one() {
     let StateView::App(view) = app.view_state() else {
         panic!("expected the library");
     };
-    // Home is shown from the first view, over the listing.
-    assert!(view.views.home.view.is_some());
-    assert!(view.views.catalog.view.listing().is_some());
+    assert!(matches!(
+        view.views.catalog.view,
+        crate::CatalogViewModel::Home(_)
+    ));
+    assert_eq!(view.views.tags.view.request, RequestType::Home);
 }
 
-/// Catalog navigation leaves the Home view available.
 #[test]
-fn home_stays_beside_the_catalog_until_explicitly_hidden() {
+fn home_replaces_a_tag_listing_and_returns_directly_to_it() {
+    use crate::{CatalogCommand, CatalogViewModel};
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());
     let view = app_with_library(&app);
@@ -614,32 +616,70 @@ fn home_stays_beside_the_catalog_until_explicitly_hidden() {
         tags.request.selected_tags() == selected.as_deref()
     });
 
-    let home = view.views.home.updates.clone();
-    assert!(home.borrow().is_none());
-    dispatch(&view, crate::AppCommand::ShowHome);
-    let shown = wait_for(home.clone(), |home| home.is_some());
-    assert!(!shown.unwrap().library_is_empty);
-    assert_eq!(tags.borrow().request.selected_tags(), selected.as_deref());
+    let mut catalog = view.views.catalog.updates.clone();
+    catalog_command(&view, CatalogCommand::Show(RequestType::Home));
+    let home = wait_for(catalog.clone(), |shown| {
+        matches!(shown, CatalogViewModel::Home(_))
+    });
+    assert!(matches!(&home, CatalogViewModel::Home(home) if !home.library_is_empty));
+    assert!(home.listing().is_none());
+    let home_tags = wait_for(tags, |tags| tags.request == RequestType::Home);
+    assert!(home_tags.request.selected_tags().is_none());
 
-    let catalog = view.views.catalog.updates.clone();
-    catalog_command(&view, crate::CatalogCommand::OpenAlbum(album));
+    catalog_command(&view, CatalogCommand::OpenAlbum(album));
     wait_for(catalog.clone(), |shown| {
-        matches!(shown, crate::CatalogViewModel::Album { .. })
+        matches!(shown, CatalogViewModel::Album { .. })
     });
-    catalog_command(&view, crate::CatalogCommand::ClosePage);
-    wait_for(catalog, |shown| {
-        !matches!(shown, crate::CatalogViewModel::Album { .. })
+    catalog_command(&view, CatalogCommand::ClosePage);
+    wait_for(catalog.clone(), |shown| {
+        matches!(shown, CatalogViewModel::Home(_))
     });
-    assert!(home.borrow().is_some());
+    assert!(matches!(
+        *catalog.borrow_and_update(),
+        CatalogViewModel::Home(_)
+    ));
 
-    catalog_command(&view, full_library(GroupBy::Artist, false));
-    wait_for(view.views.catalog.updates.clone(), |shown| {
-        matches!(shown, crate::CatalogViewModel::Artists(_))
+    catalog_command(&view, tag_view(&view, selected.clone()));
+    app.inner.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), catalog.changed())
+            .await
+            .expect("timed out waiting for the catalog to leave Home")
+            .unwrap();
     });
-    assert!(home.borrow().is_some());
+    let shown = catalog.borrow();
+    assert!(matches!(*shown, CatalogViewModel::Tracks(_)));
+    assert_eq!(
+        shown.listing().unwrap().request.selected_tags(),
+        selected.as_deref()
+    );
+}
 
-    dispatch(&view, crate::AppCommand::HideHome);
-    wait_for(home, |home| home.is_none());
+#[test]
+fn playing_an_album_refreshes_the_shown_home_view() {
+    use crate::{CatalogCommand, CatalogViewModel, PlayedItem};
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let (album, _) = two_albums(&app, &view);
+    let catalog = view.views.catalog.updates.clone();
+    catalog_command(&view, CatalogCommand::Show(RequestType::Home));
+    let version = wait_for(catalog.clone(), |shown| {
+        matches!(shown, CatalogViewModel::Home(_))
+    })
+    .version();
+
+    dispatch(
+        &view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::PlayCollection(
+            crate::Page::Album(album.clone()),
+            crate::Order::Canonic,
+        )),
+    );
+    let refreshed = wait_for(catalog, |shown| {
+        matches!(shown, CatalogViewModel::Home(home) if home.played.iter().any(|played|
+            matches!(&played.item, PlayedItem::Album(row) if row.id == album)))
+    });
+    assert_eq!(refreshed.version(), version);
 }
 
 #[test]

@@ -7,7 +7,6 @@
 //! next command while the queries run. A task computes for the latest
 //! request only, and a change made while it computes makes it compute
 //! again, so the view published last is never older than the last change.
-//! The home page's view is another projection, in `crate::home`.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,8 +23,8 @@ use crate::{AppResult, Page, PanelViewModel};
 #[derive(Default)]
 pub(crate) struct Projections {
     library: Notify,
-    /// Wakes the home page's task (`crate::home`).
-    pub(crate) home: Notify,
+    /// Advances on play records while Home is shown.
+    plays: AtomicU64,
     /// How many times the library's data changed.
     data: AtomicU64,
     /// What the tags, catalog and panel views show.
@@ -46,12 +45,11 @@ impl Projections {
     pub(crate) fn data_changed(&self) {
         self.data.fetch_add(1, Ordering::Release);
         self.library.notify_one();
-        self.home_changed();
     }
 
-    /// What the home page shows changed: a play was recorded, or the data.
-    pub(crate) fn home_changed(&self) {
-        self.home.notify_one();
+    pub(crate) fn plays_changed(&self) {
+        self.plays.fetch_add(1, Ordering::Release);
+        self.library.notify_one();
     }
 
     /// Search this text; a text not searched yet is replaced.
@@ -65,6 +63,7 @@ impl Projections {
 #[derive(Clone)]
 struct Shown {
     data: u64,
+    plays: u64,
     catalog: CatalogState,
 }
 
@@ -94,6 +93,9 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
         catalog::close_gone_page(state).await?;
     }
     let wanted = state.catalog_state.current();
+    let plays = projections.plays.load(Ordering::Acquire);
+    let home_changed =
+        wanted.shows_home() && shown.as_ref().is_some_and(|shown| shown.plays != plays);
     let panel_request = wanted.panel.as_ref().filter(|page| {
         shown
             .as_ref()
@@ -103,15 +105,19 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
             // sees the command, followed by a request for the same panel.
             || state.panel.read(Option::is_none)
     });
-    if panel_request.is_none() && shown.as_ref().is_some_and(|shown| shown.catalog == wanted) {
+    if !home_changed
+        && panel_request.is_none()
+        && shown.as_ref().is_some_and(|shown| shown.catalog == wanted)
+    {
         return Ok(());
     }
-    let catalog_changed = shown.as_ref().is_none_or(|shown| {
-        shown.catalog.version != wanted.version
-            || shown.catalog.page != wanted.page
-            || shown.catalog.library != wanted.library
-    });
-    let marks = if catalog_changed || panel_request.is_some() {
+    let catalog_changed = home_changed
+        || shown.as_ref().is_none_or(|shown| {
+            shown.catalog.version != wanted.version
+                || shown.catalog.page != wanted.page
+                || shown.catalog.library != wanted.library
+        });
+    let marks = if (catalog_changed && !wanted.shows_home()) || panel_request.is_some() {
         crate::files::downloads::download_marks(state)
     } else {
         Default::default()
@@ -134,7 +140,9 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
         },
         None => (None, None),
     };
-    if projections.data.load(Ordering::Acquire) != data {
+    if projections.data.load(Ordering::Acquire) != data
+        || (wanted.shows_home() && projections.plays.load(Ordering::Acquire) != plays)
+    {
         return Ok(());
     }
     // Not published if the state changed meanwhile: that change woke the
@@ -143,7 +151,11 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
         if let Some(error) = panel_error {
             state.publish_last_error(error);
         }
-        *lock(&projections.shown) = Some(Shown { data, catalog });
+        *lock(&projections.shown) = Some(Shown {
+            data,
+            plays,
+            catalog,
+        });
     }
     Ok(())
 }

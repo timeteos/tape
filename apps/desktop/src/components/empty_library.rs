@@ -15,16 +15,16 @@ impl TapeRoot {
     /// a tag selection or "On this device" that found nothing.
     pub(crate) fn is_library_empty(&self) -> bool {
         // Home shows the whole library, whatever the filters.
-        if let Some(home) = &self.home_view {
+        if let CatalogViewModel::Home(home) = &self.catalog_view {
             return home.library_is_empty;
         }
-        let empty = match &self.catalog_view {
-            CatalogViewModel::Albums(data) => data.library_is_empty,
-            view => view
-                .listing()
-                .is_some_and(|listing| listing.total_count == 0),
-        };
-        empty && self.tags_view.request.selected_tags().is_none() && !self.tags_view.local_only
+        self.catalog_view.listing().is_some_and(|listing| {
+            let empty = match &self.catalog_view {
+                CatalogViewModel::Albums(data) => data.library_is_empty,
+                _ => listing.total_count == 0,
+            };
+            empty && listing.request.selected_tags().is_none() && !listing.local_only
+        })
     }
 
     pub(crate) fn render_empty_library(&self, cx: &mut Context<Self>) -> gpui::AnyElement {

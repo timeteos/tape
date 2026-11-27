@@ -7,9 +7,10 @@ use crate::{
     default_album_sort,
 };
 
-/// What a listing lists, and in which order.
+/// The base catalog view and, for listings, its sort.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Shown {
+    Home,
     Tracks {
         selection: Option<TagSelection>,
         sort: TrackSortSpec,
@@ -31,6 +32,7 @@ impl Default for Shown {
 impl Shown {
     pub(crate) fn request(&self) -> RequestType {
         match self {
+            Self::Home => RequestType::Home,
             Self::Tracks {
                 selection: Some(selection),
                 ..
@@ -51,7 +53,7 @@ impl Shown {
 /// derived from this state; controllers never reconstruct it from them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CatalogState {
-    /// Monotonic token for the current catalog view (listing or open page).
+    /// Monotonic token for the current catalog view.
     /// Bumped whenever the shown listing, filter, sort, or open page changes;
     /// unchanged by `set_range`, panel changes while no page is open, or data
     /// refreshes (ADR 0015).
@@ -62,7 +64,7 @@ pub(crate) struct CatalogState {
     pub(crate) page: Option<Page>,
     /// An album or artist opened beside the listing.
     pub(crate) panel: Option<Page>,
-    /// Last listing remembered when leaving each view. Restored only when the
+    /// Last window remembered when leaving each listing. Restored only when the
     /// view is reopened with the exact same `(shown, local_only)`.
     left: HashMap<RequestType, Listing>,
     /// Window length last asked for; a listing seen for the first time (or
@@ -83,7 +85,7 @@ impl Default for CatalogState {
     }
 }
 
-/// A listing of the library.
+/// The base catalog view and the options shared across listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Listing {
     pub(crate) shown: Shown,
@@ -113,7 +115,12 @@ impl Listing {
                 selection: Some(selection),
                 ..
             } => Some(selection.ids()),
-            _ => None,
+            Shown::Home
+            | Shown::Tracks {
+                selection: None, ..
+            }
+            | Shown::Albums { .. }
+            | Shown::Artists => None,
         }
     }
 
@@ -134,7 +141,11 @@ impl CatalogState {
         self.panel = None;
     }
 
-    /// Show a base listing, restoring its last window when `(shown, local_only)`
+    pub(crate) fn shows_home(&self) -> bool {
+        self.page.is_none() && self.library.shown == Shown::Home
+    }
+
+    /// Show a base view, restoring a listing's last window when `(shown, local_only)`
     /// still matches.
     pub(crate) fn show(&mut self, shown: Shown, local_only: bool) {
         let closed_page = self.page.take().is_some();
@@ -156,7 +167,9 @@ impl CatalogState {
                     range: 0..self.window_len,
                 },
             );
-            self.left.insert(prev_view, prev);
+            if prev_view != RequestType::Home {
+                self.left.insert(prev_view, prev);
+            }
             if let Some(remembered) = self.left.remove(&view)
                 && remembered.same_spec(&shown, local_only)
             {
@@ -181,7 +194,7 @@ impl CatalogState {
         }
     }
 
-    /// `ClosePage`: back to the listing under it.
+    /// `ClosePage`: back to the base catalog view.
     pub(crate) fn close_page(&mut self) {
         if self.page.take().is_some() {
             self.version = CatalogVersion::next();
@@ -192,7 +205,7 @@ impl CatalogState {
     /// with no page open, so a late request from an earlier view or order never
     /// overwrites the current listing's window.
     pub(crate) fn set_range(&mut self, version: CatalogVersion, range: Range<usize>) {
-        if self.page.is_none() && self.version == version {
+        if self.page.is_none() && self.library.shown != Shown::Home && self.version == version {
             self.window_len = range.len().clamp(1, crate::MAX_ROWS);
             self.library.range = range;
         }

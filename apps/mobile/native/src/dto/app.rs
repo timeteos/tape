@@ -4,8 +4,8 @@ use tape_app::{AppView, JoiningViewModel, NotificationPreferences, StateView, St
 use crate::{
     MobileBridgeResult,
     dto::{
-        DownloadsDto, HomeDto, LibraryInfoDto, LibraryViewDto, PlayerDto, SearchDto, StatusDto,
-        TagsDto, TrackTagsDto, TracklistDto,
+        DownloadsDto, LibraryInfoDto, LibraryViewDto, PlayerDto, SearchDto, StatusDto, TagsDto,
+        TrackTagsDto, TracklistDto,
     },
 };
 
@@ -110,7 +110,6 @@ pub struct AppDto {
     pub auto_download_margin_bytes: u64,
     pub theme: ThemeDto,
     pub player: Option<PlayerDto>,
-    pub home: Option<HomeDto>,
     pub library: LibraryViewDto,
     pub tracklist: TracklistDto,
     pub search: SearchDto,
@@ -176,7 +175,6 @@ impl TryFrom<AppView> for AppDto {
             auto_download_margin_bytes: settings.auto_download_margin_bytes,
             theme: settings.theme.into(),
             player: value.player.view.map(PlayerDto::from),
-            home: value.home.view.map(HomeDto::from),
             library: LibraryViewDto::new(value.catalog.view, value.tags.view.local_only)?,
             tracklist: value.tracklist.view.try_into()?,
             search: value.search_palette.view.into(),

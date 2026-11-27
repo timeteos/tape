@@ -118,21 +118,6 @@ impl TapeRoot {
         );
 
         self.watch(
-            app.home.updates,
-            |this, next, cx| {
-                if this.home_view.is_none()
-                    && next.is_some()
-                    && this.catalog_view.listing().is_some()
-                {
-                    this.leave_track_selection_surface(false);
-                }
-                this.home_view = next;
-                cx.notify();
-            },
-            cx,
-        );
-
-        self.watch(
             app.player.updates,
             |this, next_view, cx| {
                 this.player_view = next_view;
@@ -299,7 +284,6 @@ impl TapeRoot {
     pub(super) fn apply_state_snapshot(&mut self, state: &StateView) {
         self.player_view = None;
         self.catalog_view = Default::default();
-        self.home_view = None;
         self.side_panel = Default::default();
         self.tracklist_view = Default::default();
         self.tags_view = Default::default();
@@ -330,7 +314,6 @@ impl TapeRoot {
                 self.settings = app.views.settings.view.clone();
                 self.player_view = app.views.player.view.clone();
                 self.catalog_view = app.views.catalog.view.clone();
-                self.home_view = app.views.home.view.clone();
                 self.tracklist_view = app.views.tracklist.view.clone();
                 self.tags_view = app.views.tags.view.clone();
                 self.status_view = app.views.status.view.clone();

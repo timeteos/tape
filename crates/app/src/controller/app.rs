@@ -26,14 +26,6 @@ pub(crate) async fn handle(
             state.queue_files(command);
             Ok(())
         }
-        AppCommand::ShowHome => {
-            crate::home::show(&state);
-            Ok(())
-        }
-        AppCommand::HideHome => {
-            crate::home::hide(&state);
-            Ok(())
-        }
         AppCommand::Catalog(command) => crate::catalog::handle(&state, command).await,
         AppCommand::Imports(command) => crate::files::imports::handle(&state, command),
         AppCommand::Tags(command) => tags::handle(app, &state, command).await,

@@ -6,8 +6,8 @@ use chrono::{DateTime, Local};
 use gpui::prelude::*;
 use gpui::{Context, Div, MouseButton, canvas, div, px, rems};
 use tape_app::{
-    DatedAlbumViewModel, HomeViewModel, Page, PlayedArtistViewModel, PlayedItem, PlayedViewModel,
-    TagSelection, TagViewModel,
+    CatalogViewModel, DatedAlbumViewModel, HomeViewModel, Page, PlayedArtistViewModel, PlayedItem,
+    PlayedViewModel, TagSelection, TagViewModel,
 };
 
 use crate::components::album_grid::{MIN_CARD_SIZE, album_card};
@@ -61,7 +61,7 @@ impl Grid {
 
 impl TapeRoot {
     pub(crate) fn render_home(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(home) = &self.home_view else {
+        let CatalogViewModel::Home(home) = &self.catalog_view else {
             return div().into_any_element();
         };
         let now = Local::now();

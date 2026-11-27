@@ -267,12 +267,14 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    and the tags last updated. A card's play button plays the album, artist or
    tag (`PlaybackCommand::PlayTag` for a tag) if some of it is on the phone;
    a tap opens the album or artist page over the tab, or, for a tag, the
-   Library tab on that tag's listing. The tab sends `ShowHome` while it is
-   shown and `HideHome` when it is not.
+   Library tab on that tag's listing. The Home tab selects the catalog's
+   Home view on focus and reads it from `library.data`. Closing a detail page
+   opened from Home returns to Home.
 4. **Library** opens on a browse menu with **Tracks**, **Albums**, and
    **Artists**, followed by square artwork tiles for tags. Each row or tile
    opens its listing from the right. Back returns to the menu. Home's tag
-   cards open the same tag screen.
+   cards open the same tag screen. The tab requests its current listing
+   again when it regains focus.
 5. A tag screen lists tracks and uses the tag's picture and description in
    its collapsible heading. The listing carries its own tag IDs
    (`listingTags`) so the screen can wait for the requested rows during

@@ -98,14 +98,9 @@ export async function search(text: string): Promise<void> {
   await TapeMobileBridgeModule.search(text);
 }
 
-/** Start publishing the Home view in the snapshot. */
+/** Show Home in the catalog. */
 export async function showHome(): Promise<void> {
   await TapeMobileBridgeModule.showHome();
-}
-
-/** Stop publishing the Home view: the snapshot's `home` goes back to null. */
-export async function hideHome(): Promise<void> {
-  await TapeMobileBridgeModule.hideHome();
 }
 
 export async function showAlbum(albumId: string): Promise<void> {

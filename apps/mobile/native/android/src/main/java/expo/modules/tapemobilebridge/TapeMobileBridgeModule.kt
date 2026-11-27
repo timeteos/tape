@@ -71,7 +71,6 @@ class TapeMobileBridgeModule : Module() {
         }
         AsyncFunction("search") { text: String -> bridge { ensureOpen(); nativeSearch(text) } }
         AsyncFunction("showHome") { bridge { ensureOpen(); nativeShowHome() } }
-        AsyncFunction("hideHome") { bridge { ensureOpen(); nativeHideHome() } }
         AsyncFunction("showAlbum") { albumId: String -> bridge { ensureOpen(); nativeShowAlbum(albumId) } }
         AsyncFunction("showArtist") { artistId: String -> bridge { ensureOpen(); nativeShowArtist(artistId) } }
         AsyncFunction("playTrack") { trackId: String -> bridge { ensureOpen(); nativePlayTrack(trackId) } }

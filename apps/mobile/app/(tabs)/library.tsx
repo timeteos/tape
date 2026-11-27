@@ -104,10 +104,7 @@ export default function LibraryScreen() {
   const open = useCallback((next: Destination, withPage: CatalogPageTarget | null = null) => {
     setPage(withPage);
     setDestination(next);
-    runAction(() => tapeMobileClient.dispatchLibrary(next.kind === "tag"
-      ? { kind: "showTag", tagId: next.id }
-      : { kind: "showGroup", group: next.kind }));
-  }, [runAction]);
+  }, []);
   const seenBrowse = useRef<string | undefined>(undefined);
   useEffect(() => {
     // A Home shortcut opens the same destination as tapping the tile; the
@@ -127,9 +124,14 @@ export default function LibraryScreen() {
   // The album open over an artist's page, for the page it was opened on.
   const [opened, setOpened] = useState<{ on: CatalogPageTarget; album: CatalogPageTarget } | null>(null);
   const album = opened != null && opened.on === page ? opened.album : null;
-  // The listing and its page stay while another tab is shown, and come back
-  // with the tab; its button, pressed here, brings back the Library's menu.
+  // Restore this tab's listing before restoring the detail page over it.
   const focus = useTabFocus();
+  useEffect(() => {
+    if (!ready || focus !== "here" || destination == null) return;
+    runAction(() => tapeMobileClient.dispatchLibrary(destination.kind === "tag"
+      ? { kind: "showTag", tagId: destination.id }
+      : { kind: "showGroup", group: destination.kind }));
+  }, [ready, focus, destination, runAction]);
   useShownPage(ready && focus === "here", album ?? page, snapshot?.library.data, (error) => setActionError(errorMessage(error)));
   const back = useCallback(() => {
     setDestination(null);
@@ -157,7 +159,8 @@ export default function LibraryScreen() {
   const title = destination?.kind === "tag" ? tag?.name ?? "Tag" :
     GROUPS.find((group) => group.kind === destination?.kind)?.label ?? "Library";
   const listingTags = snapshot?.library.listingTags;
-  // Validate against the listing's own identity. Tag metadata and rows can arrive in separate patches.
+  // Wait for the destination's own listing. Home, detail pages and listings
+  // for another destination can still be in the snapshot.
   const listing = destination?.kind === "tag"
     ? data?.kind === "track" && listingTags?.length === 1 && listingTags[0] === destination.id
       ? data : null

@@ -207,6 +207,7 @@ export type ArtistDetailDto = {
 
 export type LibraryDataDto =
   | ({ kind: "error" } & LibraryErrorDto)
+  | ({ kind: "home" } & HomeDto)
   | ({ kind: "track" } & TrackDataDto)
   | ({ kind: "album" } & AlbumDataDto)
   | ({ kind: "albumDetail" } & AlbumDetailDto)
@@ -218,9 +219,8 @@ export type LibraryViewDto = {
   scrollKey: string | null;
   header: LibraryHeaderDto;
   /**
-   * The tag selection the listing was read under (null: all the music, and a
-   * page's). The tags are patched separately: for a moment it can differ from
-   * what `TagsDto` says.
+   * The tag selection the listing was read under. The tags are patched
+   * separately: for a moment it can differ from what `TagsDto` says.
    */
   listingTags: string[] | null;
   selectedTrackId: string | null;
@@ -451,7 +451,6 @@ export type AppDto = {
   /** The theme this device chose, as the desktop's setting. */
   theme: ThemeChoiceDto;
   player: PlayerDto | null;
-  home: HomeDto | null;
   library: LibraryViewDto;
   tracklist: TracklistDto;
   search: SearchDto;

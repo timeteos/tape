@@ -82,9 +82,6 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("showHome") { () throws in
       try self.bridge { try nativeShowHome() }
     }
-    AsyncFunction("hideHome") { () throws in
-      try self.bridge { try nativeHideHome() }
-    }
     AsyncFunction("showAlbum") { (albumId: String) throws in
       try self.bridge { try nativeShowAlbum(albumId: albumId) }
     }

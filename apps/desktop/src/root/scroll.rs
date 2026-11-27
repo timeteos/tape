@@ -296,10 +296,19 @@ impl ScrollKey {
             Self::Artists { .. } => RequestType::FullLibrary(GroupBy::Artist),
         }
     }
+
+    fn group_by(&self) -> GroupBy {
+        match self {
+            Self::Tracks { .. } => GroupBy::Track,
+            Self::Albums { .. } => GroupBy::Album,
+            Self::Artists { .. } => GroupBy::Artist,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
 enum Shown {
+    Home,
     Listing(ScrollKey),
     Album(AlbumId),
     Artist(ArtistId),
@@ -308,6 +317,7 @@ enum Shown {
 impl Shown {
     fn of(view: &CatalogViewModel) -> Self {
         match view {
+            CatalogViewModel::Home(_) => Self::Home,
             CatalogViewModel::Tracks(v) => Self::Listing(ScrollKey::Tracks {
                 request: v.window.metadata.request.clone(),
                 sort: v.sort,
@@ -339,7 +349,7 @@ impl ListingScroll {
         }
         if let Some(Shown::Listing(prev)) = self.shown.take() {
             let view_req = prev.request();
-            let anchor = self.listing_handle(view_req.group_by()).current_anchor();
+            let anchor = self.listing_handle(prev.group_by()).current_anchor();
             self.left.insert(view_req, (prev, anchor));
         }
         match &next {
@@ -349,11 +359,12 @@ impl ListingScroll {
                     Some((saved_key, anchor)) if saved_key == *key => anchor,
                     _ => ScrollAnchor::default(),
                 };
-                self.listing_handle(view_req.group_by()).jump_to(anchor);
+                self.listing_handle(key.group_by()).jump_to(anchor);
             }
             Shown::Album(_) | Shown::Artist(_) => {
                 self.page.set_offset(Point::default());
             }
+            Shown::Home => {}
         }
         self.shown = Some(next);
         true

@@ -717,7 +717,12 @@ impl TapeRoot {
                 );
                 // The projection can already have closed the old page
                 // after the edit moved its tracks to the new album.
-                let still_open = page_open || self.catalog_view.listing().is_some();
+                let still_open = page_open
+                    || !matches!(
+                        self.catalog_view,
+                        tape_app::CatalogViewModel::Album { .. }
+                            | tape_app::CatalogViewModel::Artist { .. }
+                    );
                 if still_open && !albums.is_empty() && !albums.contains(&old) {
                     match albums.as_slice() {
                         [new] => {

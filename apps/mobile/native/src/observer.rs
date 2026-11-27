@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tape_app::{
-    AppView, CatalogViewModel, DeviceSettings, DownloadsViewModel, HomeViewModel, JoiningViewModel,
+    AppView, CatalogViewModel, DeviceSettings, DownloadsViewModel, JoiningViewModel,
     LibraryInfoViewModel, PlayerViewModel, SearchPaletteViewModel, StateView, StatusViewModel,
     TagsViewModel, TapeApp, TrackTagsViewModel, TracklistViewModel,
 };
@@ -21,9 +21,8 @@ use tape_core::LibraryId;
 use tokio::sync::watch;
 
 use crate::dto::{
-    AppStateDto, DownloadsDto, HomeDto, LibraryInfoDto, LibraryViewDto, NotificationSettingsDto,
-    PlayerDto, SearchDto, StatusDto, TagsDto, ThemeDto, TrackTagsDto, TracklistDto,
-    WidgetPlayerDto,
+    AppStateDto, DownloadsDto, LibraryInfoDto, LibraryViewDto, NotificationSettingsDto, PlayerDto,
+    SearchDto, StatusDto, TagsDto, ThemeDto, TrackTagsDto, TracklistDto, WidgetPlayerDto,
 };
 
 /// Called with each message, a JSON text.
@@ -251,7 +250,6 @@ enum Views {
 
 struct AppViews {
     library_id: LibraryId,
-    home: watch::Receiver<Option<HomeViewModel>>,
     catalog: watch::Receiver<CatalogViewModel>,
     player: watch::Receiver<Option<PlayerViewModel>>,
     tracklist: watch::Receiver<TracklistViewModel>,
@@ -286,7 +284,6 @@ impl Views {
                 () = wait(joining) => {}
             },
             Self::App(app) => tokio::select! {
-                () = wait(&app.home) => {}
                 () = wait(&app.catalog) => {}
                 () = wait(&app.player) => {}
                 () = wait(&app.tracklist) => {}
@@ -306,7 +303,6 @@ impl AppViews {
     fn of(views: &AppView) -> Self {
         Self {
             library_id: views.library_info.view.library_id.clone(),
-            home: views.home.updates.clone(),
             catalog: views.catalog.updates.clone(),
             player: views.player.updates.clone(),
             tracklist: views.tracklist.updates.clone(),
@@ -323,12 +319,9 @@ impl AppViews {
     /// The fields of the views that changed, if their value did.
     fn patch(&mut self, sent: &mut Sent) -> Option<String> {
         let mut fields = HashMap::new();
-        if let Some(home) = take(&mut self.home) {
-            fields.insert("home", json(Ok(home.map(HomeDto::from))));
-        }
         let tags = take(&mut self.tags);
         let catalog = take(&mut self.catalog).or_else(|| {
-            // Detail pages carry no listing metadata. Their filter comes from the tags view.
+            // Outside listings the saved local-only setting comes from the tags view.
             tags.as_ref()?;
             let catalog = self.catalog.borrow();
             catalog.listing().is_none().then(|| catalog.clone())

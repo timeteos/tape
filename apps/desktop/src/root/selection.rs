@@ -86,7 +86,9 @@ fn shown_tracks(view: &CatalogViewModel) -> (usize, Vec<TrackId>) {
                 .map(|track| track.id.clone())
                 .collect(),
         ),
-        CatalogViewModel::Albums(_) | CatalogViewModel::Artists(_) => (0, Vec::new()),
+        CatalogViewModel::Home(_) | CatalogViewModel::Albums(_) | CatalogViewModel::Artists(_) => {
+            (0, Vec::new())
+        }
     }
 }
 

@@ -271,7 +271,6 @@ impl TapeRoot {
             Some(tags) => RequestType::TagView(tags),
             None => RequestType::FullLibrary(self.settings.all_music_group_by),
         };
-        self.dispatch(AppCommand::HideHome);
         self.show_catalog(request);
     }
 

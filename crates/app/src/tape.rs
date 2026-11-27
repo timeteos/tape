@@ -48,8 +48,7 @@ pub struct TapeAppConfig {
     /// Find members on the local network when their address changed
     /// (ADR 0004); `None` disables it. The apps use the default.
     pub discovery: Option<tape_network::discovery::DiscoveryConfig>,
-    /// The library opens on the home page rather than on its listing; mobile
-    /// has none.
+    /// Use Home as the initial catalog view.
     pub opens_on_home: bool,
 }
 
@@ -418,14 +417,14 @@ impl TapeApp {
             self.inner.window_active.clone(),
         ));
         let state = AppState::new(library, playback, device, notifications);
-        // The library is shown with its content from the start, in the
-        // listing and order all the music last had on this device; the home
-        // page is shown over it where the app has one.
+        // Compute the first catalog view before publishing the session.
         let shown = state.device.settings.read(|settings| {
-            crate::catalog::shown(
-                settings,
-                crate::RequestType::FullLibrary(settings.all_music_group_by),
-            )
+            let request = if self.inner.config.opens_on_home {
+                crate::RequestType::Home
+            } else {
+                crate::RequestType::FullLibrary(settings.all_music_group_by)
+            };
+            crate::catalog::shown(settings, request)
         });
         state.catalog_state.update(|catalog| {
             catalog.show(shown, false);
@@ -433,12 +432,6 @@ impl TapeApp {
         crate::projection::compute_library(&state)
             .await
             .map_err(|error| AppError::Failed(format!("failed to load the library: {error}")))?;
-        if self.inner.config.opens_on_home {
-            state.home_shown.publish(true);
-            crate::home::refresh(&state)
-                .await
-                .map_err(|error| AppError::Failed(format!("failed to load home: {error}")))?;
-        }
         // Reconcile this membership before publishing the first view.
         if let Err(error) = crate::devices::refresh_name(&state).await {
             log::warn!("cannot refresh device name: {error}");

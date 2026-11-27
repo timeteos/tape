@@ -453,14 +453,9 @@ impl MobileBridge {
         )))
     }
 
-    /// Start publishing the Home view beside the current catalog listing.
+    /// Show Home in the catalog.
     pub fn show_home(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::ShowHome)
-    }
-
-    /// Stop publishing the Home view: it is dropped from the snapshot.
-    pub fn hide_home(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::HideHome)
+        self.dispatch_app(AppCommand::Catalog(CatalogCommand::Show(RequestType::Home)))
     }
 
     /// Show an album's page in the catalog, as the desktop does from search.

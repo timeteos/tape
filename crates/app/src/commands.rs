@@ -25,10 +25,6 @@ pub enum AppCommand {
     Devices(DeviceCommand),
     Notifications(NotificationCommand),
     UpdateDeviceSettings(crate::DeviceSettingsChange),
-    /// Show and keep the home view up to date independently of the catalog.
-    ShowHome,
-    /// Stop updating the home view and clear it.
-    HideHome,
     /// This device leaves the library: it writes its own `RemoveDevice`,
     /// tries to hand it (and what is pending) to reachable members for a few
     /// seconds, forgets the library and goes back to onboarding, then deletes the
@@ -45,6 +41,7 @@ pub enum NotificationCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RequestType {
+    Home,
     FullLibrary(GroupBy),
     TagView(TagSelection),
 }
@@ -56,16 +53,9 @@ impl Default for RequestType {
 }
 
 impl RequestType {
-    pub fn group_by(&self) -> GroupBy {
-        match self {
-            Self::FullLibrary(group) => *group,
-            Self::TagView(_) => GroupBy::Track,
-        }
-    }
-
     pub fn selected_tags(&self) -> Option<&[TagId]> {
         match self {
-            Self::FullLibrary(_) => None,
+            Self::Home | Self::FullLibrary(_) => None,
             Self::TagView(selection) => Some(selection.ids()),
         }
     }

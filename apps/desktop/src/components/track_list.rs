@@ -627,7 +627,9 @@ impl LoadTimes {
             CatalogViewModel::Tracks(_) => 0,
             CatalogViewModel::Albums(_) => 1,
             CatalogViewModel::Artists(_) => 2,
-            CatalogViewModel::Album { .. } | CatalogViewModel::Artist { .. } => return None,
+            CatalogViewModel::Home(_)
+            | CatalogViewModel::Album { .. }
+            | CatalogViewModel::Artist { .. } => return None,
         };
         Some(&mut self.0[index])
     }

@@ -1,10 +1,5 @@
 //! The home page: what was played, imported and tagged lately, over the whole
-//! library. It is its own state and view beside the catalog: `AppState::home_shown`
-//! says whether it is shown, `AppState::home` is its view, `None` while it is not.
-//! It touches neither the catalog state nor the tag selection.
-//!
-//! One task per session computes the view when the library's data changed or a
-//! play was recorded, and only while the page is shown.
+//! library.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,11 +8,10 @@ use tape_core::{AlbumGroup, AlbumGroupQuery, TagId, TagQuery, TrackFilter};
 
 use crate::catalog::tags::tag_views;
 use crate::catalog::{ALBUM_ARTWORK_EDGE_PX, album_rows};
-use crate::state::app::AppState;
 use crate::store::Library;
 use crate::{
-    AppResult, DatedAlbumViewModel, HOME_ITEMS, HomeViewModel, PlayedArtistViewModel, PlayedItem,
-    PlayedViewModel,
+    AppResult, CatalogVersion, DatedAlbumViewModel, HOME_ITEMS, HomeViewModel,
+    PlayedArtistViewModel, PlayedItem, PlayedViewModel,
 };
 
 /// An album is forgotten when none of its tracks was played for this long
@@ -27,53 +21,13 @@ const FORGOTTEN_AFTER_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// plays of the whole album: an album played once is not listened a lot.
 const FORGOTTEN_MIN_PLAYS: i64 = 2;
 
-/// `ShowHome`: the home page is shown, and computed unless it already is.
-pub(crate) fn show(state: &AppState) {
-    // A page already shown with its view has nothing to compute again.
-    let was_shown = state.home_shown.current();
-    state.home_shown.publish(true);
-    if !was_shown || state.home.current().is_none() {
-        state.projections().home_changed();
-    }
-}
-
-/// Home is left: the flag goes down and the view goes at once, so no view
-/// outlives the page.
-pub(crate) fn hide(state: &AppState) {
-    state.home_shown.publish(false);
-    state.home.publish(None);
-}
-
-/// Keeps the home view current while the page is shown.
-pub(crate) async fn run(state: AppState) {
-    loop {
-        state.projections().home.notified().await;
-        if let Err(error) = refresh(&state).await {
-            state.publish_last_error(error);
-        }
-    }
-}
-
-/// Compute and publish the home view if the page is shown. It is published
-/// only if the page is still shown, checked under the flag's lock, so a
-/// hidden page never gets a view.
-pub(crate) async fn refresh(state: &AppState) -> AppResult<()> {
-    if !state.home_shown.current() {
-        return Ok(());
-    }
-    let view = home_view(&state.library).await?;
-    state.home_shown.read(|shown| {
-        if *shown {
-            state.home.publish(Some(view));
-        }
-    });
-    Ok(())
-}
-
 /// What was played, imported and tagged lately, and what was listened to a
 /// lot but not lately, over the whole library: at most `HOME_ITEMS` of each,
 /// one simple read each.
-pub(crate) async fn home_view(library: &Library) -> AppResult<HomeViewModel> {
+pub(crate) async fn home_view(
+    library: &Library,
+    version: CatalogVersion,
+) -> AppResult<HomeViewModel> {
     let added = dated_albums(library, library.catalog.recent_albums(HOME_ITEMS).await?).await?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -91,6 +45,7 @@ pub(crate) async fn home_view(library: &Library) -> AppResult<HomeViewModel> {
         })
         .await?;
     Ok(HomeViewModel {
+        version,
         played: played(library).await?,
         // Every album has a track: no album, no track.
         library_is_empty: added.is_empty(),

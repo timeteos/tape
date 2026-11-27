@@ -55,7 +55,6 @@ fn joining_with_an_invalid_code_exposes_the_app_error_in_the_onboarding_snapshot
             .is_err()
     );
     assert!(bridge.show_home().is_err());
-    assert!(bridge.hide_home().is_err());
     assert!(bridge.next_track().is_err());
     assert!(bridge.previous_track().is_err());
     assert!(bridge.search("x").is_err());
@@ -260,7 +259,8 @@ fn import_tracks(dir: &std::path::Path, track_count: u32) -> MobileBridge {
 }
 
 #[test]
-fn home_preserves_the_listing_and_its_cards_open_pages_and_play_tags() {
+fn home_replaces_the_listing_and_its_cards_open_pages_and_play_tags() {
+    use crate::dto::{LibraryDataDto, PlayedItemDto};
     let dir = tempfile::tempdir().unwrap();
     let bridge = import_large_artist(dir.path());
     dispatch_library(
@@ -272,22 +272,23 @@ fn home_preserves_the_listing_and_its_cards_open_pages_and_play_tags() {
     bridge.search("Large").unwrap();
     let result = wait_for_snapshot(&bridge, "search and complete listing", |s| {
         matches!(s, AppStateDto::Home(a) if a.search.query == "Large"
-            && matches!(&a.library.data, crate::dto::LibraryDataDto::Track(d) if d.total_count == 202))
+            && matches!(&a.library.data, LibraryDataDto::Track(d) if d.total_count == 202))
     });
     let AppStateDto::Home(app) = result else {
         unreachable!()
     };
     bridge.show_home().unwrap();
-    let before = wait_for_snapshot(
-        &bridge,
-        "recently imported albums",
-        |s| matches!(s, AppStateDto::Home(a) if a.home.as_ref().is_some_and(|home| !home.added.is_empty())),
-    );
+    let before = wait_for_snapshot(&bridge, "recently imported albums", |s| {
+        matches!(s, AppStateDto::Home(a)
+            if matches!(&a.library.data, LibraryDataDto::Home(home) if !home.added.is_empty()))
+    });
     let AppStateDto::Home(before) = before else {
         unreachable!()
     };
-    assert_eq!(before.library, app.library);
-    let home = before.home.unwrap();
+    assert!(before.library.listing_tags.is_none());
+    let LibraryDataDto::Home(home) = before.library.data else {
+        unreachable!()
+    };
     let added = home
         .added
         .iter()
@@ -300,12 +301,12 @@ fn home_preserves_the_listing_and_its_cards_open_pages_and_play_tags() {
     bridge.show_album(album.album_id.clone()).unwrap();
     let detail = wait_for_snapshot(&bridge, "complete album", |s| {
         matches!(s, AppStateDto::Home(a)
-        if matches!(&a.library.data, crate::dto::LibraryDataDto::AlbumDetail(d) if d.tracks.len() == 201))
+        if matches!(&a.library.data, LibraryDataDto::AlbumDetail(d) if d.tracks.len() == 201))
     });
     let AppStateDto::Home(detail) = detail else {
         unreachable!()
     };
-    let crate::dto::LibraryDataDto::AlbumDetail(detail) = detail.library.data else {
+    let LibraryDataDto::AlbumDetail(detail) = detail.library.data else {
         unreachable!()
     };
     // Put the later track first, so tag order differs from the album's order.
@@ -317,15 +318,18 @@ fn home_preserves_the_listing_and_its_cards_open_pages_and_play_tags() {
             with: Some(tape_app::NewTagContent::Track(first.id.clone().into())),
         }))
         .unwrap();
-    let tagged = wait_for_snapshot(
-        &bridge,
-        "recent tag",
-        |s| matches!(s, AppStateDto::Home(a) if a.home.as_ref().is_some_and(|home| !home.tags.is_empty())),
-    );
+    bridge.close_page().unwrap();
+    let tagged = wait_for_snapshot(&bridge, "recent tag", |s| {
+        matches!(s, AppStateDto::Home(a)
+            if matches!(&a.library.data, LibraryDataDto::Home(home) if !home.tags.is_empty()))
+    });
     let AppStateDto::Home(tagged) = tagged else {
         unreachable!()
     };
-    let tag = tagged.home.unwrap().tags[0].id.clone();
+    let LibraryDataDto::Home(home) = tagged.library.data else {
+        unreachable!()
+    };
+    let tag = home.tags[0].id.clone();
     bridge
         .dispatch_app(AppCommand::Tags(tape_app::TagCommand::AddTracksToTag {
             tag_id: tag.clone().into(),
@@ -336,16 +340,19 @@ fn home_preserves_the_listing_and_its_cards_open_pages_and_play_tags() {
     bridge
         .show_artist(app.search.artists[0].id.clone())
         .unwrap();
-    let artist = wait_for_snapshot(&bridge, "album-less track beyond first 200", |s| {
+    wait_for_snapshot(&bridge, "album-less track beyond first 200", |s| {
         matches!(s, AppStateDto::Home(a)
-        if matches!(&a.library.data, crate::dto::LibraryDataDto::ArtistDetail(d)
+        if matches!(&a.library.data, LibraryDataDto::ArtistDetail(d)
             if d.sections.albums.iter().flat_map(|album| &album.tracks)
                 .chain(&d.sections.loose_tracks).any(|track| track.title == "Track 201")
                 && d.sections.albums.iter().map(|album| album.tracks.len()).sum::<usize>() + d.sections.loose_tracks.len() == 202))
     });
-    let AppStateDto::Home(artist) = artist else {
-        unreachable!()
-    };
+    bridge.close_page().unwrap();
+    wait_for_snapshot(
+        &bridge,
+        "return to Home",
+        |s| matches!(s, AppStateDto::Home(a) if matches!(&a.library.data, LibraryDataDto::Home(_))),
+    );
     assert!(
         bridge
             .play_collection("track", first.id.clone(), false)
@@ -355,15 +362,14 @@ fn home_preserves_the_listing_and_its_cards_open_pages_and_play_tags() {
     let played = wait_for_snapshot(&bridge, "tag playback and history", |s| {
         matches!(s, AppStateDto::Home(a)
         if a.tracklist.rows.iter().map(|row| &row.id).eq([&first.id, &second.id])
-        && a.home.as_ref().is_some_and(|home| matches!(
+        && matches!(&a.library.data, LibraryDataDto::Home(home) if matches!(
             home.played.first().map(|played| &played.item),
-            Some(crate::dto::PlayedItemDto::Tag { tag: played_tag }) if played_tag.id == tag
+            Some(PlayedItemDto::Tag { tag: played_tag }) if played_tag.id == tag
         )))
     });
     let AppStateDto::Home(played) = played else {
         unreachable!()
     };
-    assert_eq!(played.library, artist.library);
     assert!(!played.tags.has_active_filter);
 
     dispatch_library(
@@ -372,10 +378,10 @@ fn home_preserves_the_listing_and_its_cards_open_pages_and_play_tags() {
             tag_id: tag.clone(),
         },
     );
-    wait_for_snapshot(&bridge, "tag filter with Home still shown", |s| {
+    wait_for_snapshot(&bridge, "tag listing after Home", |s| {
         matches!(s, AppStateDto::Home(a)
-            if a.home.is_some() && a.tags.tags.iter().any(|t| t.summary.id == tag && t.selected)
-            && matches!(&a.library.data, crate::dto::LibraryDataDto::Track(d) if d.total_count == 2))
+            if a.tags.tags.iter().any(|t| t.summary.id == tag && t.selected)
+            && matches!(&a.library.data, LibraryDataDto::Track(d) if d.total_count == 2))
     });
 }
 
@@ -827,11 +833,14 @@ fn the_observer_pushes_the_state_then_only_what_changed() {
     assert_eq!(tag["autoDownload"], false);
     let tag_id = tag["id"].as_str().unwrap();
 
-    assert_eq!(full["app"].get("home"), Some(&serde_json::Value::Null));
-
     bridge.show_home().unwrap();
-    let patch = received("the home view", &|m| m["patch"]["home"].is_object());
-    let home = &patch["patch"]["home"];
+    let patch = received("the home view", &|m| {
+        m["patch"]["library"]["data"]["kind"] == "home"
+    });
+    let library = &patch["patch"]["library"];
+    assert_eq!(library.get("listingTags"), Some(&serde_json::Value::Null));
+    assert_eq!(library.get("scrollKey"), Some(&serde_json::Value::Null));
+    let home = &library["data"];
     assert_eq!(home["libraryIsEmpty"], true);
     assert_eq!(home["played"], serde_json::json!([]));
     assert_eq!(home["added"], serde_json::json!([]));

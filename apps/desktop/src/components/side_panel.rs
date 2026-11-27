@@ -4,7 +4,7 @@ use gpui::prelude::*;
 use gpui::{
     Context, CursorStyle, MouseButton, MouseDownEvent, Pixels, ScrollHandle, Window, div, px,
 };
-use tape_app::{AppCommand, CatalogCommand, Page, PanelViewModel};
+use tape_app::{AppCommand, CatalogCommand, CatalogViewModel, Page, PanelViewModel};
 
 use crate::components::album_grid::{CARD_GAP, MIN_CARD_SIZE};
 use crate::components::rail::HIT_WIDTH;
@@ -126,9 +126,14 @@ impl TapeRoot {
             })
     }
 
-    /// The panel is shown, beside the listing or over it.
+    /// The panel is shown, beside Home or the listing, or over it; not
+    /// beside an album or artist page.
     pub(crate) fn has_side_panel(&self) -> bool {
-        self.published_side_panel().is_some() && self.catalog_view.listing().is_some()
+        self.published_side_panel().is_some()
+            && !matches!(
+                self.catalog_view,
+                CatalogViewModel::Album { .. } | CatalogViewModel::Artist { .. }
+            )
     }
 
     pub(crate) fn is_side_panel_full_view(&self) -> bool {

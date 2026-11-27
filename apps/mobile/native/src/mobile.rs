@@ -197,13 +197,6 @@ pub fn native_show_home() -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
-pub fn native_hide_home() -> MobileBridgeResult<()> {
-    run_catching("nativeHideHome", || {
-        with_bridge(|bridge| bridge.hide_home())
-    })
-}
-
-#[uniffi::export]
 pub fn native_show_album(album_id: String) -> MobileBridgeResult<()> {
     run_catching("nativeShowAlbum", || {
         with_bridge(|bridge| bridge.show_album(album_id))
