@@ -115,12 +115,7 @@ impl TapeRoot {
         })
         .on_mouse_down(
             gpui::MouseButton::Right,
-            Self::track_context_menu_opener(
-                track,
-                panel_page.clone(),
-                self.catalog_view.version(),
-                cx,
-            ),
+            Self::track_context_menu_opener(track, panel_page.clone(), cx),
         )
         .when(
             in_panel && playable && self.tracklist_view.total_count > 0,

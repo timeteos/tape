@@ -4,7 +4,7 @@ import type { EventSubscription } from "expo";
 import { TapeMobileBridgeNativeModule } from "tape-mobile-bridge";
 
 import { tapeMobileClient } from "./client";
-import type { AppDto, AppStateDto, DeviceDto, DownloadsDto } from "./types";
+import type { AppDto, AppStateDto, DeviceDto, DownloadsDto, RailSideDto } from "./types";
 
 /**
  * The app's state, one copy for every screen. Rust pushes it as it changes
@@ -119,6 +119,11 @@ export function useDevices(): DeviceDto[] {
 export function useApp(): AppDto | null {
   const current = useSyncExternalStore(subscribe, () => state);
   return current?.state === "home" ? current.app : null;
+}
+
+/** The catalog rail's side; the phone's default, the right, until the app is there. */
+export function useRailSide(): RailSideDto {
+  return useSyncExternalStore(subscribe, () => currentApp()?.railSide ?? "right");
 }
 
 const NO_DOWNLOADS: DownloadsDto = {

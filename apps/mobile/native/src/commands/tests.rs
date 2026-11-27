@@ -722,7 +722,7 @@ fn tag_management_changes_the_catalog() {
     );
     wait_for_snapshot(&bridge, "three tagged tracks sorted by title", |s| {
         matches!(s, AppStateDto::Home(a) if matches!(&a.library.data, LibraryDataDto::Track(d)
-            if d.total_count == 3 && d.sort_attribute == TrackSortAttributeDto::Title)
+            if d.total_count == 3 && d.sort[0].attribute == TrackSortAttributeDto::Title)
             && !a.library.local_only
             && a.tags.tags.iter().any(|tag| tag.summary.id == tag_id && tag.selected))
     });
@@ -742,7 +742,7 @@ fn tag_management_changes_the_catalog() {
         .unwrap();
     wait_for_snapshot(&bridge, "custom tag order", |s| {
         matches!(s, AppStateDto::Home(a) if matches!(&a.library.data, LibraryDataDto::Track(d)
-            if d.sort_attribute == TrackSortAttributeDto::TagOrder && d.sort_ascending
+            if d.sort[0].attribute == TrackSortAttributeDto::TagOrder && d.sort[0].ascending
             && d.rows.iter().map(|row| &row.id).eq([&third, &second, &first])))
     });
     assert!(
@@ -771,6 +771,60 @@ fn tag_management_changes_the_catalog() {
         &bridge,
         "tag deleted",
         |s| matches!(s, AppStateDto::Home(a) if a.tags.tags.len() == 1),
+    );
+}
+
+#[test]
+fn deleting_tracks_removes_a_track_then_the_rest_of_its_album() {
+    use crate::dto::{LibraryDataDto, LibraryGroupByDto, TrackSortAttributeDto};
+
+    let dir = tempfile::tempdir().unwrap();
+    let bridge = import_tracks(dir.path(), 3);
+    dispatch_library(
+        &bridge,
+        LibraryCommand::ShowGroup {
+            group: LibraryGroupByDto::Track,
+        },
+    );
+    let AppStateDto::Home(app) = wait_for_snapshot(
+        &bridge,
+        "three tracks",
+        |s| matches!(s, AppStateDto::Home(a) if matches!(&a.library.data, LibraryDataDto::Track(d) if d.total_count == 3)),
+    ) else {
+        unreachable!()
+    };
+    let LibraryDataDto::Track(tracks) = app.library.data else {
+        unreachable!()
+    };
+    assert_eq!(
+        tracks
+            .sort
+            .iter()
+            .map(|key| (&key.attribute, key.ascending))
+            .collect::<Vec<_>>(),
+        [
+            (&TrackSortAttributeDto::Artist, true),
+            (&TrackSortAttributeDto::AlbumYear, true),
+            (&TrackSortAttributeDto::Album, true),
+            (&TrackSortAttributeDto::TrackNumber, true),
+        ]
+    );
+    let track = &tracks.rows[0];
+    let album = track.album_id.clone().unwrap();
+    bridge
+        .delete_tracks(DownloadScope::Track(track.id.clone().into()))
+        .unwrap();
+    wait_for_snapshot(&bridge, "one track deleted", |s| {
+        matches!(s, AppStateDto::Home(a) if matches!(&a.library.data, LibraryDataDto::Track(d)
+            if d.total_count == 2 && d.rows.iter().all(|row| row.id != track.id)))
+    });
+    bridge
+        .delete_tracks(DownloadScope::Album(album.into()))
+        .unwrap();
+    wait_for_snapshot(
+        &bridge,
+        "album deleted",
+        |s| matches!(s, AppStateDto::Home(a) if matches!(&a.library.data, LibraryDataDto::Track(d) if d.total_count == 0)),
     );
 }
 
@@ -879,6 +933,12 @@ fn the_observer_pushes_the_state_then_only_what_changed() {
     received("the theme", &|m| m["patch"]["theme"] == "dark");
     assert!(bridge.set_theme("sepia").is_err());
 
+    assert_eq!(full["app"]["railSide"], "left");
+    bridge.set_rail_side("right").unwrap();
+    received("the scrollbar side", &|m| m["patch"]["railSide"] == "right");
+    assert_eq!(app_snapshot(&bridge).rail_side, RailSideDto::Right);
+    assert!(bridge.set_rail_side("center").is_err());
+
     bridge.set_auto_download_margin(20_000_000_000).unwrap();
     received("the free-space margin", &|m| {
         m["patch"]["autoDownloadMarginBytes"] == 20_000_000_000_u64
@@ -975,6 +1035,7 @@ fn mobile_command_types_are_current() {
         TrackSortAttributeDto::decl(&config),
         AlbumSortAttributeDto::decl(&config),
         RepeatDto::decl(&config),
+        RailSideDto::decl(&config),
         LibraryCommand::decl(&config),
         PlaybackBridgeCommand::decl(&config),
     ] {

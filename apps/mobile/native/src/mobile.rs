@@ -291,6 +291,13 @@ pub fn native_set_theme(theme: String) -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
+pub fn native_set_rail_side(side: String) -> MobileBridgeResult<()> {
+    run_catching("nativeSetRailSide", || {
+        with_bridge(|bridge| bridge.set_rail_side(&side))
+    })
+}
+
+#[uniffi::export]
 pub fn native_set_auto_download_margin(bytes: f64) -> MobileBridgeResult<()> {
     run_catching("nativeSetAutoDownloadMargin", || {
         const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
@@ -322,6 +329,14 @@ pub fn native_cancel_all_downloads() -> MobileBridgeResult<()> {
 pub fn native_clear_download_failures() -> MobileBridgeResult<()> {
     run_catching("nativeClearDownloadFailures", || {
         with_bridge(|bridge| bridge.clear_download_failures())
+    })
+}
+
+#[uniffi::export]
+pub fn native_delete_tracks(scope: String, id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeDeleteTracks", || {
+        let scope = parse_scope(&scope, id)?;
+        with_bridge(|bridge| bridge.delete_tracks(scope))
     })
 }
 

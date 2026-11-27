@@ -100,6 +100,33 @@ impl From<ThemeDto> for tape_app::ThemeChoice {
     }
 }
 
+/// The edge of a listing that holds the scrollbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum RailSideDto {
+    Left,
+    Right,
+}
+
+impl From<tape_app::RailSide> for RailSideDto {
+    fn from(value: tape_app::RailSide) -> Self {
+        match value {
+            tape_app::RailSide::Left => Self::Left,
+            tape_app::RailSide::Right => Self::Right,
+        }
+    }
+}
+
+impl From<RailSideDto> for tape_app::RailSide {
+    fn from(value: RailSideDto) -> Self {
+        match value {
+            RailSideDto::Left => Self::Left,
+            RailSideDto::Right => Self::Right,
+        }
+    }
+}
+
 /// The app's views. Each field is sent again alone when it changes
 /// (`crate::observer`), under its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +136,7 @@ pub struct AppDto {
     pub auto_download_library: bool,
     pub auto_download_margin_bytes: u64,
     pub theme: ThemeDto,
+    pub rail_side: RailSideDto,
     pub player: Option<PlayerDto>,
     pub library: LibraryViewDto,
     pub tracklist: TracklistDto,
@@ -174,6 +202,7 @@ impl TryFrom<AppView> for AppDto {
                 .contains(&value.library_info.view.library_id),
             auto_download_margin_bytes: settings.auto_download_margin_bytes,
             theme: settings.theme.into(),
+            rail_side: settings.rail_side.into(),
             player: value.player.view.map(PlayerDto::from),
             library: LibraryViewDto::new(value.catalog.view, value.tags.view.local_only)?,
             tracklist: value.tracklist.view.try_into()?,

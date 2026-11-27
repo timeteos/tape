@@ -16,14 +16,17 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
-import type { RailDto } from "@/src/tape/types";
+import type { RailDto, RailSideDto } from "@/src/tape/types";
 import { makeStyles, useColors } from "./theme";
 
 /**
- * The width of the area that reacts to the finger: the lists leave it free at
- * their right, so that nothing they show or do is under the rail.
+ * The width of the touch area that lists leave free at the rail's edge.
  */
 export const RAIL_WIDTH = 32;
+export const railPadding = {
+  left: { paddingLeft: RAIL_WIDTH },
+  right: { paddingRight: RAIL_WIDTH },
+};
 const TICK_HEIGHT = 2;
 const TICK_WIDTH = 8;
 const CURRENT_TICK_WIDTH = 14;
@@ -46,7 +49,7 @@ function magnification(distance: number) {
 }
 
 /**
- * The rail of a listing (ADR 0012), on the right edge of its list: ticks
+ * The rail of a listing (ADR 0012), on its chosen edge: ticks
  * along the listing, tick `i` standing for row `i * step`, at that row's share
  * of the rail's height. The tick of the first row on screen is drawn larger.
  * A finger on the rail grows the ticks near it and shows a card with the label
@@ -70,6 +73,7 @@ function magnification(distance: number) {
  */
 export default function Rail({
   rail,
+  side,
   total,
   scrollY,
   top,
@@ -81,6 +85,7 @@ export default function Rail({
   onScrollTo,
 }: {
   rail: RailDto;
+  side: RailSideDto;
   /** The rows of the listing. */
   total: number;
   /** The list's scroll offset. */
@@ -243,12 +248,13 @@ export default function Rail({
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
             pointerEvents={visible ? "auto" : "none"}
-            style={[styles.rail, railStyle]}
+            style={[styles.rail, { [side]: 0 }, railStyle]}
           >
             {rail.ticks.map((_, i) => (
               <Tick
                 key={i}
                 index={i}
+                side={side}
                 share={(i * step) / total}
                 spacingShare={step / total}
                 place={place}
@@ -257,7 +263,14 @@ export default function Rail({
               />
             ))}
             {label != null && touched != null && (
-              <Animated.View pointerEvents="none" style={[styles.cardBox, cardStyle]}>
+              <Animated.View
+                pointerEvents="none"
+                style={[
+                  styles.cardBox,
+                  { [side]: RAIL_WIDTH + 6, alignItems: side === "left" ? "flex-start" : "flex-end" },
+                  cardStyle,
+                ]}
+              >
                 <View style={styles.card}>
                   <Text numberOfLines={1} style={styles.cardText}>
                     {label}
@@ -275,6 +288,7 @@ export default function Rail({
 /** A tick, at `share` of the rail's length; ticks are `spacingShare` of it apart. */
 function Tick({
   index,
+  side,
   share,
   spacingShare,
   place,
@@ -282,6 +296,7 @@ function Tick({
   current,
 }: {
   index: number;
+  side: RailSideDto;
   share: number;
   spacingShare: number;
   place: SharedValue<{ top: number; length: number }>;
@@ -303,24 +318,21 @@ function Tick({
       backgroundColor: isCurrent ? colors.secondary : colors.faint,
     };
   });
-  return <Animated.View pointerEvents="none" style={[styles.tick, style]} />;
+  return <Animated.View pointerEvents="none" style={[styles.tick, { [side]: 4 }, style]} />;
 }
 
 const useStyles = makeStyles((colors) => ({
-  rail: { position: "absolute", right: 0, width: RAIL_WIDTH },
+  rail: { position: "absolute", width: RAIL_WIDTH },
   tick: {
     position: "absolute",
-    right: 4,
     height: TICK_HEIGHT,
     borderRadius: TICK_HEIGHT / 2,
   },
-  // As wide as its label, up to the box it is in, against the rail's left edge.
+  // As wide as its label, up to the box it is in, beside the rail.
   cardBox: {
     position: "absolute",
-    right: RAIL_WIDTH + 6,
     width: CARD_MAX_WIDTH,
     height: CARD_HEIGHT,
-    alignItems: "flex-end",
     justifyContent: "center",
   },
   card: {

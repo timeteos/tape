@@ -1,42 +1,27 @@
-import { BlurView } from "expo-blur";
 import * as Haptics from "expo-haptics";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Keyboard,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
-  useWindowDimensions,
   View,
   type GestureResponderEvent,
 } from "react-native";
-import Animated, {
-  Easing,
-  FadeIn,
-  LinearTransition,
-  useAnimatedProps,
-  useAnimatedStyle,
-  useSharedValue,
-  withSpring,
-  withTiming,
-} from "react-native-reanimated";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { scheduleOnRN } from "react-native-worklets";
+import Animated, { FadeIn } from "react-native-reanimated";
 
 import type { CatalogPageTarget } from "./CatalogPage";
 import { act, Icon } from "./Downloads";
-import { useKeyboardHeight } from "./Sheet";
+import { Item, PopupMenu, Separator, usePopupMenuStyles } from "./PopupMenu";
 import SharedIcon from "./SharedIcon";
 import { Text, TextInput } from "./Text";
-import { fonts, makeStyles, useColors } from "./theme";
+import { makeStyles, useColors } from "./theme";
 import { Image } from "expo-image";
 import Svg, { Circle } from "react-native-svg";
 
 import { tagScope, tapeMobileClient, type Scope } from "@/src/tape/client";
-import { confirmRemoval, formatBytes, requestDownload, tracksText } from "@/src/tape/downloads";
+import { confirmDeleteTracks, confirmRemoval, formatBytes, requestDownload, tracksText } from "@/src/tape/downloads";
 import { plural } from "@/src/tape/format";
 import {
   confirmDeleteTag,
@@ -138,17 +123,8 @@ function isLocal(removal: RemovalPlanDto) {
   return removal.tracks > 0 || removal.autoKept > 0 || removal.playing != null;
 }
 
-const MENU_WIDTH = 300;
-/** The room the menu keeps from the screen's edges and from the finger. */
-const MARGIN = 12;
 /** Minimum vertical space a text-input page needs before lifting above the keyboard. */
 const MIN_FORM_HEIGHT = 260;
-const CLOSE_MS = 120;
-/** How much the app behind the menu is blurred (iOS). */
-const BLUR = 20;
-
-/** The blur's strength follows the menu in and out: iOS draws no blur under a parent made see-through. */
-const AnimatedBlurView = Animated.createAnimatedComponent(BlurView);
 
 /** The menu's pages: its actions, the tags, a new tag's name; a tag's new name and description. */
 type Page = "actions" | "tags" | "newTag" | "rename" | "description";
@@ -219,38 +195,25 @@ export function CatalogMenu({
   };
 
   return (
-    <Modal
-      transparent
-      animationType="none"
-      statusBarTranslucent
-      navigationBarTranslucent
-      visible={shown != null}
-      onRequestClose={back}
+    <PopupMenu
+      anchor={target}
+      cardKey={shown == null ? undefined : `${shown.subject.kind}:${shown.subject.id}:${shown.x}:${shown.y}`}
+      keyboardMinHeight={MIN_FORM_HEIGHT}
+      onClose={onClose}
+      onBack={back}
+      onGone={dismissed}
       onDismiss={Platform.OS === "ios" ? runAfter : undefined}
     >
       {shown != null ? (
-        <MenuCard
-          key={`${shown.subject.kind}:${shown.subject.id}:${shown.x}:${shown.y}`}
-          target={shown}
-          closing={target == null}
-          onGone={dismissed}
-          onClose={onClose}
-          page={page ?? null}
-          view={view}
-          onView={setView}
-          choose={choose}
-          onOpen={onOpen}
-        />
+        <MenuPages target={shown} page={page ?? null} view={view}
+          onView={setView} choose={choose} onOpen={onOpen} onClose={onClose} />
       ) : null}
-    </Modal>
+    </PopupMenu>
   );
 }
 
-/** The card, placed by the finger, over the app blurred and dimmed. */
-function MenuCard({
+function MenuPages({
   target,
-  closing,
-  onGone,
   onClose,
   page,
   view,
@@ -259,8 +222,6 @@ function MenuCard({
   onOpen,
 }: {
   target: MenuTarget;
-  closing: boolean;
-  onGone: () => void;
   onClose: () => void;
   page: { kind: "album" | "artist"; id: string } | null;
   view: Page;
@@ -268,127 +229,30 @@ function MenuCard({
   choose: (action: () => void, whenGone?: boolean) => void;
   onOpen: (page: CatalogPageTarget) => void;
 }) {
-  const styles = useStyles();
-  const colors = useColors();
   const app = useApp();
   const subject = target.subject;
   // Counted once as the menu opens, not again on each return to its actions.
   const counted = usePlans(subject);
-  const window = useWindowDimensions();
-  const insets = useSafeAreaInsets();
-  const keyboard = useKeyboardHeight();
-
-  // Decide the vertical side once on mount from the finger's position: the
-  // menu is shorter than half the screen, so there is room below in the top
-  // half and above in the bottom half. Anchoring via flex alignment avoids
-  // measuring height first, so the card opens in place without jumping.
-  const top0 = insets.top + MARGIN;
-  const bottom0 = window.height - Math.max(insets.bottom, keyboard) - MARGIN;
-  const available = Math.max(0, bottom0 - top0);
-  const [under] = useState(() => target.y <= (top0 + bottom0) / 2);
-
-  // If a text page opens the keyboard while the card is below the finger and
-  // leaves too little room underneath, lift the card to sit above the keyboard.
-  const liftForKeyboard = under && keyboard > 0 && bottom0 - (target.y + MARGIN) < MIN_FORM_HEIGHT;
-  const alignBottom = !under || liftForKeyboard;
-  const paddingTop = alignBottom ? 0 : Math.max(0, Math.min(available, target.y + MARGIN - top0));
-  const paddingBottom = under ? 0 : Math.max(0, Math.min(available, bottom0 - (target.y - MARGIN)));
-  const maxHeight = Math.max(0, available - paddingTop - paddingBottom);
-
-  const right = target.x + MENU_WIDTH + MARGIN <= window.width;
-  const left = right
-    ? Math.max(MARGIN, target.x)
-    : Math.max(MARGIN, Math.min(target.x - MENU_WIDTH, window.width - MENU_WIDTH - MARGIN));
-  const originX = Math.round((Math.max(0, Math.min(MENU_WIDTH, target.x - left)) / MENU_WIDTH) * 100);
-
-  const progress = useSharedValue(0);
-  // Called once the menu is out; its latest, so that a render meanwhile does
-  // not restart the animation.
-  const gone = useRef(onGone);
-  useEffect(() => {
-    gone.current = onGone;
-  });
-  const finish = useCallback(() => gone.current(), []);
-  useEffect(() => {
-    if (closing) {
-      progress.set(
-        withTiming(0, { duration: CLOSE_MS, easing: Easing.in(Easing.quad) }, (finished) => {
-          "worklet";
-          if (finished) scheduleOnRN(finish);
-        }),
-      );
-    } else {
-      progress.set(withSpring(1, { damping: 22, stiffness: 320, mass: 0.7 }));
-    }
-  }, [closing, progress, finish]);
-
-  const scrimStyle = useAnimatedStyle(() => ({ opacity: Math.min(progress.get(), 1) }));
-  const blurProps = useAnimatedProps(() => ({ intensity: Math.min(progress.get(), 1) * BLUR }));
-  const cardStyle = useAnimatedStyle(() => ({
-    opacity: Math.min(progress.get() * 1.5, 1),
-    transform: [{ scale: 0.85 + 0.15 * progress.get() }],
-  }));
 
   return (
-    <View style={StyleSheet.absoluteFill}>
-      {Platform.OS === "ios" ? (
-        <AnimatedBlurView animatedProps={blurProps} tint={colors.scheme} style={StyleSheet.absoluteFill} />
-      ) : null}
-      <Animated.View style={[StyleSheet.absoluteFill, scrimStyle]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Close menu"
-          style={[StyleSheet.absoluteFill, styles.scrim]}
-          onPress={() => {
-            Keyboard.dismiss();
-            onClose();
-          }}
-        />
-      </Animated.View>
-      <View
-        pointerEvents="box-none"
-        style={[
-          styles.slot,
-          {
-            top: top0,
-            left,
-            height: available,
-            paddingTop,
-            paddingBottom,
-            justifyContent: alignBottom ? "flex-end" : "flex-start",
-          },
-        ]}
-      >
-        <Animated.View
-          accessibilityViewIsModal
-          layout={LinearTransition.duration(180)}
-          style={[
-            styles.card,
-            { maxHeight, transformOrigin: `${originX}% ${alignBottom ? "100%" : "0%"}` },
-            cardStyle,
-          ]}
-        >
-          {view === "actions" ? (
-            <Actions subject={subject} app={app} counted={counted} page={page} choose={choose} onOpen={onOpen} onPage={setView} onTags={() => {
-              setView("tags");
-              if (subject.kind === "track") act(() => tapeMobileClient.loadTrackTags(subject.id));
-            }} />
-          ) : view === "tags" ? (
-            <Tags
-              subject={subject}
-              app={app}
-              // Opened on its tags, the menu has no page to go back to.
-              onBack={target.start === "tags" ? null : () => setView("actions")}
-              onNew={() => setView("newTag")}
-            />
-          ) : view === "newTag" ? (
-            <NewTag subject={subject} onBack={() => setView("tags")} />
-          ) : (
-            <TagText subject={subject} app={app} field={view} onBack={() => setView("actions")} onDone={onClose} />
-          )}
-        </Animated.View>
-      </View>
-    </View>
+    view === "actions" ? (
+      <Actions subject={subject} app={app} counted={counted} page={page} choose={choose} onOpen={onOpen} onPage={setView} onTags={() => {
+        setView("tags");
+        if (subject.kind === "track") act(() => tapeMobileClient.loadTrackTags(subject.id));
+      }} />
+    ) : view === "tags" ? (
+      <Tags
+        subject={subject}
+        app={app}
+        // Opened on its tags, the menu has no page to go back to.
+        onBack={target.start === "tags" ? null : () => setView("actions")}
+        onNew={() => setView("newTag")}
+      />
+    ) : view === "newTag" ? (
+      <NewTag subject={subject} onBack={() => setView("tags")} />
+    ) : (
+      <TagText subject={subject} app={app} field={view} onBack={() => setView("actions")} onDone={onClose} />
+    )
   );
 }
 
@@ -413,6 +277,7 @@ function Actions({
   onPage: (page: Page) => void;
   onTags: () => void;
 }) {
+  const rowStyles = usePopupMenuStyles();
   const styles = useStyles();
   const colors = useColors();
   const { plans, failure } = counted;
@@ -420,6 +285,12 @@ function Actions({
   // Something plays: the queue is there to add to.
   const canQueue = local && (app?.tracklist.totalCount ?? 0) > 0;
   const scope = subjectScope(subject);
+  // A track or an album: it has tags, and its tracks can be deleted.
+  const ofTracks = subject.kind === "track" || subject.kind === "album";
+  const albumId = subject.kind === "track" && !(page?.kind === "album" && page.id === subject.albumId)
+    ? subject.albumId : null;
+  const artistId = subject.kind === "track" && !(page?.kind === "artist" && page.id === subject.artistId)
+    ? subject.artistId : null;
   const queueKind = subject.kind === "artist" ? null : subject.kind;
   const queue = (next: boolean) => () => {
     if (queueKind != null) act(() => tapeMobileClient.queueSource(queueKind, subject.id, next));
@@ -450,7 +321,7 @@ function Actions({
         </View>
         {queueKind != null ? (
           <>
-            <View style={styles.separator} />
+            <Separator />
             <Item icon={<SharedIcon name="next" size={18} />} text="Play next" disabled={!canQueue} onPress={() => choose(queue(true))} />
             {/* With no queue, adding to it is playing next: only Play next shows. */}
             {(app?.tracklist.queueLen ?? 0) > 0 ? (
@@ -458,13 +329,24 @@ function Actions({
             ) : null}
           </>
         ) : null}
-        {/* An artist has only its files. */}
-        {subject.kind !== "artist" ? <View style={styles.separator} /> : null}
-        {subject.kind === "track" || subject.kind === "album" ? (
-          <Item icon={<SharedIcon name="tag" size={18} />} text="Tags" trailing={<SharedIcon name="chevron" size={14} color={colors.muted} />} onPress={onTags} />
+        {albumId != null || artistId != null ? <Separator /> : null}
+        {subject.kind === "track" && albumId != null ? (
+          <Item icon={<SharedIcon name="library" size={18} />} text="Go to album"
+            onPress={() => choose(() => onOpen({ kind: "album", id: albumId, title: subject.album, highlightTrackId: subject.id }))} />
+        ) : null}
+        {subject.kind === "track" && artistId != null ? (
+          <Item icon={<SharedIcon name="person" size={18} />} text="Go to artist"
+            onPress={() => choose(() => onOpen({ kind: "artist", id: artistId, title: subject.artist }))} />
+        ) : null}
+        {ofTracks ? (
+          <>
+            <Separator />
+            <Item icon={<SharedIcon name="tag" size={18} />} text="Tags" trailing={<SharedIcon name="chevron" size={14} color={colors.muted} />} onPress={onTags} />
+          </>
         ) : null}
         {tag != null ? (
           <>
+            <Separator />
             {/* The whole library is kept: a tag's choice would change nothing. */}
             {!app?.autoDownloadLibrary ? (
               <Item
@@ -475,25 +357,16 @@ function Actions({
             ) : null}
             <Item icon={<SharedIcon name="tag" size={18} />} text="Rename" trailing={<SharedIcon name="chevron" size={14} color={colors.muted} />} onPress={() => onPage("rename")} />
             <Item icon={<SharedIcon name="tag" size={18} />} text="Edit description" trailing={<SharedIcon name="chevron" size={14} color={colors.muted} />} onPress={() => onPage("description")} />
-            <Item icon={<Icon name="trash" size={18} color={colors.error} />} text="Delete tag" danger
-              onPress={() => choose(() => confirmDeleteTag(tag), true)} />
           </>
         ) : null}
-        {subject.kind === "track" && subject.albumId != null && !(page?.kind === "album" && page.id === subject.albumId) ? (
-          <Item icon={<SharedIcon name="library" size={18} />} text="Go to album"
-            onPress={() => choose(() => onOpen({ kind: "album", id: subject.albumId!, title: subject.album, highlightTrackId: subject.id }))} />
-        ) : null}
-        {subject.kind === "track" && subject.artistId != null && !(page?.kind === "artist" && page.id === subject.artistId) ? (
-          <Item icon={<SharedIcon name="person" size={18} />} text="Go to artist"
-            onPress={() => choose(() => onOpen({ kind: "artist", id: subject.artistId!, title: subject.artist }))} />
-        ) : null}
-        <View style={styles.separator} />
+        {failure != null || plans == null || plans.download.tracks > 0 || local
+          ? <Separator /> : null}
         {failure != null ? (
-          <Text style={[styles.empty, styles.danger]}>{failure}</Text>
+          <Text style={[styles.empty, rowStyles.danger]}>{failure}</Text>
         ) : plans == null ? (
-          <View style={styles.item}>
+          <View style={rowStyles.item}>
             <ActivityIndicator size="small" color={colors.muted} />
-            <Text style={[styles.itemText, styles.counting]}>Counting the files…</Text>
+            <Text style={[rowStyles.itemText, styles.counting]}>Counting the files…</Text>
           </View>
         ) : (
           <>
@@ -501,17 +374,25 @@ function Actions({
               <Item
                 icon={<SharedIcon name="download" size={18} />}
                 text={subject.kind === "track" ? "Download" : `Download ${tracksText(plans.download.tracks)}`}
-                trailing={<Text style={styles.size}>{formatBytes(plans.download.bytes)}</Text>}
+                trailing={<Text style={rowStyles.size}>{formatBytes(plans.download.bytes)}</Text>}
                 onPress={() => choose(() => act(() => requestDownload(scope)), true)}
               />
             ) : null}
             {local ? (
               <Item icon={<Icon name="trash" size={18} color={colors.error} />} text="Remove from this phone" danger
-                trailing={plans.removal.tracks > 0 ? <Text style={styles.size}>{formatBytes(plans.removal.bytes)}</Text> : undefined}
+                trailing={plans.removal.tracks > 0 ? <Text style={rowStyles.size}>{formatBytes(plans.removal.bytes)}</Text> : undefined}
                 onPress={() => choose(() => act(() => confirmRemoval(scope, subject.title)), true)} />
             ) : null}
           </>
         )}
+        {ofTracks || tag != null ? <Separator /> : null}
+        {ofTracks ? (
+          <Item icon={<Icon name="trash" size={18} color={colors.error} />} text="Delete from library…" danger
+            onPress={() => choose(() => act(() => confirmDeleteTracks(scope, subject.title || "Unknown title")), true)} />
+        ) : tag != null ? (
+          <Item icon={<Icon name="trash" size={18} color={colors.error} />} text="Delete tag" danger
+            onPress={() => choose(() => confirmDeleteTag(tag), true)} />
+        ) : null}
       </ScrollView>
     </Animated.View>
   );
@@ -534,6 +415,7 @@ function Tags({
   onBack: (() => void) | null;
   onNew: () => void;
 }) {
+  const rowStyles = usePopupMenuStyles();
   const styles = useStyles();
   const colors = useColors();
   const tags = app?.tags.tags ?? [];
@@ -558,7 +440,7 @@ function Tags({
         onBack={onBack}
         trailing={checked == null ? <ActivityIndicator size="small" color={colors.muted} /> : null}
       />
-      <View style={styles.separator} />
+      <Separator />
       <ScrollView keyboardShouldPersistTaps="handled" style={styles.list}>
         {tags.length === 0 ? <Text style={styles.empty}>No tags yet.</Text> : null}
         {tags.map((tag) => {
@@ -571,18 +453,18 @@ function Tags({
               accessibilityState={{ checked: on, disabled: checked == null }}
               disabled={checked == null}
               onPress={() => pick(tag.id)}
-              style={({ pressed }) => [styles.item, pressed && styles.pressed, checked == null && styles.disabled]}
+              style={({ pressed }) => [rowStyles.item, pressed && rowStyles.pressed, checked == null && rowStyles.disabled]}
             >
-              <View style={styles.icon}>
+              <View style={rowStyles.icon}>
                 <SharedIcon name="tag" size={18} color={on ? colors.accent : colors.muted} />
               </View>
-              <Text numberOfLines={1} style={[styles.itemText, on && styles.on]}>{tag.name}</Text>
+              <Text numberOfLines={1} style={[rowStyles.itemText, on && styles.on]}>{tag.name}</Text>
               {on ? <SharedIcon name="check" size={16} color={colors.accent} /> : null}
             </Pressable>
           );
         })}
       </ScrollView>
-      <View style={styles.separator} />
+      <Separator />
       <Item icon={<SharedIcon name="plus" size={18} color={colors.accent} />} text="New tag" onPress={onNew} />
     </Animated.View>
   );
@@ -686,6 +568,7 @@ function TextPage({
   onBack: () => void;
   onSubmit: (text: string) => void;
 }) {
+  const rowStyles = usePopupMenuStyles();
   const styles = useStyles();
   const colors = useColors();
   const { text, setText, value, problem, tooLong } = useTagText({ initialValue, maxLength, normalize, allowEmpty });
@@ -696,7 +579,7 @@ function TextPage({
   return (
     <Animated.View entering={FadeIn.duration(140)} style={styles.page}>
       <Back title={title} onBack={onBack} />
-      <View style={styles.separator} />
+      <Separator />
       <ScrollView bounces={false} keyboardShouldPersistTaps="handled" style={styles.list} contentContainerStyle={styles.form}>
         <TextInput
           accessibilityLabel={title}
@@ -718,7 +601,7 @@ function TextPage({
           accessibilityState={{ disabled: blocked }}
           disabled={blocked}
           onPress={submit}
-          style={({ pressed }) => [styles.create, pressed && styles.pressedButton, blocked && styles.disabled]}
+          style={({ pressed }) => [styles.create, pressed && styles.pressedButton, blocked && rowStyles.disabled]}
         >
           <Text style={styles.createText}>{submitLabel}</Text>
         </Pressable>
@@ -730,6 +613,7 @@ function TextPage({
 /** "…": the actions of what the page shows. */
 export function MoreButton({ label, onPress }: { label: string; onPress: (event: GestureResponderEvent) => void }) {
   const colors = useColors();
+  const rowStyles = usePopupMenuStyles();
   const styles = useStyles();
   return (
     <Pressable
@@ -737,7 +621,7 @@ export function MoreButton({ label, onPress }: { label: string; onPress: (event:
       accessibilityLabel={label}
       hitSlop={6}
       onPress={onPress}
-      style={({ pressed }) => [styles.more, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.more, pressed && rowStyles.pressed]}
     >
       <Svg width={20} height={20} viewBox="0 0 16 16">
         {[3.5, 8, 12.5].map((cx) => (
@@ -751,11 +635,12 @@ export function MoreButton({ label, onPress }: { label: string; onPress: (event:
 /** A page's title, after the button back to the actions. */
 /** A page's title, a button back to the page before; only a title when `onBack` is `null`. */
 function Back({ title, onBack, trailing }: { title: string; onBack: (() => void) | null; trailing?: React.ReactNode }) {
+  const rowStyles = usePopupMenuStyles();
   const styles = useStyles();
   if (onBack == null) {
     return (
       <View style={styles.back}>
-        <Text accessibilityRole="header" style={[styles.itemText, styles.backTitle]}>{title}</Text>
+        <Text accessibilityRole="header" style={[rowStyles.itemText, styles.backTitle]}>{title}</Text>
         {trailing}
       </View>
     );
@@ -765,93 +650,30 @@ function Back({ title, onBack, trailing }: { title: string; onBack: (() => void)
       accessibilityRole="button"
       accessibilityLabel={`Back from ${title}`}
       onPress={onBack}
-      style={({ pressed }) => [styles.back, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.back, pressed && rowStyles.pressed]}
     >
-      <View style={styles.icon}>
+      <View style={rowStyles.icon}>
         <SharedIcon name="chevronLeft" size={18} />
       </View>
-      <Text accessibilityRole="header" style={[styles.itemText, styles.backTitle]}>{title}</Text>
-      {trailing}
-    </Pressable>
-  );
-}
-
-function Item({
-  icon,
-  text,
-  trailing,
-  danger = false,
-  disabled = false,
-  onPress,
-}: {
-  icon: React.ReactNode;
-  text: string;
-  trailing?: React.ReactNode;
-  danger?: boolean;
-  disabled?: boolean;
-  onPress: () => void;
-}) {
-  const styles = useStyles();
-  return (
-    <Pressable
-      accessibilityRole="menuitem"
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [styles.item, pressed && styles.pressed, disabled && styles.disabled]}
-    >
-      <View style={styles.icon}>{icon}</View>
-      <Text style={[styles.itemText, danger && styles.danger]}>{text}</Text>
+      <Text accessibilityRole="header" style={[rowStyles.itemText, styles.backTitle]}>{title}</Text>
       {trailing}
     </Pressable>
   );
 }
 
 const useStyles = makeStyles((colors) => ({
-  // Light over the blur on iOS; the theme's own on Android, which has no blur.
-  scrim: {
-    backgroundColor: Platform.OS !== "ios" ? colors.scrim
-      : colors.scheme === "dark" ? "rgba(0, 0, 0, 0.3)" : "rgba(26, 20, 16, 0.1)",
-  },
-  slot: {
-    position: "absolute",
-    width: MENU_WIDTH,
-  },
-  card: {
-    width: MENU_WIDTH,
-    flexShrink: 1,
-    paddingVertical: 6,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.lineStrong,
-    backgroundColor: colors.surface,
-    overflow: "hidden",
-    shadowColor: "#000",
-    shadowOpacity: colors.scheme === "dark" ? 0.5 : 0.18,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 10 },
-    elevation: 12,
-  },
   page: { flexShrink: 1 },
   heading: { alignItems: "center", flexDirection: "row", gap: 12, paddingHorizontal: 14, paddingTop: 8, paddingBottom: 10 },
   cover: { alignItems: "center", backgroundColor: colors.raised, borderRadius: 6, height: 48, justifyContent: "center", width: 48 },
   headingText: { flex: 1, gap: 2, minWidth: 0 },
   title: { color: colors.text, fontSize: 16, fontWeight: "600" },
   subtitle: { color: colors.muted, fontSize: 13 },
-  separator: { backgroundColor: colors.line, height: StyleSheet.hairlineWidth, marginVertical: 4 },
   list: { flexGrow: 0, flexShrink: 1 },
   empty: { color: colors.muted, fontSize: 14, paddingHorizontal: 14, paddingVertical: 10 },
-  item: { alignItems: "center", flexDirection: "row", gap: 14, minHeight: 50, paddingHorizontal: 16 },
   back: { alignItems: "center", flexDirection: "row", gap: 14, minHeight: 46, paddingHorizontal: 16 },
   backTitle: { fontWeight: "600" },
-  pressed: { backgroundColor: colors.active },
-  disabled: { opacity: 0.4 },
-  icon: { alignItems: "center", width: 20 },
-  itemText: { color: colors.text, flex: 1, fontSize: 16 },
   on: { color: colors.accent },
-  danger: { color: colors.error },
   counting: { color: colors.muted },
-  size: { color: colors.muted, fontFamily: fonts.mono, fontSize: 13 },
   form: { gap: 10, paddingHorizontal: 14, paddingVertical: 8 },
   input: {
     backgroundColor: colors.background,

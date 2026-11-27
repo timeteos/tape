@@ -3,10 +3,13 @@ import type {
   CatalogVersion,
   LibraryGroupByDto,
   PlayerVersion,
+  RailSideDto,
   RepeatDto,
   TracklistVersion,
   TrackSortAttributeDto,
 } from "tape-mobile-bridge";
+
+export type { RailSideDto } from "tape-mobile-bridge";
 
 export type StatsPeriodDto = "week" | "month" | "year" | "allTime";
 
@@ -142,8 +145,7 @@ export type TrackDataDto = {
   visibleEnd: number;
   rows: TrackRowDto[];
   rail: RailDto;
-  sortAttribute: TrackSortAttributeDto;
-  sortAscending: boolean;
+  sort: { attribute: TrackSortAttributeDto; ascending: boolean }[];
 };
 
 
@@ -161,8 +163,7 @@ export type AlbumDataDto = {
   visibleEnd: number;
   rows: AlbumRowDto[];
   rail: RailDto;
-  sortAttribute: AlbumSortAttributeDto;
-  sortAscending: boolean;
+  sort: { attribute: AlbumSortAttributeDto; ascending: boolean }[];
 };
 
 export type AlbumDetailDto = {
@@ -296,6 +297,7 @@ export type DownloadPlanDto = { tracks: number; bytes: number; freeBytes: number
 
 /** Counts for local file removal. */
 export type RemovalPlanDto = {
+  scopeTracks: number;
   tracks: number;
   bytes: number;
   /** Files no other device reported having: deleted all the same. */
@@ -450,6 +452,7 @@ export type AppDto = {
   autoDownloadMarginBytes: number;
   /** The theme this device chose, as the desktop's setting. */
   theme: ThemeChoiceDto;
+  railSide: RailSideDto;
   player: PlayerDto | null;
   library: LibraryViewDto;
   tracklist: TracklistDto;

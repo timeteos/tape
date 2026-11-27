@@ -22,7 +22,8 @@ use tokio::sync::watch;
 
 use crate::dto::{
     AppStateDto, DownloadsDto, LibraryInfoDto, LibraryViewDto, NotificationSettingsDto, PlayerDto,
-    SearchDto, StatusDto, TagsDto, ThemeDto, TrackTagsDto, TracklistDto, WidgetPlayerDto,
+    RailSideDto, SearchDto, StatusDto, TagsDto, ThemeDto, TrackTagsDto, TracklistDto,
+    WidgetPlayerDto,
 };
 
 /// Called with each message, a JSON text.
@@ -362,6 +363,7 @@ impl AppViews {
                 json(Ok(settings.auto_download_margin_bytes)),
             );
             fields.insert("theme", json(Ok(ThemeDto::from(settings.theme))));
+            fields.insert("railSide", json(Ok(RailSideDto::from(settings.rail_side))));
         }
         if let Some(status) = status {
             fields.insert("status", json(Ok(StatusDto::from(status))));

@@ -8,7 +8,7 @@ import { LinkRow, Row, Section, Segmented, StackedRow, SwitchRow } from "@/src/c
 import { tapeMobileClient } from "@/src/tape/client";
 import { formatBytes } from "@/src/tape/downloads";
 import { errorMessage, useApp, useDownloads } from "@/src/tape/useAppSnapshot";
-import type { NotificationSettingsDto, ThemeChoiceDto } from "@/src/tape/types";
+import type { NotificationSettingsDto, RailSideDto, ThemeChoiceDto } from "@/src/tape/types";
 import { makeStyles } from "@/src/components/theme";
 
 const GB = 1_000_000_000;
@@ -19,6 +19,10 @@ const THEMES: { value: ThemeChoiceDto; label: string }[] = [
   { value: "system", label: "System" },
   { value: "light", label: "Light" },
   { value: "dark", label: "Dark" },
+];
+const RAIL_SIDES: { value: RailSideDto; label: string }[] = [
+  { value: "left", label: "Left" },
+  { value: "right", label: "Right" },
 ];
 
 /** What the notification permission is, in a word or two. */
@@ -112,6 +116,14 @@ export default function Settings() {
                   options={THEMES}
                   value={app.theme}
                   onChange={(theme) => void run(() => tapeMobileClient.setTheme(theme))}
+                />
+              </StackedRow>
+              <StackedRow label="Catalog scrollbar">
+                <Segmented
+                  label="Catalog scrollbar"
+                  options={RAIL_SIDES}
+                  value={app.railSide}
+                  onChange={(side) => void run(() => tapeMobileClient.setRailSide(side))}
                 />
               </StackedRow>
             </Section>

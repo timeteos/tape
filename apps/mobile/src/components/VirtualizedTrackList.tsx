@@ -12,11 +12,11 @@ import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import Animated, { type SharedValue } from "react-native-reanimated";
 import { TopInset } from "./CollapsingCatalog";
 import { useCatalogListScroll, type ScrollMemory } from "./scrollMemory";
-import Rail, { RAIL_WIDTH } from "./Rail";
+import Rail, { railPadding, RAIL_WIDTH } from "./Rail";
 import { act, fileLabel, TrackFileIcon } from "@/src/components/Downloads";
 import { pressFile } from "@/src/tape/downloads";
-import { imageUri } from "@/src/tape/useAppSnapshot";
-import type { TrackDataDto, TrackRowDto } from "@/src/tape/types";
+import { imageUri, useRailSide } from "@/src/tape/useAppSnapshot";
+import type { RailSideDto, TrackDataDto, TrackRowDto } from "@/src/tape/types";
 import {
   isPlaceholder,
   useViewableRange,
@@ -61,7 +61,7 @@ const TrackListContext = createContext<TrackListContextValue | null>(null);
 const PlaceholderRow = React.memo<{ index: number }>(({ index }) => {
   const styles = useStyles();
   return (
-    <View style={styles.trackRow}>
+    <View style={[styles.trackRow, styles.placeholderRow]}>
       <View style={styles.artwork} />
       <View style={styles.trackInfo}>
         <View style={[styles.skeleton, { width: `${45 + ((index * 37) % 35)}%` }]} />
@@ -73,21 +73,27 @@ const PlaceholderRow = React.memo<{ index: number }>(({ index }) => {
 PlaceholderRow.displayName = "PlaceholderRow";
 
 // --- MemoizedTrackRow ---
-const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean }>(
-  ({ track, current }) => {
+const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; railSide: RailSideDto }>(
+  ({ track, current, railSide }) => {
     const styles = useStyles();
     const colors = useColors();
     const ctx = useContext(TrackListContext)!;
     const local = track.file === "local";
+    const fileSlot = (
+      <View style={styles.fileIcon}>
+        <TrackFileIcon track={track} />
+      </View>
+    );
 
     return (
       <Pressable
-        style={[styles.trackRow, current && styles.trackRowCurrent]}
+        style={[styles.trackRow, railPadding[railSide], current && styles.trackRowCurrent]}
         // What is on this phone plays; a tap on another row acts on its file.
         accessibilityLabel={`${track.title}. ${local ? "Play" : fileLabel(track)}`}
         onPress={() => (local ? ctx.onPlay(track) : act(() => pressFile(track)))}
         onLongPress={(event) => ctx.onLongPress(track, event)}
       >
+        {railSide === "right" && fileSlot}
         <View style={styles.artwork}>
           {track.artworkPath ? (
             <Image source={{ uri: imageUri(track.artworkPath) }} style={styles.artworkImage} />
@@ -116,17 +122,14 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean }>(
           </Text>
         </View>
 
-        <View style={styles.trackRight}>
-          <Text style={styles.trackDuration}>{track.durationLabel}</Text>
-          <View style={styles.fileIcon}>
-            <TrackFileIcon track={track} />
-          </View>
-        </View>
+        <Text style={styles.trackDuration}>{track.durationLabel}</Text>
+        {railSide === "left" && fileSlot}
       </Pressable>
     );
   },
   (prev, next) =>
     prev.current === next.current &&
+    prev.railSide === next.railSide &&
     prev.track.id === next.track.id &&
     prev.track.title === next.track.title &&
     prev.track.artist === next.track.artist &&
@@ -156,6 +159,7 @@ function VirtualizedTrackList({
   scrollY,
 }: VirtualizedTrackListProps) {
   const styles = useStyles();
+  const railSide = useRailSide();
   const list = useRef<FlashListRef<ListItem>>(null);
   const { onLayout, scrollProps, railProps } = useCatalogListScroll({
     list,
@@ -176,8 +180,8 @@ function VirtualizedTrackList({
     if (isPlaceholder(item)) {
       return <PlaceholderRow index={item.index} />;
     }
-    return <MemoizedTrackRow track={item} current={item.id === currentTrackId} />;
-  }, [currentTrackId]);
+    return <MemoizedTrackRow track={item} current={item.id === currentTrackId} railSide={railSide} />;
+  }, [currentTrackId, railSide]);
 
   const keyExtractor = useCallback((item: ListItem) => item.id, []);
 
@@ -208,7 +212,7 @@ function VirtualizedTrackList({
           itemVisiblePercentThreshold: 50,
         }}
       />
-      <Rail rail={trackData.rail} {...railProps} />
+      <Rail rail={trackData.rail} side={railSide} {...railProps} />
       </View>
     </TrackListContext.Provider>
   );
@@ -220,10 +224,8 @@ const useStyles = makeStyles((colors) => ({
     flexDirection: "row",
     alignItems: "center",
     height: TRACK_ROW_HEIGHT,
-    paddingLeft: 8,
-    // The rail has the room on the right.
-    paddingRight: RAIL_WIDTH,
   },
+  placeholderRow: { paddingHorizontal: RAIL_WIDTH },
   trackRowCurrent: { backgroundColor: colors.accentTint },
   artwork: {
     width: 44,
@@ -243,20 +245,15 @@ const useStyles = makeStyles((colors) => ({
   trackTitle: { color: colors.text, fontSize: 15, fontWeight: "500" },
   currentText: { color: colors.accent },
   trackSubtitle: { color: colors.muted, fontSize: 12, marginTop: 2 },
-  trackRight: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    marginLeft: 12,
-  },
   trackDuration: {
+    marginLeft: 12,
     color: colors.muted,
     fontSize: 12,
     fontFamily: fonts.mono,
     fontVariant: ["tabular-nums"],
   },
   remoteText: { color: colors.muted },
-  fileIcon: { width: 20, alignItems: "center" },
+  fileIcon: { width: RAIL_WIDTH, alignItems: "center" },
   skeleton: {
     height: 10,
     borderRadius: 5,

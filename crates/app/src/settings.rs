@@ -270,11 +270,22 @@ pub enum TextSize {
     Large,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The side of the catalog listings' rail (ADR 0012).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RailSide {
-    #[default]
     Left,
     Right,
+}
+
+impl Default for RailSide {
+    /// On the left on desktop; on a phone on the right, under the thumb.
+    fn default() -> Self {
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            Self::Right
+        } else {
+            Self::Left
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
