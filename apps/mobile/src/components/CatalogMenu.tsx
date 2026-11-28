@@ -350,7 +350,7 @@ function Actions({
             ) : null}
             {/* Its picture, name, description and tracks, on its page. */}
             {onEditTag != null ? (
-              <Item icon={<SharedIcon name="tag" size={18} />} text="Edit" onPress={() => choose(() => onEditTag(tag.id))} />
+              <Item icon={<SharedIcon name="pencil" size={18} />} text="Edit" onPress={() => choose(() => onEditTag(tag.id))} />
             ) : null}
           </>
         ) : null}

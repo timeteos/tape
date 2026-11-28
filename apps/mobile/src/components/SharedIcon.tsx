@@ -22,6 +22,7 @@ const icons = {
   sliders: require("../../../../assets/icons/sliders.svg") as string,
   check: require("../../../../assets/icons/check.svg") as string,
   plus: require("../../../../assets/icons/plus.svg") as string,
+  pencil: require("../../../../assets/icons/pencil.svg") as string,
   close: require("../../../../assets/icons/close.svg") as string,
   person: require("../../../../assets/icons/person.svg") as string,
   library: require("../../../../assets/icons/book_copy.svg") as string,
