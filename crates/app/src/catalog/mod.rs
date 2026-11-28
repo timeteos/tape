@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tape_catalog::CatalogTrackRow;
 use tape_core::{
     AlbumGroup, AlbumGroupQuery, AlbumId, ArtistId, ArtistQuery, ArtistSort, BlobId, TagId,
-    TrackFilter, TrackQuery, TrackSort,
+    TrackFilter, TrackId, TrackQuery, TrackSort,
 };
 
 use crate::files::downloads::DownloadMarks;
@@ -277,6 +277,23 @@ pub(crate) fn collection_tracks(page: &Page) -> TrackQuery {
         Page::Album(id) => album_tracks(id),
         Page::Artist(id) => artist_tracks(id),
     }
+}
+
+/// The ids of the tracks of these albums and artists, collection after
+/// collection, each in its page's order and each once.
+pub(crate) async fn collections_track_ids(
+    state: &AppState,
+    pages: &[Page],
+) -> AppResult<Vec<TrackId>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut ids = Vec::new();
+    for page in pages {
+        let page_ids = (state.library.catalog)
+            .track_ids(collection_tracks(page))
+            .await?;
+        ids.extend(page_ids.into_iter().filter(|id| seen.insert(id.clone())));
+    }
+    Ok(ids)
 }
 
 pub(crate) fn album_tracks(id: &AlbumId) -> TrackQuery {

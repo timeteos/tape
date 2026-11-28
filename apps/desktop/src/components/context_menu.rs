@@ -5,8 +5,8 @@ use gpui::{
     App, Context, Entity, MouseDownEvent, Pixels, Point, SharedString, Window, div, px, rems,
 };
 use tape_app::{
-    AlbumRowViewModel, AppCommand, CatalogViewModel, CollectionFiles, DownloadPlan, DownloadScope,
-    FileStatus, Page, PlaybackCommand, QueueSource, RemovalPlan, TagViewModel, TrackRowViewModel,
+    AppCommand, CatalogViewModel, CollectionFiles, DownloadPlan, DownloadScope, FileStatus, Page,
+    PlaybackCommand, QueueSource, RemovalPlan, TagViewModel, TrackRowViewModel,
 };
 use tape_core::{TagId, TrackId};
 
@@ -15,7 +15,8 @@ use crate::components::ui::{anchored_menu, h_flex, v_flex};
 use crate::helpers::format_bytes;
 use crate::helpers::tracks_text;
 use crate::root::{
-    AlbumContextMenu, Overlay, TagContextMenu, TagTarget, TapeRoot, TrackContextMenuContext,
+    CollectionContextMenu, Collections, Overlay, TagContextMenu, TagTarget, TapeRoot,
+    TrackContextMenuContext,
 };
 use crate::theme::theme;
 
@@ -34,6 +35,8 @@ pub(crate) enum MenuAction {
         name: String,
     },
     Edit(Vec<TrackId>),
+    /// Edit the tracks of these albums or artists.
+    EditCollections(Collections),
     PickTag {
         target: TagTarget,
         position: Point<Pixels>,
@@ -287,8 +290,10 @@ fn track_entries(menu: &TrackContextMenuContext, can_queue: bool, has_queue: boo
     }
 }
 
+/// Play next and Add to queue. `files`: of what they queue, if counted;
+/// else they are offered.
 fn collection_queue_entries(
-    files: &CollectionFiles,
+    files: Option<&CollectionFiles>,
     can_queue: bool,
     has_queue: bool,
     source: QueueSource,
@@ -296,7 +301,7 @@ fn collection_queue_entries(
     let queue = |label, next| {
         Entry::item(
             label,
-            files.local > 0 && can_queue,
+            can_queue && files.is_none_or(|files| files.local > 0),
             MenuAction::Queue {
                 source: source.clone(),
                 next,
@@ -310,8 +315,10 @@ fn collection_queue_entries(
     entries
 }
 
+/// Download and Remove from this device. `files`: of the scope, if
+/// counted; else they are offered.
 fn collection_file_entries(
-    files: &CollectionFiles,
+    files: Option<&CollectionFiles>,
     scope: DownloadScope,
     name: String,
     download: &str,
@@ -319,43 +326,61 @@ fn collection_file_entries(
     [
         Entry::item(
             download.to_owned(),
-            files.tracks > files.local + files.downloading + files.pending,
+            files
+                .is_none_or(|files| files.tracks > files.local + files.downloading + files.pending),
             MenuAction::Download(scope.clone()),
         ),
         Entry::item(
             "Remove from this device",
-            files.local > 0,
+            files.is_none_or(|files| files.local > 0),
             MenuAction::Remove { scope, name },
         ),
     ]
 }
 
-fn album_entries(menu: &AlbumContextMenu, can_queue: bool, has_queue: bool) -> Vec<Entry> {
-    let album = &menu.album;
-    let name = format!("\"{}\"", album.title);
-    let scope = DownloadScope::Album(album.id.clone());
-    let mut entries = collection_queue_entries(
-        &album.files,
+/// The entries of a menu for albums or artists: of one, or of a selection.
+fn collection_entries(
+    menu: &CollectionContextMenu,
+    can_queue: bool,
+    has_queue: bool,
+) -> Vec<Entry> {
+    let collections = &menu.collections;
+    let scope = collections.scope();
+    let mut entries = Vec::new();
+    if collections.len() > 1 {
+        entries.push(Entry::Label(
+            format!("{} selected", collections.count_text()).into(),
+        ));
+    }
+    // A selection's files are not counted: its actions are all offered.
+    let files = menu.files.as_ref();
+    entries.extend(collection_queue_entries(
+        files,
         can_queue,
         has_queue,
-        QueueSource::Album(album.id.clone()),
-    );
+        collections.queue_source(),
+    ));
+    let edit = match collections.len() {
+        1 => "Edit metadata…".to_owned(),
+        _ => format!("Edit {}…", collections.count_text()),
+    };
     entries.extend([
         Entry::Separator,
         Entry::item(
             "Add to tag…",
             true,
             MenuAction::PickTag {
-                target: TagTarget::Album(album.id.clone()),
+                target: TagTarget::Collections(collections.clone()),
                 position: menu.position,
             },
         ),
+        Entry::item(edit, true, MenuAction::EditCollections(collections.clone())),
         Entry::Separator,
     ]);
     entries.extend(collection_file_entries(
-        &album.files,
+        files,
         scope.clone(),
-        name.clone(),
+        menu.name.clone(),
         "Download",
     ));
     entries.extend([
@@ -363,7 +388,10 @@ fn album_entries(menu: &AlbumContextMenu, can_queue: bool, has_queue: bool) -> V
         Entry::item(
             "Delete from library…",
             true,
-            MenuAction::DeleteTracks { scope, name },
+            MenuAction::DeleteTracks {
+                scope,
+                name: menu.name.clone(),
+            },
         ),
     ]);
     entries
@@ -373,14 +401,14 @@ fn tag_entries(menu: &TagContextMenu, can_queue: bool, has_queue: bool) -> Vec<E
     let tag = &menu.tag;
     let name = format!("\"{}\"", tag.name);
     let mut entries = collection_queue_entries(
-        &tag.files,
+        Some(&tag.files),
         can_queue,
         has_queue,
         QueueSource::Tag(tag.id.clone()),
     );
     entries.push(Entry::Separator);
     entries.extend(collection_file_entries(
-        &tag.files,
+        Some(&tag.files),
         DownloadScope::Tags(vec![tag.id.clone()]),
         name.clone(),
         "Download tag",
@@ -414,7 +442,10 @@ impl TapeRoot {
         // Only a track whose file is on this device can be played or queued.
         let playable = matches!(track.file, FileStatus::Local(_));
         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-            let tracks = if this.selection.contains(&track_id, panel_page.is_some()) {
+            let tracks = if this
+                .selection
+                .contains_track(&track_id, panel_page.is_some())
+            {
                 this.selection.tracks()
             } else {
                 this.clear_selection();
@@ -462,23 +493,76 @@ impl TapeRoot {
         .detach();
     }
 
-    /// The right-click handler of an album card; the grid's cards are built
-    /// outside the root's context, so it takes the root.
-    pub(crate) fn album_context_menu_opener(
-        album: &AlbumRowViewModel,
+    /// The right-click handler of an album card or an artist row, `page`
+    /// its album or artist and `title` its name: opens the menu at the
+    /// pointer, for the selection if it is part of it, else for it alone.
+    /// The cards and rows are built outside the root's context, so it takes
+    /// the root.
+    pub(crate) fn collection_context_menu_opener(
+        page: Page,
+        title: &str,
+        files: CollectionFiles,
         root: Entity<Self>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-        let album = album.clone();
+        let name = format!("\"{title}\"");
         move |event, window, cx| {
-            let menu = AlbumContextMenu {
-                album: album.clone(),
-                position: event.position,
-            };
             root.update(cx, |this, cx| {
-                this.open_overlay(Overlay::AlbumMenu(menu), window, cx);
+                if !this.selection.contains(&page) {
+                    this.clear_selection();
+                }
+                let collections = this.selection.collections_with(&page);
+                let menu = if collections.len() > 1 {
+                    CollectionContextMenu {
+                        name: collections.count_text(),
+                        collections,
+                        files: None,
+                        position: event.position,
+                    }
+                } else {
+                    CollectionContextMenu {
+                        collections,
+                        name: name.clone(),
+                        files: Some(files),
+                        position: event.position,
+                    }
+                };
+                this.open_overlay(Overlay::CollectionMenu(menu), window, cx);
             });
             cx.stop_propagation();
         }
+    }
+
+    /// Opens the editor on the tracks of these albums or artists, once the
+    /// app has listed them.
+    pub(crate) fn edit_collections(
+        &mut self,
+        collections: Collections,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let app = self.app_shell.clone();
+        // The answer counts only in the same session, and if nothing else
+        // was opened or dismissed meanwhile.
+        self.last_request += 1;
+        let (generation, request) = (self.ui_generation, self.last_request);
+        cx.spawn_in(window, async move |this, cx| {
+            let tracks = app.collections_track_ids(collections.pages()).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if (this.ui_generation, this.last_request) != (generation, request) {
+                    return;
+                }
+                match tracks {
+                    Ok(tracks) => {
+                        this.open_metadata_editor(tracks, EditorOrigin::Library, window, cx)
+                    }
+                    Err(error) => {
+                        this.local_error = Some(error.to_string());
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// The right-click handler of a tag in the sidebar.
@@ -532,6 +616,9 @@ impl TapeRoot {
             MenuAction::Edit(tracks) => {
                 self.open_metadata_editor(tracks, EditorOrigin::Library, window, cx);
             }
+            MenuAction::EditCollections(collections) => {
+                self.edit_collections(collections, window, cx);
+            }
             MenuAction::PickTag { target, position } => {
                 self.open_tag_picker(target, position, window, cx)
             }
@@ -557,17 +644,17 @@ impl TapeRoot {
         self.render_menu("tag-context-menu", menu.position, entries, cx)
     }
 
-    pub(crate) fn render_album_context_menu_overlay(
+    pub(crate) fn render_collection_context_menu_overlay(
         &self,
-        menu: &AlbumContextMenu,
+        menu: &CollectionContextMenu,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let entries = album_entries(
+        let entries = collection_entries(
             menu,
             self.tracklist_view.total_count > 0,
             self.tracklist_view.queue_len > 0,
         );
-        self.render_menu("album-context-menu", menu.position, entries, cx)
+        self.render_menu("collection-context-menu", menu.position, entries, cx)
     }
 
     pub(crate) fn render_track_context_menu_overlay(

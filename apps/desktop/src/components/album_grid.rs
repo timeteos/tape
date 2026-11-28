@@ -9,14 +9,14 @@ use tape_app::{
 use tape_core::AlbumSort;
 
 use crate::components::downloads::collection_badge;
-use crate::components::drag::{DragPreview, DraggedAlbum};
+use crate::components::drag::{DragPreview, DraggedCollections};
 use crate::components::rail::{HIT_WIDTH, Rail, catalog_gutters};
 use crate::components::selectable_text::selectable_text;
 use crate::components::sort_header::{sort_header_cell, sort_mark, sort_row};
 use crate::components::track_list::artwork;
 use crate::components::ui::{CARD_CAPTION_HEIGHT, card_caption, h_flex, picture_card, v_flex};
 use crate::components::uniform_grid::uniform_grid;
-use crate::root::TapeRoot;
+use crate::root::{Selection, TapeRoot};
 use crate::theme::theme;
 
 /// Card widths, in logical pixels (GPUI `px` already includes the display
@@ -89,6 +89,7 @@ impl TapeRoot {
         let window_entity = entity.clone();
         let notify_id = entity.entity_id();
         let panel_page = self.side_panel_page();
+        let selection = self.selection.clone();
         let grid = uniform_grid(
             "album-grid",
             album_data.window.metadata.total_count,
@@ -111,6 +112,7 @@ impl TapeRoot {
                     album.year.map(|year| year.to_string()),
                     || div().w_full().flex_1().rounded_sm().text_xl(),
                     panel_page == Some(Page::Album(album.id.clone())),
+                    Some((index, &selection)),
                     &entity,
                 )
                 .size_full()
@@ -161,24 +163,31 @@ impl TapeRoot {
 
 /// An album's card: its cover in `frame`, its title and artist, and `label`
 /// at the right of the artist. A click opens the album, a right click opens
-/// its menu, and it can be dragged onto a tag. The caller sizes it; it is
-/// built outside the root's context, so it takes the `root`.
+/// its menu, and it can be dragged onto a tag. In the grid (`grid`: its row
+/// there, and the selection) a Ctrl/Cmd- or Shift-click selects it, and the
+/// menu and the drag take the selection it is part of. The caller sizes it;
+/// it is built outside the root's context, so it takes the `root`.
 pub(crate) fn album_card(
     id: impl Into<gpui::ElementId>,
     album: &AlbumRowViewModel,
     label: Option<String>,
     frame: impl Fn() -> gpui::Div + Clone + 'static,
-    selected: bool,
+    in_panel: bool,
+    grid: Option<(usize, &Selection)>,
     root: &gpui::Entity<TapeRoot>,
 ) -> gpui::Stateful<gpui::Div> {
-    let album_id = album.id.clone();
-    let dragged = DraggedAlbum {
-        id: album.id.clone(),
-        label: album.title.clone().into(),
-    };
-    let open_menu = TapeRoot::album_context_menu_opener(album, root.clone());
+    let page = Page::Album(album.id.clone());
+    let selection = grid.map_or(&Selection::None, |(_, selection)| selection);
+    let row = grid.map(|(row, _)| row);
+    let dragged = DraggedCollections::of(selection, &page, &album.title);
+    let open_menu = TapeRoot::collection_context_menu_opener(
+        page.clone(),
+        &album.title,
+        album.files,
+        root.clone(),
+    );
     let root = root.clone();
-    picture_card(id, selected)
+    picture_card(id, in_panel || selection.contains(&page))
         .child(artwork(
             album.artwork_path.clone(),
             gpui::ObjectFit::Cover,
@@ -194,9 +203,10 @@ pub(crate) fn album_card(
         .on_drag(dragged, |dragged, _, _, cx| {
             DragPreview::new(&dragged.label, cx)
         })
-        .on_click(move |_, _, cx| {
-            root.update(cx, |this, cx| {
-                this.open_detail(Page::Album(album_id.clone()), cx);
+        .on_click(move |event, _, cx| {
+            root.update(cx, |this, cx| match row {
+                Some(row) => this.collection_clicked(row, page.clone(), event.modifiers(), cx),
+                None => this.open_detail(page.clone(), cx),
             });
         })
 }

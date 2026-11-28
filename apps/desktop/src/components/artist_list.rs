@@ -1,9 +1,12 @@
-//! Artist rows and the selectable empty-results message.
+//! Artist rows and the selectable empty-results message. A click opens an
+//! artist, a Ctrl/Cmd- or Shift-click selects it, a right click opens its
+//! menu, and it can be dragged onto a tag.
 
 use gpui::prelude::*;
 use gpui::{Context, div, px};
 use tape_app::{CatalogViewModel, Page};
 
+use crate::components::drag::{DragPreview, DraggedCollections};
 use crate::components::rail::{HIT_WIDTH, Rail};
 use crate::components::selectable_text::selectable_text;
 use crate::components::ui::h_flex;
@@ -32,6 +35,7 @@ impl TapeRoot {
         }
 
         let panel_page = self.side_panel_page();
+        let selection = self.selection.clone();
         let rows = window.rows.clone();
         let loaded_from = window.metadata.visible_range.start;
         let entity = cx.entity().clone();
@@ -62,8 +66,16 @@ impl TapeRoot {
                         else {
                             return row.into_any_element();
                         };
-                        let artist_id = artist.id.clone();
-                        let selected = panel_page == Some(Page::Artist(artist_id.clone()));
+                        let page = Page::Artist(artist.id.clone());
+                        let selected =
+                            panel_page.as_ref() == Some(&page) || selection.contains(&page);
+                        let open_menu = TapeRoot::collection_context_menu_opener(
+                            page.clone(),
+                            &artist.name,
+                            artist.files,
+                            entity.clone(),
+                        );
+                        let dragged = DraggedCollections::of(&selection, &page, &artist.name);
                         row.when(selected, |row| row.bg(theme().ghost_selected))
                             .cursor_pointer()
                             .when(!selected, |row| {
@@ -76,11 +88,20 @@ impl TapeRoot {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(artist.name.clone()),
                             )
+                            .on_mouse_down(gpui::MouseButton::Right, open_menu)
+                            .on_drag(dragged, |dragged, _, _, cx| {
+                                DragPreview::new(&dragged.label, cx)
+                            })
                             .on_click({
                                 let entity = entity.clone();
-                                move |_, _, cx| {
+                                move |event, _, cx| {
                                     entity.update(cx, |this, cx| {
-                                        this.open_detail(Page::Artist(artist_id.clone()), cx);
+                                        this.collection_clicked(
+                                            index,
+                                            page.clone(),
+                                            event.modifiers(),
+                                            cx,
+                                        );
                                     });
                                 }
                             })

@@ -13,8 +13,10 @@ pub enum TrackFilter {
     HasAnyTag(Vec<TagId>),
     HasAllTags(Vec<TagId>),
     HasNoTags,
-    Album(AlbumId),
-    Artist(ArtistId),
+    /// Tracks of these albums (`album_id IN (...)`).
+    Albums(Vec<AlbumId>),
+    /// Tracks of these artists (`artist_id IN (...)`).
+    Artists(Vec<ArtistId>),
     /// Tracks whose audio file is on this device (`availability = 'local'`).
     Local,
     And(Vec<TrackFilter>),
@@ -47,11 +49,11 @@ impl TrackFilter {
     }
 
     pub fn album(id: impl Into<AlbumId>) -> Self {
-        Self::Album(id.into())
+        Self::Albums(vec![id.into()])
     }
 
     pub fn artist(id: impl Into<ArtistId>) -> Self {
-        Self::Artist(id.into())
+        Self::Artists(vec![id.into()])
     }
 
     pub fn local() -> Self {

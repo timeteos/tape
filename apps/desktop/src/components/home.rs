@@ -156,6 +156,7 @@ impl TapeRoot {
                         Some(ago),
                         square(grid.item_width),
                         panel_page == Some(Page::Album(album.id.clone())),
+                        None,
                         &root,
                     )
                     .w(px(grid.item_width))
@@ -199,6 +200,7 @@ impl TapeRoot {
                     Some(ago),
                     square(grid.item_width),
                     panel_page == Some(Page::Album(album.id.clone())),
+                    None,
                     &root,
                 )
                 .w(px(grid.item_width))

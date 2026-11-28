@@ -106,7 +106,7 @@ impl TapeRoot {
                     .flat_map(PanelViewModel::tracks)
                     .map(|row| &row.id))
         {
-            self.leave_track_selection_surface(true);
+            self.leave_selection_surface(true);
         }
         self.side_panel.published = panel;
         cx.notify();
@@ -258,7 +258,7 @@ impl TapeRoot {
             .border_l_1()
             .border_color(t.border)
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                if this.leave_track_selection_surface(false) {
+                if this.leave_selection_surface(false) {
                     cx.notify();
                 }
             }))

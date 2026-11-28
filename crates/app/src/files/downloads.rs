@@ -778,8 +778,8 @@ pub(crate) fn scope_filter(scope: &DownloadScope) -> TrackFilter {
         DownloadScope::Track(track) => TrackFilter::id(track.clone()),
         DownloadScope::Tracks(tracks) => TrackFilter::Ids(tracks.clone()),
         DownloadScope::File(blob) => TrackFilter::Files(vec![*blob]),
-        DownloadScope::Album(album) => TrackFilter::album(album.clone()),
-        DownloadScope::Artist(artist) => TrackFilter::artist(artist.clone()),
+        DownloadScope::Albums(albums) => TrackFilter::Albums(albums.clone()),
+        DownloadScope::Artists(artists) => TrackFilter::Artists(artists.clone()),
         DownloadScope::Tags(tags) => TrackFilter::has_all_tags(tags.clone()),
         DownloadScope::Library => TrackFilter::All,
     }

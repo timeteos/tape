@@ -838,7 +838,7 @@ fn deleting_tracks_removes_a_track_then_the_rest_of_its_album() {
             if d.total_count == 2 && d.rows.iter().all(|row| row.id != track.id)))
     });
     bridge
-        .delete_tracks(DownloadScope::Album(album.into()))
+        .delete_tracks(DownloadScope::Albums(vec![album.into()]))
         .unwrap();
     wait_for_snapshot(
         &bridge,
@@ -1000,7 +1000,7 @@ fn the_observer_pushes_the_state_then_only_what_changed() {
 fn scopes_and_storage_kinds_come_from_the_ui_by_name() {
     assert_eq!(
         parse_scope("album", "a".into()).unwrap(),
-        DownloadScope::Album("a".into())
+        DownloadScope::Albums(vec!["a".into()])
     );
     let file = tape_core::BlobId([7; 32]);
     assert_eq!(

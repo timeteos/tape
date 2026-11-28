@@ -351,6 +351,21 @@ impl TapeApp {
             .map_err(|error| AppError::Failed(error.to_string()))?
     }
 
+    /// The ids of the tracks of these albums and artists, collection after
+    /// collection, each in its page's order: to edit them. Reads only.
+    pub async fn collections_track_ids(
+        &self,
+        pages: Vec<crate::Page>,
+    ) -> AppResult<Vec<tape_core::TrackId>> {
+        let state = self.app_state()?;
+        let ids = async move { crate::catalog::collections_track_ids(&state, &pages).await };
+        self.inner
+            .runtime
+            .spawn(ids)
+            .await
+            .map_err(|error| AppError::Failed(error.to_string()))?
+    }
+
     /// What the library has on this device, by album, artist or tag, and the
     /// disk's space: to choose what to remove.
     pub async fn storage(&self, kind: CollectionKind) -> AppResult<StorageViewModel> {

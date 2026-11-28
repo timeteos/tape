@@ -49,7 +49,7 @@ impl Catalog {
         Ok(files.into_iter().map(|(id, f)| (AlbumId(id), f)).collect())
     }
 
-    /// The audio files of each of these artists' tracks (as `TrackFilter::Artist`).
+    /// The audio files of each of these artists' tracks (as `TrackFilter::Artists`).
     pub async fn artist_files(
         &self,
         artists: &[ArtistId],

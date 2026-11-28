@@ -6,7 +6,8 @@ use tape_app::{AppCommand, DownloadPlan, FileCommand, PlaybackCommand, SearchRes
 use tape_core::TrackId;
 
 use super::{
-    AlbumContextMenu, ImportState, TagContextMenu, TagPicker, TapeRoot, TrackContextMenuContext,
+    CollectionContextMenu, ImportState, TagContextMenu, TagPicker, TapeRoot,
+    TrackContextMenuContext,
 };
 use crate::Dismiss;
 use crate::components::confirmation::Confirmation;
@@ -34,7 +35,7 @@ pub(crate) enum Overlay {
     Editor(MetadataEditor),
     TagPicker(TagPicker),
     TrackMenu(TrackContextMenuContext),
-    AlbumMenu(AlbumContextMenu),
+    CollectionMenu(CollectionContextMenu),
     TagMenu(TagContextMenu),
     /// An album's cover at full size.
     Cover(CoverViewer),
@@ -74,7 +75,7 @@ impl Overlay {
     fn is_menu(&self) -> bool {
         matches!(
             self,
-            Self::TagPicker(_) | Self::TrackMenu(_) | Self::AlbumMenu(_) | Self::TagMenu(_)
+            Self::TagPicker(_) | Self::TrackMenu(_) | Self::CollectionMenu(_) | Self::TagMenu(_)
         )
     }
 
@@ -152,6 +153,7 @@ impl TapeRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.last_request += 1;
         for left in push(&mut self.overlays, overlay) {
             self.closed(left);
         }
@@ -208,8 +210,9 @@ impl TapeRoot {
 
     /// Escape: answers the playback confirmation first, then asks the top
     /// overlay (the editor and Library care keep their own steps), else
-    /// clears the visible track selection before closing the side panel.
+    /// clears the visible selection before closing the side panel.
     pub(crate) fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_request += 1;
         if let Some(request_id) = self.tracklist_view.replacement {
             self.dispatch(AppCommand::Playback(
                 PlaybackCommand::ConfirmTracklistReplacement {
@@ -258,7 +261,7 @@ impl TapeRoot {
             Overlay::Editor(editor) => self.render_metadata_editor(editor, cx),
             Overlay::TagPicker(menu) => self.render_tag_picker_overlay(menu, cx),
             Overlay::TrackMenu(menu) => self.render_track_context_menu_overlay(menu, cx),
-            Overlay::AlbumMenu(menu) => self.render_album_context_menu_overlay(menu, cx),
+            Overlay::CollectionMenu(menu) => self.render_collection_context_menu_overlay(menu, cx),
             Overlay::TagMenu(menu) => self.render_tag_context_menu_overlay(menu, cx),
             Overlay::Cover(viewer) => self.render_cover_viewer(viewer, cx),
         }
