@@ -406,6 +406,7 @@ impl Corpus {
                 },
                 &self.order.tracks,
             ),
+            merged: None,
         }
     }
 }

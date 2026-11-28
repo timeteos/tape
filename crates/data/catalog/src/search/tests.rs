@@ -1,17 +1,6 @@
 use super::*;
 
 #[test]
-fn a_column_query_names_the_column_and_boost_of_each_term() {
-    assert_eq!(
-        query_in("tet", &[("search_album", 2), ("search_credit", 1)]).as_deref(),
-        Some(
-            r#"search_album:"  t"^2 OR search_credit:"  t"^1 OR search_album:" te"^2 OR search_credit:" te"^1 OR search_album:"tet"^2 OR search_credit:"tet"^1"#
-        )
-    );
-    assert_eq!(query_in("...", &[("search_artist", 1)]), None);
-}
-
-#[test]
 fn folds_accents_case_and_apostrophes() {
     assert_eq!(words("Björk – Don’t Play"), ["bjork", "dont", "play"]);
     assert_eq!(words("AC/DC"), ["ac", "dc"]);
@@ -35,9 +24,13 @@ fn non_latin_is_kept() {
 }
 
 #[test]
-fn a_name_is_indexed_as_padded_words() {
-    assert_eq!(indexed("Four Tet"), "  four   tet ");
-    assert_eq!(indexed(""), "");
+fn names_are_indexed_as_distinct_padded_words() {
+    assert_eq!(indexed_fields(&["Four Tet"]), "  four   tet ");
+    assert_eq!(
+        indexed_fields(&["Large Album", "Large Artist"]),
+        "  album   artist   large "
+    );
+    assert_eq!(indexed_fields(&[""]), "");
 }
 
 #[test]

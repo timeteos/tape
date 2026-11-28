@@ -1763,7 +1763,13 @@ fn a_joined_library_opens_only_when_the_first_sync_is_done_and_onboarding_finish
         .runtime
         .block_on(library_catalog(&phone).search("Track", 10))
         .unwrap();
-    assert_eq!(found.tracks.len(), 1);
+    assert_eq!(
+        found
+            .iter()
+            .filter(|hit| matches!(hit, tape_catalog::SearchResult::Track(_)))
+            .count(),
+        1
+    );
 }
 
 /// The screens finished before the first sync is done (before joining,
@@ -4202,41 +4208,116 @@ fn the_search_palette_publishes_artists_albums_and_tracks_for_its_query() {
         crate::AppCommand::Catalog(crate::CatalogCommand::SearchPalette("blu".to_owned())),
     );
     let found = wait_for(palette.clone(), |found| found.query == "blu");
-    assert!(found.artists.is_empty());
-    assert_eq!(found.albums.len(), 0);
-    assert_eq!(
-        found
-            .tracks
-            .iter()
-            .map(|t| t.title.as_str())
-            .collect::<Vec<_>>(),
-        ["Blue"]
-    );
+    assert!(matches!(
+        found.results.as_slice(),
+        [crate::SearchResultViewModel::Track(track)] if track.title == "Blue"
+    ));
 
     dispatch(
         &view,
         crate::AppCommand::Catalog(crate::CatalogCommand::SearchPalette("disc".to_owned())),
     );
     let found = wait_for(palette.clone(), |found| found.query == "disc");
-    assert_eq!(found.albums.len(), 1);
-    assert_eq!(found.albums[0].title, "Disc");
-    assert_eq!(found.albums[0].artist, "Artist");
+    let albums: Vec<_> = found
+        .results
+        .iter()
+        .filter_map(|hit| match hit {
+            crate::SearchResultViewModel::Album(album) => Some(album),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(albums.len(), 1);
+    assert_eq!(albums[0].title, "Disc");
+    assert_eq!(albums[0].artist, "Artist");
 
     dispatch(
         &view,
         crate::AppCommand::Catalog(crate::CatalogCommand::SearchPalette("other".to_owned())),
     );
     let found = wait_for(palette.clone(), |found| found.query == "other");
-    assert_eq!(found.artists.len(), 1);
-    assert_eq!(found.artists[0].name, "Other");
-    assert_eq!(found.tracks.len(), 1);
+    let artists: Vec<_> = found
+        .results
+        .iter()
+        .filter_map(|hit| match hit {
+            crate::SearchResultViewModel::Artist(artist) => Some(artist.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let tracks: Vec<_> = found
+        .results
+        .iter()
+        .filter_map(|hit| match hit {
+            crate::SearchResultViewModel::Track(track) => Some(track.title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(artists, ["Other"]);
+    assert_eq!(tracks.len(), 1);
 
     dispatch(
         &view,
         crate::AppCommand::Catalog(crate::CatalogCommand::SearchPalette(String::new())),
     );
     let found = wait_for(palette, |found| found.query.is_empty());
-    assert!(found.artists.is_empty() && found.albums.is_empty() && found.tracks.is_empty());
+    assert!(found.results.is_empty());
+}
+
+#[test]
+fn the_search_palette_records_and_clears_recent_search_history() {
+    let (_dir, _app, view) = app_with_two_local_tracks();
+    let palette = view.views.search_palette.updates.clone();
+
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::SearchPalette("blu".to_owned())),
+    );
+    let found = wait_for(palette.clone(), |found| found.query == "blu");
+    let crate::SearchResultViewModel::Track(track) = &found.results[0] else {
+        panic!("expected track result");
+    };
+    let track_id = track.id.clone();
+    let artist_id = track.artist_id.clone();
+    let album_id = track.album_id.clone();
+
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::RecordSearchHistory(
+            crate::SearchItem::Artist(artist_id.clone()),
+        )),
+    );
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::RecordSearchHistory(
+            crate::SearchItem::Album(album_id.clone()),
+        )),
+    );
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::RecordSearchHistory(
+            crate::SearchItem::Track(track_id.clone()),
+        )),
+    );
+
+    let updated = wait_for(palette.clone(), |found| found.history.len() == 3);
+    assert!(matches!(
+        &updated.history[0],
+        crate::SearchResultViewModel::Track(t) if t.id == track_id
+    ));
+    assert!(matches!(
+        &updated.history[1],
+        crate::SearchResultViewModel::Album(a) if a.id == album_id
+    ));
+    assert!(matches!(
+        &updated.history[2],
+        crate::SearchResultViewModel::Artist(a) if a.id == artist_id
+    ));
+
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::ClearSearchHistory),
+    );
+    let cleared = wait_for(palette, |found| found.history.is_empty());
+    assert!(cleared.history.is_empty());
 }
 
 #[test]

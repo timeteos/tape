@@ -1,7 +1,7 @@
 # 0009. Database engine and search: Turso, materialized views, trigram full-text search
 
 - Status: Accepted, implemented in `tape-catalog`; the desktop search palette
-  (artists, albums and tracks sections) uses `Catalog::search`
+  and mobile Search tab use `Catalog::search` for one merged score-ordered list
 - Date: 2026-11-09
 
 ## Context
@@ -76,9 +76,10 @@ nothing to read.
 ```mermaid
 flowchart LR
     log[operations] -- "projection.rs" --> tracks
+    tracks -- "projection.rs" --> entries[search_entries]
     tracks -- "kept by the database" --> albums[albums<br/>materialized view]
     tracks -- "kept by the database" --> artists[artists<br/>materialized view]
-    tracks -- "written with each row" --> index[tracks_search<br/>full-text index]
+    entries -- "written with each row" --> index[search_entries_fts<br/>full-text index]
 ```
 
 What Turso requires of them shaped the schema:
@@ -107,49 +108,50 @@ What Turso requires of them shaped the schema:
 An album's track count and total length are in the view, so an unfiltered
 album grid reads the view alone.
 
-### Search: trigrams in the full-text index of `tracks`
+### Search: trigrams in a unified `search_entries` index
 
 ```mermaid
 flowchart TD
     q["query: 'Bjork tet'"] --> fold["fold: 'bjork', 'tet'"]
     fold --> grams["trigrams, padded at the start of each word:<br/>'  b' ' bj' 'bjo' 'jor' 'ork' '  t' ' te' 'tet'"]
-    grams --> fts["fts_match / fts_score on tracks_search<br/>(grams ORed, BM25, title weighs 2)"]
-    fts --> cut["three queries, read best first, those scoring<br/>at least half of the section's best"]
-    cut --> sections["tracks: the hits<br/>albums, artists: the first hit naming each"]
-    sections --> palette["at most 64 of each, for the search palette"]
+    grams --> fts["single fts_match / fts_score on search_entries_fts<br/>(grams ORed, BM25, LIMIT N)"]
+    fts --> cut["keep hits scoring at least half of the best"]
+    cut --> hydrate["load track, album (with cover) and artist details"]
+    hydrate --> palette["at most 64 merged hits, ranked best first"]
 ```
 
-- **What is indexed.** Four columns of `tracks` hold the title, artist, album
-  and album artist (or artist when there is none) *folded*: accents removed
+- **What is indexed.** Because Turso refuses indexes on materialized views
+  (`views may not be indexed`), `projection` maintains a small `search_entries`
+  table holding one row per searchable artist, album and track (`key`, `kind`,
+  `entity_id`, `search_text`). Each entity's names are *folded*: accents removed
   (`é → e`, also `ø → o`, `ł → l`, `ß → ss`, `æ → ae`), apostrophes dropped
   (`don't → dont`), lower case, split into words on anything else, each word
-  padded as `"  word "`. The projection writes them with the names. The index
-  uses Turso's `ngram` tokenizer with 3-letter grams; the padding makes the
-  grams `"  f"` and `" fo"` mark the start of a word.
+  padded as `"  word "`. An artist holds its name; an album holds its title and
+  credit; a track holds its title, artist, album and distinct album artist.
+  The index (`search_entries_fts`) uses Turso's `ngram` tokenizer with 3-letter
+  grams; the padding makes `"  f"` and `" fo"` mark the start of a word.
 - **A query** is folded the same way and becomes the trigrams of its words,
   ORed. An item sharing one trigram matches; BM25 ranks the items sharing
   many, and rare, trigrams first.
-- **Sections.** The search is the palette: `Catalog::search` runs three
-  queries together, each `SELECT <fields>, fts_score(...) ... WHERE
-  fts_match(...) ORDER BY score DESC`, with nothing else in the `WHERE`, the
-  score alone in the `ORDER BY`, and no `DISTINCT` or `GROUP BY` (the index
-  does not order the hits otherwise, and every match is sorted). The tracks
-  query ends with `LIMIT 64`; the albums and artists queries cannot (several
-  rows name the same album or artist), so the index scores all their
-  matches. The
-  columns and boosts of a section are in the query text. Tracks match in all
-  four columns. Albums match in the album (boost 2) and the credit (1), and
-  artists in the artist column alone, so an artist who is only an album
-  artist is not listed. Rows are read best first, an album or artist kept the
-  first time it appears, up to 64 of each, stopping below half of the
-  section's best score. No listing is filtered by text.
-- **Covers.** A track shows its own cover, none if it has none. An album
-  shows the cover of the first row found for it, which may be none.
-- **Writing.** Every write keeps the index up to date, which costs a few
-  milliseconds per track written. A rebuild from the log drops the index
-  during the replay and builds it once; so does the first sync of a library
-  just joined (`Catalog::fill_without_search_index`), which nothing searches
-  before it ends: 2 s instead of 16 s for 2,000 tracks.
+- **Unified ranking.** `Catalog::search` runs one query:
+  `SELECT kind, entity_id, fts_score(search_text, ?1) AS score FROM
+  search_entries WHERE fts_match(search_text, ?1) ORDER BY score DESC LIMIT N`,
+  with nothing else in the `WHERE` and the score alone in the `ORDER BY`.
+  Because artists, albums and tracks are separate documents in one `search_text`
+  column, they share a single BM25 IDF and score space, and length
+  normalization naturally ranks shorter exact matches above longer ones
+  (artist above its albums and tracks on an artist query; album above its
+  tracks on an album query). Hits scoring below half of the best are dropped,
+  and details for the surviving IDs are loaded in order. No listing is filtered
+  by text.
+- **Covers.** A track shows its own cover, none if it has none. An album shows
+  its album cover (`Catalog::album_covers`).
+- **Writing.** Every write keeps `search_entries` and `search_entries_fts` up
+  to date (`ON CONFLICT DO NOTHING` avoids rewriting an existing artist or
+  album row for every track in an album; edits and deletes prune an album or
+  artist only when its last track leaves). A rebuild from the log drops the
+  index during the replay and builds it once; so does the first sync of a
+  library just joined (`Catalog::fill_without_search_index`).
 
 ## Alternatives considered
 
@@ -246,9 +248,6 @@ middle of a word (40% against 15%).
   registering all 50,000 tracks 390 s (8 ms a track), rebuilding the
   projection from the log 19 s. Reading every track's files (`files(all)`)
   takes 163 ms.
-- **Search across sections is `Catalog::search`.** It returns the artists,
-  albums and tracks sections, ranked, from the one full-text index, as the
-  benchmark measured it (`turso-trigram-cut50-one-index`, the variant chosen
-  here). The desktop palette lists 5 of each and expands a section on request;
-  the mobile Search tab does the same through the bridge's `search` command
-  and the snapshot's `search` answer.
+- **Search is `Catalog::search`.** It returns artists, albums and tracks merged
+  into one score-ordered list (up to 64 items) from `search_entries_fts`. Both
+  the desktop palette and the mobile Search tab render that single ordered list.

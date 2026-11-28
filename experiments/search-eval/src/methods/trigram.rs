@@ -181,6 +181,7 @@ impl Method for TrigramMethod {
             artists: search_docs(&self.artists, &q, &order.artists, self.threshold),
             albums: search_docs(&self.albums, &q, &order.albums, self.threshold),
             tracks: search_docs(&self.tracks, &q, &order.tracks, self.threshold),
+            merged: None,
         }
     }
 

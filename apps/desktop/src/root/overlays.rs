@@ -2,7 +2,7 @@
 //! closes, and what Escape does.
 
 use gpui::{AnyElement, Context, Entity, Focusable, ScrollHandle, Subscription, Window};
-use tape_app::{AppCommand, DownloadPlan, FileCommand, PlaybackCommand, SearchPaletteViewModel};
+use tape_app::{AppCommand, DownloadPlan, FileCommand, PlaybackCommand, SearchResultViewModel};
 use tape_core::TrackId;
 
 use super::{
@@ -42,12 +42,11 @@ pub(crate) enum Overlay {
 
 pub(crate) struct SearchPalette {
     pub(crate) input: Entity<TextInput>,
-    /// The latest answer of the app; it counts only while its `query` is
-    /// the input's text.
-    pub(crate) results: SearchPaletteViewModel,
-    /// Per section (artists, albums, tracks): all its items are listed.
-    pub(crate) expanded: [bool; 3],
-    /// The selected row of the palette's rows.
+    /// The query that `results` answers; empty input shows
+    /// `TapeRoot::search_palette_view.history`.
+    pub(crate) query: String,
+    pub(crate) results: Vec<SearchResultViewModel>,
+    /// The selected row of the currently shown list.
     pub(crate) selected: Option<usize>,
     pub(crate) scroll: ScrollHandle,
     pub(crate) _subscription: Subscription,

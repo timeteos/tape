@@ -12,24 +12,37 @@ use tape_core::{
     TrackSortOrder,
 };
 use tokio::sync::{Mutex, broadcast};
-use turso::{Builder, Connection, params_from_iter};
+use turso::{Builder, Connection, params, params_from_iter};
 
 use crate::readers::{BUSY_TIMEOUT, Readers};
 use crate::types::{
     CatalogConfig, CatalogTrackRow, Device, FoundAlbum, FoundArtist, FoundTrack, LibraryInfo,
-    ListingTotals, SearchResults, SortValue, Tag, TagUsage, Track,
+    ListingTotals, SearchItem, SearchResult, SortValue, Tag, TagUsage, Track,
 };
 use crate::util::{
     append_limit_offset, create_parent_dir, i64_to_u32, invalid_id, now_ms, option_blob, option_id,
 };
 use crate::{CatalogError, log, projection, query_sql, schema, search};
 
-/// A search section keeps what scores at least this share of its best.
+/// A search keeps hits scoring at least this share of the best hit.
 const SEARCH_SCORE_CUT: f64 = 0.5;
+/// How many recently clicked search items this device keeps.
+const SEARCH_HISTORY_LIMIT: usize = 10;
 
 /// The lowest score kept, the best being `best`. Scores may be negative.
 fn score_floor(best: f64) -> f64 {
     best - best.abs() * (1.0 - SEARCH_SCORE_CUT)
+}
+
+fn search_item_from_row(kind: &str, id: String) -> Result<SearchItem, CatalogError> {
+    match kind {
+        "track" => Ok(SearchItem::Track(TrackId(id))),
+        "album" => Ok(SearchItem::Album(AlbumId(id))),
+        "artist" => Ok(SearchItem::Artist(ArtistId(id))),
+        other => Err(CatalogError::Schema(format!(
+            "unexpected search item kind {other:?}"
+        ))),
+    }
 }
 
 /// One library: its operation log and the tables projected from it.
@@ -81,7 +94,7 @@ impl Catalog {
         }
         let (connection, readers, models) = connect(&db_path).await?;
         schema::validate(&connection, &models).await?;
-        schema::create_downloading(&connection).await?;
+        schema::create_local_tables(&connection).await?;
         let device_id = local_device(&connection).await?;
         Self::start(db_path, device_id, connection, readers, models).await
     }
@@ -1207,130 +1220,279 @@ impl Catalog {
         Ok(covers)
     }
 
-    /// What a text finds, by section: at most `limit` tracks, albums and
-    /// artists, each the best first, those scoring at least half of the
-    /// section's best. One index serves all three (`tracks_search`), in
-    /// three queries run together: tracks match in all four name columns;
-    /// albums in the album (twice the weight) and the credit; artists in the
-    /// artist alone. Blank text, or text with no word, finds nothing.
-    pub async fn search(&self, text: &str, limit: usize) -> Result<SearchResults, CatalogError> {
-        if limit == 0 {
-            return Ok(SearchResults::default());
-        }
-        let albums = [("search_album", 2), ("search_credit", 1)];
-        let track_fields = format!(
-            "id, title, {}, artist_id, album_id, cover_blob_id",
-            crate::grouping::artist_label("artist")
-        );
-        let blank_album = crate::grouping::blank_name("album");
-        let album_fields = format!(
-            "CASE WHEN album IS NOT NULL AND NOT ({blank_album}) THEN album_id END, album, COALESCE(album_artist, artist), cover_blob_id"
-        );
-        let artist_fields = "artist_id, artist";
-        let (tracks, albums, artists) = tokio::join!(
-            self.search_section(
-                search::query(text),
-                &track_fields,
-                limit,
-                true, // a track is a row: the index can stop at `limit`
-                |row| Ok(FoundTrack {
-                    id: TrackId(row.get(0)?),
-                    title: row.get(1)?,
-                    artist: row.get(2)?,
-                    artist_id: ArtistId(row.get(3)?),
-                    album_id: AlbumId(row.get(4)?),
-                    cover_art: option_blob(row.get(5)?)?,
-                })
-            ),
-            self.search_section(
-                search::query_in(text, &albums),
-                &album_fields,
-                limit,
-                false,
-                |row| Ok(FoundAlbum {
-                    id: AlbumId(row.get(0)?),
-                    title: row.get(1)?,
-                    artist: row.get(2)?,
-                    cover_art: option_blob(row.get(3)?)?,
-                })
-            ),
-            self.search_section(
-                search::query_in(text, &[("search_artist", 1)]),
-                artist_fields,
-                limit,
-                false,
-                |row| Ok(FoundArtist {
-                    id: ArtistId(row.get(0)?),
-                    name: row.get(1)?,
-                })
-            ),
-        );
-        Ok(SearchResults {
-            tracks: tracks?,
-            albums: albums?,
-            artists: artists?,
-        })
-    }
-
-    /// One section of a search: the tracks the index finds for `query`, best
-    /// first, read with `read` from `fields`, whose first is the key of what
-    /// the section lists. A track with no key is skipped, and so is one with
-    /// a key seen before (which scored better): the first row of a key shows
-    /// it. Stops at `limit` keys, or at a score below half of the best. The
-    /// query has the one shape the index serves (`ORDER BY` the score
-    /// alone). With `capped` (one row per key), the query itself stops at
-    /// `limit` rows; otherwise the index scores every match.
-    async fn search_section<T>(
+    /// What a text finds across artists, albums and tracks: at most `limit`
+    /// hits in one score-ordered list, keeping those scoring at least half of
+    /// the best hit. Served by a single full-text query against
+    /// `search_entries_fts`. Blank text, or text with no word, finds nothing.
+    pub async fn search(
         &self,
-        query: Option<String>,
-        fields: &str,
+        text: &str,
         limit: usize,
-        capped: bool,
-        read: impl Fn(&turso::Row) -> Result<T, CatalogError>,
-    ) -> Result<Vec<T>, CatalogError> {
-        let Some(query) = query else {
+    ) -> Result<Vec<SearchResult>, CatalogError> {
+        if limit == 0 {
             return Ok(Vec::new());
-        };
-        let cap = if capped {
-            format!(" LIMIT {limit}")
-        } else {
-            String::new()
+        }
+        let Some(query) = search::query(text) else {
+            return Ok(Vec::new());
         };
         let mut rows = self
             .inner
             .readers
             .query(
                 &format!(
-                    "SELECT {fields}, fts_score(search_title, search_artist, search_album, search_credit, ?1) AS score \
-                     FROM tracks \
-                     WHERE fts_match(search_title, search_artist, search_album, search_credit, ?1) \
-                     ORDER BY score DESC{cap}"
+                    "SELECT kind, entity_id, fts_score(search_text, ?1) AS score \
+                     FROM search_entries \
+                     WHERE fts_match(search_text, ?1) \
+                     ORDER BY score DESC LIMIT {limit}"
                 ),
                 [query],
             )
             .await?;
-        let mut found = Vec::new();
-        let mut keys = HashSet::new();
+
+        let mut hits = Vec::new();
         let mut floor = f64::NEG_INFINITY;
-        while found.len() < limit {
-            let Some(row) = rows.next().await? else {
-                break;
-            };
-            let score: f64 = row.get(row.column_count() - 1)?;
+        while let Some(row) = rows.next().await? {
+            let score: f64 = row.get(2)?;
             if score < floor {
                 break;
             }
-            let Some(key) = row.get::<Option<String>>(0)? else {
-                continue;
-            };
-            if keys.insert(key) {
-                if found.is_empty() {
-                    floor = score_floor(score);
-                }
-                found.push(read(&row)?);
+            if hits.is_empty() {
+                floor = score_floor(score);
+            }
+            let kind: String = row.get(0)?;
+            let id: String = row.get(1)?;
+            hits.push(search_item_from_row(&kind, id)?);
+        }
+        drop(rows);
+        self.hydrate_search_results(hits).await
+    }
+
+    // ---- Search history (device-local, not in the log) ---------------------
+
+    /// The last clicked search items on this device, newest first (at most
+    /// `SEARCH_HISTORY_LIMIT`). Entries whose track, album or artist no longer
+    /// exists are skipped.
+    pub async fn search_history(&self) -> Result<Vec<SearchResult>, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                "SELECT kind, entity_id FROM search_history ORDER BY used_at_ms DESC LIMIT ?1",
+                [SEARCH_HISTORY_LIMIT as i64],
+            )
+            .await?;
+        let mut hits = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let kind: String = row.get(0)?;
+            let id: String = row.get(1)?;
+            hits.push(search_item_from_row(&kind, id)?);
+        }
+        drop(rows);
+        self.hydrate_search_results(hits).await
+    }
+
+    /// Record a clicked search item, drop entries whose entity no longer
+    /// exists, and keep at most `SEARCH_HISTORY_LIMIT` newest rows.
+    pub async fn record_search_history(&self, item: &SearchItem) -> Result<(), CatalogError> {
+        let _author = self.inner.author.lock().await;
+        let tx = self.inner.connection.unchecked_transaction().await?;
+        let prev: i64 = {
+            let mut rows = tx
+                .query(
+                    "SELECT COALESCE(MAX(used_at_ms), 0) FROM search_history",
+                    (),
+                )
+                .await?;
+            match rows.next().await? {
+                Some(row) => row.get(0)?,
+                None => 0,
+            }
+        };
+        let used_at_ms = (now_ms() as i64).max(prev.saturating_add(1));
+        let (kind, id) = match item {
+            SearchItem::Artist(id) => ("artist", id.0.as_str()),
+            SearchItem::Album(id) => ("album", id.0.as_str()),
+            SearchItem::Track(id) => ("track", id.0.as_str()),
+        };
+        tx.execute(
+            "INSERT INTO search_history (kind, entity_id, used_at_ms) \
+             VALUES (?1, ?2, ?3) \
+             ON CONFLICT (kind, entity_id) DO UPDATE SET used_at_ms = excluded.used_at_ms",
+            params![kind, id, used_at_ms],
+        )
+        .await?;
+        tx.execute(
+            "DELETE FROM search_history \
+             WHERE (kind = 'track' AND NOT EXISTS (SELECT 1 FROM tracks WHERE id = entity_id)) \
+                OR (kind = 'album' AND NOT EXISTS (SELECT 1 FROM albums WHERE id = entity_id)) \
+                OR (kind = 'artist' AND NOT EXISTS (SELECT 1 FROM artists WHERE id = entity_id))",
+            (),
+        )
+        .await?;
+        tx.execute(
+            "DELETE FROM search_history \
+             WHERE used_at_ms < ( \
+                 SELECT used_at_ms FROM search_history \
+                 ORDER BY used_at_ms DESC \
+                 LIMIT 1 OFFSET ?1 \
+             )",
+            [(SEARCH_HISTORY_LIMIT - 1) as i64],
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Forget all search history on this device.
+    pub async fn clear_search_history(&self) -> Result<(), CatalogError> {
+        let _author = self.inner.author.lock().await;
+        self.inner
+            .connection
+            .execute("DELETE FROM search_history", ())
+            .await?;
+        Ok(())
+    }
+
+    async fn hydrate_search_results(
+        &self,
+        hits: Vec<SearchItem>,
+    ) -> Result<Vec<SearchResult>, CatalogError> {
+        if hits.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut track_ids = Vec::new();
+        let mut album_ids = Vec::new();
+        let mut artist_ids = Vec::new();
+        for hit in &hits {
+            match hit {
+                SearchItem::Track(id) => track_ids.push(id.0.clone()),
+                SearchItem::Album(id) => album_ids.push(id.0.clone()),
+                SearchItem::Artist(id) => artist_ids.push(id.0.clone()),
             }
         }
-        Ok(found)
+
+        let artist_label = crate::grouping::artist_label("artist");
+        let blank_album = crate::grouping::blank_name("album");
+        let track_prefix = format!(
+            "SELECT id, title, {artist_label}, artist_id, album_id, \
+                    CASE WHEN album IS NOT NULL AND NOT ({blank_album}) THEN album END, \
+                    duration_seconds, cover_blob_id \
+             FROM tracks WHERE id IN"
+        );
+        let mut tracks = self
+            .rows_by_id(&track_prefix, &track_ids, |row| {
+                let id = TrackId(row.get(0)?);
+                Ok((
+                    id.clone(),
+                    FoundTrack {
+                        id,
+                        title: row.get(1)?,
+                        artist: row.get(2)?,
+                        artist_id: ArtistId(row.get(3)?),
+                        album_id: AlbumId(row.get(4)?),
+                        album: row.get(5)?,
+                        duration_seconds: i64_to_u32(row.get(6)?, "duration_seconds")?,
+                        cover_art: option_blob(row.get(7)?)?,
+                    },
+                ))
+            })
+            .await?;
+
+        let covers = if album_ids.is_empty() {
+            HashMap::new()
+        } else {
+            self.album_covers(album_ids.clone()).await?
+        };
+        let mut albums = self
+            .rows_by_id(
+                "SELECT id, title, artist, year FROM albums WHERE id IN",
+                &album_ids,
+                |row| {
+                    let raw: String = row.get(0)?;
+                    let cover_art = covers.get(&raw).map(|(blob, _)| *blob);
+                    let id = AlbumId(raw);
+                    Ok((
+                        id.clone(),
+                        FoundAlbum {
+                            id,
+                            title: row.get(1)?,
+                            artist: row.get(2)?,
+                            year: row
+                                .get::<Option<i64>>(3)?
+                                .map(|y| i64_to_u32(y, "year"))
+                                .transpose()?,
+                            cover_art,
+                        },
+                    ))
+                },
+            )
+            .await?;
+
+        let mut artists = self
+            .rows_by_id(
+                "SELECT id, name FROM artists WHERE id IN",
+                &artist_ids,
+                |row| {
+                    let id = ArtistId(row.get(0)?);
+                    Ok((
+                        id.clone(),
+                        FoundArtist {
+                            id,
+                            name: row.get(1)?,
+                        },
+                    ))
+                },
+            )
+            .await?;
+
+        let mut results = Vec::with_capacity(hits.len());
+        for hit in hits {
+            match hit {
+                SearchItem::Track(id) => {
+                    if let Some(track) = tracks.remove(&id) {
+                        results.push(SearchResult::Track(track));
+                    }
+                }
+                SearchItem::Album(id) => {
+                    if let Some(album) = albums.remove(&id) {
+                        results.push(SearchResult::Album(album));
+                    }
+                }
+                SearchItem::Artist(id) => {
+                    if let Some(artist) = artists.remove(&id) {
+                        results.push(SearchResult::Artist(artist));
+                    }
+                }
+            }
+        }
+        Ok(results)
+    }
+
+    async fn rows_by_id<K, V>(
+        &self,
+        sql_prefix: &str,
+        ids: &[String],
+        read: impl Fn(&turso::Row) -> Result<(K, V), CatalogError>,
+    ) -> Result<HashMap<K, V>, CatalogError>
+    where
+        K: Eq + std::hash::Hash,
+    {
+        let mut out = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!("{sql_prefix} ({placeholders})");
+            let mut rows = self
+                .inner
+                .readers
+                .query(&sql, params_from_iter(chunk.to_vec()))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let (key, value) = read(&row)?;
+                out.insert(key, value);
+            }
+        }
+        Ok(out)
     }
 
     pub async fn count_tracks(&self, filter: TrackFilter) -> Result<usize, CatalogError> {

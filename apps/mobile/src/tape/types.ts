@@ -391,6 +391,7 @@ export type SearchAlbumDto = {
   title: string;
   /** The album artist, or the artist when there is none. */
   artist: string;
+  year: number | null;
   artworkPath: string | null;
 };
 
@@ -400,15 +401,21 @@ export type SearchTrackDto = {
   artist: string;
   artistId: string;
   albumId: string;
+  album: string | null;
+  durationSeconds: number;
   artworkPath: string | null;
 };
+
+export type SearchResultDto =
+  | ({ kind: "artist" } & SearchArtistDto)
+  | ({ kind: "album" } & SearchAlbumDto)
+  | ({ kind: "track" } & SearchTrackDto);
 
 /** The search palette's last answer; `query` is the text it answers. */
 export type SearchDto = {
   query: string;
-  artists: SearchArtistDto[];
-  albums: SearchAlbumDto[];
-  tracks: SearchTrackDto[];
+  results: SearchResultDto[];
+  history: SearchResultDto[];
 };
 
 export type PlayedArtistDto = {

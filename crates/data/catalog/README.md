@@ -56,8 +56,9 @@ blobs, each once with its size, a download would fetch (`audio_to_download`).
 | `discovery_secret` | creation credential for discovery and sync; lowest-version initialization wins, including a forged earlier initialization by a hostile member (ADR 0001) |
 | `remote_storage` | per (blob, device), a device that reported having the audio file (`AcquiredFile`); rows of removed devices stay, readers ignore them |
 | `downloading` | the blobs this device is downloading: a cache of the device storage, not the log's; filled by the app when the library opens, kept while it is open, left alone by a rebuild (ADR 0005) |
+| `search_history` | the last clicked search items on this device (`kind`, `entity_id`, `used_at_ms`), not in the log and left alone by a rebuild |
 | `albums`, `artists` | materialized views over `tracks`, kept by the database as tracks change; `tracks.album_id` and `tracks.artist_id` are plain columns, computed by SQL with the names they derive from. An album's cover is not in the view: it is looked up for the albums a read returns |
-| `tracks_search` | the full-text index (trigrams) over `tracks.search_title`, `search_artist`, `search_album`, `search_credit`: the names folded (no accents or case) and padded, see `src/search.rs` |
+| `search_entries`, `search_entries_fts` | one row per searchable artist, album and track holding its folded, padded names in `search_text`, indexed by a single trigram full-text index (`src/search.rs`) |
 
 ## Engine
 
@@ -66,11 +67,11 @@ under the lock that numbers the operations. Reads go through a small pool of con
 what is committed, never a write in progress. A connection serves one task at a time (two at once
 fail), which is why reads lease their connection for as long as they read their rows.
 
-`Catalog::search` runs three queries together, each asking the index alone (nothing may be added to
-its `WHERE`): tracks (all four columns), albums (album, credit) and artists (artist alone, so an
-artist who is only an album artist is not listed). Each section is read best first, one row per
-album or artist (its best track), up to the limit the caller gives (the app asks 64), and stops below half of its best score. A track and an
-album show the cover of the row found; there is no other lookup. No listing is filtered by text.
+`Catalog::search` runs one full-text query against `search_entries_fts`, read best first up to the
+limit the caller gives (the app asks 64), stopping below half of the best score, and then loads the
+matched tracks, albums (with their covers) and artists in order. Artists, albums and tracks share
+one BM25 score space in `search_entries.search_text`, so a single ranked list is returned. No
+listing is filtered by text.
 
 Every write keeps the index up to date, which costs a few milliseconds per track written. A rebuild
 drops it during the replay and builds it once.

@@ -19,7 +19,9 @@ impl TapeRoot {
         let key = event.keystroke.key.as_str();
         match (key, self.overlays.last()) {
             ("enter", Some(Overlay::Search(_))) => self.activate_selected_search_row(window, cx),
-            ("up" | "down", Some(Overlay::Search(_))) => self.move_search_selection(key == "down"),
+            ("up" | "down", Some(Overlay::Search(_))) => {
+                self.move_search_selection(key == "down", cx);
+            }
             ("enter", Some(Overlay::NewTag(_))) => self.apply_new_tag(window, cx),
             ("enter", Some(Overlay::LibraryOnboarding(LibraryOnboarding::Create(input)))) => {
                 let name = input.read(cx).text().to_owned();

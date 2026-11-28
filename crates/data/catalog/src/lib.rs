@@ -22,5 +22,5 @@ pub use search::words as normalize_words;
 pub use types::{
     CatalogConfig, CatalogTrackRow, CollectionFiles, CollectionKind, Device, EditResult, FileRole,
     FoundAlbum, FoundArtist, FoundTrack, LibraryInfo, ListingTotals, NeededFile, RemovalCounts,
-    SearchResults, SortValue, StoredCollection, Tag, TagUsage, Track, TrackEdit,
+    SearchItem, SearchResult, SortValue, StoredCollection, Tag, TagUsage, Track, TrackEdit,
 };

@@ -34,6 +34,8 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
             crate::listening_stats::show(state, period, back).await?
         }
         CatalogCommand::SearchPalette(text) => state.projections().search(text),
+        CatalogCommand::RecordSearchHistory(item) => search::record_history(state, item).await?,
+        CatalogCommand::ClearSearchHistory => search::clear_history(state).await?,
         CatalogCommand::Show(request) => show(state, request).await?,
         CatalogCommand::SetLocalOnly(local_only) => {
             state.update_catalog_state(|catalog| {

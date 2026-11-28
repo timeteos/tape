@@ -103,6 +103,10 @@ pub enum CatalogCommand {
     /// Search the library for this text: the answer is published on the
     /// search palette node, with the text it answers. It changes no listing.
     SearchPalette(String),
+    /// Record an artist, album or track clicked from search on this device.
+    RecordSearchHistory(tape_catalog::SearchItem),
+    /// Forget this device's recent search history.
+    ClearSearchHistory,
 
     /// Show a catalog listing (with the current `local_only` filter and its
     /// remembered sort) and close any detail page.

@@ -100,6 +100,19 @@ export async function search(text: string): Promise<void> {
   await TapeMobileBridgeModule.search(text);
 }
 
+/** Record a clicked search item in this device's recent search history. */
+export async function recordSearchHistory(
+  kind: "artist" | "album" | "track",
+  id: string,
+): Promise<void> {
+  await TapeMobileBridgeModule.recordSearchHistory(kind, id);
+}
+
+/** Forget this device's recent search history. */
+export async function clearSearchHistory(): Promise<void> {
+  await TapeMobileBridgeModule.clearSearchHistory();
+}
+
 /** Show Home in the catalog. */
 export async function showHome(): Promise<void> {
   await TapeMobileBridgeModule.showHome();

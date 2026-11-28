@@ -330,12 +330,14 @@ loads them as masks; mobile's Metro transformer bundles their source and
 
 **Search** sends the typed text to the app's search palette command (the
 desktop's `CatalogCommand::SearchPalette`) and shows the snapshot's `search` answer only
-when its `query` is the text typed now. Artists, albums and tracks show 5
-results each, with "Show N more". An artist or album opens its page; a
-track opens the page of its album (also the album-less group), with that track highlighted. Pages use the shared
-catalog view, so leaving the page or the tab brings back the listing the
-Library tab showed. Pages play only downloaded tracks and offer download
-for the others.
+when its `query` is the text typed now. Results appear in one score-ordered list
+of artists, albums and tracks; when the input is empty, the last 10 tapped items
+on this device are shown under "Recent" (with "Clear"). An artist or album opens
+its page; a track opens the page of its album (also the album-less group), with
+that track highlighted, and every tap records the item in local search history.
+Pages use the shared catalog view, so leaving the page or the tab brings back the
+listing the Library tab showed. Pages play only downloaded tracks and offer
+download for the others.
 
 The setup and home DTOs include app status; the downloads DTO carries the
 remaining and done counts, the failures and the last message so errors are

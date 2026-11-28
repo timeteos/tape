@@ -79,6 +79,12 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("search") { (text: String) throws in
       try self.bridge { try nativeSearch(text: text) }
     }
+    AsyncFunction("recordSearchHistory") { (kind: String, id: String) throws in
+      try self.bridge { try nativeRecordSearchHistory(kind: kind, id: id) }
+    }
+    AsyncFunction("clearSearchHistory") { () throws in
+      try self.bridge { try nativeClearSearchHistory() }
+    }
     AsyncFunction("showHome") { () throws in
       try self.bridge { try nativeShowHome() }
     }

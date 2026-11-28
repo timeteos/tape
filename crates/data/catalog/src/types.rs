@@ -76,16 +76,19 @@ pub struct FoundTrack {
     pub artist: String,
     pub artist_id: ArtistId,
     pub album_id: AlbumId,
+    pub album: Option<String>,
+    pub duration_seconds: u32,
     pub cover_art: Option<BlobId>,
 }
 
 /// An album a search found: its artist is the album artist, or the artist
-/// when there is none; its cover is that of the best track found for it.
+/// when there is none; its cover is the album's cover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundAlbum {
     pub id: AlbumId,
     pub title: String,
     pub artist: String,
+    pub year: Option<u32>,
     pub cover_art: Option<BlobId>,
 }
 
@@ -95,13 +98,20 @@ pub struct FoundArtist {
     pub name: String,
 }
 
-/// What a text search finds ([`crate::Catalog::search`]): each section
-/// ranked best first.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SearchResults {
-    pub artists: Vec<FoundArtist>,
-    pub albums: Vec<FoundAlbum>,
-    pub tracks: Vec<FoundTrack>,
+/// One artist, album or track as identified in search hits and search history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchItem {
+    Artist(ArtistId),
+    Album(AlbumId),
+    Track(TrackId),
+}
+
+/// One hit of a text search ([`crate::Catalog::search`]), ranked best first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchResult {
+    Artist(FoundArtist),
+    Album(FoundAlbum),
+    Track(FoundTrack),
 }
 
 /// A track as a list row shows it. Whether this device has its files is

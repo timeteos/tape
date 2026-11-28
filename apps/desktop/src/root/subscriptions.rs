@@ -8,7 +8,6 @@ use tokio::sync::watch;
 
 use super::scroll::ListingScroll;
 use super::{Overlay, TapeRoot};
-use crate::search_list;
 
 impl TapeRoot {
     /// Rebuild the view whenever the app core transitions to a new session
@@ -181,15 +180,33 @@ impl TapeRoot {
         self.watch(
             app.search_palette.updates,
             |this, next_view, cx| {
-                // The answer to an older text is not shown.
-                if let Some(search) = this.search_mut()
-                    && next_view.query == search.input.read(cx).text()
-                {
-                    search.results = next_view;
-                    search.expanded = [false; 3];
-                    search.selected = search_list::first_selectable(&search.rows());
-                    search.scroll.scroll_to_item(0);
-                    cx.notify();
+                let history_changed = this.search_palette_view.history != next_view.history;
+                let history_len = next_view.history.len();
+                let next_query = next_view.query.clone();
+                let next_results = next_view.results.clone();
+                this.search_palette_view = next_view;
+                if let Some(search) = this.search_mut() {
+                    let text = search.input.read(cx).text().to_owned();
+                    if text.is_empty() {
+                        if history_changed {
+                            search.selected = (history_len > 0).then_some(0);
+                            search.scroll.scroll_to_item(0);
+                            cx.notify();
+                        }
+                    } else if next_query == text {
+                        let query_changed = search.query != next_query;
+                        search.query = next_query;
+                        search.results = next_results;
+                        if query_changed {
+                            search.selected = (!search.results.is_empty()).then_some(0);
+                            search.scroll.scroll_to_item(0);
+                        } else if let Some(selected) = search.selected
+                            && selected >= search.results.len()
+                        {
+                            search.selected = search.results.len().checked_sub(1);
+                        }
+                        cx.notify();
+                    }
                 }
             },
             cx,
@@ -286,6 +303,7 @@ impl TapeRoot {
         self.catalog_view = Default::default();
         self.side_panel = Default::default();
         self.tracklist_view = Default::default();
+        self.search_palette_view = Default::default();
         self.tags_view = Default::default();
         self.pending_request = None;
         self.pending_local_only = None;
@@ -315,6 +333,7 @@ impl TapeRoot {
                 self.player_view = app.views.player.view.clone();
                 self.catalog_view = app.views.catalog.view.clone();
                 self.tracklist_view = app.views.tracklist.view.clone();
+                self.search_palette_view = app.views.search_palette.view.clone();
                 self.tags_view = app.views.tags.view.clone();
                 self.status_view = app.views.status.view.clone();
                 self.library_info_view = app.views.library_info.view.clone();
