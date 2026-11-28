@@ -881,16 +881,26 @@ impl Catalog {
             .map(drop)
     }
 
-    pub async fn remove_tag_from_track(
+    /// Take the tag off these tracks, in one write: one operation per track.
+    pub async fn remove_tag_from_tracks(
         &self,
         tag: &TagId,
-        track: &TrackId,
+        tracks: &[TrackId],
     ) -> Result<(), CatalogError> {
-        let kind = OperationKind::RemoveTagFromTrack {
-            track: track_op_id(track)?,
-            tag: tag_op_id(tag)?,
-        };
-        self.write(vec![kind]).await.map(drop)
+        if tracks.is_empty() {
+            return Ok(());
+        }
+        let tag = tag_op_id(tag)?;
+        let kinds = tracks
+            .iter()
+            .map(|track| {
+                Ok(OperationKind::RemoveTagFromTrack {
+                    track: track_op_id(track)?,
+                    tag,
+                })
+            })
+            .collect::<Result<Vec<_>, CatalogError>>()?;
+        self.write(kinds).await.map(drop)
     }
 
     /// Run `fill`, which fills this catalog in bulk (the first sync of a

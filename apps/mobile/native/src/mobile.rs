@@ -155,19 +155,54 @@ pub fn native_toggle_track_tag(track_id: String, tag_id: String) -> MobileBridge
 }
 
 #[uniffi::export]
-pub fn native_add_album_to_tag(tag_id: String, album_id: String) -> MobileBridgeResult<()> {
-    run_catching("nativeAddAlbumToTag", || {
-        with_bridge(|bridge| bridge.add_album_to_tag(tag_id, album_id))
+pub fn native_set_tag_image(tag_id: String, path: Option<String>) -> MobileBridgeResult<()> {
+    run_catching("nativeSetTagImage", || {
+        with_bridge(|bridge| bridge.set_tag_image(tag_id, path))
+    })
+}
+
+#[uniffi::export]
+pub fn native_add_albums_to_tag(tag_id: String, album_ids_json: String) -> MobileBridgeResult<()> {
+    run_catching("nativeAddAlbumsToTag", || {
+        let album_ids = ids_from_json(&album_ids_json, "album")?;
+        with_bridge(|bridge| bridge.add_albums_to_tag(tag_id, album_ids))
+    })
+}
+
+#[uniffi::export]
+pub fn native_add_artists_to_tag(
+    tag_id: String,
+    artist_ids_json: String,
+) -> MobileBridgeResult<()> {
+    run_catching("nativeAddArtistsToTag", || {
+        let artist_ids = ids_from_json(&artist_ids_json, "artist")?;
+        with_bridge(|bridge| bridge.add_artists_to_tag(tag_id, artist_ids))
     })
 }
 
 #[uniffi::export]
 pub fn native_add_tracks_to_tag(tag_id: String, track_ids_json: String) -> MobileBridgeResult<()> {
     run_catching("nativeAddTracksToTag", || {
-        let track_ids = serde_json::from_str::<Vec<String>>(&track_ids_json)
-            .map_err(|error| MobileBridgeError::new(format!("parse track ids failed: {error}")))?;
+        let track_ids = ids_from_json(&track_ids_json, "track")?;
         with_bridge(|bridge| bridge.add_tracks_to_tag(tag_id, track_ids))
     })
+}
+
+#[uniffi::export]
+pub fn native_remove_tracks_from_tag(
+    tag_id: String,
+    track_ids_json: String,
+) -> MobileBridgeResult<()> {
+    run_catching("nativeRemoveTracksFromTag", || {
+        let track_ids = ids_from_json(&track_ids_json, "track")?;
+        with_bridge(|bridge| bridge.remove_tracks_from_tag(tag_id, track_ids))
+    })
+}
+
+/// A JSON array of ids, as JavaScript sends a list.
+fn ids_from_json(json: &str, what: &str) -> MobileBridgeResult<Vec<String>> {
+    serde_json::from_str::<Vec<String>>(json)
+        .map_err(|error| MobileBridgeError::new(format!("parse {what} ids failed: {error}")))
 }
 
 #[uniffi::export]
@@ -178,8 +213,7 @@ pub fn native_move_tracks_in_tag(
     anchor_track_id: String,
 ) -> MobileBridgeResult<()> {
     run_catching("nativeMoveTracksInTag", || {
-        let track_ids = serde_json::from_str::<Vec<String>>(&track_ids_json)
-            .map_err(|error| MobileBridgeError::new(format!("parse track ids failed: {error}")))?;
+        let track_ids = ids_from_json(&track_ids_json, "track")?;
         with_bridge(|bridge| bridge.move_tracks_in_tag(tag_id, track_ids, &side, anchor_track_id))
     })
 }

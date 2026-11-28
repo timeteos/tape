@@ -263,7 +263,7 @@ playback/     commands to tape-player's Playback, the player and tracklist views
               and listen accounting (mod.rs), listens.rs, source.rs
 devices/      members and invitations (mod.rs), sync.rs, replication.rs, create_library.rs,
               join_library.rs, leave.rs, device_name.rs
-files/        downloads.rs, cleanup.rs, reports.rs, imports.rs, importer.rs
+files/        downloads.rs, cleanup.rs, reports.rs, imports.rs, importer.rs, images.rs
 ```
 
 `AppCommand` is grouped by owner: `Playback`, `Catalog`, `Files`, `Imports`, `Tags`, `Devices` and
@@ -518,10 +518,15 @@ logged as failure.
 
 Tags expose an optional description and local image path in `TagViewModel`.
 `TagCommand::SetDescription` collapses whitespace, trims, clears empty text,
-and rejects more than 240 Unicode characters. `SetImage` uses `prepare_cover`
-and the importer to place a cover, or clears it with `None`. Unchanged values
-write no operation. Tag images participate in the same downloads and thumbnails
-as track covers; mobile displays them without editing.
+and rejects more than 240 Unicode characters. `SetImage` places a cover as
+`prepare_cover` does, or clears it with `None`. Unchanged values write no
+operation. Tag images participate in the same downloads and thumbnails as track
+covers. `RemoveTracksFromTag` takes tracks out of a tag in one write; they stay
+in the library.
+
+A chosen picture (a track's cover, a tag's image) is checked and copied by
+`files/images.rs`, not by the importer: every device can set one, including a
+phone, which has no importer.
 
 `TapeApp::track_details` reads all editable fields and local artwork for the desktop
 editor. `album_track_order_details` loads an album's tracks for the track-order screen.

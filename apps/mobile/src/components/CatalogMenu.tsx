@@ -23,14 +23,7 @@ import Svg, { Circle } from "react-native-svg";
 import { tagScope, tapeMobileClient, type Scope } from "@/src/tape/client";
 import { confirmDeleteTracks, confirmRemoval, formatBytes, requestDownload, tracksText } from "@/src/tape/downloads";
 import { plural } from "@/src/tape/format";
-import {
-  confirmDeleteTag,
-  MAX_TAG_DESCRIPTION_CHARS,
-  MAX_TAG_NAME_CHARS,
-  normalizeTagDescription,
-  normalizeTagName,
-  useTagText,
-} from "@/src/tape/tags";
+import { confirmDeleteTag, MAX_TAG_NAME_CHARS, normalizeTagName, useTagText } from "@/src/tape/tags";
 import type { AppDto, DownloadPlanDto, RemovalPlanDto, SearchTrackDto, TagSummaryDto, TrackRowDto } from "@/src/tape/types";
 import { errorMessage, imageUri, useApp } from "@/src/tape/useAppSnapshot";
 
@@ -126,8 +119,8 @@ function isLocal(removal: RemovalPlanDto) {
 /** Minimum vertical space a text-input page needs before lifting above the keyboard. */
 const MIN_FORM_HEIGHT = 260;
 
-/** The menu's pages: its actions, the tags, a new tag's name; a tag's new name and description. */
-type Page = "actions" | "tags" | "newTag" | "rename" | "description";
+/** The menu's pages: its actions, the tags, a new tag's name. */
+type Page = "actions" | "tags" | "newTag";
 
 /**
  * The menu of a track or an album, opened by a long press: it comes out of
@@ -138,17 +131,20 @@ type Page = "actions" | "tags" | "newTag" | "rename" | "description";
  * adds an album to a tag; a new tag can be made there.
  *
  * `onOpen` opens an album or artist page; `page` is the page the subject is
- * listed on, whose own "Go to" is left out.
+ * listed on, whose own "Go to" is left out. `onEditTag` edits a tag on its
+ * page: where it is given, a tag's menu has Edit.
  */
 export function CatalogMenu({
   target,
   page,
   onOpen,
+  onEditTag,
   onClose,
 }: {
   target: MenuTarget | null;
   page?: { kind: "album" | "artist"; id: string } | null;
   onOpen: (page: CatalogPageTarget) => void;
+  onEditTag?: (tagId: string) => void;
   onClose: () => void;
 }) {
   // The menu shown: it stays while it fades out after `target` is gone.
@@ -206,7 +202,7 @@ export function CatalogMenu({
     >
       {shown != null ? (
         <MenuPages target={shown} page={page ?? null} view={view}
-          onView={setView} choose={choose} onOpen={onOpen} onClose={onClose} />
+          onView={setView} choose={choose} onOpen={onOpen} onEditTag={onEditTag} />
       ) : null}
     </PopupMenu>
   );
@@ -214,20 +210,20 @@ export function CatalogMenu({
 
 function MenuPages({
   target,
-  onClose,
   page,
   view,
   onView: setView,
   choose,
   onOpen,
+  onEditTag,
 }: {
   target: MenuTarget;
-  onClose: () => void;
   page: { kind: "album" | "artist"; id: string } | null;
   view: Page;
   onView: (view: Page) => void;
   choose: (action: () => void, whenGone?: boolean) => void;
   onOpen: (page: CatalogPageTarget) => void;
+  onEditTag?: (tagId: string) => void;
 }) {
   const app = useApp();
   const subject = target.subject;
@@ -236,7 +232,7 @@ function MenuPages({
 
   return (
     view === "actions" ? (
-      <Actions subject={subject} app={app} counted={counted} page={page} choose={choose} onOpen={onOpen} onPage={setView} onTags={() => {
+      <Actions subject={subject} app={app} counted={counted} page={page} choose={choose} onOpen={onOpen} onEditTag={onEditTag} onTags={() => {
         setView("tags");
         if (subject.kind === "track") act(() => tapeMobileClient.loadTrackTags(subject.id));
       }} />
@@ -248,10 +244,8 @@ function MenuPages({
         onBack={target.start === "tags" ? null : () => setView("actions")}
         onNew={() => setView("newTag")}
       />
-    ) : view === "newTag" ? (
-      <NewTag subject={subject} onBack={() => setView("tags")} />
     ) : (
-      <TagText subject={subject} app={app} field={view} onBack={() => setView("actions")} onDone={onClose} />
+      <NewTag subject={subject} onBack={() => setView("tags")} />
     )
   );
 }
@@ -263,7 +257,7 @@ function Actions({
   page,
   choose,
   onOpen,
-  onPage,
+  onEditTag,
   onTags,
 }: {
   subject: MenuSubject;
@@ -273,8 +267,7 @@ function Actions({
   page: { kind: "album" | "artist"; id: string } | null;
   choose: (action: () => void, whenGone?: boolean) => void;
   onOpen: (page: CatalogPageTarget) => void;
-  /** Turns the menu to one of its pages: a tag's name or description. */
-  onPage: (page: Page) => void;
+  onEditTag?: (tagId: string) => void;
   onTags: () => void;
 }) {
   const rowStyles = usePopupMenuStyles();
@@ -355,8 +348,10 @@ function Actions({
                 onPress={() => choose(() => act(() => tapeMobileClient.setAutoDownloadTag(tag.id, !tag.autoDownload)))}
               />
             ) : null}
-            <Item icon={<SharedIcon name="tag" size={18} />} text="Rename" trailing={<SharedIcon name="chevron" size={14} color={colors.muted} />} onPress={() => onPage("rename")} />
-            <Item icon={<SharedIcon name="tag" size={18} />} text="Edit description" trailing={<SharedIcon name="chevron" size={14} color={colors.muted} />} onPress={() => onPage("description")} />
+            {/* Its picture, name, description and tracks, on its page. */}
+            {onEditTag != null ? (
+              <Item icon={<SharedIcon name="tag" size={18} />} text="Edit" onPress={() => choose(() => onEditTag(tag.id))} />
+            ) : null}
           </>
         ) : null}
         {failure != null || plans == null || plans.download.tracks > 0 || local
@@ -430,7 +425,7 @@ function Tags({
       act(() => tapeMobileClient.toggleTrackTag(subject.id, tagId));
     } else if (!added.has(tagId)) {
       setAdded(new Set([...added, tagId]));
-      act(() => tapeMobileClient.addAlbumToTag(tagId, subject.id));
+      act(() => tapeMobileClient.addAlbumsToTag(tagId, [subject.id]));
     }
   };
   return (
@@ -491,55 +486,6 @@ function NewTag({ subject, onBack }: { subject: MenuSubject; onBack: () => void 
   );
 }
 
-/** A tag's new name, or its description (empty removes it); the menu closes once it is set. */
-function TagText({
-  subject,
-  app,
-  field,
-  onBack,
-  onDone,
-}: {
-  subject: MenuSubject;
-  app: AppDto | null;
-  field: "rename" | "description";
-  onBack: () => void;
-  onDone: () => void;
-}) {
-  const tag = subject.kind === "tag" ? app?.tags.tags.find((known) => known.id === subject.id) : undefined;
-  if (tag == null) return null;
-  return field === "rename" ? (
-    <TextPage
-      title="Rename tag"
-      placeholder="Tag name"
-      initialValue={tag.name}
-      submitLabel="Rename"
-      maxLength={MAX_TAG_NAME_CHARS}
-      normalize={normalizeTagName}
-      onBack={onBack}
-      onSubmit={(name) => {
-        if (name !== tag.name) act(() => tapeMobileClient.renameTag(tag.id, name));
-        onDone();
-      }}
-    />
-  ) : (
-    <TextPage
-      title="Description"
-      placeholder="Add a description"
-      initialValue={tag.description ?? ""}
-      submitLabel="Save"
-      multiline
-      allowEmpty
-      maxLength={MAX_TAG_DESCRIPTION_CHARS}
-      normalize={normalizeTagDescription}
-      onBack={onBack}
-      onSubmit={(description) => {
-        act(() => tapeMobileClient.setTagDescription(tag.id, description === "" ? null : description));
-        onDone();
-      }}
-    />
-  );
-}
-
 /**
  * A page asking for some text: it checks what the core checks (a text too
  * long, counted in characters as the core counts them; an empty name) before
@@ -548,10 +494,7 @@ function TagText({
 function TextPage({
   title,
   placeholder,
-  initialValue = "",
   submitLabel,
-  multiline = false,
-  allowEmpty = false,
   maxLength,
   normalize,
   onBack,
@@ -559,10 +502,7 @@ function TextPage({
 }: {
   title: string;
   placeholder: string;
-  initialValue?: string;
   submitLabel: string;
-  multiline?: boolean;
-  allowEmpty?: boolean;
   maxLength: number;
   normalize: (text: string) => string;
   onBack: () => void;
@@ -571,7 +511,7 @@ function TextPage({
   const rowStyles = usePopupMenuStyles();
   const styles = useStyles();
   const colors = useColors();
-  const { text, setText, value, problem, tooLong } = useTagText({ initialValue, maxLength, normalize, allowEmpty });
+  const { text, setText, value, problem, tooLong } = useTagText({ maxLength, normalize });
   const blocked = problem != null;
   const submit = () => {
     if (!blocked) onSubmit(value);
@@ -584,16 +524,15 @@ function TextPage({
         <TextInput
           accessibilityLabel={title}
           autoFocus
-          multiline={multiline}
           placeholder={placeholder}
           placeholderTextColor={colors.faint}
           selectionColor={colors.accent}
-          returnKeyType={multiline ? "default" : "done"}
-          submitBehavior={multiline ? "newline" : "submit"}
+          returnKeyType="done"
+          submitBehavior="submit"
           value={text}
           onChangeText={setText}
-          onSubmitEditing={multiline ? undefined : submit}
-          style={[styles.input, multiline && styles.multiline]}
+          onSubmitEditing={submit}
+          style={styles.input}
         />
         {tooLong ? <Text accessibilityRole="alert" style={styles.problem}>{problem}</Text> : null}
         <Pressable
@@ -687,7 +626,6 @@ const useStyles = makeStyles((colors) => ({
   },
   // A round 36 button, as the header's sort button, its rim on the gutter.
   more: { alignItems: "center", borderRadius: 18, height: 36, justifyContent: "center", marginRight: 10, width: 36 },
-  multiline: { minHeight: 96, paddingTop: 10, textAlignVertical: "top" },
   problem: { color: colors.error, fontSize: 12 },
   create: { alignItems: "center", backgroundColor: colors.accent, borderRadius: 8, justifyContent: "center", minHeight: 40 },
   pressedButton: { opacity: 0.8 },

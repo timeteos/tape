@@ -43,6 +43,9 @@ pub(crate) async fn handle(
         TagCommand::AddTracksToTag { tag_id, track_ids } => {
             add_tracks(state, tag_id, track_ids).await
         }
+        TagCommand::RemoveTracksFromTag { tag_id, track_ids } => {
+            remove_tracks(state, tag_id, track_ids).await
+        }
         TagCommand::AddAlbumsToTag { tag_id, album_ids } => {
             let pages: Vec<_> = album_ids.into_iter().map(Page::Album).collect();
             let track_ids = collections_track_ids(state, &pages).await?;
@@ -83,7 +86,7 @@ pub(crate) async fn toggle_track_tag(
         state
             .library
             .catalog
-            .remove_tag_from_track(&tag_id, &track_id)
+            .remove_tag_from_tracks(&tag_id, std::slice::from_ref(&track_id))
             .await?;
     } else {
         state
@@ -157,6 +160,25 @@ pub(crate) async fn add_tracks(
         .library
         .catalog
         .add_tag_to_tracks(&tag_id, &track_ids)
+        .await?;
+    state.data_changed();
+    Ok(())
+}
+
+pub(crate) async fn remove_tracks(
+    state: &AppState,
+    tag_id: TagId,
+    track_ids: Vec<TrackId>,
+) -> Result<(), AppError> {
+    if track_ids.is_empty() {
+        return Ok(());
+    }
+    ensure_tag_exists(state, &tag_id).await?;
+
+    state
+        .library
+        .catalog
+        .remove_tag_from_tracks(&tag_id, &track_ids)
         .await?;
     state.data_changed();
     Ok(())

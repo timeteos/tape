@@ -257,23 +257,15 @@ impl TapeApp {
     /// image): its blob and size.
     pub(crate) async fn prepare_image(&self, path: PathBuf) -> AppResult<(BlobId, u64)> {
         let state = self.app_state()?;
-        let importer = self
-            .inner
-            .services
-            .importer
-            .clone()
-            .ok_or(crate::AppError::Unavailable(
-                "Artwork editing is unavailable on this device",
-            ))?;
         let scratch = self.inner.config.import_scratch();
         self.inner
             .runtime
             .spawn(async move {
-                let file =
-                    tokio::task::spawn_blocking(move || importer.prepare_image(&path, &scratch))
-                        .await
-                        .map_err(|e| crate::AppError::Failed(e.to_string()))?
-                        .map_err(|e| crate::AppError::Invalid(e.to_string()))?;
+                let file = tokio::task::spawn_blocking(move || {
+                    crate::files::images::prepare(&path, &scratch)
+                })
+                .await
+                .map_err(|e| crate::AppError::Failed(e.to_string()))??;
                 crate::files::imports::place(
                     &state.library,
                     &file,

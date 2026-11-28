@@ -6,6 +6,7 @@ import { CollectionBadge } from "./Downloads";
 import SharedIcon from "./SharedIcon";
 import { Text } from "./Text";
 import { makeStyles, useColors } from "./theme";
+import { PickButton, usePickAction, usePicking, type PickItem } from "./pick";
 
 import type { CollectionFilesDto } from "@/src/tape/types";
 import { imageUri } from "@/src/tape/useAppSnapshot";
@@ -13,7 +14,8 @@ import { imageUri } from "@/src/tape/useAppSnapshot";
 /**
  * An album in a grid of covers: its cover, its title, a second line (the
  * artist, or its tracks) and how much of it is on this phone. A tap opens
- * it, a long press its menu. Its grid gives it its size.
+ * it, a long press its menu. Its grid gives it its size. In the Add music
+ * sheet, a ⊕ on its cover marks it, and a long press does nothing.
  */
 export default function AlbumTile({
   title,
@@ -21,6 +23,7 @@ export default function AlbumTile({
   artworkPath,
   files,
   style,
+  pick,
   onPress,
   onLongPress,
 }: {
@@ -29,26 +32,38 @@ export default function AlbumTile({
   artworkPath: string | null;
   files: CollectionFilesDto;
   style: StyleProp<ViewStyle>;
+  /** What the Add music sheet marks of it. */
+  pick: PickItem;
   onPress: () => void;
   onLongPress: (event: GestureResponderEvent) => void;
 }) {
   const colors = useColors();
   const styles = useStyles();
+  const picking = usePicking() != null;
+  const pickAction = usePickAction(pick);
   return (
     <Pressable
+      {...pickAction}
       accessibilityRole="button"
       accessibilityLabel={`Open ${title}`}
       onPress={onPress}
-      onLongPress={onLongPress}
+      onLongPress={picking ? undefined : onLongPress}
       style={({ pressed }) => [style, pressed && styles.pressed]}
     >
-      {artworkPath ? (
-        <Image source={{ uri: imageUri(artworkPath) }} transition={120} style={styles.cover} />
-      ) : (
-        <View style={styles.cover}>
-          <SharedIcon name="music" size={28} color={colors.faint} />
-        </View>
-      )}
+      <View>
+        {artworkPath ? (
+          <Image source={{ uri: imageUri(artworkPath) }} transition={120} style={styles.cover} />
+        ) : (
+          <View style={styles.cover}>
+            <SharedIcon name="music" size={28} color={colors.faint} />
+          </View>
+        )}
+        {picking ? (
+          <View style={styles.pick}>
+            <PickButton item={pick} onMedia />
+          </View>
+        ) : null}
+      </View>
       <Text numberOfLines={1} style={styles.title}>{title || "Unknown album"}</Text>
       <View style={styles.meta}>
         <Text numberOfLines={1} style={styles.subtitle}>{subtitle}</Text>
@@ -70,5 +85,6 @@ const useStyles = makeStyles((colors) => ({
   title: { color: colors.text, fontSize: 14, fontWeight: "500", lineHeight: TITLE_LINE, marginTop: 8 },
   meta: { flexDirection: "row", alignItems: "center", gap: 6, height: SUBTITLE_LINE, marginTop: 2 },
   subtitle: { color: colors.muted, fontSize: 12, lineHeight: SUBTITLE_LINE, flexShrink: 1 },
+  pick: { bottom: 8, position: "absolute", right: 8 },
   pressed: { opacity: 0.6 },
 }));

@@ -9,9 +9,21 @@ import { useRailSide } from "@/src/tape/useAppSnapshot";
 import SharedIcon from "./SharedIcon";
 import { CollectionBadge } from "./Downloads";
 import { plural } from "@/src/tape/format";
-import type { ArtistDataDto, ArtistRowDto } from "@/src/tape/types";
+import type { ArtistDataDto, ArtistRowDto, RailSideDto } from "@/src/tape/types";
 import { isPlaceholder, useViewableRange, useWindowedRows } from "./useWindowedRows";
 import { makeStyles, useColors } from "./theme";
+import { PickSlot, usePickAction, usePicking, type PickItem } from "./pick";
+
+/** An artist as the Add music sheet marks it. */
+export function artistPick(artist: ArtistRowDto): PickItem {
+  return {
+    kind: "artist",
+    id: artist.artistId,
+    title: artist.artistName,
+    subtitle: plural(artist.albumCount, "album"),
+    artworkPath: null,
+  };
+}
 
 /** An artist's row: fixed, so that the rail knows where a row is. */
 const ARTIST_HEIGHT = 64;
@@ -49,7 +61,6 @@ export default function ArtistsList({
   /** Receives the list's scroll offset. */
   scrollY: SharedValue<number>;
 }) {
-  const colors = useColors();
   const styles = useStyles();
   const railSide = useRailSide();
   const list = useRef<FlatList>(null);
@@ -94,34 +105,58 @@ export default function ArtistsList({
             </View>
           </View>
         ) : (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Open ${artist.artistName}`}
-          onPress={() => onOpen(artist)}
-          onLongPress={(event) => onLongPress(artist, event)}
-          style={({ pressed }) => [styles.artist, railPadding[railSide], pressed && styles.pressed]}
-        >
-          <View style={styles.avatar}>
-            <SharedIcon name="person" size={20} color={colors.muted} />
-          </View>
-          <View style={styles.info}>
-            <Text numberOfLines={1} style={styles.name}>
-              {artist.artistName || "Unknown artist"}
-            </Text>
-            <View style={styles.meta}>
-              <Text numberOfLines={1} style={styles.subtitle}>
-                {plural(artist.files.tracks, "song")}
-              </Text>
-              <CollectionBadge files={artist.files} />
-            </View>
-          </View>
-        </Pressable>
+        <ArtistRow artist={artist} railSide={railSide} onOpen={onOpen} onLongPress={onLongPress} />
         )
       }
       ListEmptyComponent={<Text style={styles.empty}>{localOnly ? "Nothing on this phone yet." : "No artists match this selection."}</Text>}
     />
     <Rail rail={artists.rail} side={railSide} {...railProps} />
     </View>
+  );
+}
+
+/** An artist's row: a tap opens it, a long press its menu; picking, a ⊕ marks it. */
+function ArtistRow({
+  artist,
+  railSide,
+  onOpen,
+  onLongPress,
+}: {
+  artist: ArtistRowDto;
+  railSide: RailSideDto;
+  onOpen: (artist: ArtistRowDto) => void;
+  onLongPress: (artist: ArtistRowDto, event: GestureResponderEvent) => void;
+}) {
+  const colors = useColors();
+  const styles = useStyles();
+  const picking = usePicking() != null;
+  const pick = artistPick(artist);
+  const pickAction = usePickAction(pick);
+  return (
+    <Pressable
+      {...pickAction}
+      accessibilityRole="button"
+      accessibilityLabel={`Open ${artist.artistName}`}
+      onPress={() => onOpen(artist)}
+      onLongPress={picking ? undefined : (event) => onLongPress(artist, event)}
+      style={({ pressed }) => [styles.artist, railPadding[railSide], pressed && styles.pressed]}
+    >
+      <View style={styles.avatar}>
+        <SharedIcon name="person" size={20} color={colors.muted} />
+      </View>
+      <View style={styles.info}>
+        <Text numberOfLines={1} style={styles.name}>
+          {artist.artistName || "Unknown artist"}
+        </Text>
+        <View style={styles.meta}>
+          <Text numberOfLines={1} style={styles.subtitle}>
+            {plural(artist.files.tracks, "song")}
+          </Text>
+          <CollectionBadge files={artist.files} />
+        </View>
+      </View>
+      {picking ? <PickSlot item={pick} /> : null}
+    </Pressable>
   );
 }
 

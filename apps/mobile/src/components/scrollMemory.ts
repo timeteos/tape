@@ -60,6 +60,9 @@ type Scrollable = {
  * changes when the top of the Library does (it is measured, and depends on the
  * selection): the offsets kept count it, so a list the user has not scrolled
  * since it came up is put back at its offset under the new inset.
+ *
+ * A new `toTop` puts the list at its top and keeps it there, as one that just
+ * came up, whatever offset was kept: a tag's edit starts with its fields in sight.
  */
 export function useCatalogListScroll({
   list,
@@ -72,6 +75,7 @@ export function useCatalogListScroll({
   columns,
   bottom,
   total,
+  toTop,
 }: {
   list: RefObject<Scrollable | null>;
   scrollKey: string;
@@ -85,6 +89,7 @@ export function useCatalogListScroll({
   columns: number;
   bottom: number;
   total: number;
+  toTop?: number;
 }) {
   const [viewport, setViewport] = useState(0);
   const contentHeight = contentTop + Math.ceil(total / columns) * rowHeight + bottom;
@@ -134,6 +139,20 @@ export function useCatalogListScroll({
     list.current?.scrollToOffset({ offset, animated: false });
     if (maxOffset != null) pending.current = false;
   }, [list, memory, scrollKey, scrollY, maxOffset, topInset]);
+
+  // After the effect above, which puts back the kept offset as the list comes
+  // up: the top wins, and holds while the heading takes its new height.
+  useEffect(() => {
+    if (toTop == null) return;
+    memory.set(scrollKey, 0, restoredInset.current);
+    touched.current = false;
+    pending.current = true;
+    wanted.current = 0;
+    scrollY.set(0);
+    list.current?.scrollToOffset({ offset: 0, animated: false });
+    // Only a new `toTop` sends the list to its top, not a new listing or inset.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toTop]);
 
   const remember = useCallback(
     (offset: number) => memory.set(scrollKey, offset, topInset),

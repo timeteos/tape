@@ -55,13 +55,18 @@ apps/mobile/
       Tracklist.tsx       # The tracklist: history, current, queue, next up; its header sets Repeat
       CatalogPage.tsx     # Album or artist page, shared by Home, Library and Search; an artist's shows its albums in a grid, each opening over it
       PageLayer.tsx       # A page (album, artist, Library listing) slides in over its screen, which stays mounted under it; a swipe right goes back
-      CatalogMenu.tsx     # The context menu of a track, an album, a tag or an artist, opened where the finger is; its tags, names and descriptions are pages of it
+      CatalogMenu.tsx     # The context menu of a track, an album, a tag or an artist, opened where the finger is; its tags and a new tag's name are pages of it; a tag's Edit opens its page in edit mode
+      TagEdit.tsx         # A tag edited on its page: picture (the system's photo picker and square crop), name, description, tracks to remove and to add; saved on ✓
+      MusicPicker.tsx     # Add music, over a tag being edited: the Library's Tracks, Albums, Artists, their pages and a search, in pick mode
+      pick.tsx            # Pick mode: the ⊕/✓ the Library's rows show in the Add music sheet, and the marks
       scrollMemory.ts     # The scroll of a Library list: its offset for the top of the Library, kept per tag selection and sort
       Rail.tsx            # The rail of the Songs, Albums and Artists lists (ADR 0012): ticks along the listing, a touch jumps
       CatalogHeading.tsx  # The Library's heading: a tag's picture, description and download button, or the counts
       CollapsingCatalog.tsx  # The measured heading and Play bar scroll away with the listing
+      LibraryListing.tsx  # A Library listing under its heading, its sort and filter button; shared by the Library and Add music
       AlbumsList.tsx, ArtistsList.tsx, VirtualizedTrackList.tsx, useWindowedRows.ts
                           # The Library's lists
+      SearchResultRow.tsx # A search result's row, shared by Search and Add music
       albumGrid.ts        # The size of an album's cover in the grid, which the tag tiles share
       Downloads.tsx       # A file's and a collection's download marks, the downloads' button and sheet
       Sheet.tsx           # The sheet frame the downloads and new tag sheets share
