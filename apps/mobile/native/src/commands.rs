@@ -450,6 +450,34 @@ impl MobileBridge {
         )))
     }
 
+    /// Record a clicked search item (`"artist"`, `"album"`, or `"track"`) in
+    /// this device's search history.
+    pub fn record_search_history(
+        &self,
+        kind: &str,
+        id: impl Into<String>,
+    ) -> MobileBridgeResult<()> {
+        let id = id.into();
+        let item = match kind {
+            "artist" => tape_app::SearchItem::Artist(id.into()),
+            "album" => tape_app::SearchItem::Album(id.into()),
+            "track" => tape_app::SearchItem::Track(id.into()),
+            other => {
+                return Err(MobileBridgeError::new(format!(
+                    "unknown search item kind: {other}"
+                )));
+            }
+        };
+        self.dispatch_app(AppCommand::Catalog(CatalogCommand::RecordSearchHistory(
+            item,
+        )))
+    }
+
+    /// Forget this device's search history.
+    pub fn clear_search_history(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Catalog(CatalogCommand::ClearSearchHistory))
+    }
+
     /// Show Home in the catalog.
     pub fn show_home(&self) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::Catalog(CatalogCommand::Show(RequestType::Home)))

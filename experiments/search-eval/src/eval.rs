@@ -115,6 +115,12 @@ fn describe(library: &Library, section: Section, id: usize) -> String {
 }
 
 fn first_shown(library: &Library, section: Section, results: &Results) -> String {
+    if let Some(merged) = &results.merged {
+        return match merged.first() {
+            Some(&(s, id)) => format!("{}: {}", s.as_str(), describe(library, s, id)),
+            None => "(nothing)".to_owned(),
+        };
+    }
     let first = |s: Section, list: &[usize]| list.first().map(|id| (s, describe(library, s, *id)));
     let found = match section {
         Section::Artist => first(Section::Artist, &results.artists),
@@ -132,13 +138,36 @@ fn first_shown(library: &Library, section: Section, results: &Results) -> String
 }
 
 fn score_query(keys: &Keys, q: &Planned, results: &Results) -> (Ranks, f64) {
+    let Some(target) = &q.target else {
+        return (Ranks::default(), absent_gain(results.total()));
+    };
+    if let Some(merged) = &results.merged {
+        let Some(raw) = merged
+            .iter()
+            .position(|&(section, id)| section == q.section && id == target.id)
+        else {
+            return (Ranks::default(), 0.0);
+        };
+        let key_of = |section: Section, id: usize| match section {
+            Section::Track => &keys.tracks[id],
+            Section::Album => &keys.albums[id],
+            _ => &keys.artists[id],
+        };
+        let adjusted = merged[..raw]
+            .iter()
+            .filter(|&&(section, id)| section != q.section || key_of(section, id) != &target.key)
+            .count();
+        let r = Ranks {
+            raw: Some(raw),
+            adjusted: Some(adjusted),
+            display: Some(raw),
+        };
+        return (r, gain(r.adjusted));
+    }
     let (a, l) = (
         results.artists.len().min(SHOWN),
         results.albums.len().min(SHOWN),
     );
-    let Some(target) = &q.target else {
-        return (Ranks::default(), absent_gain(results.total()));
-    };
     let r = match q.section {
         Section::Track => ranks(
             &results.tracks,

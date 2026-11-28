@@ -9,7 +9,6 @@ mod icons;
 mod media_controls;
 mod menus;
 pub(crate) mod root;
-mod search_list;
 mod theme;
 
 use gpui::prelude::*;

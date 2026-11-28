@@ -21,8 +21,8 @@
 //!   `tracks.artist_id` and `tracks.album_id` are plain columns (a view
 //!   cannot be built on generated columns), written with the title, artist,
 //!   album and album artist they derive from.
-//! - Full-text search is an index over four folded copies of the names
-//!   (`tracks.search_*`, see [`crate::search`]).
+//! - Full-text search is an index over `search_entries` (one row per track,
+//!   album and artist, see [`crate::search`]).
 //! - Which files this device has is not here: the device storage keeps it
 //!   for all the libraries of the device (ADR 0003).
 
@@ -31,7 +31,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 26;
+pub const CATALOG_SCHEMA_VERSION: i64 = 27;
 
 #[derive(toasty::Model)]
 #[table = "schema_meta"]
@@ -128,11 +128,19 @@ pub(crate) struct Track {
     pub(crate) artist_id: String,
     pub(crate) album_id: String,
     pub(crate) album_artist_id: Option<String>,
-    // The names, folded and padded for the search index (`search::indexed`).
-    pub(crate) search_title: String,
-    pub(crate) search_artist: String,
-    pub(crate) search_album: String,
-    pub(crate) search_credit: String,
+}
+
+/// One row per searchable entity (artist, album, track), indexed by
+/// `search_entries_fts` so a single full-text query ranks all three.
+#[derive(toasty::Model)]
+#[table = "search_entries"]
+pub(crate) struct SearchEntry {
+    /// `'track:' || id`, `'album:' || album_id`, or `'artist:' || artist_id`.
+    #[key]
+    pub(crate) key: String,
+    pub(crate) kind: String,
+    pub(crate) entity_id: String,
+    pub(crate) search_text: String,
 }
 
 #[derive(toasty::Model)]
@@ -248,17 +256,24 @@ pub(crate) async fn attach(connection: Arc<Connection>) -> Result<toasty::Db, Ca
             TrackTagPosition,
             RemoteStorage,
             PlayIntent,
-            Play
+            Play,
+            SearchEntry
         ),
     )
     .await?)
 }
 
-// Recreate these disposable caches if they are missing when a catalog is opened.
+// Recreate these device-local tables if they are missing when a catalog is opened.
 const DOWNLOADING_SQL: &str =
     "CREATE TABLE IF NOT EXISTS downloading (blob_id TEXT PRIMARY KEY NOT NULL)";
 const PENDING_DOWNLOADS_SQL: &str =
     "CREATE TABLE IF NOT EXISTS pending_downloads (blob_id TEXT PRIMARY KEY NOT NULL)";
+const SEARCH_HISTORY_SQL: &str = "CREATE TABLE IF NOT EXISTS search_history (\
+    kind TEXT NOT NULL CHECK (kind IN ('track', 'album', 'artist')), \
+    entity_id TEXT NOT NULL, \
+    used_at_ms INTEGER NOT NULL, \
+    PRIMARY KEY (kind, entity_id)\
+)";
 
 const NATIVE_SQL: &str = r#"
 -- A track carries a tag while one addition remains.
@@ -304,15 +319,17 @@ WHERE album_artist_id IS NOT NULL
 ) GROUP BY id, name;
 "#;
 
-const SEARCH_INDEX_NAME: &str = "tracks_search";
+const SEARCH_INDEX_NAME: &str = "search_entries_fts";
 
 // Trigrams of the folded words, padded at their start (`  f`, ` fo`, `fou`):
-// a typo or a half-typed word still shares trigrams with what it means. The
-// title weighs twice the rest.
+// a typo or a half-typed word still shares trigrams with what it means. One
+// column holds every entity's folded names so artists, albums and tracks share
+// one IDF and BM25 length normalization ranks shorter exact names first
+// (artist > album > track on an artist query, album > track on an album query).
 const SEARCH_INDEX_SQL: &str = r#"
-CREATE INDEX tracks_search ON tracks
-USING fts (search_title, search_artist, search_album, search_credit)
-WITH (tokenizer = 'ngram', min_gram = 3, max_gram = 3, weights = 'search_title=2.0')
+CREATE INDEX search_entries_fts ON search_entries
+USING fts (search_text)
+WITH (tokenizer = 'ngram', min_gram = 3, max_gram = 3)
 "#;
 
 /// Tables whose content is the projection of the log; emptied by a rebuild.
@@ -327,21 +344,26 @@ pub const PROJECTION_TABLES: &[&str] = &[
     "remote_storage",
     "play_intents",
     "plays",
+    "search_entries",
 ];
 
-pub async fn initialize(connection: &Connection, db: &toasty::Db) -> Result<(), CatalogError> {
-    let tx = connection.unchecked_transaction().await?;
-    tape_db::create_tables(&tx, db, |table| match table {
+fn table_check(table: &str) -> Option<&'static str> {
+    match table {
         "library_info" | "discovery_secret" => Some("id = 1"),
         "tracks" => Some("availability IN ('local', 'remote')"),
         "play_intents" => Some("kind IN ('album', 'artist', 'tag')"),
+        "search_entries" => Some("kind IN ('track', 'album', 'artist')"),
         // `tape_core::ops::MAX_TAG_NAME_CHARS`; SQLite's `length` counts
         // characters of a text.
         "tags" => Some("length(name) <= 64"),
         _ => None,
-    })
-    .await?;
-    create_downloading(&tx).await?;
+    }
+}
+
+pub async fn initialize(connection: &Connection, db: &toasty::Db) -> Result<(), CatalogError> {
+    let tx = connection.unchecked_transaction().await?;
+    tape_db::create_tables(&tx, db, table_check).await?;
+    create_local_tables(&tx).await?;
     tx.execute_batch(NATIVE_SQL).await?;
     tx.execute_batch(ALBUMS_SQL).await?;
     tx.execute_batch(ARTISTS_SQL).await?;
@@ -355,9 +377,10 @@ pub async fn initialize(connection: &Connection, db: &toasty::Db) -> Result<(), 
     Ok(())
 }
 
-pub(crate) async fn create_downloading(connection: &Connection) -> Result<(), CatalogError> {
+pub(crate) async fn create_local_tables(connection: &Connection) -> Result<(), CatalogError> {
     connection.execute(DOWNLOADING_SQL, ()).await?;
     connection.execute(PENDING_DOWNLOADS_SQL, ()).await?;
+    connection.execute(SEARCH_HISTORY_SQL, ()).await?;
     Ok(())
 }
 

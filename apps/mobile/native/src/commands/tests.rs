@@ -262,6 +262,20 @@ fn import_tracks(dir: &std::path::Path, track_count: u32) -> MobileBridge {
     bridge
 }
 
+fn first_album_id(search: &crate::dto::SearchDto) -> Option<String> {
+    search.results.iter().find_map(|hit| match hit {
+        crate::dto::SearchResultDto::Album(album) => Some(album.id.clone()),
+        _ => None,
+    })
+}
+
+fn first_artist_id(search: &crate::dto::SearchDto) -> Option<String> {
+    search.results.iter().find_map(|hit| match hit {
+        crate::dto::SearchResultDto::Artist(artist) => Some(artist.id.clone()),
+        _ => None,
+    })
+}
+
 #[test]
 fn home_replaces_the_listing_and_its_cards_open_pages_and_play_tags() {
     use crate::dto::{LibraryDataDto, PlayedItemDto};
@@ -293,10 +307,11 @@ fn home_replaces_the_listing_and_its_cards_open_pages_and_play_tags() {
     let LibraryDataDto::Home(home) = before.library.data else {
         unreachable!()
     };
+    let searched_album_id = first_album_id(&app.search).unwrap();
     let added = home
         .added
         .iter()
-        .find(|entry| entry.album.album_id == app.search.albums[0].id)
+        .find(|entry| entry.album.album_id == searched_album_id)
         .unwrap();
     let album = &added.album;
     assert_eq!(album.album_title, "Large Album");
@@ -342,7 +357,7 @@ fn home_replaces_the_listing_and_its_cards_open_pages_and_play_tags() {
         .unwrap();
 
     bridge
-        .show_artist(app.search.artists[0].id.clone())
+        .show_artist(first_artist_id(&app.search).unwrap())
         .unwrap();
     wait_for_snapshot(&bridge, "album-less track beyond first 200", |s| {
         matches!(s, AppStateDto::Home(a)
@@ -434,11 +449,11 @@ fn the_bridge_pages_and_edits_playback_by_absolute_tracklist_position() {
     let AppStateDto::Home(results) = wait_for_snapshot(
         &bridge,
         "album search",
-        |s| matches!(s, AppStateDto::Home(a) if a.search.query == "Large Album" && !a.search.albums.is_empty()),
+        |s| matches!(s, AppStateDto::Home(a) if a.search.query == "Large Album" && first_album_id(&a.search).is_some()),
     ) else {
         unreachable!()
     };
-    let album = results.search.albums[0].id.clone();
+    let album = first_album_id(&results.search).unwrap();
     bridge.show_album(album.clone()).unwrap();
     let AppStateDto::Home(detail_app) = wait_for_snapshot(&bridge, "album", |s| {
         matches!(s, AppStateDto::Home(a)
@@ -617,12 +632,12 @@ fn tag_management_changes_the_catalog() {
     let AppStateDto::Home(app) = wait_for_snapshot(
         &bridge,
         "album search",
-        |s| matches!(s, AppStateDto::Home(a) if a.search.query == "Large Album" && !a.search.albums.is_empty()),
+        |s| matches!(s, AppStateDto::Home(a) if a.search.query == "Large Album" && first_album_id(&a.search).is_some()),
     ) else {
         unreachable!()
     };
     let previous_version = app.library.version;
-    let album_id = app.search.albums[0].id.clone();
+    let album_id = first_album_id(&app.search).unwrap();
     bridge.show_album(album_id.clone()).unwrap();
     let AppStateDto::Home(app) = wait_for_snapshot(
         &bridge,
@@ -911,7 +926,7 @@ fn the_observer_pushes_the_state_then_only_what_changed() {
     let fields: Vec<&String> = patch["patch"].as_object().unwrap().keys().collect();
     assert_eq!(fields, ["search"]);
     assert!(
-        patch["patch"]["search"]["tracks"]
+        patch["patch"]["search"]["results"]
             .as_array()
             .unwrap()
             .is_empty()

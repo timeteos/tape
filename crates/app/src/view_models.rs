@@ -456,14 +456,22 @@ pub struct TrackTagsViewModel {
 }
 
 /// What a search palette shows for the text typed: the answer to `query`,
-/// each section ranked best first. A frontend ignores an answer whose
-/// `query` is not what is typed now.
+/// artists, albums and tracks merged in one score-ordered list, plus this
+/// device's recent clicked search items for when no text is typed. A frontend
+/// ignores an answer whose `query` is not what is typed now.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SearchPaletteViewModel {
     pub query: String,
-    pub artists: Vec<SearchArtistViewModel>,
-    pub albums: Vec<SearchAlbumViewModel>,
-    pub tracks: Vec<SearchTrackViewModel>,
+    pub results: Vec<SearchResultViewModel>,
+    /// Recently clicked search items on this device, newest first.
+    pub history: Vec<SearchResultViewModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchResultViewModel {
+    Artist(SearchArtistViewModel),
+    Album(SearchAlbumViewModel),
+    Track(SearchTrackViewModel),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -478,6 +486,7 @@ pub struct SearchAlbumViewModel {
     pub title: String,
     /// The album artist, or the artist when there is none.
     pub artist: String,
+    pub year: Option<u32>,
     pub artwork_path: Option<PathBuf>,
 }
 
@@ -488,6 +497,8 @@ pub struct SearchTrackViewModel {
     pub artist: String,
     pub artist_id: ArtistId,
     pub album_id: AlbumId,
+    pub album: Option<String>,
+    pub duration_seconds: u32,
     /// The track's cover, or its album's.
     pub artwork_path: Option<PathBuf>,
 }

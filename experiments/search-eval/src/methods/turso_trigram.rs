@@ -25,7 +25,8 @@ use super::trigram::{self, Doc, Scored, THRESHOLD_PERMILLE};
 use super::turso::{dir_bytes, lit};
 use super::{Footprint, Method, Results};
 use crate::library::Library;
-use crate::text::{FoldedWords, Tokenizer};
+use crate::queries::Section;
+use crate::text::{AsciiWords, FoldedWords, Tokenizer};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -54,9 +55,19 @@ struct Owners {
     album: Vec<Option<usize>>,
 }
 
+/// Limit used by the unified palette search (matches `tape-app`).
+const UNIFIED_LIMIT: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    Three,
+    OneIndex,
+    Unified,
+}
+
 pub struct TursoTrigram {
     rank: Rank,
-    one_index: bool,
+    shape: Shape,
     owners: Owners,
     order: Option<Order>,
     runtime: Option<tokio::runtime::Runtime>,
@@ -71,7 +82,7 @@ impl TursoTrigram {
     pub fn new(rank: Rank) -> Self {
         TursoTrigram {
             rank,
-            one_index: false,
+            shape: Shape::Three,
             owners: Owners::default(),
             order: None,
             runtime: None,
@@ -83,7 +94,13 @@ impl TursoTrigram {
 
     pub fn one_index(rank: Rank) -> Self {
         let mut method = Self::new(rank);
-        method.one_index = true;
+        method.shape = Shape::OneIndex;
+        method
+    }
+
+    pub fn unified(rank: Rank) -> Self {
+        let mut method = Self::new(rank);
+        method.shape = Shape::Unified;
         method
     }
 }
@@ -95,6 +112,17 @@ fn indexed(text: &str) -> String {
         .iter()
         .map(|w| format!("  {w} "))
         .collect()
+}
+
+/// Distinct folded words across `fields`, matching `tape_catalog::search::indexed_fields`.
+fn indexed_fields(fields: &[&str]) -> String {
+    let mut all = Vec::new();
+    for field in fields {
+        all.extend(AsciiWords.words(field));
+    }
+    all.sort_unstable();
+    all.dedup();
+    all.iter().map(|w| format!("  {w} ")).collect()
 }
 
 /// Distinct trigrams of the words, padded at the start.
@@ -158,58 +186,97 @@ impl TursoTrigram {
             }
         };
         const GRAMS: &str = "tokenizer = 'ngram', min_gram = 3, max_gram = 3";
-        if self.one_index {
-            run(format!(
-                "CREATE TABLE tracks (id INTEGER PRIMARY KEY, {TRACK_COLUMNS})"
-            ))
-            .await?;
-            run("BEGIN".into()).await?;
-            for (id, t) in library.tracks.iter().enumerate() {
+        match self.shape {
+            Shape::OneIndex => {
                 run(format!(
-                    "INSERT INTO tracks VALUES ({id}, {}, {}, {}, {})",
-                    lit(&indexed(&t.title)),
-                    lit(&indexed(&t.artist)),
-                    lit(&indexed(&t.album)),
-                    lit(&indexed(Library::album_credit(t))),
+                    "CREATE TABLE tracks (id INTEGER PRIMARY KEY, {TRACK_COLUMNS})"
+                ))
+                .await?;
+                run("BEGIN".into()).await?;
+                for (id, t) in library.tracks.iter().enumerate() {
+                    run(format!(
+                        "INSERT INTO tracks VALUES ({id}, {}, {}, {}, {})",
+                        lit(&indexed(&t.title)),
+                        lit(&indexed(&t.artist)),
+                        lit(&indexed(&t.album)),
+                        lit(&indexed(Library::album_credit(t))),
+                    ))
+                    .await?;
+                }
+                run("COMMIT".into()).await?;
+                run(format!(
+                    "CREATE INDEX fts_tracks ON tracks USING fts ({TRACK_COLUMNS}) WITH ({GRAMS}, weights = 'title=2.0')"
                 ))
                 .await?;
             }
-            run("COMMIT".into()).await?;
-            run(format!(
-                "CREATE INDEX fts_tracks ON tracks USING fts ({TRACK_COLUMNS}) WITH ({GRAMS}, weights = 'title=2.0')"
-            ))
-            .await?;
-        } else {
-            for table in ["tracks", "albums", "artists"] {
+            Shape::Unified => {
+                run("CREATE TABLE search_entries (kind INTEGER, entity_id INTEGER, search_text TEXT)".into())
+                    .await?;
+                run("BEGIN".into()).await?;
+                for (id, a) in library.artists.iter().enumerate() {
+                    run(format!(
+                        "INSERT INTO search_entries VALUES (0, {id}, {})",
+                        lit(&indexed_fields(&[a])),
+                    ))
+                    .await?;
+                }
+                for (id, a) in library.albums.iter().enumerate() {
+                    run(format!(
+                        "INSERT INTO search_entries VALUES (1, {id}, {})",
+                        lit(&indexed_fields(&[&a.title, &a.artist])),
+                    ))
+                    .await?;
+                }
+                for (id, t) in library.tracks.iter().enumerate() {
+                    run(format!(
+                        "INSERT INTO search_entries VALUES (2, {id}, {})",
+                        lit(&indexed_fields(&[
+                            &t.title,
+                            &t.artist,
+                            &t.album,
+                            &t.album_artist,
+                        ])),
+                    ))
+                    .await?;
+                }
+                run("COMMIT".into()).await?;
                 run(format!(
-                    "CREATE TABLE {table} (id INTEGER PRIMARY KEY, name TEXT, extra TEXT)"
+                    "CREATE INDEX fts_entries ON search_entries USING fts (search_text) WITH ({GRAMS})"
                 ))
                 .await?;
             }
-            run("BEGIN".into()).await?;
-            let insert = async |table: &str, id: usize, name: &str, extra: String| {
-                run(format!(
-                    "INSERT INTO {table} VALUES ({id}, {}, {})",
-                    lit(&indexed(name)),
-                    lit(&indexed(&extra))
-                ))
-                .await
-            };
-            for (id, t) in library.tracks.iter().enumerate() {
-                insert("tracks", id, &t.title, format!("{} {}", t.artist, t.album)).await?;
-            }
-            for (id, a) in library.albums.iter().enumerate() {
-                insert("albums", id, &a.title, a.artist.clone()).await?;
-            }
-            for (id, a) in library.artists.iter().enumerate() {
-                insert("artists", id, a, String::new()).await?;
-            }
-            run("COMMIT".into()).await?;
-            for table in ["tracks", "albums", "artists"] {
-                run(format!(
-                    "CREATE INDEX fts_{table} ON {table} USING fts (name, extra) WITH ({GRAMS}, weights = 'name=2.0,extra=1.0')"
-                ))
-                .await?;
+            Shape::Three => {
+                for table in ["tracks", "albums", "artists"] {
+                    run(format!(
+                        "CREATE TABLE {table} (id INTEGER PRIMARY KEY, name TEXT, extra TEXT)"
+                    ))
+                    .await?;
+                }
+                run("BEGIN".into()).await?;
+                let insert = async |table: &str, id: usize, name: &str, extra: String| {
+                    run(format!(
+                        "INSERT INTO {table} VALUES ({id}, {}, {})",
+                        lit(&indexed(name)),
+                        lit(&indexed(&extra))
+                    ))
+                    .await
+                };
+                for (id, t) in library.tracks.iter().enumerate() {
+                    insert("tracks", id, &t.title, format!("{} {}", t.artist, t.album)).await?;
+                }
+                for (id, a) in library.albums.iter().enumerate() {
+                    insert("albums", id, &a.title, a.artist.clone()).await?;
+                }
+                for (id, a) in library.artists.iter().enumerate() {
+                    insert("artists", id, a, String::new()).await?;
+                }
+                run("COMMIT".into()).await?;
+                for table in ["tracks", "albums", "artists"] {
+                    run(format!(
+                        "CREATE INDEX fts_{table} ON {table} USING fts (name, extra) WITH ({GRAMS}, weights = 'name=2.0,extra=1.0')"
+                    ))
+                    .await?;
+                }
             }
         }
         self.db = Some(db);
@@ -326,6 +393,7 @@ impl TursoTrigram {
             artists: self.arrange(read("artists"), query, &order.artists),
             albums: self.arrange(read("albums"), query, &order.albums),
             tracks: self.arrange(read("tracks"), query, &order.tracks),
+            merged: None,
         }
     }
 
@@ -352,6 +420,90 @@ impl TursoTrigram {
             artists: self.arrange(artists, query, &order.artists),
             albums: self.arrange(albums, query, &order.albums),
             tracks: self.arrange(tracks, query, &order.tracks),
+            merged: None,
+        }
+    }
+
+    fn search_unified(&self, grams: &[String]) -> Results {
+        let runtime = self.runtime.as_ref().expect("prepare first");
+        let order = self.order.as_ref().expect("prepare first");
+        let conn = self.conn.as_ref().expect("prepare first");
+        let q = lit(&any_gram(grams));
+        let sql = format!(
+            "SELECT kind, entity_id, fts_score(search_text, {q}) AS score \
+             FROM search_entries \
+             WHERE fts_match(search_text, {q}) \
+             ORDER BY score DESC LIMIT {UNIFIED_LIMIT}"
+        );
+        let mut hits: Vec<(u8, usize, f64)> = runtime
+            .block_on(async {
+                let mut rows = conn
+                    .query(&sql, ())
+                    .await
+                    .map_err(|e| format!("{e}: {sql:.200}"))?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next().await.map_err(|e| e.to_string())? {
+                    let kind = match row.get_value(0) {
+                        Ok(turso::Value::Integer(i)) => i as u8,
+                        _ => continue,
+                    };
+                    let id = match row.get_value(1) {
+                        Ok(turso::Value::Integer(i)) => i as usize,
+                        _ => continue,
+                    };
+                    let score = match row.get_value(2) {
+                        Ok(turso::Value::Real(r)) => r,
+                        _ => 0.0,
+                    };
+                    out.push((kind, id, score));
+                }
+                Ok::<_, String>(out)
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+
+        let tie = |kind: u8, id: usize| match kind {
+            0 => order.artists[id],
+            1 => order.albums[id],
+            _ => order.tracks[id],
+        };
+        hits.sort_by(|a, b| {
+            b.2.total_cmp(&a.2)
+                .then(a.0.cmp(&b.0))
+                .then(tie(a.0, a.1).cmp(&tie(b.0, b.1)))
+        });
+        let floor = match self.rank {
+            Rank::Cut(p) => hits.first().map_or(0.0, |r| r.2) * f64::from(p) / 100.0,
+            _ => f64::NEG_INFINITY,
+        };
+        let mut artists = Vec::new();
+        let mut albums = Vec::new();
+        let mut tracks = Vec::new();
+        let mut merged = Vec::new();
+        for (kind, id, score) in hits {
+            if score < floor {
+                break;
+            }
+            let section = match kind {
+                0 => {
+                    artists.push(id);
+                    Section::Artist
+                }
+                1 => {
+                    albums.push(id);
+                    Section::Album
+                }
+                _ => {
+                    tracks.push(id);
+                    Section::Track
+                }
+            };
+            merged.push((section, id));
+        }
+        Results {
+            artists,
+            albums,
+            tracks,
+            merged: Some(merged),
         }
     }
 }
@@ -363,10 +515,10 @@ impl Method for TursoTrigram {
             Rank::Cut(p) => format!("turso-trigram-cut{p}"),
             Rank::Containment => "turso-trigram-rerank".to_owned(),
         };
-        if self.one_index {
-            format!("{base}-one-index")
-        } else {
-            base
+        match self.shape {
+            Shape::Three => base,
+            Shape::OneIndex => format!("{base}-one-index"),
+            Shape::Unified => format!("{base}-unified"),
         }
     }
 
@@ -389,7 +541,7 @@ impl Method for TursoTrigram {
         runtime.block_on(self.load(library, &path))?;
         self.runtime = Some(runtime);
         self.order = Some(Order::new(library));
-        if self.one_index {
+        if self.shape == Shape::OneIndex {
             let artist_ids: HashMap<&str, usize> = library
                 .artists
                 .iter()
@@ -417,16 +569,19 @@ impl Method for TursoTrigram {
     }
 
     fn search(&mut self, query: &str) -> Results {
-        let words = FoldedWords.words(query);
+        let words = match self.shape {
+            Shape::Unified => AsciiWords.words(query),
+            _ => FoldedWords.words(query),
+        };
         if words.is_empty() {
             return Results::default();
         }
         let sql_grams = grams(&words);
         let packed = trigram::trigrams(&words, false);
-        if self.one_index {
-            self.search_one(&sql_grams, &packed)
-        } else {
-            self.search_three(&sql_grams, &packed)
+        match self.shape {
+            Shape::Unified => self.search_unified(&sql_grams),
+            Shape::OneIndex => self.search_one(&sql_grams, &packed),
+            Shape::Three => self.search_three(&sql_grams, &packed),
         }
     }
 

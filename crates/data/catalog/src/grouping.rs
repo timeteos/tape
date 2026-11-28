@@ -1,6 +1,8 @@
 //! Browsing identity SQL, evaluated only when projection writes metadata.
 //! The blank-name predicate is also used to format presentation labels.
 
+pub(crate) const UNKNOWN_ARTIST_ID: &str = "unknown-artist";
+
 // Real artist IDs start with `artist:`; these virtual identities cannot collide.
 pub(crate) fn blank_name(name: &str) -> String {
     format!("trim({name}, ' ' || char(9) || char(10) || char(13)) = ''")
@@ -39,7 +41,12 @@ pub(crate) fn album_label(name: &str) -> String {
     )
 }
 
+/// Whether `album` is a virtual unknown-album group (never contains NUL).
+pub(crate) fn is_unknown_album(album: &str) -> bool {
+    !album.contains('\0') && album.starts_with("unknown-album:")
+}
+
 /// Loose tracks in an unknown-album group keep their individual artwork.
 pub(crate) fn shares_artwork(album: &str) -> bool {
-    album.contains('\0') || !album.starts_with("unknown-album:")
+    !is_unknown_album(album)
 }

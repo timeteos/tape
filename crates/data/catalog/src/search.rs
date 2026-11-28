@@ -1,7 +1,7 @@
 //! Text search: folding names into words, and what the full-text index is
 //! given and asked.
 //!
-//! The index (`tracks_search`, see [`crate::schema`]) tokenizes into
+//! The index (`search_entries_fts`, see [`crate::schema`]) tokenizes into
 //! trigrams, spaces included. A name is stored as its folded words, each
 //! padded with two spaces before and one after (`Four Tet` is
 //! `"  four   tet "`), so a word's first letters have trigrams of their own
@@ -50,12 +50,18 @@ pub fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// What the index holds for a name: `four tet` is `  four   tet `.
-pub(crate) fn indexed(text: &str) -> String {
-    words(text)
-        .iter()
-        .map(|word| format!("  {word} "))
-        .collect()
+/// What the index holds for an entity's names: the distinct folded words
+/// across all `fields`, each padded as `"  word "`. Deduplicating words stops
+/// a word repeated across artist, album and title (e.g. a self-titled album)
+/// from inflating BM25 term frequency above a shorter exact entity match.
+pub(crate) fn indexed_fields(fields: &[&str]) -> String {
+    let mut all = Vec::new();
+    for field in fields {
+        all.extend(words(field));
+    }
+    all.sort_unstable();
+    all.dedup();
+    all.iter().map(|word| format!("  {word} ")).collect()
 }
 
 /// The distinct trigrams of the words, each padded at its start.
@@ -87,24 +93,6 @@ pub(crate) fn query(text: &str) -> Option<String> {
             .collect::<Vec<_>>()
             .join(" OR "),
     )
-}
-
-/// The same terms, each restricted to columns with a boost
-/// (`search_album:"  f"^2 OR search_credit:"  f"^1 OR ...`): the index
-/// scores a term only in the columns named. `None` when the text has no
-/// word. The columns are ours, and words hold no query syntax.
-pub(crate) fn query_in(text: &str, columns: &[(&str, u32)]) -> Option<String> {
-    let terms = terms(&words(text));
-    if terms.is_empty() || columns.is_empty() {
-        return None;
-    }
-    let mut parts = Vec::with_capacity(terms.len() * columns.len());
-    for term in &terms {
-        for (column, boost) in columns {
-            parts.push(format!("{column}:\"{term}\"^{boost}"));
-        }
-    }
-    Some(parts.join(" OR "))
 }
 
 #[cfg(test)]

@@ -60,6 +60,7 @@ impl Method for Like {
             artists,
             albums,
             tracks,
+            merged: None,
         }
     }
 

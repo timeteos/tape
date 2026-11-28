@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, BackHandler, Image, Keyboard, Pressable, SectionList, View } from "react-native";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { ActivityIndicator, BackHandler, FlatList, Image, Keyboard, Pressable, View } from "react-native";
 import { Text, TextInput } from "@/src/components/Text";
-import Svg, { Circle, Path } from "react-native-svg";
 
 import { albumSubject, CatalogMenu, menuAt, trackSubject, type MenuTarget } from "@/src/components/CatalogMenu";
 import CatalogPage, { useShownPage, type CatalogPageTarget } from "@/src/components/CatalogPage";
@@ -10,30 +9,11 @@ import { PageLayers } from "@/src/components/PageLayer";
 import ScreenHeader from "@/src/components/ScreenHeader";
 import { tapeMobileClient } from "@/src/tape/client";
 import { useTabFocus, useTabRoot } from "@/src/tape/useTabFocus";
-import type { SearchDto, TrackRowDto } from "@/src/tape/types";
+import type { SearchDto, SearchResultDto, TrackRowDto } from "@/src/tape/types";
 import { errorMessage, imageUri, useAppSnapshot } from "@/src/tape/useAppSnapshot";
-import { makeStyles, useColors } from "@/src/components/theme";
+import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
-/** A section shows this many results until it is expanded (as on desktop). */
-const PREVIEW_ITEMS = 5;
-
-type SectionKind = "artists" | "albums" | "tracks";
-const SECTIONS: { kind: SectionKind; title: string }[] = [
-  { kind: "artists", title: "Artists" },
-  { kind: "albums", title: "Albums" },
-  { kind: "tracks", title: "Tracks" },
-];
-
-type Row =
-  | { kind: "artist"; item: SearchDto["artists"][number] }
-  | { kind: "album"; item: SearchDto["albums"][number] }
-  | { kind: "track"; item: SearchDto["tracks"][number] }
-  | { kind: "more"; section: SectionKind; hidden: number };
-
-type ResultSection = { kind: SectionKind; title: string; data: Row[] };
-
-const EMPTY_SEARCH: SearchDto = { query: "", artists: [], albums: [], tracks: [] };
-const NONE_EXPANDED: readonly SectionKind[] = [];
+const EMPTY_SEARCH: SearchDto = { query: "", results: [], history: [] };
 
 export default function SearchScreen() {
   const colors = useColors();
@@ -44,11 +24,6 @@ export default function SearchScreen() {
   const [text, setText] = useState("");
   const [typing, setTyping] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  // The sections expanded, for the answer to `query` only.
-  const [expanded, setExpanded] = useState<{ query: string; sections: SectionKind[] }>({
-    query: "",
-    sections: [],
-  });
   const [page, setPage] = useState<CatalogPageTarget | null>(null);
   const [menu, setMenu] = useState<MenuTarget | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
@@ -64,8 +39,10 @@ export default function SearchScreen() {
 
   // The app answers the text typed last; an answer to another text is stale.
   const answer = app?.search ?? EMPTY_SEARCH;
-  const pending = text !== "" && answer.query !== text;
-  const shown = text === "" ? EMPTY_SEARCH : answer;
+  const showingHistory = text === "";
+  const pending = !showingHistory && answer.query !== text;
+  const results = showingHistory ? answer.history : answer.results;
+  const hasResults = results.length > 0;
 
   // The status error when a search was sent: a new one appearing while the
   // answer is awaited is that search's failure.
@@ -94,10 +71,9 @@ export default function SearchScreen() {
     search(next);
   };
 
-  // A new answer shows each section folded, as on desktop.
-  const expandedNow = expanded.query === answer.query ? expanded.sections : NONE_EXPANDED;
-  const sections = useMemo(() => resultSections(shown, expandedNow), [shown, expandedNow]);
-  const hasResults = sections.length > 0;
+  const clearHistory = () => {
+    tapeMobileClient.clearSearchHistory().catch((error) => setSearchError(errorMessage(error)));
+  };
 
   // --- Album and artist pages ---------------------------------------------
   // Search results have their own view. Closing a detail page restores the
@@ -149,22 +125,22 @@ export default function SearchScreen() {
     return () => subscription.remove();
   }, [closePage, focused, page, album]);
 
-  const activate = (row: Row) => {
-    switch (row.kind) {
+  const activate = (item: SearchResultDto) => {
+    tapeMobileClient
+      .recordSearchHistory(item.kind, item.id)
+      .catch((error) => setSearchError(errorMessage(error)));
+    switch (item.kind) {
       case "artist":
-        openPage({ kind: "artist", id: row.item.id, title: row.item.name });
+        openPage({ kind: "artist", id: item.id, title: item.name });
         break;
       case "album":
-        openPage({ kind: "album", id: row.item.id, title: row.item.title });
+        openPage({ kind: "album", id: item.id, title: item.title });
         break;
       case "track":
         // Every track opens its album, including the unknown-album group.
         openPage(
-          { kind: "album", id: row.item.albumId, title: row.item.title, highlightTrackId: row.item.id },
+          { kind: "album", id: item.albumId, title: item.title, highlightTrackId: item.id },
         );
-        break;
-      case "more":
-        setExpanded({ query: answer.query, sections: [...expandedNow, row.section] });
         break;
     }
   };
@@ -220,10 +196,7 @@ export default function SearchScreen() {
             <ScreenHeader title="Search" />
             <View style={styles.searchRow}>
             <View style={styles.searchBar}>
-              <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
-                <Circle cx={11} cy={11} r={7} stroke={colors.muted} strokeWidth={2} />
-                <Path d="M16.5 16.5L21 21" stroke={colors.muted} strokeWidth={2} strokeLinecap="round" />
-              </Svg>
+              <SharedIcon name="search" size={18} color={colors.muted} />
               <TextInput
                 ref={inputRef}
                 value={text}
@@ -252,9 +225,7 @@ export default function SearchScreen() {
                   }}
                   style={styles.clearButton}
                 >
-                  <Svg width={12} height={12} viewBox="0 0 24 24" fill="none">
-                    <Path d="M6 6l12 12M18 6L6 18" stroke={colors.background} strokeWidth={3} strokeLinecap="round" />
-                  </Svg>
+                  <SharedIcon name="close" size={11} color={colors.background} />
                 </Pressable>
               ) : null}
             </View>
@@ -263,11 +234,11 @@ export default function SearchScreen() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Hide the keyboard"
-                hitSlop={8}
+                hitSlop={6}
                 onPress={() => Keyboard.dismiss()}
-                style={({ pressed }) => [styles.doneButton, pressed && styles.pressed]}
+                style={({ pressed }) => [styles.dismissButton, pressed && styles.dismissButtonPressed]}
               >
-                <Text style={styles.doneText}>Done</Text>
+                <SharedIcon name="close" size={18} color={colors.text} />
               </Pressable>
             ) : null}
             </View>
@@ -277,18 +248,30 @@ export default function SearchScreen() {
             ) : null}
 
             {hasResults ? (
-              <SectionList
-                sections={sections}
+              <FlatList
+                data={results}
                 keyExtractor={rowKey}
                 keyboardShouldPersistTaps="handled"
                 keyboardDismissMode="on-drag"
-                stickySectionHeadersEnabled={false}
                 contentContainerStyle={styles.listContent}
                 style={pending ? styles.stale : null}
-                renderSectionHeader={({ section }) => (
-                  <Text style={styles.sectionTitle}>{section.title}</Text>
-                )}
-                renderItem={({ item }) => <ResultRow row={item} onPress={activate} onMenu={setMenu} />}
+                ListHeaderComponent={
+                  showingHistory ? (
+                    <View style={styles.historyHeader}>
+                      <Text style={styles.historyTitle}>Recent</Text>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Clear recent searches"
+                        hitSlop={8}
+                        onPress={clearHistory}
+                        style={({ pressed }) => pressed && styles.pressed}
+                      >
+                        <Text style={styles.historyClear}>Clear</Text>
+                      </Pressable>
+                    </View>
+                  ) : undefined
+                }
+                renderItem={({ item }) => <ResultRow item={item} onPress={activate} onMenu={setMenu} />}
               />
             ) : (
               <Pressable accessible={false} onPress={() => Keyboard.dismiss()} style={styles.centered}>
@@ -330,91 +313,110 @@ export default function SearchScreen() {
   );
 }
 
-function resultSections(search: SearchDto, expanded: readonly SectionKind[]): ResultSection[] {
-  const rowsOf = (kind: SectionKind): Row[] => {
-    switch (kind) {
-      case "artists":
-        return search.artists.map((item) => ({ kind: "artist", item }));
-      case "albums":
-        return search.albums.map((item) => ({ kind: "album", item }));
-      case "tracks":
-        return search.tracks.map((item) => ({ kind: "track", item }));
-    }
-  };
-  return SECTIONS.flatMap(({ kind, title }) => {
-    const rows = rowsOf(kind);
-    if (rows.length === 0) return [];
-    const shown = expanded.includes(kind) ? rows : rows.slice(0, PREVIEW_ITEMS);
-    const data: Row[] =
-      shown.length < rows.length
-        ? [...shown, { kind: "more", section: kind, hidden: rows.length - shown.length }]
-        : shown;
-    return [{ kind, title, data }];
-  });
+function rowKey(item: SearchResultDto) {
+  return `${item.kind}:${item.id}`;
 }
 
-function rowKey(row: Row) {
-  return row.kind === "more" ? `more:${row.section}` : `${row.kind}:${row.item.id}`;
+function formatTrackDuration(seconds: number): string | null {
+  if (seconds <= 0) return null;
+  const minutes = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${minutes}:${String(secs).padStart(2, "0")}`;
+}
+
+function joinDetail(parts: (string | number | null | undefined)[]): string {
+  const nonEmpty = parts
+    .map((p) => (p == null ? "" : String(p)))
+    .filter((p) => p.length > 0);
+  return nonEmpty.length > 0 ? ` · ${nonEmpty.join(" · ")}` : "";
 }
 
 /** A result: a tap opens it; a long press on an album or a track opens its menu. */
 function ResultRow({
-  row,
+  item,
   onPress,
   onMenu,
 }: {
-  row: Row;
-  onPress: (row: Row) => void;
+  item: SearchResultDto;
+  onPress: (item: SearchResultDto) => void;
   onMenu: (menu: MenuTarget) => void;
 }) {
   const colors = useColors();
   const styles = useStyles();
-  if (row.kind === "more") {
-    return (
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => onPress(row)}
-        style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-      >
-        <Text style={styles.moreText}>Show {row.hidden} more…</Text>
-      </Pressable>
-    );
-  }
 
-  const [title, detail, artwork] =
-    row.kind === "artist"
-      ? [row.item.name, "Artist", null]
-      : row.kind === "album"
-        ? [row.item.title, row.item.artist, row.item.artworkPath]
-        : [row.item.title, row.item.artist, row.item.artworkPath];
+  const title = item.kind === "artist" ? item.name : item.title;
+  const kindLabel = item.kind === "artist" ? "Artist" : item.kind === "album" ? "Album" : "Track";
+  const detailRest =
+    item.kind === "artist"
+      ? ""
+      : item.kind === "album"
+        ? joinDetail([item.artist, item.year])
+        : joinDetail([item.artist, item.album]);
+
+  const duration = item.kind === "track" ? formatTrackDuration(item.durationSeconds) : null;
+  const accessibilityLabel =
+    item.kind === "track"
+      ? `${title || "Unknown"}, track by ${item.artist}${duration ? `, ${duration}` : ""}`
+      : `${title || "Unknown"}, ${kindLabel}${detailRest}`;
+
+  const rowKindStyle =
+    item.kind === "album"
+      ? styles.albumRow
+      : item.kind === "artist"
+        ? styles.artistRow
+        : styles.trackRow;
 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${title}, ${detail}`}
-      onPress={() => onPress(row)}
+      accessibilityLabel={accessibilityLabel}
+      onPress={() => onPress(item)}
       onLongPress={
-        row.kind === "album"
-          ? (event) => onMenu(menuAt(albumSubject(row.item.id, row.item.title, row.item.artist, row.item.artworkPath), event))
-          : row.kind === "track"
-            ? (event) => onMenu(menuAt(trackSubject(row.item), event))
+        item.kind === "album"
+          ? (event) => onMenu(menuAt(albumSubject(item.id, item.title, item.artist, item.artworkPath), event))
+          : item.kind === "track"
+            ? (event) => onMenu(menuAt(trackSubject(item), event))
             : undefined
       }
-      style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.row, rowKindStyle, pressed && styles.rowPressed]}
     >
-      {row.kind === "artist" ? (
-        <View style={[styles.thumb, styles.artistThumb]}>
-          <SharedIcon name="person" size={18} color={colors.secondary} />
-        </View>
-      ) : artwork ? (
-        <Image source={{ uri: imageUri(artwork) }} style={styles.thumb} />
-      ) : (
-        <View style={styles.thumb} />
-      )}
-      <View style={styles.rowText}>
-        <Text numberOfLines={1} style={styles.rowTitle}>{title || "Unknown"}</Text>
-        <Text numberOfLines={1} style={styles.rowDetail}>{detail}</Text>
+      <View style={styles.slot}>
+        {item.kind === "artist" ? (
+          <View style={styles.artistThumb}>
+            <SharedIcon name="person" size={20} color={colors.secondary} />
+          </View>
+        ) : item.kind === "album" ? (
+          item.artworkPath ? (
+            <Image source={{ uri: imageUri(item.artworkPath) }} style={styles.albumThumb} />
+          ) : (
+            <View style={styles.albumFallback}>
+              <SharedIcon name="library" size={22} color={colors.muted} />
+            </View>
+          )
+        ) : item.artworkPath ? (
+          <Image source={{ uri: imageUri(item.artworkPath) }} style={styles.trackThumb} />
+        ) : (
+          <View style={styles.trackFallback}>
+            <SharedIcon name="library" size={14} color={colors.muted} />
+          </View>
+        )}
       </View>
+      <View style={styles.rowText}>
+        <Text numberOfLines={1} style={styles.rowTitle}>
+          {title || "Unknown"}
+        </Text>
+        <Text numberOfLines={1} style={styles.rowDetail}>
+          <Text style={styles.rowKind}>{kindLabel}</Text>
+          {detailRest}
+        </Text>
+      </View>
+      {item.kind === "track" ? (
+        duration != null ? (
+          <Text style={styles.duration}>{duration}</Text>
+        ) : null
+      ) : (
+        <SharedIcon name="chevron" size={16} color={colors.faint} />
+      )}
     </Pressable>
   );
 }
@@ -425,25 +427,33 @@ const useStyles = makeStyles((colors) => ({
   searchRow: {
     alignItems: "center",
     flexDirection: "row",
-    gap: 4,
+    gap: 10,
     marginBottom: 12,
-    paddingLeft: 16,
-    paddingRight: 6,
+    paddingHorizontal: 16,
   },
   searchBar: {
     alignItems: "center",
     backgroundColor: colors.raised,
     borderColor: colors.line,
-    borderRadius: 10,
+    borderRadius: 22,
     borderWidth: 1,
     flex: 1,
     flexDirection: "row",
     gap: 8,
-    marginRight: 10,
-    paddingHorizontal: 12,
+    minHeight: 44,
+    paddingHorizontal: 14,
   },
-  doneButton: { justifyContent: "center", minHeight: 44, paddingHorizontal: 10, marginLeft: -10 },
-  doneText: { color: colors.accent, fontSize: 16, fontWeight: "600" },
+  dismissButton: {
+    alignItems: "center",
+    backgroundColor: colors.raised,
+    borderColor: colors.line,
+    borderRadius: 22,
+    borderWidth: 1,
+    height: 44,
+    justifyContent: "center",
+    width: 44,
+  },
+  dismissButtonPressed: { backgroundColor: colors.active },
   input: { flex: 1, color: colors.text, fontSize: 16, minHeight: 44, paddingVertical: 8 },
   clearButton: {
     alignItems: "center",
@@ -455,31 +465,64 @@ const useStyles = makeStyles((colors) => ({
   },
   banner: { paddingHorizontal: 16, paddingBottom: 8 },
   listContent: { paddingBottom: 24 },
-  stale: { opacity: 0.6 },
-  sectionTitle: {
-    color: colors.muted,
-    fontSize: 12,
-    fontWeight: "600",
-    letterSpacing: 0.6,
+  historyHeader: {
+    alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "space-between",
+    paddingBottom: 6,
     paddingHorizontal: 16,
-    paddingBottom: 4,
-    paddingTop: 14,
-    textTransform: "uppercase",
+    paddingTop: 4,
   },
+  historyTitle: { color: colors.text, fontSize: 18, fontWeight: "700" },
+  historyClear: { color: colors.accent, fontSize: 15, fontWeight: "500" },
+  stale: { opacity: 0.6 },
   row: {
     alignItems: "center",
     flexDirection: "row",
-    gap: 12,
-    minHeight: 56,
+    gap: 14,
     paddingHorizontal: 16,
-    paddingVertical: 8,
   },
-  thumb: { backgroundColor: colors.raised, borderRadius: 6, height: 40, width: 40 },
-  artistThumb: { alignItems: "center", borderRadius: 20, justifyContent: "center" },
-  rowText: { flex: 1, minWidth: 0, gap: 2 },
-  rowTitle: { color: colors.text, fontSize: 15 },
-  rowDetail: { color: colors.muted, fontSize: 12 },
-  moreText: { color: colors.secondary, fontSize: 14, paddingLeft: 52 },
+  albumRow: { minHeight: 72, paddingVertical: 10 },
+  artistRow: { minHeight: 62, paddingVertical: 9 },
+  trackRow: { minHeight: 54, paddingVertical: 8 },
+  rowPressed: { backgroundColor: colors.active },
+  slot: { alignItems: "center", justifyContent: "center", width: 52 },
+  artistThumb: {
+    alignItems: "center",
+    backgroundColor: colors.raised,
+    borderRadius: 22,
+    height: 44,
+    justifyContent: "center",
+    width: 44,
+  },
+  albumThumb: { backgroundColor: colors.raised, borderRadius: 6, height: 52, width: 52 },
+  albumFallback: {
+    alignItems: "center",
+    backgroundColor: colors.raised,
+    borderRadius: 6,
+    height: 52,
+    justifyContent: "center",
+    width: 52,
+  },
+  trackThumb: { backgroundColor: colors.raised, borderRadius: 4, height: 34, width: 34 },
+  trackFallback: {
+    alignItems: "center",
+    backgroundColor: colors.raised,
+    borderRadius: 4,
+    height: 34,
+    justifyContent: "center",
+    width: 34,
+  },
+  duration: {
+    color: colors.faint,
+    fontFamily: fonts.mono,
+    fontSize: 12,
+    fontVariant: ["tabular-nums"],
+  },
+  rowText: { flex: 1, minWidth: 0, gap: 3 },
+  rowTitle: { color: colors.text, fontSize: 16 },
+  rowKind: { color: colors.faint },
+  rowDetail: { color: colors.muted, fontSize: 13 },
   title: { color: colors.text, fontSize: 16, fontWeight: "600" },
   muted: { color: colors.muted, fontSize: 14, textAlign: "center" },
   error: { color: colors.error, fontSize: 13 },

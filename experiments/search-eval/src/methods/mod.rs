@@ -1,6 +1,7 @@
 //! The methods under test. Adding one is one line in [`all`].
 
 use crate::library::{ItemId, Library};
+use crate::queries::Section;
 use crate::text::{AsciiWords, FoldedWords, JoinedWords};
 
 pub mod like;
@@ -13,21 +14,29 @@ pub mod turso;
 #[cfg(feature = "turso")]
 pub mod turso_trigram;
 
-/// What the UI would show for a query, best first in each section.
+/// What the UI would show for a query, best first in each section (or as one
+/// merged list when `merged` is `Some`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Results {
     pub artists: Vec<ItemId>,
     pub albums: Vec<ItemId>,
     pub tracks: Vec<ItemId>,
+    pub merged: Option<Vec<(Section, ItemId)>>,
 }
 
 impl Results {
     pub fn is_empty(&self) -> bool {
-        self.artists.is_empty() && self.albums.is_empty() && self.tracks.is_empty()
+        match &self.merged {
+            Some(list) => list.is_empty(),
+            None => self.artists.is_empty() && self.albums.is_empty() && self.tracks.is_empty(),
+        }
     }
 
     pub fn total(&self) -> usize {
-        self.artists.len() + self.albums.len() + self.tracks.len()
+        match &self.merged {
+            Some(list) => list.len(),
+            None => self.artists.len() + self.albums.len() + self.tracks.len(),
+        }
     }
 }
 
@@ -85,6 +94,8 @@ pub fn all() -> Vec<Box<dyn Method>> {
         methods.push(Box::new(TursoTrigram::new(Rank::Containment)));
         methods.push(Box::new(TursoTrigram::one_index(Rank::Bm25)));
         methods.push(Box::new(TursoTrigram::one_index(Rank::Cut(50))));
+        methods.push(Box::new(TursoTrigram::unified(Rank::Bm25)));
+        methods.push(Box::new(TursoTrigram::unified(Rank::Cut(50))));
     }
     methods
 }

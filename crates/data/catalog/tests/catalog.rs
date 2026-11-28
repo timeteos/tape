@@ -1922,7 +1922,13 @@ async fn catalog_to_search() -> Catalog {
 /// The titles of all the tracks a search finds, sorted.
 async fn found_titles(catalog: &Catalog, text: &str) -> Vec<String> {
     let found = catalog.search(text, 1000).await.unwrap();
-    let mut titles: Vec<_> = found.tracks.into_iter().map(|track| track.title).collect();
+    let mut titles: Vec<_> = found
+        .into_iter()
+        .filter_map(|hit| match hit {
+            tape_catalog::SearchResult::Track(track) => Some(track.title),
+            _ => None,
+        })
+        .collect();
     titles.sort();
     titles
 }
@@ -1981,27 +1987,70 @@ async fn a_search_finds_the_tracks_whose_names_share_its_trigrams() {
     }
 }
 
-fn artist_names(results: &tape_catalog::SearchResults) -> Vec<&str> {
-    results.artists.iter().map(|a| a.name.as_str()).collect()
+fn artist_names(results: &[tape_catalog::SearchResult]) -> Vec<&str> {
+    results
+        .iter()
+        .filter_map(|hit| match hit {
+            tape_catalog::SearchResult::Artist(a) => Some(a.name.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
-fn album_titles(results: &tape_catalog::SearchResults) -> Vec<&str> {
-    results.albums.iter().map(|a| a.title.as_str()).collect()
+fn album_titles(results: &[tape_catalog::SearchResult]) -> Vec<&str> {
+    results
+        .iter()
+        .filter_map(|hit| match hit {
+            tape_catalog::SearchResult::Album(a) => Some(a.title.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
-fn track_titles(results: &tape_catalog::SearchResults) -> Vec<&str> {
-    results.tracks.iter().map(|t| t.title.as_str()).collect()
+fn track_titles(results: &[tape_catalog::SearchResult]) -> Vec<&str> {
+    results
+        .iter()
+        .filter_map(|hit| match hit {
+            tape_catalog::SearchResult::Track(t) => Some(t.title.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn found_tracks(results: &[tape_catalog::SearchResult]) -> Vec<&tape_catalog::FoundTrack> {
+    results
+        .iter()
+        .filter_map(|hit| match hit {
+            tape_catalog::SearchResult::Track(t) => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+fn found_albums(results: &[tape_catalog::SearchResult]) -> Vec<&tape_catalog::FoundAlbum> {
+    results
+        .iter()
+        .filter_map(|hit| match hit {
+            tape_catalog::SearchResult::Album(a) => Some(a),
+            _ => None,
+        })
+        .collect()
 }
 
 #[tokio::test]
 async fn a_search_finds_artists_albums_and_tracks_with_accents_folded() {
     let catalog = catalog_to_search().await;
     let found = catalog.search("bjork", 50).await.unwrap();
+    // Exact primary match on the artist comes first in the merged list.
+    assert!(matches!(
+        found.first(),
+        Some(tape_catalog::SearchResult::Artist(a)) if a.name == "Björk"
+    ));
     assert_eq!(artist_names(&found), ["Björk"]);
     let mut albums = album_titles(&found);
     albums.sort_unstable();
     assert_eq!(albums, ["Homogenic", "Vespertine"]);
-    assert!(found.albums.iter().all(|a| a.artist == "Björk"));
+    assert!(found_albums(&found).iter().all(|a| a.artist == "Björk"));
     let mut tracks = track_titles(&found);
     tracks.sort_unstable();
     assert_eq!(tracks, ["Hidden Place", "Jóga", "Pagan Poetry"]);
@@ -2013,7 +2062,7 @@ async fn a_search_takes_half_typed_words_and_typos() {
     let found = catalog.search("radioh", 50).await.unwrap();
     assert_eq!(artist_names(&found), ["Radiohead"]);
     assert_eq!(album_titles(&found), ["OK Computer"]);
-    assert_eq!(found.tracks.len(), 3);
+    assert_eq!(found_tracks(&found).len(), 3);
 
     let found = catalog.search("radohead", 50).await.unwrap();
     assert_eq!(artist_names(&found), ["Radiohead"]);
@@ -2021,7 +2070,7 @@ async fn a_search_takes_half_typed_words_and_typos() {
 }
 
 #[tokio::test]
-async fn an_album_artist_finds_the_album_but_is_not_listed_as_an_artist() {
+async fn an_album_artist_finds_the_artist_album_and_track() {
     let catalog = memory_catalog(LAPTOP).await;
     catalog
         .register_tracks(vec![NewTrack {
@@ -2034,9 +2083,9 @@ async fn an_album_artist_finds_the_album_but_is_not_listed_as_an_artist() {
         .await
         .unwrap();
     let found = catalog.search("baobab", 50).await.unwrap();
-    assert!(found.artists.is_empty());
+    assert_eq!(artist_names(&found), ["Orchestra Baobab"]);
     assert_eq!(album_titles(&found), ["Night Sessions"]);
-    assert_eq!(found.albums[0].artist, "Orchestra Baobab");
+    assert_eq!(found_albums(&found)[0].artist, "Orchestra Baobab");
     assert_eq!(track_titles(&found), ["Duet"]);
 }
 
@@ -2053,10 +2102,10 @@ async fn a_track_without_an_album_adds_no_album() {
         .unwrap();
     let found = catalog.search("standalone", 50).await.unwrap();
     assert_eq!(track_titles(&found), ["Standalone Song"]);
-    assert!(found.albums.is_empty());
+    assert!(album_titles(&found).is_empty());
     let found = catalog.search("lonely", 50).await.unwrap();
     assert_eq!(artist_names(&found), ["Lonely Artist"]);
-    assert!(found.albums.is_empty());
+    assert!(album_titles(&found).is_empty());
 }
 
 #[tokio::test]
@@ -2071,16 +2120,17 @@ async fn a_search_ranks_the_exact_name_first_and_respects_the_limit() {
     }
     catalog.register_tracks(tracks).await.unwrap();
     let found = catalog.search("tet", 50).await.unwrap();
+    assert!(matches!(
+        found.first(),
+        Some(tape_catalog::SearchResult::Artist(a)) if a.name == "Tet"
+    ));
     assert_eq!(artist_names(&found).first(), Some(&"Tet"));
     assert_eq!(album_titles(&found).first(), Some(&"Short"));
 
     let found = catalog.search("tet", 3).await.unwrap();
-    assert!(found.tracks.len() <= 3);
-    assert!(found.artists.len() <= 3);
-    assert!(found.albums.len() <= 3);
-    assert_eq!(found.tracks.len(), 3);
+    assert_eq!(found.len(), 3);
     assert_eq!(artist_names(&found).first(), Some(&"Tet"));
-    assert!(catalog.search("tet", 0).await.unwrap().tracks.is_empty());
+    assert!(catalog.search("tet", 0).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -2088,32 +2138,29 @@ async fn a_search_of_a_blank_text_finds_nothing() {
     let catalog = catalog_to_search().await;
     for text in ["", "   ", "!?"] {
         let found = catalog.search(text, 50).await.unwrap();
-        assert!(found.artists.is_empty() && found.albums.is_empty() && found.tracks.is_empty());
+        assert!(found.is_empty());
     }
 }
 
 #[tokio::test]
 async fn an_edited_track_is_found_by_its_new_names_and_not_its_old_ones() {
     let catalog = catalog_to_search().await;
-    let track = catalog.search("airbag", 50).await.unwrap().tracks.remove(0);
+    let track = found_tracks(&catalog.search("airbag", 50).await.unwrap())[0].clone();
     assert_eq!(track.title, "Airbag");
     let id = ops::TrackId::try_from(&track.id).unwrap();
 
     catalog
-        .set_track_field(
-            &track.id,
-            TrackValue::Title("Subterranean Homesick Alien".into()),
-        )
+        .set_track_field(&track.id, TrackValue::Title("Exit Music".into()))
         .await
         .unwrap();
-    let by_new = catalog.search("subterranean", 50).await.unwrap().tracks;
+    let results = catalog.search("exit", 50).await.unwrap();
+    let by_new = found_tracks(&results);
     assert_eq!(by_new.len(), 1);
     assert_eq!(by_new[0].id, track.id);
     let by_old = found_titles(&catalog, "airbag").await;
     assert!(
-        !by_old
-            .iter()
-            .any(|title| title == "Subterranean Homesick Alien")
+        !by_old.iter().any(|title| title == "Exit Music"),
+        "airbag found: {by_old:?}"
     );
 
     // Names the track is listed under, and the ids that derive from them.
@@ -2134,15 +2181,9 @@ async fn an_edited_track_is_found_by_its_new_names_and_not_its_old_ones() {
     assert_eq!(edited.artist_id.0, "artist:Radiohead");
     assert_eq!(edited.album_id.0, "Various Artists\0Compilation of Aliens");
     for query in ["various", "compilation"] {
-        let ids: Vec<_> = catalog
-            .search(query, 50)
-            .await
-            .unwrap()
-            .tracks
-            .into_iter()
-            .map(|found| found.id)
-            .collect();
-        assert!(ids.contains(&track.id), "{query}");
+        let found = catalog.search(query, 50).await.unwrap();
+        let ids: Vec<_> = found_tracks(&found).into_iter().map(|t| &t.id).collect();
+        assert!(ids.contains(&&track.id), "{query}: {found:?}");
     }
     // The album is the new one, alone, and the old one lost a track.
     let groups = catalog.album_groups(AlbumGroupQuery::new()).await.unwrap();
@@ -2158,7 +2199,8 @@ async fn an_edited_track_is_found_by_its_new_names_and_not_its_old_ones() {
         .unwrap();
     assert_eq!(old_album.track_count, 2);
 
-    // Clearing the album artist and the album takes the track back.
+    // Clearing the album artist and the album takes the track back, and prunes
+    // the now-empty album and album artist from search.
     catalog
         .clear_track_field(&track.id, TrackField::AlbumArtist)
         .await
@@ -2170,19 +2212,17 @@ async fn an_edited_track_is_found_by_its_new_names_and_not_its_old_ones() {
     let cleared = catalog.track(&track.id).await.unwrap().unwrap();
     assert_eq!(cleared.album, None);
     assert_eq!(cleared.album_artist, None);
-    let by_credit = catalog.search("various", 50).await.unwrap().tracks;
-    assert!(by_credit.iter().all(|found| found.id != track.id));
+    let by_credit = catalog.search("various", 50).await.unwrap();
+    assert!(found_tracks(&by_credit).iter().all(|found| found.id != track.id));
+    assert!(!artist_names(&by_credit).contains(&"Various Artists"));
+    let by_album = catalog.search("compilation", 50).await.unwrap();
+    assert!(!album_titles(&by_album).contains(&"Compilation of Aliens"));
 }
 
 #[tokio::test]
 async fn a_deleted_track_is_not_found() {
     let catalog = catalog_to_search().await;
-    let track = catalog
-        .search("paranoid", 50)
-        .await
-        .unwrap()
-        .tracks
-        .remove(0);
+    let track = found_tracks(&catalog.search("paranoid", 50).await.unwrap())[0].clone();
     assert_eq!(track.title, "Paranoid Android");
     catalog.delete_track(&track.id).await.unwrap();
     let found = found_titles(&catalog, "paranoid").await;
@@ -3092,11 +3132,11 @@ async fn blank_artist_variants_share_one_browsing_identity() {
     assert_eq!(known.track_count, 3);
     assert_eq!(known.artist_id.as_ref(), Some(&unknown.id));
     let found = catalog.search("Named album", 20).await.unwrap();
-    assert_eq!(found.albums.len(), 1);
-    assert_eq!(found.albums[0].id, known.album_id);
+    let albums = found_albums(&found);
+    assert_eq!(albums.len(), 1);
+    assert_eq!(albums[0].id, known.album_id);
     assert!(
-        found
-            .tracks
+        found_tracks(&found)
             .iter()
             .filter(|track| ids[..3].contains(&track.id))
             .all(|track| track.album_id == known.album_id)
@@ -3164,8 +3204,9 @@ async fn virtual_albums_keep_loose_artwork_and_edit_navigation_correct() {
         "nonbreaking space is a literal name under the shared whitespace rule"
     );
     let found = catalog.search("artwork", 20).await.unwrap();
+    let tracks = found_tracks(&found);
     for (index, id) in ids.iter().take(2).enumerate() {
-        let found = found.tracks.iter().find(|track| &track.id == id).unwrap();
+        let found = tracks.iter().find(|track| &track.id == id).unwrap();
         assert_eq!(found.album_id, row(index).album_id);
         assert!(catalog.album(&found.album_id).await.unwrap().is_some());
     }
@@ -3352,7 +3393,7 @@ async fn previous_schema_is_rejected_without_legacy_support() {
         .unwrap();
     drop(catalog);
     match Catalog::open(path).await {
-        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 26")),
+        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 27")),
         _ => panic!("schema 23 must require recreating the library"),
     }
 }
@@ -3482,10 +3523,8 @@ async fn names_sort_without_their_article_and_the_the_is_ordinary() {
     for text in ["the", "the the", "The The", "t", "the cure"] {
         catalog.search(text, 50).await.unwrap();
     }
-    assert_eq!(
-        catalog.search("the the", 50).await.unwrap().tracks[0].title,
-        "Infected"
-    );
+    let found = catalog.search("the the", 50).await.unwrap();
+    assert_eq!(found_tracks(&found)[0].title, "Infected");
 }
 
 /// The first three tracks have a tag,
@@ -3796,4 +3835,156 @@ async fn reopening_recreates_the_disposable_download_cache() {
     let catalog = Catalog::open(path).await.unwrap();
     catalog.set_downloading(&[]).await.unwrap();
     assert_eq!(catalog.device_id(), LAPTOP);
+}
+
+#[tokio::test]
+async fn search_history_keeps_last_ten_clicked_items_newest_first_and_survives_rebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let catalog = Catalog::create(common::config(LAPTOP, &path))
+        .await
+        .unwrap();
+
+    // Register 12 distinct tracks so we can test capping at 10.
+    let tracks: Vec<_> = (1..=12u8)
+        .map(|i| new_track(&format!("Song {i:02}"), &format!("Album {i:02}"), i))
+        .collect();
+    let track_ids = catalog.register_tracks(tracks).await.unwrap();
+    let albums = catalog.album_groups(Default::default()).await.unwrap();
+    let artists = catalog.artists(Default::default()).await.unwrap();
+
+    let first_artist = tape_catalog::SearchItem::Artist(artists[0].id.clone());
+    let first_album = tape_catalog::SearchItem::Album(albums[0].album_id.clone());
+
+    // Record artist, album, then 10 tracks -> 12 total, oldest 2 (artist & album) dropped.
+    catalog.record_search_history(&first_artist).await.unwrap();
+    catalog.record_search_history(&first_album).await.unwrap();
+    for track_id in &track_ids[..10] {
+        catalog
+            .record_search_history(&tape_catalog::SearchItem::Track(track_id.clone()))
+            .await
+            .unwrap();
+    }
+
+    let history = catalog.search_history().await.unwrap();
+    assert_eq!(history.len(), 10);
+    // Newest first: Song 10 down to Song 01.
+    assert!(matches!(
+        &history[0],
+        tape_catalog::SearchResult::Track(t) if t.id == track_ids[9]
+    ));
+    assert!(matches!(
+        &history[9],
+        tape_catalog::SearchResult::Track(t) if t.id == track_ids[0]
+    ));
+
+    // Re-clicking an existing item promotes it to the top without creating duplicates.
+    catalog
+        .record_search_history(&tape_catalog::SearchItem::Track(track_ids[0].clone()))
+        .await
+        .unwrap();
+    let history = catalog.search_history().await.unwrap();
+    assert_eq!(history.len(), 10);
+    assert!(matches!(
+        &history[0],
+        tape_catalog::SearchResult::Track(t) if t.id == track_ids[0]
+    ));
+
+    // Recording an artist and an album pushes out the two oldest tracks.
+    catalog.record_search_history(&first_artist).await.unwrap();
+    catalog.record_search_history(&first_album).await.unwrap();
+    let history = catalog.search_history().await.unwrap();
+    assert_eq!(history.len(), 10);
+    assert!(matches!(
+        &history[0],
+        tape_catalog::SearchResult::Album(a) if a.id == albums[0].album_id
+    ));
+    assert!(matches!(
+        &history[1],
+        tape_catalog::SearchResult::Artist(a) if a.id == artists[0].id
+    ));
+
+    // Deleting Album 01's only track skips both the track and the now-gone album.
+    catalog.delete_track(&track_ids[0]).await.unwrap();
+    let history = catalog.search_history().await.unwrap();
+    assert_eq!(history.len(), 8);
+    assert!(!history.iter().any(|item| matches!(
+        item,
+        tape_catalog::SearchResult::Track(t) if t.id == track_ids[0]
+    ) || matches!(
+        item,
+        tape_catalog::SearchResult::Album(a) if a.id == albums[0].album_id
+    )));
+
+    // Recording new clicks prunes dead rows so they don't eat into the 10 slots.
+    catalog
+        .record_search_history(&tape_catalog::SearchItem::Track(track_ids[10].clone()))
+        .await
+        .unwrap();
+    catalog
+        .record_search_history(&tape_catalog::SearchItem::Track(track_ids[11].clone()))
+        .await
+        .unwrap();
+    let history = catalog.search_history().await.unwrap();
+    assert_eq!(history.len(), 10);
+
+    // Search history survives projection rebuild and reopen.
+    catalog.rebuild().await.unwrap();
+    let history = catalog.search_history().await.unwrap();
+    assert_eq!(history.len(), 10);
+
+    // Clearing removes all rows; dropping the table and reopening recreates it.
+    catalog.clear_search_history().await.unwrap();
+    assert!(catalog.search_history().await.unwrap().is_empty());
+
+    catalog
+        .connection_for_tests()
+        .execute("DROP TABLE search_history", ())
+        .await
+        .unwrap();
+    drop(catalog);
+
+    let catalog = Catalog::open(path).await.unwrap();
+    assert!(catalog.search_history().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn named_album_by_artist_with_unknown_album_prefix_is_searchable() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let mut named = new_track("Opening", "Live Sessions", 110);
+    named.artist = "unknown-album:duo".into();
+    let mut loose = new_track("Loose Cut", "", 111);
+    loose.artist = "unknown-album:duo".into();
+    loose.album = None;
+    catalog.register_tracks(vec![named, loose]).await.unwrap();
+
+    for step in ["initial", "after rebuild"] {
+        let hits = catalog.search("Live Sessions", 16).await.unwrap();
+        assert!(
+            hits.iter().any(|hit| matches!(
+                hit,
+                tape_catalog::SearchResult::Album(a)
+                    if a.title == "Live Sessions" && a.artist == "unknown-album:duo"
+            )),
+            "expected named album to be indexed ({step}), got: {hits:?}"
+        );
+
+        let duo_hits = catalog.search("duo", 16).await.unwrap();
+        let albums: Vec<_> = duo_hits
+            .iter()
+            .filter_map(|hit| match hit {
+                tape_catalog::SearchResult::Album(a) => Some(a.title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            albums,
+            ["Live Sessions"],
+            "only the named album should be indexed ({step}), not the album-less group"
+        );
+
+        if step == "initial" {
+            catalog.rebuild().await.unwrap();
+        }
+    }
 }

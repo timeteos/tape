@@ -190,6 +190,20 @@ pub fn native_search(text: String) -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
+pub fn native_record_search_history(kind: String, id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeRecordSearchHistory", || {
+        with_bridge(|bridge| bridge.record_search_history(&kind, id))
+    })
+}
+
+#[uniffi::export]
+pub fn native_clear_search_history() -> MobileBridgeResult<()> {
+    run_catching("nativeClearSearchHistory", || {
+        with_bridge(|bridge| bridge.clear_search_history())
+    })
+}
+
+#[uniffi::export]
 pub fn native_show_home() -> MobileBridgeResult<()> {
     run_catching("nativeShowHome", || {
         with_bridge(|bridge| bridge.show_home())

@@ -1,14 +1,14 @@
 use gpui::prelude::*;
-use gpui::{MouseButton, ObjectFit, Pixels, Window, div, img, px, rems};
+use gpui::{FontWeight, MouseButton, ObjectFit, Pixels, Window, div, img, px};
+use tape_app::SearchResultViewModel;
 
 use crate::components::ui::{
     card, dialog_footer, dialog_header, h_flex, icon, modal_card, modal_layer, modal_layer_at,
-    primary_button, secondary_button, v_flex,
+    mono, primary_button, secondary_button, v_flex,
 };
 use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::root::overlays::{NewTag, SearchPalette};
-use crate::search_list::{Row, Section};
 use crate::theme::theme;
 
 /// The tallest the palette gets.
@@ -22,6 +22,55 @@ fn palette_top(window_height: Pixels) -> Pixels {
     ((window_height - px(PALETTE_HEIGHT)) / 2.).max(px(PALETTE_MARGIN))
 }
 
+fn format_track_duration(seconds: u32) -> Option<String> {
+    (seconds > 0).then(|| format!("{}:{:02}", seconds / 60, seconds % 60))
+}
+
+fn cover_box(
+    path: Option<&std::path::PathBuf>,
+    size: f32,
+    radius: f32,
+    fallback_icon_size: f32,
+) -> gpui::AnyElement {
+    let t = theme();
+    let fallback = move || {
+        div()
+            .size(px(size))
+            .rounded(px(radius))
+            .bg(t.artwork_fallback_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(Icon::BookCopy, fallback_icon_size, t.artwork_fallback_text))
+            .into_any_element()
+    };
+    match path {
+        Some(path) => div()
+            .size(px(size))
+            .rounded(px(radius))
+            .overflow_hidden()
+            .child(
+                img(path.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .with_fallback(fallback),
+            )
+            .into_any_element(),
+        None => fallback(),
+    }
+}
+
+fn join_detail(parts: &[Option<&str>]) -> String {
+    let mut out = String::new();
+    for part in parts.iter().flatten() {
+        if !part.is_empty() {
+            out.push_str(" · ");
+            out.push_str(part);
+        }
+    }
+    out
+}
+
 impl TapeRoot {
     /// The search palette: an input over the artists, albums and tracks the
     /// typed text finds. Enter, Up and Down are handled in `input.rs`.
@@ -32,18 +81,23 @@ impl TapeRoot {
         cx: &mut gpui::Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let rows = search.rows();
+        let input_empty = search.input.read(cx).text().is_empty();
+        let results = self.visible_search_items(search, input_empty);
+        let showing_history = input_empty && !results.is_empty();
         let list = v_flex()
             .id("search-palette-list")
             .flex_1()
             .min_h_0()
             .max_h(px(440.))
+            .py(px(6.))
+            .px(px(6.))
             .overflow_y_scroll()
             .track_scroll(&search.scroll)
             .children(
-                rows.iter()
+                results
+                    .iter()
                     .enumerate()
-                    .map(|(ix, row)| Self::render_search_row(search, ix, *row, cx)),
+                    .map(|(ix, item)| Self::render_search_row(search, ix, item, cx)),
             );
 
         let card = modal_card(550.)
@@ -57,8 +111,38 @@ impl TapeRoot {
                     .child(icon(Icon::MagnifyingGlass, 14., t.icon_muted))
                     .child(div().flex_1().min_w_0().child(search.input.clone())),
             )
-            .when(!rows.is_empty(), |card| {
+            .when(!results.is_empty(), |card| {
                 card.child(div().flex_none().h(px(1.)).bg(t.divider))
+                    .when(showing_history, |card| {
+                        card.child(
+                            h_flex()
+                                .w_full()
+                                .flex_none()
+                                .justify_between()
+                                .px(px(16.))
+                                .pt(px(8.))
+                                .pb(px(2.))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.text_faint)
+                                        .child("Recent"),
+                                )
+                                .child(
+                                    div()
+                                        .id("clear-search-history")
+                                        .text_xs()
+                                        .text_color(t.text_muted)
+                                        .hover(|s| s.text_color(t.text_primary))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.clear_search_history(cx);
+                                        }))
+                                        .child("Clear"),
+                                ),
+                        )
+                    })
                     .child(list)
             });
 
@@ -75,93 +159,95 @@ impl TapeRoot {
     fn render_search_row(
         search: &SearchPalette,
         ix: usize,
-        row: Row,
+        item: &SearchResultViewModel,
         cx: &mut gpui::Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let results = &search.results;
-        let (artwork, name, detail) = match row {
-            Row::Header(section) => {
-                return div()
-                    .px(px(12.))
-                    .pt(px(8.))
-                    .pb(px(4.))
-                    .text_size(rems(11. / 16.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(t.text_muted)
-                    .child(section.title())
+        let selected = search.selected == Some(ix);
+
+        let (row_height, leading, name, kind_label, detail_rest, trailing) = match item {
+            SearchResultViewModel::Artist(artist) => {
+                let badge = div()
+                    .size(px(36.))
+                    .rounded_full()
+                    .bg(t.bg_muted)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(Icon::Person, 18., t.icon_muted))
                     .into_any_element();
+                let chevron = Some(icon(Icon::ChevronRight, 14., t.icon_muted));
+                (50., badge, artist.name.clone(), "Artist", String::new(), chevron)
             }
-            Row::ShowMore { hidden, .. } => (None, format!("Show {hidden} more..."), String::new()),
-            Row::Item { section, index } => match section {
-                Section::Artists => {
-                    let artist = &results.artists[index];
-                    (None, artist.name.clone(), String::new())
-                }
-                Section::Albums => {
-                    let album = &results.albums[index];
-                    (
-                        album.artwork_path.clone(),
-                        album.title.clone(),
-                        album.artist.clone(),
-                    )
-                }
-                Section::Tracks => {
-                    let track = &results.tracks[index];
-                    (
-                        track.artwork_path.clone(),
-                        track.title.clone(),
-                        track.artist.clone(),
-                    )
-                }
-            },
-        };
-        let is_artist = matches!(
-            row,
-            Row::Item {
-                section: Section::Artists,
-                ..
+            SearchResultViewModel::Album(album) => {
+                let cover = cover_box(album.artwork_path.as_ref(), 44., 3., 18.);
+                let year = album.year.map(|y| y.to_string());
+                let rest = join_detail(&[Some(album.artist.as_str()), year.as_deref()]);
+                let chevron = Some(icon(Icon::ChevronRight, 14., t.icon_muted));
+                (60., cover, album.title.clone(), "Album", rest, chevron)
             }
-        );
-        let is_item = matches!(row, Row::Item { .. });
-        let placeholder = || {
-            div()
-                .size(px(16.))
-                .flex_none()
-                .rounded_sm()
-                .bg(t.artwork_fallback_bg)
-                .into_any_element()
+            SearchResultViewModel::Track(track) => {
+                let cover = cover_box(track.artwork_path.as_ref(), 28., 2., 13.);
+                let rest = join_detail(&[Some(track.artist.as_str()), track.album.as_deref()]);
+                let duration = format_track_duration(track.duration_seconds).map(|duration| {
+                    mono(div())
+                        .flex_none()
+                        .text_xs()
+                        .text_color(t.text_faint)
+                        .child(duration)
+                        .into_any_element()
+                });
+                (44., cover, track.title.clone(), "Track", rest, duration)
+            }
         };
-        let thumbnail = if !is_item {
-            None
-        } else if is_artist {
-            Some(icon(Icon::Person, 16., t.icon_muted))
-        } else {
-            Some(match artwork {
-                Some(path) => div()
-                    .size(px(16.))
-                    .flex_none()
-                    .rounded_sm()
+
+        let slot = div()
+            .w(px(44.))
+            .h(px(44.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(leading);
+
+        let text = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(2.))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(t.text_primary)
+                    .truncate()
+                    .child(name),
+            )
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .text_xs()
                     .overflow_hidden()
-                    .child(
-                        img(path)
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .with_fallback(placeholder),
-                    )
-                    .into_any_element(),
-                None => placeholder(),
-            })
-        };
+                    .child(div().flex_none().text_color(t.text_faint).child(kind_label))
+                    .when(!detail_rest.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(t.text_muted)
+                                .child(detail_rest),
+                        )
+                    }),
+            );
 
         h_flex()
             .id(("search-row", ix))
-            .h(px(32.))
-            .px(px(12.))
+            .h(px(row_height))
+            .px(px(10.))
             .flex_none()
-            .gap_2()
+            .gap(px(12.))
+            .rounded(px(2.))
             .cursor_pointer()
-            .when(search.selected == Some(ix), |d| d.bg(t.track_bg_hover))
+            .when(selected, |d| d.bg(t.track_bg_hover))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if let Some(search) = this.search_mut()
                     && *hovered
@@ -177,34 +263,13 @@ impl TapeRoot {
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _, _, cx| {
-                    this.play_search_row_next(ix);
+                    this.play_search_row_next(ix, cx);
                     cx.notify();
                 }),
             )
-            .children(thumbnail)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(if is_item {
-                        t.text_primary
-                    } else {
-                        t.text_muted
-                    })
-                    .child(name),
-            )
-            .when(!detail.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .max_w(px(200.))
-                        .truncate()
-                        .text_xs()
-                        .text_color(t.text_muted)
-                        .child(detail),
-                )
-            })
+            .child(slot)
+            .child(text)
+            .children(trailing)
             .into_any_element()
     }
 

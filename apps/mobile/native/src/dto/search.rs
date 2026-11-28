@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use tape_app::SearchPaletteViewModel;
+use tape_app::{SearchPaletteViewModel, SearchResultViewModel};
 
 /// The search palette's last answer, as the desktop gets it: `query` is the
 /// text it answers, so a screen ignores it while another text is typed.
@@ -7,9 +7,16 @@ use tape_app::SearchPaletteViewModel;
 #[serde(rename_all = "camelCase")]
 pub struct SearchDto {
     pub query: String,
-    pub artists: Vec<SearchArtistDto>,
-    pub albums: Vec<SearchAlbumDto>,
-    pub tracks: Vec<SearchTrackDto>,
+    pub results: Vec<SearchResultDto>,
+    pub history: Vec<SearchResultDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SearchResultDto {
+    Artist(SearchArtistDto),
+    Album(SearchAlbumDto),
+    Track(SearchTrackDto),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +32,7 @@ pub struct SearchAlbumDto {
     pub id: String,
     pub title: String,
     pub artist: String,
+    pub year: Option<u32>,
     pub artwork_path: Option<String>,
 }
 
@@ -36,44 +44,44 @@ pub struct SearchTrackDto {
     pub artist: String,
     pub artist_id: String,
     pub album_id: String,
+    pub album: Option<String>,
+    pub duration_seconds: u32,
     pub artwork_path: Option<String>,
+}
+
+fn result_dto(hit: SearchResultViewModel) -> SearchResultDto {
+    let path = |path: Option<std::path::PathBuf>| path.map(|path| path.display().to_string());
+    match hit {
+        SearchResultViewModel::Artist(artist) => SearchResultDto::Artist(SearchArtistDto {
+            id: artist.id.0,
+            name: artist.name,
+        }),
+        SearchResultViewModel::Album(album) => SearchResultDto::Album(SearchAlbumDto {
+            id: album.id.0,
+            title: album.title,
+            artist: album.artist,
+            year: album.year,
+            artwork_path: path(album.artwork_path),
+        }),
+        SearchResultViewModel::Track(track) => SearchResultDto::Track(SearchTrackDto {
+            id: track.id.0,
+            title: track.title,
+            artist: track.artist,
+            artist_id: track.artist_id.0,
+            album_id: track.album_id.0,
+            album: track.album,
+            duration_seconds: track.duration_seconds,
+            artwork_path: path(track.artwork_path),
+        }),
+    }
 }
 
 impl From<SearchPaletteViewModel> for SearchDto {
     fn from(value: SearchPaletteViewModel) -> Self {
-        let path = |path: Option<std::path::PathBuf>| path.map(|path| path.display().to_string());
         Self {
             query: value.query,
-            artists: value
-                .artists
-                .into_iter()
-                .map(|artist| SearchArtistDto {
-                    id: artist.id.0,
-                    name: artist.name,
-                })
-                .collect(),
-            albums: value
-                .albums
-                .into_iter()
-                .map(|album| SearchAlbumDto {
-                    id: album.id.0,
-                    title: album.title,
-                    artist: album.artist,
-                    artwork_path: path(album.artwork_path),
-                })
-                .collect(),
-            tracks: value
-                .tracks
-                .into_iter()
-                .map(|track| SearchTrackDto {
-                    id: track.id.0,
-                    title: track.title,
-                    artist: track.artist,
-                    artist_id: track.artist_id.0,
-                    album_id: track.album_id.0,
-                    artwork_path: path(track.artwork_path),
-                })
-                .collect(),
+            results: value.results.into_iter().map(result_dto).collect(),
+            history: value.history.into_iter().map(result_dto).collect(),
         }
     }
 }

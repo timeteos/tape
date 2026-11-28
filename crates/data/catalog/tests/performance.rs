@@ -223,16 +223,11 @@ async fn measure(size: usize) {
 
     // One word of the library's vocabulary, and a typo of it.
     let probe = word(&mut Lcg(99));
-    let (found, _) = timed("search, 64 per section", async {
+    let (found, _) = timed("search, 64 results", async {
         catalog.search(&probe, 64).await.unwrap()
     })
     .await;
-    println!(
-        "    ({probe:?} finds {} artists, {} albums, {} tracks)",
-        found.artists.len(),
-        found.albums.len(),
-        found.tracks.len()
-    );
+    println!("    ({probe:?} finds {} results)", found.len());
 
     let mut one_album = artist_tracks(artists + 1, &mut random);
     one_album.truncate(TRACKS_PER_ALBUM);
@@ -309,7 +304,7 @@ async fn timings_of_registering_and_replaying() {
         // To see what the index costs: the same writes without it.
         catalog
             .connection_for_tests()
-            .execute("DROP INDEX tracks_search", ())
+            .execute("DROP INDEX search_entries_fts", ())
             .await
             .unwrap();
     }

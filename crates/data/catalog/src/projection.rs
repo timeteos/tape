@@ -1,9 +1,9 @@
 //! Operations become tables here, and only here: the rules of
 //! ADR 0001, one function per kind. Every table but `operations`,
-//! `library_info`, `schema_meta` and `downloading` (a cache of the device
-//! storage, see [`crate::schema`]) is written by this module alone, and
-//! holds nothing a replay of the log would not give back
-//! ([`crate::Catalog::rebuild`]). `tape-catalog-model` implements the same
+//! `library_info`, `schema_meta` and the device-local tables (`downloading`,
+//! `pending_downloads`, `search_history`, see [`crate::schema`]) is written
+//! by this module alone, and holds nothing a replay of the log would not give
+//! back ([`crate::Catalog::rebuild`]). `tape-catalog-model` implements the same
 //! rules in memory; `tests/model.rs` checks that both always agree.
 //!
 //! Operations reach here causally ready (checked by the caller), so every
@@ -16,6 +16,7 @@ use tape_core::ops::{
 };
 use turso::{Connection, Value, params};
 
+use crate::grouping;
 use crate::log::{device_from_sql, device_to_sql};
 use crate::{CatalogError, search};
 
@@ -252,6 +253,7 @@ async fn register_track(
     local: DeviceId,
 ) -> Result<(), CatalogError> {
     let id = TrackId(operation.id);
+    let key = track_key(id);
     // "Added at" is the registration's timestamp, so a rebuild gives the
     // same value.
     let added_at_ms = operation.timestamp.0 as i64;
@@ -264,20 +266,19 @@ async fn register_track(
                    cover_blob_id, cover_size, cover_v, created_at_ms, artist_sort, album_artist_sort,
                    artist_sort_name, artist_sort_name_v, album_artist_sort_name, album_artist_sort_name_v,
                    artist_auto_sort, album_artist_auto_sort, album_artist_sort_override, availability,
-                   artist_id, album_id, album_artist_id, search_title, search_artist, search_album, search_credit)
+                   artist_id, album_id, album_artist_id)
                VALUES (?1, ?2, ?3, ?4, ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
-                       NULL, NULL, ?11, ?13, COALESCE(?23, ?14), CASE WHEN ?8 IS NULL THEN NULL ELSE COALESCE(?24, ?15) END,
-                       ?21, ?11, ?22, ?11, ?14, ?15, ?24,
+                       NULL, NULL, ?11, ?13, COALESCE(?19, ?14), CASE WHEN ?8 IS NULL THEN NULL ELSE COALESCE(?20, ?15) END,
+                       ?17, ?11, ?18, ?11, ?14, ?15, ?20,
                        CASE WHEN EXISTS (SELECT 1 FROM remote_storage WHERE blob_id = ?2 AND device = ?16)
                             THEN 'local' ELSE 'remote' END,
-                       {artist_id}, {album_id}, {album_artist_id},
-                       ?17, ?18, ?19, ?20)"#,
-                artist_id = crate::grouping::artist_key("?6"),
-                album_id = crate::grouping::album_key("?6", "?7", "?8"),
-                album_artist_id = crate::grouping::artist_key("?8"),
+                       {artist_id}, {album_id}, {album_artist_id})"#,
+                artist_id = grouping::artist_key("?6"),
+                album_id = grouping::album_key("?6", "?7", "?8"),
+                album_artist_id = grouping::artist_key("?8"),
             ),
             params![
-                track_key(id),
+                key.as_str(),
                 blob_key(track.blob),
                 track.size as i64,
                 i64::from(track.duration_seconds),
@@ -293,14 +294,6 @@ async fn register_track(
                 sort_key(&track.artist),
                 track.album_artist.as_deref().map(sort_key),
                 device_to_sql(local),
-                search::indexed(&track.title),
-                search::indexed(&track.artist),
-                track
-                    .album
-                    .as_deref()
-                    .map(search::indexed)
-                    .unwrap_or_default(),
-                search::indexed(track.album_artist.as_deref().unwrap_or(&track.artist)),
                 track.artist_sort_name.as_deref(),
                 track.album_artist_sort_name.as_deref(),
                 track.artist_sort_name.as_deref().map(|s| s.trim().to_lowercase()),
@@ -308,7 +301,7 @@ async fn register_track(
             ],
         )
         .await?;
-    Ok(())
+    index_track(connection, &key, true).await
 }
 
 /// Lower-case articles a name sorts without, when a word follows.
@@ -337,28 +330,25 @@ fn sort_key(name: &str) -> String {
 }
 
 /// The assignments that write a field, with what derives from it
-/// (`artist_id`, `album_id`, the search columns) computed from the row
-/// itself; the number of values they take, as `?3`, `?4`, ... (`?1` is the
-/// version, `?2` the track); and the field's version column. A right-hand
-/// side sees the row as it was: where the new name is needed, it is the
-/// parameter. Clearing is the same statement with NULLs.
+/// (`artist_id`, `album_id`) computed from the row itself; the number of
+/// values they take, as `?3`, `?4`, ... (`?1` is the version, `?2` the
+/// track); and the field's version column. A right-hand side sees the row as
+/// it was: where the new name is needed, it is the parameter. Clearing is
+/// the same statement with NULLs.
 fn field_assignments(field: TrackField) -> (String, usize, &'static str) {
     let (assignments, count, version) = match field {
-        // ?3 name, ?4 sort key, ?5 folded name
+        // ?3 name, ?4 sort key
         TrackField::Artist => (
             "artist = ?3, artist_auto_sort = ?4,
-             artist_sort = CASE WHEN artist_sort_name IS NULL THEN ?4 ELSE artist_sort END, artist_v = ?1,
-             search_artist = ?5,
-             search_credit = CASE WHEN album_artist IS NULL THEN ?5 ELSE search_credit END",
-            3,
+             artist_sort = CASE WHEN artist_sort_name IS NULL THEN ?4 ELSE artist_sort END, artist_v = ?1",
+            2,
             "artist_v",
         ),
         TrackField::AlbumArtist => (
             "album_artist = ?3, album_artist_auto_sort = ?4,
              album_artist_sort = CASE WHEN ?3 IS NULL THEN NULL WHEN album_artist_sort_name IS NULL THEN ?4 ELSE album_artist_sort_override END,
-             album_artist_v = ?1,
-             search_credit = COALESCE(?5, search_artist)",
-            3,
+             album_artist_v = ?1",
+            2,
             "album_artist_v",
         ),
         TrackField::ArtistSortName => (
@@ -374,14 +364,8 @@ fn field_assignments(field: TrackField) -> (String, usize, &'static str) {
             2,
             "album_artist_sort_name_v",
         ),
-        // ?3 title, ?4 folded title
-        TrackField::Title => ("title = ?3, search_title = ?4, title_v = ?1", 2, "title_v"),
-        TrackField::Album => (
-            "album = ?3, album_v = ?1,
-             search_album = COALESCE(?4, '')",
-            2,
-            "album_v",
-        ),
+        TrackField::Title => ("title = ?3, title_v = ?1", 1, "title_v"),
+        TrackField::Album => ("album = ?3, album_v = ?1", 1, "album_v"),
         TrackField::TrackNumber => (
             "track_number = ?3, track_number_v = ?1",
             1,
@@ -404,9 +388,9 @@ fn field_assignments(field: TrackField) -> (String, usize, &'static str) {
     (
         format!(
             "{assignments}, artist_id = {}, album_id = {}, album_artist_id = {}",
-            crate::grouping::artist_key(artist),
-            crate::grouping::album_key(artist, album, album_artist),
-            crate::grouping::artist_key(album_artist)
+            grouping::artist_key(artist),
+            grouping::album_key(artist, album, album_artist),
+            grouping::artist_key(album_artist)
         ),
         count,
         version,
@@ -424,13 +408,11 @@ async fn set_field(
         TrackValue::ArtistSortName(name) | TrackValue::AlbumArtistSortName(name) => {
             vec![text(name), text(&name.trim().to_lowercase())]
         }
-        TrackValue::Title(title) => vec![text(title), text(&search::indexed(title))],
-        TrackValue::Album(album) => vec![text(album), text(&search::indexed(album))],
-        TrackValue::Artist(name) | TrackValue::AlbumArtist(name) => vec![
-            text(name),
-            text(&sort_key(name)),
-            text(&search::indexed(name)),
-        ],
+        TrackValue::Title(title) => vec![text(title)],
+        TrackValue::Album(album) => vec![text(album)],
+        TrackValue::Artist(name) | TrackValue::AlbumArtist(name) => {
+            vec![text(name), text(&sort_key(name))]
+        }
         TrackValue::TrackNumber(number)
         | TrackValue::DiscNumber(number)
         | TrackValue::Year(number) => vec![Value::Integer(i64::from(*number))],
@@ -463,21 +445,41 @@ async fn write_field(
     values: Vec<Value>,
     version: &[u8],
 ) -> Result<(), CatalogError> {
+    let key = track_key(track);
+    let affects_grouping = matches!(
+        field,
+        TrackField::Artist | TrackField::Album | TrackField::AlbumArtist
+    );
+    let old = if affects_grouping {
+        read_track_identities(connection, &key).await?
+    } else {
+        None
+    };
     let (set, count, version_column) = field_assignments(field);
     debug_assert_eq!(count, values.len());
-    let mut parameters = vec![Value::Blob(version.to_vec()), Value::Text(track_key(track))];
+    let mut parameters = vec![Value::Blob(version.to_vec()), Value::Text(key.clone())];
     parameters.extend(values);
-    connection
+    let changed = connection
         .execute(
             &format!("UPDATE tracks SET {set} WHERE id = ?2 AND {version_column} < ?1"),
             turso::params_from_iter(parameters),
         )
         .await?;
+    if changed == 0 {
+        return Ok(());
+    }
+    if affects_grouping || field == TrackField::Title {
+        index_track(connection, &key, affects_grouping).await?;
+    }
+    if let Some(old) = old {
+        prune_identities(connection, old).await?;
+    }
     Ok(())
 }
 
 async fn delete_track(connection: &Connection, track: TrackId) -> Result<(), CatalogError> {
     let key = track_key(track);
+    let old = read_track_identities(connection, &key).await?;
     connection
         .execute(
             "DELETE FROM track_tag_positions WHERE track_id = ?1",
@@ -495,6 +497,171 @@ async fn delete_track(connection: &Connection, track: TrackId) -> Result<(), Cat
         .await?;
     connection
         .execute("DELETE FROM tracks WHERE id = ?1", [key.as_str()])
+        .await?;
+    connection
+        .execute(
+            "DELETE FROM search_entries WHERE key = ?1",
+            [track_search_key(&key)],
+        )
+        .await?;
+    if let Some(old) = old {
+        prune_identities(connection, old).await?;
+    }
+    Ok(())
+}
+
+fn track_search_key(track_id: &str) -> String {
+    format!("track:{track_id}")
+}
+
+fn album_search_key(album_id: &str) -> String {
+    format!("album:{album_id}")
+}
+
+fn artist_search_key(artist_id: &str) -> String {
+    format!("artist:{artist_id}")
+}
+
+async fn read_track_identities(
+    connection: &Connection,
+    track_id: &str,
+) -> Result<Option<(String, String, Option<String>)>, CatalogError> {
+    let mut rows = connection
+        .query(
+            "SELECT artist_id, album_id, album_artist_id FROM tracks WHERE id = ?1",
+            [track_id],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    Ok(Some((row.get(0)?, row.get(1)?, row.get(2)?)))
+}
+
+/// Upsert the track's row in `search_entries` and, when `include_groups` is
+/// set, ensure its album and artist(s) exist there too.
+async fn index_track(
+    connection: &Connection,
+    track_id: &str,
+    include_groups: bool,
+) -> Result<(), CatalogError> {
+    let mut rows = connection
+        .query(
+            "SELECT title, artist, album, album_artist, artist_id, album_id, album_artist_id \
+             FROM tracks WHERE id = ?1",
+            [track_id],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(());
+    };
+    let title: String = row.get(0)?;
+    let artist: String = row.get(1)?;
+    let album: Option<String> = row.get(2)?;
+    let album_artist: Option<String> = row.get(3)?;
+    let artist_id: String = row.get(4)?;
+    let album_id: String = row.get(5)?;
+    let album_artist_id: Option<String> = row.get(6)?;
+    drop(rows);
+
+    let mut fields = vec![title.as_str(), artist.as_str()];
+    if let Some(album) = album.as_deref() {
+        fields.push(album);
+    }
+    if let Some(album_artist) = album_artist.as_deref() {
+        fields.push(album_artist);
+    }
+    connection
+        .execute(
+            r#"INSERT INTO search_entries (key, kind, entity_id, search_text)
+               VALUES (?1, 'track', ?2, ?3)
+               ON CONFLICT (key) DO UPDATE SET search_text = excluded.search_text"#,
+            params![
+                track_search_key(track_id),
+                track_id,
+                search::indexed_fields(&fields),
+            ],
+        )
+        .await?;
+
+    if !include_groups {
+        return Ok(());
+    }
+
+    if let Some(album) = album.as_deref()
+        && !grouping::is_unknown_album(&album_id)
+    {
+        let credit = album_artist.as_deref().unwrap_or(&artist);
+        connection
+            .execute(
+                r#"INSERT INTO search_entries (key, kind, entity_id, search_text)
+                   VALUES (?1, 'album', ?2, ?3)
+                   ON CONFLICT (key) DO NOTHING"#,
+                params![
+                    album_search_key(&album_id),
+                    album_id.as_str(),
+                    search::indexed_fields(&[album, credit]),
+                ],
+            )
+            .await?;
+    }
+    ensure_artist_search(connection, &artist_id, &artist).await?;
+    if let (Some(aa_id), Some(aa_name)) = (album_artist_id.as_deref(), album_artist.as_deref()) {
+        ensure_artist_search(connection, aa_id, aa_name).await?;
+    }
+    Ok(())
+}
+
+async fn ensure_artist_search(
+    connection: &Connection,
+    artist_id: &str,
+    name: &str,
+) -> Result<(), CatalogError> {
+    if artist_id == grouping::UNKNOWN_ARTIST_ID {
+        return Ok(());
+    }
+    connection
+        .execute(
+            r#"INSERT INTO search_entries (key, kind, entity_id, search_text)
+               VALUES (?1, 'artist', ?2, ?3)
+               ON CONFLICT (key) DO NOTHING"#,
+            params![
+                artist_search_key(artist_id),
+                artist_id,
+                search::indexed_fields(&[name]),
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+async fn prune_identities(
+    connection: &Connection,
+    (artist_id, album_id, album_artist_id): (String, String, Option<String>),
+) -> Result<(), CatalogError> {
+    connection
+        .execute(
+            "DELETE FROM search_entries \
+             WHERE key = ?1 AND NOT EXISTS (SELECT 1 FROM tracks WHERE album_id = ?2)",
+            params![album_search_key(&album_id), album_id],
+        )
+        .await?;
+    prune_artist_search(connection, &artist_id).await?;
+    if let Some(album_artist_id) = album_artist_id {
+        prune_artist_search(connection, &album_artist_id).await?;
+    }
+    Ok(())
+}
+
+async fn prune_artist_search(connection: &Connection, artist_id: &str) -> Result<(), CatalogError> {
+    connection
+        .execute(
+            "DELETE FROM search_entries \
+             WHERE key = ?1 \
+               AND NOT EXISTS (SELECT 1 FROM tracks WHERE artist_id = ?2) \
+               AND NOT EXISTS (SELECT 1 FROM tracks WHERE album_artist_id = ?2)",
+            params![artist_search_key(artist_id), artist_id],
+        )
         .await?;
     Ok(())
 }

@@ -70,7 +70,7 @@ export function trackSubject(track: TrackRowDto | SearchTrackDto): MenuSubject {
     id: track.id,
     title: track.title,
     artist: track.artist,
-    album: "album" in track ? track.album : "",
+    album: "album" in track ? (track.album ?? "") : "",
     albumId: track.albumId,
     artistId: track.artistId,
     artworkPath: track.artworkPath,

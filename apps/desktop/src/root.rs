@@ -13,8 +13,8 @@ use gpui::{
 use tape_app::{
     AlbumRowViewModel, AppCommand, CatalogViewModel, CommandSender, DeviceSettings, DownloadPlan,
     DownloadsViewModel, JoiningViewModel, LibraryInfoViewModel, OnboardingCommand, Page,
-    PlayerViewModel, RemovalPlan, RequestType, StatusViewModel, TagViewModel, TagsViewModel,
-    TapeApp, TapeMode, TrackTagsViewModel, TracklistViewModel,
+    PlayerViewModel, RemovalPlan, RequestType, SearchPaletteViewModel, StatusViewModel,
+    TagViewModel, TagsViewModel, TapeApp, TapeMode, TrackTagsViewModel, TracklistViewModel,
 };
 
 use crate::components::metadata_editor::EditorOrigin;
@@ -95,6 +95,7 @@ pub(crate) struct TapeRoot {
     pub(crate) player_view: Option<PlayerViewModel>,
     pub(crate) catalog_view: CatalogViewModel,
     pub(crate) tracklist_view: TracklistViewModel,
+    pub(crate) search_palette_view: SearchPaletteViewModel,
     pub(crate) tags_view: TagsViewModel,
     pending_request: Option<RequestType>,
     pending_local_only: Option<bool>,
@@ -277,6 +278,7 @@ impl TapeRoot {
             player_view: None,
             catalog_view: Default::default(),
             tracklist_view: Default::default(),
+            search_palette_view: Default::default(),
             tags_view: Default::default(),
             pending_request: None,
             pending_local_only: None,

@@ -20,6 +20,28 @@ use crate::state::app::AppState;
 use crate::state::catalog_state::CatalogState;
 use crate::{AppResult, Page, PanelViewModel};
 
+struct SearchWork {
+    /// A new search query to run, until the search task takes it.
+    query: Option<String>,
+    /// Refresh only the recent search history (without re-running FTS).
+    refresh_history: bool,
+}
+
+impl Default for SearchWork {
+    fn default() -> Self {
+        Self {
+            query: None,
+            // Load initial search history when the session starts.
+            refresh_history: true,
+        }
+    }
+}
+
+enum NextSearch {
+    Query(String),
+    History,
+}
+
 #[derive(Default)]
 pub(crate) struct Projections {
     library: Notify,
@@ -31,8 +53,7 @@ pub(crate) struct Projections {
     /// Only [`compute_library`] reads and writes it, one call at a time.
     shown: Mutex<Option<Shown>>,
     search: Notify,
-    /// The text to search, until the search task takes it.
-    wanted: Mutex<Option<String>>,
+    search_work: Mutex<SearchWork>,
 }
 
 impl Projections {
@@ -45,6 +66,7 @@ impl Projections {
     pub(crate) fn data_changed(&self) {
         self.data.fetch_add(1, Ordering::Release);
         self.library.notify_one();
+        self.refresh_search_history();
     }
 
     pub(crate) fn plays_changed(&self) {
@@ -54,8 +76,34 @@ impl Projections {
 
     /// Search this text; a text not searched yet is replaced.
     pub(crate) fn search(&self, text: String) {
-        *self.wanted.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
+        let mut work = lock(&self.search_work);
+        work.query = Some(text);
+        work.refresh_history = false;
+        drop(work);
         self.search.notify_one();
+    }
+
+    /// Reload recent search history without re-running FTS for a previous query.
+    pub(crate) fn refresh_search_history(&self) {
+        let mut work = lock(&self.search_work);
+        if work.query.is_none() {
+            work.refresh_history = true;
+        }
+        drop(work);
+        self.search.notify_one();
+    }
+
+    fn take_search(&self) -> Option<NextSearch> {
+        let mut work = lock(&self.search_work);
+        if let Some(query) = work.query.take() {
+            work.refresh_history = false;
+            Some(NextSearch::Query(query))
+        } else if work.refresh_history {
+            work.refresh_history = false;
+            Some(NextSearch::History)
+        } else {
+            None
+        }
     }
 }
 
@@ -214,14 +262,15 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Answers the search palette, the latest text only.
 pub(crate) async fn search(state: AppState) {
     loop {
-        state.projections().search.notified().await;
-        let wanted = (state.projections().wanted.lock())
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        let Some(text) = wanted else {
+        let Some(next) = state.projections().take_search() else {
+            state.projections().search.notified().await;
             continue;
         };
-        if let Err(error) = search::palette(&state, text).await {
+        let result = match next {
+            NextSearch::Query(text) => search::palette(&state, text).await,
+            NextSearch::History => search::refresh_history(&state).await,
+        };
+        if let Err(error) = result {
             state.publish_last_error(error);
         }
     }

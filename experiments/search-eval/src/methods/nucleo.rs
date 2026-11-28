@@ -78,6 +78,7 @@ impl Method for Nucleo {
             artists: by_score(&pattern, &self.artists, &mut self.matcher, &order.artists),
             albums: by_score(&pattern, &self.albums, &mut self.matcher, &order.albums),
             tracks: by_score(&pattern, &self.tracks, &mut self.matcher, &order.tracks),
+            merged: None,
         }
     }
 

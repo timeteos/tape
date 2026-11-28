@@ -70,6 +70,10 @@ class TapeMobileBridgeModule : Module() {
             bridge { ensureOpen(); nativeMoveTracksInTag(tagId, trackIdsJson, side, anchorTrackId) }
         }
         AsyncFunction("search") { text: String -> bridge { ensureOpen(); nativeSearch(text) } }
+        AsyncFunction("recordSearchHistory") { kind: String, id: String ->
+            bridge { ensureOpen(); nativeRecordSearchHistory(kind, id) }
+        }
+        AsyncFunction("clearSearchHistory") { bridge { ensureOpen(); nativeClearSearchHistory() } }
         AsyncFunction("showHome") { bridge { ensureOpen(); nativeShowHome() } }
         AsyncFunction("showAlbum") { albumId: String -> bridge { ensureOpen(); nativeShowAlbum(albumId) } }
         AsyncFunction("showArtist") { artistId: String -> bridge { ensureOpen(); nativeShowArtist(artistId) } }
