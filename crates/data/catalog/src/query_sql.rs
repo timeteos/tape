@@ -450,13 +450,19 @@ impl SqlBuilder {
             TrackFilter::HasNoTags => Ok(Some(format!(
                 "{track_alias}.id NOT IN (SELECT track_id FROM track_tags)"
             ))),
-            TrackFilter::Album(album_id) => {
-                self.params.push(Value::Text(album_id.0.clone()));
-                Ok(Some(format!("{track_alias}.album_id = ?")))
+            TrackFilter::Albums(ids) => {
+                if ids.is_empty() {
+                    return Ok(Some("0 = 1".to_owned()));
+                }
+                let placeholders = self.push_texts(ids.iter().map(|id| id.0.clone()));
+                Ok(Some(format!("{track_alias}.album_id IN ({placeholders})")))
             }
-            TrackFilter::Artist(artist_id) => {
-                self.params.push(Value::Text(artist_id.0.clone()));
-                Ok(Some(format!("{track_alias}.artist_id = ?")))
+            TrackFilter::Artists(ids) => {
+                if ids.is_empty() {
+                    return Ok(Some("0 = 1".to_owned()));
+                }
+                let placeholders = self.push_texts(ids.iter().map(|id| id.0.clone()));
+                Ok(Some(format!("{track_alias}.artist_id IN ({placeholders})")))
             }
             TrackFilter::Local => Ok(Some(format!("{track_alias}.availability = 'local'"))),
             TrackFilter::And(filters) => self.boolean_filters(filters, "AND", track_alias),
@@ -472,12 +478,18 @@ impl SqlBuilder {
     ) -> Result<Option<String>, CatalogError> {
         let mut parts = Vec::new();
         for filter in filters {
-            if let Some(sql) = self.track_filter(filter, track_alias)? {
-                parts.push(format!("({sql})"));
+            match self.track_filter(filter, track_alias)? {
+                Some(sql) => parts.push(format!("({sql})")),
+                // An unrestricted alternative matches every track.
+                None if op == "OR" => return Ok(None),
+                None => {}
             }
         }
 
-        if parts.is_empty() {
+        if filters.is_empty() && op == "OR" {
+            // No alternative matches nothing; no condition matches all.
+            Ok(Some("0 = 1".to_owned()))
+        } else if parts.is_empty() {
             Ok(None)
         } else {
             Ok(Some(parts.join(&format!(" {op} "))))

@@ -758,7 +758,9 @@ impl TapeRoot {
                 source: ArtistRenameOrigin::Care(key),
                 ..
             } => self.care_resolve(&key, window, cx),
-            EditorOrigin::Library | EditorOrigin::Album { in_panel: true, .. } => {}
+            // The edit can move the rows selected: the selection is of rows.
+            EditorOrigin::Library => self.clear_selection(),
+            EditorOrigin::Album { in_panel: true, .. } => {}
         }
     }
 

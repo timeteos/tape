@@ -175,7 +175,10 @@ pub enum Order {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueSource {
     Track(TrackId),
-    Album(AlbumId),
+    /// These albums' tracks, album after album in this order.
+    Albums(Vec<AlbumId>),
+    /// These artists' tracks, artist after artist in this order.
+    Artists(Vec<ArtistId>),
     Tag(TagId),
 }
 
@@ -285,10 +288,15 @@ pub enum TagCommand {
         tag_id: TagId,
         track_ids: Vec<TrackId>,
     },
-    /// Add the tracks of the album, in its order (disc, track number).
-    AddAlbumToTag {
+    /// Add the tracks of these albums, each in its order (disc, track number).
+    AddAlbumsToTag {
         tag_id: TagId,
-        album_id: AlbumId,
+        album_ids: Vec<AlbumId>,
+    },
+    /// Add the tracks of these artists, each in its page's order.
+    AddArtistsToTag {
+        tag_id: TagId,
+        artist_ids: Vec<ArtistId>,
     },
     /// Move these tracks of the tag, in this order, to the gap `placement`
     /// names: just before or after a track of the tag that is not moved.
@@ -358,8 +366,8 @@ pub enum DownloadScope {
     /// The tracks whose audio file this is: a download shown running or
     /// failed. A cover's file is no track's audio: nothing.
     File(BlobId),
-    Album(AlbumId),
-    Artist(ArtistId),
+    Albums(Vec<AlbumId>),
+    Artists(Vec<ArtistId>),
     /// The tracks that have all these tags, as in the catalog.
     Tags(Vec<TagId>),
     /// The whole library.

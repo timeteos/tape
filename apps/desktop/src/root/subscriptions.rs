@@ -150,11 +150,14 @@ impl TapeRoot {
             |this, next_view, cx| {
                 // The selection is of the rows shown: other rows clear it.
                 if this.scroll.show(&next_view) {
-                    this.leave_track_selection_surface(false);
+                    this.leave_selection_surface(false);
                     this.row_motion = Default::default();
                     this.requested_rows = None;
                 }
                 this.catalog_view = next_view;
+                if !this.selection.holds(&this.catalog_view) {
+                    this.clear_selection();
+                }
                 this.rows_arrived();
                 this.local_error = None;
 

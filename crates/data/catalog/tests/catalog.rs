@@ -681,7 +681,7 @@ async fn the_files_of_an_album_a_tag_or_the_library_are_listed_once_each() {
         .map(|track| track.album_id)
         .unwrap();
     // The album: its audio, then the cover once.
-    let mut album = listed(catalog.files(TrackFilter::Album(discovery)).await.unwrap());
+    let mut album = listed(catalog.files(TrackFilter::album(discovery)).await.unwrap());
     album[..2].sort_by_key(|a| a.0);
     assert_eq!(
         album,
@@ -2965,10 +2965,26 @@ async fn missing_metadata_remains_browsable_without_changing_track_metadata() {
     );
     assert_eq!(
         catalog
-            .count_tracks(TrackFilter::Album(album_id.clone()))
+            .count_tracks(TrackFilter::album(album_id.clone()))
             .await
             .unwrap(),
         2
+    );
+    // Many albums are one `IN`, not an `OR` deeper than SQLite allows;
+    // no album is no track; an unrestricted alternative is every track.
+    let many: Vec<_> = std::iter::once(album_id.clone())
+        .chain((0..2000).map(|i| tape_core::AlbumId(format!("none-{i}"))))
+        .collect();
+    let count = |filter| catalog.count_tracks(filter);
+    assert_eq!(count(TrackFilter::Albums(many)).await.unwrap(), 2);
+    assert_eq!(count(TrackFilter::Albums(Vec::new())).await.unwrap(), 0);
+    assert_eq!(count(TrackFilter::or(Vec::new())).await.unwrap(), 0);
+    let all = count(TrackFilter::All).await.unwrap();
+    assert_eq!(
+        count(TrackFilter::or(vec![TrackFilter::All, TrackFilter::or(Vec::new())]))
+            .await
+            .unwrap(),
+        all
     );
     assert_eq!(
         catalog
@@ -2985,7 +3001,7 @@ async fn missing_metadata_remains_browsable_without_changing_track_metadata() {
         .unwrap();
     assert_eq!(
         catalog
-            .count_tracks(TrackFilter::Artist(artist.id.clone()))
+            .count_tracks(TrackFilter::artist(artist.id.clone()))
             .await
             .unwrap(),
         2
@@ -3053,14 +3069,14 @@ async fn blank_artist_variants_share_one_browsing_identity() {
     );
     assert_eq!(
         catalog
-            .count_tracks(TrackFilter::Artist(unknown.id.clone()))
+            .count_tracks(TrackFilter::artist(unknown.id.clone()))
             .await
             .unwrap(),
         3
     );
     assert_eq!(
         catalog
-            .count_tracks(TrackFilter::Artist(named.id.clone()))
+            .count_tracks(TrackFilter::artist(named.id.clone()))
             .await
             .unwrap(),
         1
@@ -3074,7 +3090,7 @@ async fn blank_artist_variants_share_one_browsing_identity() {
         3
     );
     let rows = catalog
-        .track_view_rows(TrackQuery::new().filter(TrackFilter::Artist(unknown.id.clone())))
+        .track_view_rows(TrackQuery::new().filter(TrackFilter::artist(unknown.id.clone())))
         .await
         .unwrap();
     assert_eq!(rows.len(), 3);
@@ -3098,7 +3114,7 @@ async fn blank_artist_variants_share_one_browsing_identity() {
     assert_eq!(group.cover_art, Some(cover));
     assert_eq!(group.artist_id.as_ref(), Some(&unknown.id));
     let mut cursor = catalog
-        .track_id_rows(TrackQuery::new().filter(TrackFilter::Album(album.clone())))
+        .track_id_rows(TrackQuery::new().filter(TrackFilter::album(album.clone())))
         .await
         .unwrap();
     let mut played = 0;
@@ -3145,7 +3161,7 @@ async fn blank_artist_variants_share_one_browsing_identity() {
     catalog.rebuild().await.unwrap();
     assert_eq!(
         catalog
-            .count_tracks(TrackFilter::Album(album))
+            .count_tracks(TrackFilter::album(album))
             .await
             .unwrap(),
         3

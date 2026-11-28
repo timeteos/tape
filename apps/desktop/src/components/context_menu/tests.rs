@@ -118,26 +118,21 @@ fn files(tracks: u32, local: u32) -> CollectionFiles {
 }
 
 #[test]
-fn the_menu_of_an_album_queues_tags_downloads_and_deletes() {
-    let album = AlbumRowViewModel {
-        id: AlbumId("m".to_owned()),
-        title: "Moon Safari".to_owned(),
-        artist: "Air".to_owned(),
-        year: None,
-        artwork_path: None,
-        files: files(10, 4),
-    };
-    let menu = AlbumContextMenu {
-        album,
+fn the_menu_of_an_album_queues_tags_edits_downloads_and_deletes() {
+    let menu = CollectionContextMenu {
+        collections: Collections::Albums(vec![AlbumId("m".to_owned())]),
+        name: "\"Moon Safari\"".to_owned(),
+        files: Some(files(10, 4)),
         position: point(px(0.), px(0.)),
     };
     assert_eq!(
-        lines(&album_entries(&menu, true, true)),
+        lines(&collection_entries(&menu, true, true)),
         [
             "Play next",
             "Add to queue",
             "-",
             "Add to tag…",
+            "Edit metadata…",
             "-",
             "Download",
             "Remove from this device",
@@ -146,19 +141,57 @@ fn the_menu_of_an_album_queues_tags_downloads_and_deletes() {
         ]
     );
     // With no local tracks or queue, Play next is disabled.
-    let mut empty = menu.clone();
-    empty.album.files = files(10, 0);
+    let empty = CollectionContextMenu {
+        files: Some(files(10, 0)),
+        ..menu.clone()
+    };
     assert_eq!(
-        lines(&album_entries(&empty, false, false))[..6],
+        lines(&collection_entries(&empty, false, false))[..7],
         [
             "~Play next",
             "-",
             "Add to tag…",
+            "Edit metadata…",
             "-",
             "Download",
             "~Remove from this device"
         ]
     );
+}
+
+#[test]
+fn the_menu_of_selected_artists_acts_on_them_all() {
+    let artists = vec![ArtistId("a".to_owned()), ArtistId("b".to_owned())];
+    let menu = CollectionContextMenu {
+        collections: Collections::Artists(artists.clone()),
+        name: "2 artists".to_owned(),
+        files: None,
+        position: point(px(0.), px(0.)),
+    };
+    let entries = collection_entries(&menu, true, false);
+    assert_eq!(
+        lines(&entries),
+        [
+            "~2 artists selected",
+            "Play next",
+            "-",
+            "Add to tag…",
+            "Edit 2 artists…",
+            "-",
+            "Download",
+            "Remove from this device",
+            "-",
+            "Delete from library…",
+        ]
+    );
+    assert!(entries.contains(&Entry::item(
+        "Delete from library…",
+        true,
+        MenuAction::DeleteTracks {
+            scope: DownloadScope::Artists(artists),
+            name: "2 artists".to_owned(),
+        },
+    )));
 }
 
 #[test]

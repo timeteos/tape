@@ -71,7 +71,7 @@ impl TapeRoot {
             )
             .children(self.render_collection_files(
                 "artist-files",
-                DownloadScope::Artist(artist.id.clone()),
+                DownloadScope::Artists(vec![artist.id.clone()]),
                 format!("\"{}\"", artist.name),
                 &artist.files,
                 cx,

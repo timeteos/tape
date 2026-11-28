@@ -233,7 +233,7 @@ impl TapeRoot {
 
     /// A click on a tag of the picker: toggles it on the one track (the
     /// checks follow the tags the app republishes), or adds the tracks or the
-    /// album to it and closes the picker.
+    /// albums or artists to it and closes the picker.
     pub(crate) fn pick_tag(&mut self, tag_id: TagId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.tag_picker().map(|picker| picker.target.clone()) else {
             return;
@@ -243,7 +243,7 @@ impl TapeRoot {
             TagTarget::Tracks(track_ids) => {
                 (TagCommand::AddTracksToTag { tag_id, track_ids }, true)
             }
-            TagTarget::Album(album_id) => (TagCommand::AddAlbumToTag { tag_id, album_id }, true),
+            TagTarget::Collections(collections) => (collections.add_to_tag(tag_id), true),
         };
         self.dispatch(AppCommand::Tags(command));
         if closes {

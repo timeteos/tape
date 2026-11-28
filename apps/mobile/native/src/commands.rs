@@ -27,8 +27,8 @@ pub fn parse_scope(kind: &str, id: String) -> MobileBridgeResult<DownloadScope> 
             tape_core::BlobId::parse_text(&id)
                 .map_err(|error| MobileBridgeError::new(error.to_string()))?,
         ),
-        "album" => DownloadScope::Album(id.into()),
-        "artist" => DownloadScope::Artist(id.into()),
+        "album" => DownloadScope::Albums(vec![id.into()]),
+        "artist" => DownloadScope::Artists(vec![id.into()]),
         "tags" => DownloadScope::Tags(
             serde_json::from_str::<Vec<String>>(&id)
                 .map_err(|error| MobileBridgeError::new(error.to_string()))?
@@ -219,7 +219,7 @@ impl MobileBridge {
     pub fn queue_source(&self, kind: String, id: String, next: bool) -> MobileBridgeResult<()> {
         let source = match kind.as_str() {
             "track" => tape_app::QueueSource::Track(id.into()),
-            "album" => tape_app::QueueSource::Album(id.into()),
+            "album" => tape_app::QueueSource::Albums(vec![id.into()]),
             "tag" => tape_app::QueueSource::Tag(id.into()),
             _ => {
                 return Err(MobileBridgeError::new(
@@ -402,9 +402,9 @@ impl MobileBridge {
     }
 
     pub fn add_album_to_tag(&self, tag_id: String, album_id: String) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Tags(TagCommand::AddAlbumToTag {
+        self.dispatch_app(AppCommand::Tags(TagCommand::AddAlbumsToTag {
             tag_id: tag_id.into(),
-            album_id: album_id.into(),
+            album_ids: vec![album_id.into()],
         }))
     }
 

@@ -3100,7 +3100,7 @@ fn albums_and_tags_can_be_queued_independently_of_the_current_view() {
     dispatch(
         &view,
         crate::AppCommand::Playback(crate::PlaybackCommand::AddToQueue(
-            crate::QueueSource::Album(album),
+            crate::QueueSource::Albums(vec![album]),
         )),
     );
     dispatch(
@@ -5769,7 +5769,10 @@ fn the_panel_refreshes_after_album_edits_and_closes_when_the_album_is_deleted() 
             .as_ref()
             .is_some_and(|album| album.tracks().any(|track| track.title == "Edited title"))
     });
-    catalog_command(&view, DeleteTracks(crate::DownloadScope::Album(a.clone())));
+    catalog_command(
+        &view,
+        DeleteTracks(crate::DownloadScope::Albums(vec![a.clone()])),
+    );
     wait_for(panel, Option::is_none);
     wait_for(view.views.catalog.updates, |view| {
         matches!(view, CatalogViewModel::Albums(view)
@@ -5978,7 +5981,7 @@ fn deleting_the_tracks_of_the_album_open_closes_its_page() {
     );
 
     dispatch(crate::CatalogCommand::DeleteTracks(
-        crate::DownloadScope::Album(gone.id.clone()),
+        crate::DownloadScope::Albums(vec![gone.id.clone()]),
     ));
     // Back to the listing under it, without a command from the frontend.
     wait_for(
@@ -6049,7 +6052,7 @@ fn deleting_an_albums_files_keeps_the_others_and_plans_say_so_first() {
     let app = open_with_storage(dir.path());
     let view = app_with_library(&app);
     let (a, b) = two_albums(&app, &view);
-    let scope = || crate::DownloadScope::Album(a.clone());
+    let scope = || crate::DownloadScope::Albums(vec![a.clone()]);
     // Nothing else has these files: the confirmation warns of two last
     // copies.
     let plan = app
@@ -6137,7 +6140,7 @@ fn deleting_an_album_deletes_its_tracks_and_their_local_files() {
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());
     let view = app_with_library(&app);
-    let (a, _) = two_albums(&app, &view);
+    let (a, b) = two_albums(&app, &view);
     let catalog = view.views.catalog.updates.clone();
     catalog_command(&view, full_library(GroupBy::Track, false));
     wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(3));
@@ -6145,13 +6148,39 @@ fn deleting_an_album_deletes_its_tracks_and_their_local_files() {
     let plan = app
         .inner
         .runtime
-        .block_on(app.plan_removal(crate::DownloadScope::Album(a.clone())))
+        .block_on(app.plan_removal(crate::DownloadScope::Albums(vec![a.clone()])))
         .unwrap();
     assert_eq!((plan.scope_tracks, plan.tracks), (2, 2));
+    // No album is no track, not the whole library.
+    let plan = |albums| {
+        app.inner
+            .runtime
+            .block_on(app.plan_removal(crate::DownloadScope::Albums(albums)))
+            .unwrap()
+            .scope_tracks
+    };
+    assert_eq!(plan(vec![]), 0);
+    assert_eq!(plan(vec![a.clone(), b.clone()]), 3);
+    // Several albums' tracks come album after album, in the order asked.
+    let ids = |pages: Vec<crate::Page>| {
+        app.inner
+            .runtime
+            .block_on(app.collections_track_ids(pages))
+            .unwrap()
+    };
+    let (of_a, of_b) = (
+        ids(vec![crate::Page::Album(a.clone())]),
+        ids(vec![crate::Page::Album(b.clone())]),
+    );
+    assert_eq!((of_a.len(), of_b.len()), (2, 1));
+    assert_eq!(
+        ids(vec![crate::Page::Album(b), crate::Page::Album(a.clone())]),
+        [of_b, of_a].concat()
+    );
 
     catalog_command(
         &view,
-        crate::CatalogCommand::DeleteTracks(crate::DownloadScope::Album(a)),
+        crate::CatalogCommand::DeleteTracks(crate::DownloadScope::Albums(vec![a])),
     );
     wait_for(catalog, |shown| tracks_total(shown) == Some(1));
     let paths = app.inner.services.library_storage.as_ref();
@@ -6178,9 +6207,9 @@ fn adding_an_album_to_a_tag_adds_its_tracks() {
     let tag = tags.tags[0].id.clone();
     dispatch(
         &view,
-        crate::AppCommand::Tags(crate::TagCommand::AddAlbumToTag {
+        crate::AppCommand::Tags(crate::TagCommand::AddAlbumsToTag {
             tag_id: tag.clone(),
-            album_id: a,
+            album_ids: vec![a],
         }),
     );
     catalog_command(&view, full_library(GroupBy::Track, false));
@@ -8459,7 +8488,7 @@ fn the_removal_plan_counts_the_tracks_an_automatic_download_keeps() {
     });
     let plan =
         |scope: crate::DownloadScope| app.inner.runtime.block_on(app.plan_removal(scope)).unwrap();
-    let album = || crate::DownloadScope::Album(a.clone());
+    let album = || crate::DownloadScope::Albums(vec![a.clone()]);
     assert_eq!(plan(album()).auto_kept, 0);
 
     keep_tag(&view, &tag, true);
@@ -8500,7 +8529,7 @@ fn removing_an_albums_files_keeps_its_tagged_audio() {
         tag
     });
     // The command uses the tag setting at deletion time.
-    let scope = crate::DownloadScope::Album(album);
+    let scope = crate::DownloadScope::Albums(vec![album]);
     let plan = app
         .inner
         .runtime

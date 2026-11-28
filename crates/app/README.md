@@ -220,8 +220,11 @@ or page changes and preserved across paging and data refreshes.
   device: the player view drops it. Covers stay in the device storage; nothing sweeps them
   (only leaving a library does). `RemovalPlan::scope_tracks` counts the scope's tracks, whether
   their file is here or not.
-- `TagCommand::AddAlbumToTag { tag_id, album_id }` adds the album's tracks, in its order (disc,
-  track number), as `AddTracksToTag` does.
+- `TagCommand::AddAlbumsToTag { tag_id, album_ids }` and `AddArtistsToTag { tag_id, artist_ids }`
+  add the tracks of these albums or artists, one after the other, each in its page's order,
+  as `AddTracksToTag` does.
+- `TapeApp::collections_track_ids(pages)` lists the tracks of albums and artists the same
+  way, each once: the desktop edits a selection of albums or artists with it.
 - `TagCommand::MoveTracks { tag_id, track_ids, placement }` moves tracks of a tag (keeping
   their order relative to each other) just before or after a track of it (`Placement`); the
   listing follows.
@@ -351,7 +354,7 @@ enter app mode; a catalog command only needs `AppState`.
 `src/files/downloads.rs`, see [ADR 0005](../../docs/decisions/0005-downloads.md):
 
 - `FileCommand::Download(DownloadScope)` (a track, a selection of tracks,
-  the track of a file shown in the downloads, an album, an artist, a tag or
+  the track of a file shown in the downloads, albums, artists, a tag or
   the library) downloads the audio and cover files this device
   lacks (a track alone: its missing file too); `CancelDownloads(scope)` and
   `CancelAllDownloads` stop them; `DeleteFiles(scope)`
@@ -458,8 +461,9 @@ without starting audio or rerunning source queries. Catalog IDs stream into boun
 batches. Both desktop and mobile tracklists infinite-scroll over the unified tape, loading
 bounded windows via `ReadTracklistPage` (`None` follows the head).
 
-`PlayNext(QueueSource)` and `AddToQueue(QueueSource)` accept a track, album, or tag (no artist),
-independently of the current view. Albums follow disc/track/title order; tags follow title order.
+`PlayNext(QueueSource)` and `AddToQueue(QueueSource)` accept a track, albums, artists or a tag,
+independently of the current view. Albums and artists come one after the other, each in its page's
+order (an album: disc/track/title); tags follow title order.
 Both use the catalog's ID tie breaker and include only local tracks. PlayNext inserts the whole block immediately after the head, preserving its internal order;
 AddToQueue inserts it at `queue_end.max(head + 1)`. Large tags remain on disk too. Queue
 commands without a tracklist are dropped and logged.

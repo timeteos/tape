@@ -11,7 +11,7 @@ use gpui::{
     relative, transparent_black,
 };
 use tape_app::{
-    AlbumRowViewModel, AppCommand, CatalogViewModel, CommandSender, DeviceSettings, DownloadPlan,
+    AppCommand, CatalogViewModel, CollectionFiles, CommandSender, DeviceSettings, DownloadPlan,
     DownloadsViewModel, JoiningViewModel, LibraryInfoViewModel, OnboardingCommand, Page,
     PlayerViewModel, RemovalPlan, RequestType, SearchPaletteViewModel, StatusViewModel,
     TagViewModel, TagsViewModel, TapeApp, TapeMode, TrackTagsViewModel, TracklistViewModel,
@@ -41,6 +41,7 @@ mod subscriptions;
 pub(crate) mod tags;
 
 pub(crate) use overlays::Overlay;
+pub(crate) use selection::{Collections, Selection, count_text};
 
 /// Size of the invisible resize border around the window when using client-side
 /// decorations. The user can grab this area to resize the window. Matches the
@@ -129,7 +130,12 @@ pub(crate) struct TapeRoot {
     /// search, and by a session change: an async answer counts only if its
     /// generation is still shown.
     pub(crate) ui_generation: u64,
-    /// The tracks selected in the rows shown; `root/selection.rs`.
+    /// Bumped by every overlay opened and every Escape: an editor asked
+    /// for albums or artists opens only if it is still the last thing
+    /// asked (`edit_collections`).
+    pub(crate) last_request: u64,
+    /// The tracks, albums or artists selected in the rows shown;
+    /// `root/selection.rs`.
     pub(crate) selection: selection::Selection,
     pub(crate) is_filter_panel_open: bool,
     pub(crate) is_library_section_collapsed: bool,
@@ -184,8 +190,8 @@ pub(crate) enum TagTarget {
     Track(TrackId),
     /// A click adds these tracks to a tag.
     Tracks(Vec<TrackId>),
-    /// A click adds the album's tracks to a tag.
-    Album(AlbumId),
+    /// A click adds the tracks of these albums or artists to a tag.
+    Collections(Collections),
 }
 
 /// The menu that lists the tags for `target`.
@@ -214,10 +220,16 @@ pub(crate) struct TrackContextMenuContext {
     pub(crate) removal: Option<RemovalPlan>,
 }
 
-/// The context menu of an album card (right-click).
+/// The context menu of an album card or an artist row (right-click): of
+/// it, or of the selection it is part of.
 #[derive(Debug, Clone)]
-pub(crate) struct AlbumContextMenu {
-    pub(crate) album: AlbumRowViewModel,
+pub(crate) struct CollectionContextMenu {
+    pub(crate) collections: Collections,
+    /// How a title names them: `"Title"`, `3 albums`.
+    pub(crate) name: String,
+    /// The files of the one album or artist; none for a selection, whose
+    /// rows may not all be loaded.
+    pub(crate) files: Option<CollectionFiles>,
     pub(crate) position: gpui::Point<Pixels>,
 }
 
@@ -300,6 +312,7 @@ impl TapeRoot {
             tag_header_fold: Cell::new(None),
             tag_header_open_height: Cell::new(0.),
             ui_generation: 0,
+            last_request: 0,
             selection: selection::Selection::default(),
             is_filter_panel_open: true,
             is_library_section_collapsed: false,
@@ -502,10 +515,15 @@ impl Render for TapeRoot {
                 }
             }))
             .on_action(cx.listener(|this, _: &EditMetadata, window, cx| {
-                // Edit the selected tracks on the visible surface.
+                // Edit the selection on the visible surface.
                 if this.app_mode == TapeMode::App && this.is_selection_visible() {
-                    let tracks = this.selection.tracks();
-                    this.open_metadata_editor(tracks, EditorOrigin::Library, window, cx);
+                    match this.selection.collections() {
+                        Some(collections) => this.edit_collections(collections, window, cx),
+                        None => {
+                            let tracks = this.selection.tracks();
+                            this.open_metadata_editor(tracks, EditorOrigin::Library, window, cx);
+                        }
+                    }
                 }
             }))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
@@ -596,7 +614,7 @@ impl Render for TapeRoot {
                                                 .capture_any_mouse_down(cx.listener(
                                                     |this, _, _, cx| {
                                                         // The panel's full view is the panel.
-                                                        if this.leave_track_selection_surface(
+                                                        if this.leave_selection_surface(
                                                             !this.is_side_panel_full_view(),
                                                         ) {
                                                             cx.notify();

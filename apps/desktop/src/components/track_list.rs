@@ -78,7 +78,7 @@ impl TapeRoot {
         track: &TrackRowViewModel,
         in_panel: bool,
     ) -> DraggedTracks {
-        let tracks = if self.selection.contains(&track.id, in_panel) {
+        let tracks = if self.selection.contains_track(&track.id, in_panel) {
             self.selection.tracks()
         } else {
             vec![track.id.clone()]
@@ -110,7 +110,7 @@ impl TapeRoot {
         // Only a track whose file is on this device can be played.
         let playable = matches!(track.file, tape_app::FileStatus::Local(_));
         let panel_page = panel_page.cloned();
-        row.when(self.selection.contains(&track.id, in_panel), |row| {
+        row.when(self.selection.contains_track(&track.id, in_panel), |row| {
             row.bg(theme().ghost_selected)
         })
         .on_mouse_down(
@@ -469,7 +469,7 @@ impl TapeRoot {
                 },
                 Some(track_id.clone()),
             ),
-            TagTarget::Tracks(_) | TagTarget::Album(_) => (Default::default(), None),
+            TagTarget::Tracks(_) | TagTarget::Collections(_) => (Default::default(), None),
         };
         let tags = self.tags_view.tags.clone();
         let row = |id: (&'static str, usize)| {

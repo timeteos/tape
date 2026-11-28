@@ -166,7 +166,7 @@ pub struct RemovalCounts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CollectionKind {
     Album,
-    /// By track artist, as `TrackFilter::Artist`.
+    /// By track artist, as `TrackFilter::Artists`.
     Artist,
     Tag,
 }

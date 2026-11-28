@@ -114,7 +114,7 @@ impl TapeRoot {
                                     ("album-queue", next as usize),
                                     label,
                                     Some(Box::new(cx.listener(move |this, _, _, cx| {
-                                        let source = QueueSource::Album(id.clone());
+                                        let source = QueueSource::Albums(vec![id.clone()]);
                                         this.dispatch(AppCommand::Playback(if next {
                                             PlaybackCommand::PlayNext(source)
                                         } else {
@@ -187,7 +187,7 @@ impl TapeRoot {
             )
             .children(self.render_collection_files(
                 "album-files",
-                DownloadScope::Album(album.id.clone()),
+                DownloadScope::Albums(vec![album.id.clone()]),
                 format!("\"{}\"", album.name),
                 &album.files,
                 cx,

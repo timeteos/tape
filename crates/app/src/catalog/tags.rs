@@ -1,11 +1,13 @@
 use tape_catalog::Tag;
 use tape_core::ops::{MAX_TAG_NAME_CHARS, TagField, TagValue};
-use tape_core::{AlbumId, TagId, TrackId};
+use tape_core::{TagId, TrackId};
 
+use super::collections_track_ids;
 use crate::state::app::AppState;
 use crate::store::Library;
 use crate::{
-    AppError, AppResult, NewTagContent, TagCommand, TagViewModel, TagsViewModel, TrackTagsViewModel,
+    AppError, AppResult, NewTagContent, Page, TagCommand, TagViewModel, TagsViewModel,
+    TrackTagsViewModel,
 };
 
 pub(crate) async fn handle(
@@ -41,8 +43,14 @@ pub(crate) async fn handle(
         TagCommand::AddTracksToTag { tag_id, track_ids } => {
             add_tracks(state, tag_id, track_ids).await
         }
-        TagCommand::AddAlbumToTag { tag_id, album_id } => {
-            let track_ids = album_track_ids(state, &album_id).await?;
+        TagCommand::AddAlbumsToTag { tag_id, album_ids } => {
+            let pages: Vec<_> = album_ids.into_iter().map(Page::Album).collect();
+            let track_ids = collections_track_ids(state, &pages).await?;
+            add_tracks(state, tag_id, track_ids).await
+        }
+        TagCommand::AddArtistsToTag { tag_id, artist_ids } => {
+            let pages: Vec<_> = artist_ids.into_iter().map(Page::Artist).collect();
+            let track_ids = collections_track_ids(state, &pages).await?;
             add_tracks(state, tag_id, track_ids).await
         }
         TagCommand::MoveTracks {
@@ -88,13 +96,6 @@ pub(crate) async fn toggle_track_tag(
     Ok(())
 }
 
-async fn album_track_ids(state: &AppState, album_id: &AlbumId) -> AppResult<Vec<TrackId>> {
-    let rows = (state.library.catalog)
-        .track_view_rows(super::album_tracks(album_id))
-        .await?;
-    Ok(rows.into_iter().map(|row| row.track_id).collect())
-}
-
 /// Create the tag and put its first content in it. The content is read
 /// before the tag exists, so a failure there leaves no empty tag behind.
 pub(crate) async fn create(
@@ -105,7 +106,9 @@ pub(crate) async fn create(
     let name = tag_name(name)?;
     let track_ids = match with {
         Some(NewTagContent::Track(track_id)) => vec![track_id],
-        Some(NewTagContent::Album(album_id)) => album_track_ids(state, &album_id).await?,
+        Some(NewTagContent::Album(album_id)) => {
+            collections_track_ids(state, &[Page::Album(album_id)]).await?
+        }
         None => Vec::new(),
     };
 

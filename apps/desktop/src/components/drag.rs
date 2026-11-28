@@ -1,15 +1,16 @@
-//! What is dragged, and where it can be dropped: tracks (the selection, or the
-//! row's track) and albums go onto a tag of the sidebar.
+//! What is dragged, and where it can be dropped: tracks, albums and artists
+//! (the selection, or the row's own) go onto a tag of the sidebar.
 //!
 //! GPUI starts a drag only once the pointer moves; the click that ends a
 //! drag is not delivered, so a row or a card stays clickable.
 
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Entity, SharedString, Stateful, StyleRefinement, div, px};
+use tape_app::Page;
 use tape_app::{AppCommand, TagCommand};
-use tape_core::{AlbumId, TagId, TrackId};
+use tape_core::{TagId, TrackId};
 
-use crate::root::TapeRoot;
+use crate::root::{Selection, TapeRoot, count_text};
 use crate::theme::theme;
 
 /// What is carried while track rows are dragged: the tracks that move, in
@@ -22,11 +23,32 @@ pub(crate) struct DraggedTracks {
     pub(crate) label: SharedString,
 }
 
-/// What is carried while an album card is dragged.
+/// What is carried while album cards or artist rows are dragged: the card
+/// or row's album or artist. The drop takes the selection if it holds it
+/// (a drag leaves the selection as it is), so a render copies no ids.
 #[derive(Clone)]
-pub(crate) struct DraggedAlbum {
-    pub(crate) id: AlbumId,
+pub(crate) struct DraggedCollections {
+    pub(crate) page: Page,
     pub(crate) label: SharedString,
+}
+
+impl DraggedCollections {
+    /// `page`'s album or artist, named `title`, or the selection it is in.
+    pub(crate) fn of(selection: &Selection, page: &Page, title: &str) -> Self {
+        let count = if selection.contains(page) {
+            selection.len()
+        } else {
+            1
+        };
+        let label = match count {
+            1 => title.to_owned().into(),
+            _ => count_text(page, count).into(),
+        };
+        Self {
+            page: page.clone(),
+            label,
+        }
+    }
 }
 
 /// The small card that follows the pointer during a drag.
@@ -62,7 +84,7 @@ impl Render for DragPreview {
     }
 }
 
-/// A tag row of the sidebar that tracks and albums can be dropped on: it
+/// A tag row of the sidebar that tracks, albums and artists can be dropped on: it
 /// lights up while one hovers it.
 pub(crate) fn tag_drop_target(
     row: Stateful<Div>,
@@ -75,17 +97,17 @@ pub(crate) fn tag_drop_target(
     };
     let tracks_tag = tag_id.clone();
     row.drag_over::<DraggedTracks>(move |style, _, _, _| lit(style))
-        .drag_over::<DraggedAlbum>(move |style, _, _, _| lit(style))
+        .drag_over::<DraggedCollections>(move |style, _, _, _| lit(style))
         .on_drop(cx.listener(move |this, dragged: &DraggedTracks, _, _| {
             this.dispatch(AppCommand::Tags(TagCommand::AddTracksToTag {
                 tag_id: tracks_tag.clone(),
                 track_ids: dragged.tracks.clone(),
             }));
         }))
-        .on_drop(cx.listener(move |this, dragged: &DraggedAlbum, _, _| {
-            this.dispatch(AppCommand::Tags(TagCommand::AddAlbumToTag {
-                tag_id: tag_id.clone(),
-                album_id: dragged.id.clone(),
-            }));
-        }))
+        .on_drop(
+            cx.listener(move |this, dragged: &DraggedCollections, _, _| {
+                let collections = this.selection.collections_with(&dragged.page);
+                this.dispatch(AppCommand::Tags(collections.add_to_tag(tag_id.clone())));
+            }),
+        )
 }

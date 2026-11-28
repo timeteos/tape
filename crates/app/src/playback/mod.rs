@@ -295,31 +295,33 @@ fn storage_error(error: impl std::fmt::Display) -> AppError {
     AppError::Failed(format!("tracklist: {error}"))
 }
 
-/// Resolve one complete, consistent query into a frozen disk source in bounded batches.
+/// Resolve complete, consistent queries, one after the other, into a frozen disk source in bounded batches.
 async fn prepare_source(
     state: &AppState,
-    query: TrackQuery,
+    queries: impl IntoIterator<Item = TrackQuery>,
     selected: Option<ops::TrackId>,
 ) -> Result<(tape_player::Source<tape_player::Occurrence>, Option<usize>), AppError> {
-    let query = TrackQuery {
-        filter: crate::catalog::with_local(query.filter),
-        ..query
-    };
-    let mut rows = state.library.catalog.track_id_rows(query).await?;
     let mut builder = state.playback.source().await;
     let mut index = 0;
     let mut start = None;
-    while let Some(id) = rows.next().await? {
-        let track = op_id(&id)?;
-        if Some(track) == selected {
-            start = Some(index);
-        }
-        builder
-            .push_with(|id| tape_player::Occurrence { track, id })
-            .map_err(storage_error)?;
-        index += 1;
-        if index % 128 == 0 {
-            tokio::task::yield_now().await;
+    for query in queries {
+        let query = TrackQuery {
+            filter: crate::catalog::with_local(query.filter),
+            ..query
+        };
+        let mut rows = state.library.catalog.track_id_rows(query).await?;
+        while let Some(id) = rows.next().await? {
+            let track = op_id(&id)?;
+            if Some(track) == selected {
+                start = Some(index);
+            }
+            builder
+                .push_with(|id| tape_player::Occurrence { track, id })
+                .map_err(storage_error)?;
+            index += 1;
+            if index % 128 == 0 {
+                tokio::task::yield_now().await;
+            }
         }
     }
     Ok((builder.finish().map_err(storage_error)?, start))
@@ -338,7 +340,7 @@ async fn play_from_view(
     } else {
         None
     };
-    let (mut source, mut start) = prepare_source(state, source, selected).await?;
+    let (mut source, mut start) = prepare_source(state, [source], selected).await?;
     if let Some(track) = selected
         && start.is_none()
     {
@@ -389,19 +391,26 @@ async fn queue_source(state: &AppState, source: QueueSource, next: bool) -> Resu
         return Ok(());
     }
     cancel_confirmation(state);
-    let query = match source {
+    let queries = match source {
         QueueSource::Track(id) => {
             ensure_here(state, op_id(&id)?).await?;
-            TrackQuery::new().filter(TrackFilter::id(id))
+            vec![TrackQuery::new().filter(TrackFilter::id(id))]
         }
-        QueueSource::Album(id) => TrackQuery::new()
-            .filter(TrackFilter::album(id))
-            .sort([TrackSort::TrackNumber, TrackSort::Title]),
-        QueueSource::Tag(id) => TrackQuery::new()
-            .filter(TrackFilter::has_tag(id))
-            .sort([TrackSort::Title]),
+        QueueSource::Albums(ids) => ids
+            .iter()
+            .map(|id| crate::catalog::collection_tracks(&Page::Album(id.clone())))
+            .collect(),
+        QueueSource::Artists(ids) => ids
+            .iter()
+            .map(|id| crate::catalog::collection_tracks(&Page::Artist(id.clone())))
+            .collect(),
+        QueueSource::Tag(id) => vec![
+            TrackQuery::new()
+                .filter(TrackFilter::has_tag(id))
+                .sort([TrackSort::Title]),
+        ],
     };
-    let (source, _) = prepare_source(state, query, None).await?;
+    let (source, _) = prepare_source(state, queries, None).await?;
     state
         .playback
         .command(Command::QueueSource { source, next })

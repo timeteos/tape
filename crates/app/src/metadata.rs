@@ -130,7 +130,7 @@ impl TapeApp {
                             .catalog
                             .tracks(
                                 tape_core::TrackQuery::new()
-                                    .filter(tape_core::TrackFilter::Album(album_id)),
+                                    .filter(tape_core::TrackFilter::album(album_id)),
                             )
                             .await?
                     }
