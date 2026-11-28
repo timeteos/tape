@@ -40,7 +40,7 @@ pub use commands::{
     QueueSource, RequestType, TagCommand, TagSelection,
 };
 pub use devices::replication::CatalogLog;
-pub use error::{AppError, AppResult};
+pub use error::{AppError, AppResult, ErrorNotice};
 pub use files::availability::{CollectionAvailability, CollectionState};
 pub use files::importer::{
     ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags, ExportTrack,

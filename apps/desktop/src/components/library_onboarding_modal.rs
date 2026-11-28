@@ -1,10 +1,13 @@
 //! Library setup and import dialogs with selectable instructions and progress.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, PathPromptOptions, Window, div, px};
+use gpui::{
+    AnyElement, Context, ElementId, Entity, PathPromptOptions, SharedString, Window, div, px,
+};
 
 use tape_app::{
-    AppCommand, ImportCommand, ImportProgressPhase, JoiningViewModel, OnboardingCommand,
+    AppCommand, ErrorNotice, ImportCommand, ImportProgressPhase, JoiningViewModel,
+    OnboardingCommand,
 };
 
 use crate::components::selectable_text::selectable_text;
@@ -30,10 +33,14 @@ impl TapeRoot {
     ) {
         let onboarding = match modal {
             LibraryOnboardingModal::CreateLibrary => {
+                self.local_error = None;
+                self.status_view.last_error = None;
                 let name = self.app_shell.config().library_name.clone();
                 LibraryOnboarding::Create(cx.new(|cx| TextInput::new(name, cx)))
             }
             LibraryOnboardingModal::JoinLibrary => {
+                self.local_error = None;
+                self.status_view.last_error = None;
                 let input = cx.new(|cx| {
                     let mut input = TextInput::new("", cx);
                     input.set_placeholder("XXXX-XXXX-XXXX");
@@ -41,7 +48,7 @@ impl TapeRoot {
                 });
                 // A code is upper case letters, digits and dashes.
                 let subscription =
-                    cx.subscribe(&input, |_, input: Entity<TextInput>, _: &Edited, cx| {
+                    cx.subscribe(&input, |this, input: Entity<TextInput>, _: &Edited, cx| {
                         let text = input.read(cx).text();
                         let code: String = text
                             .chars()
@@ -51,6 +58,11 @@ impl TapeRoot {
                             .collect();
                         if code != text {
                             input.update(cx, |input, cx| input.set_text(code, cx));
+                        }
+                        if this.local_error.is_some() || this.status_view.last_error.is_some() {
+                            this.local_error = None;
+                            this.status_view.last_error = None;
+                            cx.notify();
                         }
                     });
                 LibraryOnboarding::Join {
@@ -84,6 +96,20 @@ impl TapeRoot {
         self.dispatch_onboarding(OnboardingCommand::CreateLibrary { name });
     }
 
+    fn onboarding_error_notice(&self, local_title: &str) -> Option<ErrorNotice> {
+        if let Some(detail) = &self.local_error {
+            return Some(ErrorNotice {
+                title: local_title.to_owned(),
+                detail: detail.clone(),
+                wrong_code: false,
+            });
+        }
+        self.status_view
+            .last_error
+            .as_ref()
+            .map(tape_app::AppError::onboarding_notice)
+    }
+
     pub(crate) fn render_library_onboarding_modal(
         &self,
         onboarding: &LibraryOnboarding,
@@ -99,71 +125,87 @@ impl TapeRoot {
             )
         };
         let t = theme();
-        let (title, body, buttons) =
-            match onboarding {
-                LibraryOnboarding::Create(input) => {
-                    let input = input.clone();
-                    (
-                        "Create library",
+        let (title, body, buttons) = match onboarding {
+            LibraryOnboarding::Create(input) => {
+                let input = input.clone();
+                let notice = self.onboarding_error_notice("Couldn't create library");
+                (
+                    "Create library",
+                    v_flex()
+                        .gap_3()
+                        .child(div().text_color(t.text_muted).child(selectable_text(
+                            "create-library-help",
+                            "Choose the name shown for this library on your devices.",
+                        )))
+                        .child(input.clone())
+                        .when_some(notice, |this, notice| {
+                            this.child(error_note(notice.title, notice.detail))
+                        })
+                        .into_any_element(),
+                    vec![
+                        cancel(),
+                        primary_button(
+                            "confirm-create-library",
+                            "Create",
+                            Some(Box::new(cx.listener(move |this, _, _, cx| {
+                                let name = input.read(cx).text().to_owned();
+                                this.submit_create_library(&name);
+                                cx.notify();
+                            }))),
+                        ),
+                    ],
+                )
+            }
+            LibraryOnboarding::Join { input, .. } => {
+                let input = input.clone();
+                let idle = self.joining == JoiningViewModel::Idle;
+                let submit: Option<OnClick> = idle.then(|| -> OnClick {
+                    Box::new(cx.listener({
+                        let input = input.clone();
+                        move |this, _, _, cx| {
+                            let code = input.read(cx).text().to_owned();
+                            this.submit_join_library(&code);
+                            cx.notify();
+                        }
+                    }))
+                });
+                let notice = idle
+                    .then(|| self.onboarding_error_notice("Incomplete pairing code"))
+                    .flatten();
+                (
+                        "Join a library",
                         v_flex()
                             .gap_3()
                             .child(div().text_color(t.text_muted).child(selectable_text(
-                                "create-library-help",
-                                "Choose the name shown for this library on your devices.",
+                                "join-library-help",
+                                "On a device that has the library, open the library info and choose \
+                                 \"Add a device\", then type the code it shows. Both devices must be on \
+                                 the same network.",
                             )))
-                            .child(input.clone())
+                            .child(input)
+                            .when_some(notice, |this, notice| {
+                                this.child(error_note(notice.title, notice.detail))
+                            })
                             .into_any_element(),
                         vec![
                             cancel(),
                             primary_button(
-                                "confirm-create-library",
-                                "Create",
-                                Some(Box::new(cx.listener(move |this, _, _, cx| {
-                                    let name = input.read(cx).text().to_owned();
-                                    this.submit_create_library(&name);
-                                    cx.notify();
-                                }))),
+                                "confirm-join-library",
+                                if submit.is_some() { "Join" } else { "Joining…" },
+                                submit,
                             ),
                         ],
                     )
-                }
-                LibraryOnboarding::Join { input, .. } => {
-                    let input = input.clone();
-                    let submit: Option<OnClick> =
-                        (self.joining == JoiningViewModel::Idle).then(|| -> OnClick {
-                            Box::new(cx.listener({
-                                let input = input.clone();
-                                move |this, _, _, cx| {
-                                    let code = input.read(cx).text().to_owned();
-                                    this.submit_join_library(&code);
-                                    cx.notify();
-                                }
-                            }))
-                        });
-                    (
-                    "Join a library",
-                    v_flex().gap_3().child(div().text_color(t.text_muted).child(selectable_text(
-                        "join-library-help",
-                        "On a device that has the library, open the library info and choose \
-                         \"Add a device\", then type the code it shows. Both devices must be on \
-                         the same network.",
-                    ))).child(input).into_any_element(),
-                    vec![cancel(), primary_button(
-                        "confirm-join-library",
-                        if submit.is_some() { "Join" } else { "Joining…" },
-                        submit,
-                    )],
+            }
+            LibraryOnboarding::Import => {
+                let (body, buttons) = self.render_import_music_modal_body(cx, cancel);
+                (
+                    "Import music",
+                    v_flex().gap_3().children(body).into_any_element(),
+                    buttons,
                 )
-                }
-                LibraryOnboarding::Import => {
-                    let (body, buttons) = self.render_import_music_modal_body(cx, cancel);
-                    (
-                        "Import music",
-                        v_flex().gap_3().children(body).into_any_element(),
-                        buttons,
-                    )
-                }
-            };
+            }
+        };
         let card = card(460.)
             .child(dialog_header(title, None::<&str>, None))
             .child(
@@ -541,4 +583,49 @@ impl TapeRoot {
         }
         (children, buttons)
     }
+}
+
+/// A formatted error callout with an icon, bold title and selectable detail.
+/// Its id is the call site, so two notes of one parent need two call sites.
+#[track_caller]
+pub(crate) fn error_note(
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+) -> AnyElement {
+    let t = theme();
+    let id = ElementId::from(std::panic::Location::caller());
+    div()
+        .flex()
+        .items_start()
+        .gap_2()
+        .px(px(10.))
+        .py(px(8.))
+        .rounded_sm()
+        .border_1()
+        .border_color(t.danger_border)
+        .bg(t.error_bg)
+        .text_xs()
+        .child(
+            div()
+                .pt(px(1.))
+                .child(icon(Icon::CircleAlert, 14., t.text_error)),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.text_error)
+                        .child(selectable_text((id.clone(), "title"), title.into())),
+                )
+                .child(
+                    div()
+                        .text_color(t.text_secondary)
+                        .child(selectable_text((id, "detail"), detail.into())),
+                ),
+        )
+        .into_any_element()
 }

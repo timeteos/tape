@@ -72,6 +72,29 @@ fn setup_activity_carries_first_sync_progress() {
 }
 
 #[test]
+fn setup_error_dto_marks_wrong_codes_and_formats_title_and_detail() {
+    let wrong = SetupErrorDto::from(
+        tape_app::AppError::Pairing(tape_network::pairing::PairingError::WrongCode)
+            .onboarding_notice(),
+    );
+    let json = serde_json::to_value(&wrong).unwrap();
+    assert_eq!(json["title"], "Wrong pairing code");
+    assert_eq!(json["wrongCode"], true);
+    assert!(json["detail"].as_str().unwrap().contains("doesn't match"));
+
+    let unreachable = SetupErrorDto::from(
+        tape_app::AppError::Pairing(tape_network::pairing::PairingError::Unreachable(
+            "192.168.1.2:41234".parse().unwrap(),
+        ))
+        .onboarding_notice(),
+    );
+    let json = serde_json::to_value(&unreachable).unwrap();
+    assert_eq!(json["title"], "Couldn't reach the other device");
+    assert_eq!(json["wrongCode"], false);
+    assert!(json["detail"].as_str().unwrap().contains("Check the code"));
+}
+
+#[test]
 fn library_info_carries_the_device_platform_and_sync_details() {
     let view = tape_app::LibraryInfoViewModel {
         library_name: "Music".into(),

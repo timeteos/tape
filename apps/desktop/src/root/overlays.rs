@@ -178,6 +178,12 @@ impl TapeRoot {
             }
             Overlay::Settings => self.files_dir_error = None,
             Overlay::LibraryInfo => self.leave_armed_at = None,
+            Overlay::LibraryOnboarding(
+                LibraryOnboarding::Create(_) | LibraryOnboarding::Join { .. },
+            ) => {
+                self.local_error = None;
+                self.status_view.last_error = None;
+            }
             Overlay::LibraryOnboarding(LibraryOnboarding::Import) => {
                 self.ui_generation += 1;
                 self.import_state = ImportState::Idle;

@@ -463,10 +463,16 @@ export type AppDto = {
   status: StatusDto;
 };
 
+export type SetupErrorDto = {
+  title: string;
+  detail: string;
+  wrongCode: boolean;
+};
+
 export type SetupDto = {
   deviceName: string;
   deviceId: string;
-  status: StatusDto;
+  error: SetupErrorDto | null;
   activity: SetupActivityDto;
 };
 

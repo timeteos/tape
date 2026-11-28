@@ -27,6 +27,10 @@ export type Palette = {
   /** A row the accent picks out: the search result a page opened on. */
   accentTint: string;
   error: string;
+  /** Tint behind an error callout box. */
+  errorTint: string;
+  /** Border of an error callout box. */
+  errorBorder: string;
   /** A problem that is not an error: a file gone missing, downloads paused. */
   warning: string;
   /** Behind a sheet or a menu. */
@@ -52,6 +56,8 @@ const dark: Palette = {
   onAccent: "#FFF4F1",
   accentTint: "rgba(166, 88, 59, 0.22)",
   error: "#E67B6F",
+  errorTint: "rgba(230, 123, 111, 0.14)",
+  errorBorder: "rgba(230, 123, 111, 0.45)",
   warning: "#E8B35C",
   scrim: "rgba(0, 0, 0, 0.6)",
   scheme: "dark",
@@ -72,6 +78,8 @@ const light: Palette = {
   onAccent: "#FFF4F1",
   accentTint: "rgba(166, 88, 59, 0.16)",
   error: "#B23A2E",
+  errorTint: "rgba(178, 58, 46, 0.08)",
+  errorBorder: "rgba(178, 58, 46, 0.4)",
   warning: "#A86A0C",
   scrim: "rgba(26, 20, 16, 0.3)",
   scheme: "light",

@@ -5,6 +5,7 @@ import { useColors } from "./theme";
 // Both platforms render these files. Do not copy paths into JSX.
 const icons = {
   warning: require("../../../../assets/icons/warning.svg") as string,
+  circleAlert: require("../../../../assets/icons/circle_alert.svg") as string,
   chevron: require("../../../../assets/icons/chevron_right.svg") as string,
   chevronLeft: require("../../../../assets/icons/chevron_left.svg") as string,
   chevronDown: require("../../../../assets/icons/chevron_down.svg") as string,

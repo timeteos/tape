@@ -55,13 +55,15 @@ impl fmt::Display for PairingError {
             Self::Code(error) => error.fmt(f),
             Self::Unreachable(address) => write!(
                 f,
-                "no device answered at {address}: check that both devices are on the same network"
+                "No device answered at {address}. Check the code and make sure both devices are on the same network."
             ),
-            Self::WrongCode => f.write_str("the code is wrong, expired, or already used"),
-            Self::Declined => f.write_str("the other device declined"),
-            Self::Protocol(message) => write!(f, "pairing failed: {message}"),
+            Self::WrongCode => f.write_str(
+                "Wrong pairing code. It may have a typo, have expired, or have already been used.",
+            ),
+            Self::Declined => f.write_str("The other device declined the pairing request."),
+            Self::Protocol(message) => write!(f, "Pairing failed: {message}"),
             Self::NoLocalAddress => {
-                f.write_str("this device has no address on a local network to share")
+                f.write_str("This device has no local network address to share.")
             }
         }
     }
@@ -272,8 +274,11 @@ async fn join(
     let their_tag = read_frame(&mut stream)
         .await
         .map_err(|_| PairingError::WrongCode)?;
+    if their_tag.is_empty() {
+        return Err(PairingError::WrongCode);
+    }
     hmac::verify(&key, &transcript(b"inviter", &exporter), &their_tag)
-        .map_err(|_| PairingError::Protocol("the inviter could not prove the code".to_owned()))?;
+        .map_err(|_| PairingError::WrongCode)?;
 
     let inviter = crate::auth::receive_identity(&mut stream, &exporter, true)
         .await
@@ -309,6 +314,7 @@ pub(crate) async fn serve<S>(
     };
     let exchange = tokio::time::timeout(EXCHANGE_TIMEOUT, prove(&inner, &mut stream, &turn));
     let Ok(Ok((joiner, name, (requests, library, inviter_name)))) = exchange.await else {
+        let _ = stream.shutdown().await;
         return;
     };
     let (decision, decided) = oneshot::channel();

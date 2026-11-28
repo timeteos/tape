@@ -123,9 +123,11 @@ leave the library.
 
 The invitation code is 12 Crockford Base32 characters, displayed
 `XXXX-XXXX-XXXX`: 25 bits of private IPv4 address, 16 bits of nonzero listening
-port and 19 random token bits. The three RFC 1918 ranges are concatenated to
-encode the address. Separators and case are ignored; O means 0, I and L mean 1.
-IPv6, public and link-local addresses cannot be encoded.
+port, 14 random token bits and a 5-bit check digit over GF(2^5). The three RFC 1918
+ranges are concatenated to encode the address. Separators and case are ignored;
+O means 0, I and L mean 1. The check digit catches every single-character typo
+and adjacent transposition locally before dialing. IPv6, public and link-local
+addresses cannot be encoded.
 
 SPAKE2 uses Ed25519Group, the normalized full code as password, and identities
 `tape inviter` (side A) and `tape joiner` (side B).
@@ -159,7 +161,7 @@ inviter name), two little-endian u64 device ids (inviter, joiner), and the
 32-byte secret. Identity proofs use their fixed size, without a frame prefix.
 An invitation expires after five minutes, three checked guesses, or one success.
 Concurrent attempts share that budget. An active guess succeeds with probability
-at most 3 / 524,288; passive traffic gives no offline code test.
+at most 3 / 16,384; passive traffic gives no offline code test.
 
 The inviter uses the default route's private IPv4 address; selecting a different
 interface in the UI remains unimplemented.

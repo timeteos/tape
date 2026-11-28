@@ -12,17 +12,21 @@ fn joining_with_an_invalid_code_exposes_the_app_error_in_the_onboarding_snapshot
     .unwrap();
     let bridge = MobileBridge::new(shell);
     wait_for_onboarding(&bridge);
-    bridge.join_library("bogus").unwrap();
+    bridge.join_library("AAAA-AAAA-AAAA").unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         let snapshot = bridge.snapshot().unwrap();
         let AppStateDto::Onboarding(onboarding) = &snapshot else {
             panic!("join failure left onboarding");
         };
-        if let Some(error) = &onboarding.status.last_error {
-            assert!(!error.is_empty());
+        if let Some(notice) = &onboarding.error {
+            assert_eq!(notice.title, "Wrong pairing code");
+            assert!(!notice.detail.is_empty());
+            assert!(notice.wrong_code);
             let json = serde_json::to_value(&snapshot).unwrap();
-            assert_eq!(json["app"]["status"]["lastError"], *error);
+            assert!(json["app"].get("status").is_none());
+            assert_eq!(json["app"]["error"]["title"], "Wrong pairing code");
+            assert_eq!(json["app"]["error"]["wrongCode"], true);
             assert!(json["app"].get("replication").is_none());
             break;
         }

@@ -55,6 +55,40 @@ async fn an_expired_invitation_is_refused() {
     assert!(lock(&laptop.inner().pairing.open).is_none());
 }
 
+#[tokio::test]
+async fn a_disconnect_before_the_first_reply_is_a_protocol_error_not_a_wrong_code() {
+    use crate::identity::Identity;
+    use crate::lan::{LanConfig, MemoryPeers};
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(tls::server_config().unwrap()));
+        let mut tls = acceptor.accept(tcp).await.unwrap();
+        let _ = read_frame(&mut tls).await;
+        // Disconnect without sending an empty refusal frame.
+        let _ = tls.shutdown().await;
+    });
+
+    let phone = LanNetwork::start(
+        Identity::generate().unwrap(),
+        Arc::new(MemoryPeers::new()),
+        LanConfig::default(),
+    )
+    .await
+    .unwrap();
+    let code = PairingCode::new(Ipv4Addr::new(10, 0, 0, 2), address.port(), 7, 12).unwrap();
+    let result = phone.join_at(&code, address, "Phone").await;
+    server.await.unwrap();
+    assert!(
+        matches!(result, Err(PairingError::Protocol(_))),
+        "expected Protocol error on abrupt disconnect, got {result:?}"
+    );
+}
+
 /// The invitation state under interleaved exchanges, without a network.
 mod invitation {
     use super::*;

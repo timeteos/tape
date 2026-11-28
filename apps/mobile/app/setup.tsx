@@ -1,9 +1,10 @@
 import { type ComponentRef, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, View } from "react-native";
 import { Text, TextInput } from "@/src/components/Text";
+import SharedIcon from "@/src/components/SharedIcon";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { tapeMobileClient } from "@/src/tape/client";
-import type { SetupActivityDto } from "@/src/tape/types";
+import type { SetupActivityDto, SetupErrorDto } from "@/src/tape/types";
 import { errorMessage, useAppSnapshot } from "@/src/tape/useAppSnapshot";
 import { makeStyles, useColors } from "@/src/components/theme";
 
@@ -40,8 +41,43 @@ export default function SetupScreen() {
   const code = blocks.join("");
   const codeComplete = blocks.every((block) => block.length === 4);
 
+  const [error, setError] = useState<SetupErrorDto | null>(null);
+  const [dismissed, setDismissed] = useState(false);
+
+  // Joining finishes asynchronously in tape-app: the setup activity
+  // and the outcome are pushed. The request is over when a state arrives after
+  // it with nothing running; an error with it is the failure, none means the
+  // library is opening (the root layout then leaves this screen). Never wait
+  // in the error state: its commands fail.
+  const { state, pushes, error: readError } = useAppSnapshot();
+  const inError = state?.state === "error";
+  const pushedNotice: SetupErrorDto | null = state == null
+    ? readError != null
+      ? { title: "Something went wrong", detail: readError, wrongCode: false }
+      : null
+    : state.state === "setup"
+      ? state.app.error
+      : state.state === "error" && state.app.lastError != null
+        ? { title: "Startup error", detail: state.app.lastError, wrongCode: false }
+        : null;
+  const activity: SetupActivityDto = state?.state === "setup" ? state.app.activity : { kind: "idle" };
+  const idle = activity.kind === "idle";
+  const [asked, setAsked] = useState<{ pushes: number; started: boolean } | null>(null);
+  const answered = asked != null && pushes > asked.pushes && idle;
+  if (asked != null) {
+    if (inError || (answered && pushedNotice != null)) setAsked(null);
+    else if (!idle && !asked.started) setAsked({ ...asked, started: true });
+  }
+  const waiting = asked != null && !inError && !(answered && pushedNotice != null);
+  const busy = !inError && (!idle || waiting);
+  const visiblePushed = dismissed && !inError ? null : pushedNotice;
+  const shownNotice = error ?? (busy ? null : visiblePushed);
+  const wrongCode = shownNotice?.wrongCode ?? false;
+
   const updateBlock = (index: number, text: string) => {
     const value = text.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, (3 - index) * 4);
+    if (error != null) setError(null);
+    if (pushedNotice != null && !dismissed) setDismissed(true);
     setBlocks((previous) => {
       const next = [...previous];
       next[index] = value.slice(0, 4);
@@ -54,41 +90,25 @@ export default function SetupScreen() {
       inputs.current[Math.min(index + Math.floor(value.length / 4), 2)]?.focus();
     }
   };
-  const [error, setError] = useState<string | null>(null);
-
-  // Joining finishes asynchronously in tape-app: the setup activity
-  // and the outcome are pushed. The request is over when a state arrives after
-  // it with nothing running; an error with it is the failure, none means the
-  // library is opening (the root layout then leaves this screen). Never wait
-  // in the error state: its commands fail.
-  const { state, pushes, error: readError } = useAppSnapshot();
-  const inError = state?.state === "error";
-  const pushed = state == null ? readError
-    : state.state === "setup" ? state.app.status.lastError
-    : state.state === "error" ? state.app.lastError : null;
-  const activity: SetupActivityDto = state?.state === "setup" ? state.app.activity : { kind: "idle" };
-  const idle = activity.kind === "idle";
-  const [asked, setAsked] = useState<{ pushes: number; started: boolean } | null>(null);
-  const answered = asked != null && pushes > asked.pushes && idle;
-  if (asked != null) {
-    if (inError || (answered && pushed != null)) setAsked(null);
-    else if (!idle && !asked.started) setAsked({ ...asked, started: true });
-  }
-  const waiting = asked != null && !inError && !(answered && pushed != null);
-  const busy = !inError && (!idle || waiting);
-  const shownError = error ?? (busy ? null : pushed);
 
   const request = async (action: () => Promise<void>) => {
     if (busy) return;
-    setError(null); setAsked({ pushes, started: false });
+    setError(null); setDismissed(false); setAsked({ pushes, started: false });
     try { await action(); }
     catch (cause) {
-      setError(errorMessage(cause));
+      setError({ title: "Couldn't join library", detail: errorMessage(cause), wrongCode: false });
       setAsked(null);
     }
   };
   const join = () => {
-    if (!codeComplete) { setError("Type the code shown on the other device."); return; }
+    if (!codeComplete) {
+      setError({
+        title: "Incomplete pairing code",
+        detail: "Type all 12 characters shown on the other device.",
+        wrongCode: true,
+      });
+      return;
+    }
     void request(() => tapeMobileClient.joinLibrary(code.trim()));
   };
 
@@ -129,7 +149,7 @@ export default function SetupScreen() {
                 }}
                 returnKeyType={index === 2 ? "go" : "next"} submitBehavior="submit"
                 onSubmitEditing={() => { if (index < 2) inputs.current[index + 1]?.focus(); else join(); }}
-                style={styles.input} />
+                style={[styles.input, wrongCode && styles.inputError]} />
             ))}
           </View>
           <Pressable accessibilityRole="button" accessibilityLabel="Join library" onPress={join} disabled={!codeComplete}
@@ -139,7 +159,17 @@ export default function SetupScreen() {
           </Pressable>
         </>
       )}
-      {shownError && <Text accessibilityRole="alert" style={styles.error}>{shownError}</Text>}
+      {shownNotice && (
+        <View style={styles.errorBox} accessibilityRole="alert">
+          <View style={styles.errorIcon}>
+            <SharedIcon name="circleAlert" size={18} color={colors.error} />
+          </View>
+          <View style={styles.errorText}>
+            <Text style={styles.errorTitle}>{shownNotice.title}</Text>
+            <Text style={styles.errorDetail}>{shownNotice.detail}</Text>
+          </View>
+        </View>
+      )}
     </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -154,8 +184,23 @@ const useStyles = makeStyles((colors) => ({
   fill: { backgroundColor: colors.accent, height: 8 },
   codeBlocks: { flexDirection: "row", gap: 10 },
   input: { flex: 1, minWidth: 0, textAlign: "center", color: colors.text, borderWidth: 1, borderColor: colors.muted, borderRadius: 8, paddingVertical: 14, paddingHorizontal: 4, fontSize: 20 },
+  inputError: { borderColor: colors.error },
   button: { backgroundColor: colors.accent, padding: 16, borderRadius: 8, alignItems: "center" },
   disabled: { opacity: 0.5 },
   buttonText: { color: colors.onAccent, fontSize: 17, fontWeight: "600" },
-  error: { color: colors.error, fontSize: 16 },
+  errorBox: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.errorBorder,
+    backgroundColor: colors.errorTint,
+  },
+  errorIcon: { marginTop: 2 },
+  errorText: { flex: 1, gap: 3 },
+  errorTitle: { color: colors.error, fontSize: 15, fontWeight: "600" },
+  errorDetail: { color: colors.secondary, fontSize: 14, lineHeight: 20 },
 }));

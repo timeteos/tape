@@ -22,10 +22,28 @@ pub enum AppStateDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SetupErrorDto {
+    pub title: String,
+    pub detail: String,
+    pub wrong_code: bool,
+}
+
+impl From<tape_app::ErrorNotice> for SetupErrorDto {
+    fn from(value: tape_app::ErrorNotice) -> Self {
+        Self {
+            title: value.title,
+            detail: value.detail,
+            wrong_code: value.wrong_code,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OnboardingDto {
     pub device_name: String,
     pub device_id: String,
-    pub status: StatusDto,
+    pub error: Option<SetupErrorDto>,
     pub activity: SetupActivityDto,
 }
 
@@ -156,12 +174,21 @@ impl TryFrom<StateView> for AppStateDto {
             StateView::Error(error) => Ok(Self::Error(StatusDto {
                 last_error: Some(error),
             })),
-            StateView::Onboarding(onboarding) => Ok(Self::Onboarding(OnboardingDto {
-                device_name: onboarding.views.device_name,
-                device_id: onboarding.views.device_id,
-                status: onboarding.views.status.view.into(),
-                activity: onboarding.views.joining.view.into(),
-            })),
+            StateView::Onboarding(onboarding) => {
+                let error = onboarding
+                    .views
+                    .status
+                    .view
+                    .last_error
+                    .as_ref()
+                    .map(|error| error.onboarding_notice().into());
+                Ok(Self::Onboarding(OnboardingDto {
+                    device_name: onboarding.views.device_name,
+                    device_id: onboarding.views.device_id,
+                    error,
+                    activity: onboarding.views.joining.view.into(),
+                }))
+            }
             StateView::App(app) => Ok(Self::Home(Box::new(app.views.try_into()?))),
         }
     }

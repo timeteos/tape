@@ -66,6 +66,8 @@ pub(crate) struct Theme {
     pub text_muted: Rgba,
     pub text_faint: Rgba,
     pub text_error: Rgba,
+    /// Tint behind an error box.
+    pub error_bg: Rgba,
     /// A problem that is not an error: a file gone missing.
     pub warning: Rgba,
     /// Tint behind a warning box.
@@ -168,6 +170,7 @@ impl Theme {
             text_muted: rgb(0x6f675b),
             text_faint: rgb(0x8a8174),
             text_error: rgb(0xb23a2e),
+            error_bg: rgba(0xb23a2e14),
             warning: rgb(0xa86a0c),
             warning_bg: rgba(0xd9921c1f),
             danger_text: rgb(0xb23a2e),
@@ -231,6 +234,7 @@ impl Theme {
             text_muted: rgb(0xb2a892),
             text_faint: rgb(0x8f8573),
             text_error: rgb(0xe67b6f),
+            error_bg: rgba(0xe67b6f1f),
             warning: rgb(0xe8b35c),
             warning_bg: rgba(0xe8b35c1f),
 

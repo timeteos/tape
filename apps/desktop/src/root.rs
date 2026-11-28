@@ -532,13 +532,36 @@ impl Render for TapeRoot {
                                 .overflow_hidden()
                                 .p(px(12.))
                                 .when(!self.shows_onboarding_flow(), |this| {
-                                    this.when_some(error.clone(), |this, error| {
-                                        this.child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(t.text_error)
-                                                .child(selectable_text("startup-error", error)),
-                                        )
+                                    let modal_handles_error = matches!(
+                                        self.overlays.last(),
+                                        Some(Overlay::LibraryOnboarding(
+                                            overlays::LibraryOnboarding::Create(_)
+                                                | overlays::LibraryOnboarding::Join { .. }
+                                        ))
+                                    );
+                                    this.when(!modal_handles_error, |this| {
+                                        let notice = self
+                                            .local_error
+                                            .as_ref()
+                                            .map(|detail| tape_app::ErrorNotice {
+                                                title: "Something went wrong".to_owned(),
+                                                detail: detail.clone(),
+                                                wrong_code: false,
+                                            })
+                                            .or_else(|| {
+                                                self.status_view
+                                                    .last_error
+                                                    .as_ref()
+                                                    .map(tape_app::AppError::onboarding_notice)
+                                            });
+                                        this.when_some(notice, |this, notice| {
+                                            this.child(div().mb_3().child(
+                                                crate::components::library_onboarding_modal::error_note(
+                                                    notice.title,
+                                                    notice.detail,
+                                                ),
+                                            ))
+                                        })
                                     })
                                     .child(self.render_empty_library(cx))
                                 })

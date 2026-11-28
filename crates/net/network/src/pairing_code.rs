@@ -1,10 +1,13 @@
 //! The pairing code: the inviting device's private IPv4 address,
-//! listening port and one-time token, in 12 characters typed on the joining
-//! device (ADR 0004).
+//! listening port, one-time token and check digit, in 12 characters typed on
+//! the joining device (ADR 0004).
 //!
 //! ```text
-//! [25 bits: private IPv4 address][16 bits: port][19 bits: token]
+//! [25 bits: private IPv4 address][16 bits: port][14 bits: token][5 bits: check]
 //! ```
+//!
+//! The trailing 5-bit check digit over GF(2^5) catches every single-character
+//! typo and adjacent transposition locally before dialing any address.
 //!
 //! Pure functions only: generating the token (with a secure generator),
 //! expiry and attempt limits belong to the pairing session.
@@ -19,6 +22,12 @@ pub const MAX_LENGTH: usize = 12;
 
 const ADDRESS_BITS: u32 = 25;
 const PORT_BITS: u32 = 16;
+const CHECK_BITS: u32 = 5;
+/// Primitive polynomial for GF(2^5): x^5 + x^2 + 1.
+const GF32_POLY: u8 = 0x25;
+/// Nonzero seed whose only all-identical-digit fixed point is `31` (`Z`),
+/// which fails `decode_address`, so no `CCCC-CCCC-CCCC` code can parse.
+const CHECK_INIT: u8 = 26;
 
 /// Crockford Base32: no `I`, `L`, `O`, `U`.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -42,6 +51,8 @@ pub enum PairingCodeError {
     BadLength(usize),
     /// A character outside Crockford Base32.
     BadCharacter(char),
+    /// The check digit does not match (a typo in the code).
+    BadChecksum,
     /// The token does not fit in the code's token bits.
     TokenTooLarge,
     /// An invitation must name an actual listening port.
@@ -58,17 +69,52 @@ impl fmt::Display for PairingCodeError {
             }
             Self::BadLength(length) => write!(
                 f,
-                "a pairing code has {DEFAULT_LENGTH} characters, not {length}"
+                "Wrong pairing code: a pairing code has {DEFAULT_LENGTH} characters, not {length}."
             ),
-            Self::BadCharacter(c) => write!(f, "'{c}' cannot appear in a pairing code"),
-            Self::ZeroPort => f.write_str("a pairing code must contain a nonzero port"),
+            Self::BadCharacter(c) => {
+                write!(
+                    f,
+                    "Wrong pairing code: '{c}' cannot appear in a pairing code."
+                )
+            }
+            Self::BadChecksum | Self::NoSuchAddress | Self::ZeroPort => f.write_str(
+                "Wrong pairing code. Check the code shown on the other device and try again.",
+            ),
             Self::TokenTooLarge => f.write_str("the token does not fit in the code"),
-            Self::NoSuchAddress => f.write_str("this code is not valid (check for a typo)"),
         }
     }
 }
 
 impl std::error::Error for PairingCodeError {}
+
+/// Multiply `a` by the generator `x` (2) in GF(2^5) mod `x^5 + x^2 + 1`.
+const fn gf32_mul_x(a: u8) -> u8 {
+    let shifted = a << 1;
+    if shifted & 0x20 != 0 {
+        (shifted ^ GF32_POLY) & 0x1f
+    } else {
+        shifted & 0x1f
+    }
+}
+
+/// 5-bit GF(2^5) check digit over the `data_digits` most significant 5-bit
+/// symbols of `data`. Catches every single-character substitution and every
+/// adjacent transposition.
+const fn check_digit(data: u64, data_digits: usize) -> u8 {
+    let mut acc = CHECK_INIT;
+    let mut i = data_digits;
+    while i > 0 {
+        i -= 1;
+        let symbol = ((data >> (5 * i)) & 31) as u8;
+        acc = gf32_mul_x(acc ^ symbol);
+    }
+    acc
+}
+
+// Verify `CHECK_INIT`: all-`Z` (31) is the unique repeated-symbol fixed point,
+// and all-`Z` is rejected by `decode_address`, so no `CCCC-CCCC-CCCC` parses.
+const _: () = assert!(check_digit((1u64 << 55) - 1, 11) == 31);
+const _: () = assert!(check_digit(0, 11) != 0);
 
 /// The address's position in the private ranges laid end to end.
 pub fn encode_address(address: Ipv4Addr) -> Result<u32, PairingCodeError> {
@@ -94,12 +140,12 @@ pub fn decode_address(mut id: u32) -> Result<Ipv4Addr, PairingCodeError> {
     Err(PairingCodeError::NoSuchAddress)
 }
 
-/// Bits of token in a 12-character code: 19.
+/// Bits of token in a 12-character code: 14.
 pub fn token_bits(length: usize) -> Result<u32, PairingCodeError> {
     if !(MIN_LENGTH..=MAX_LENGTH).contains(&length) {
         return Err(PairingCodeError::BadLength(length));
     }
-    Ok(5 * length as u32 - ADDRESS_BITS - PORT_BITS)
+    Ok(5 * length as u32 - ADDRESS_BITS - PORT_BITS - CHECK_BITS)
 }
 
 /// An address, listening port and a token. `Debug` hides the token, so that logging a code
@@ -157,9 +203,11 @@ impl PairingCode {
     pub fn to_text(&self) -> String {
         let bits = token_bits(self.length).expect("checked by new");
         let address = encode_address(self.address).expect("checked by new");
-        let payload = (u64::from(address) << (PORT_BITS + bits))
+        let data = (u64::from(address) << (PORT_BITS + bits))
             | (u64::from(self.port) << bits)
             | self.token;
+        let check = u64::from(check_digit(data, self.length - 1));
+        let payload = (data << CHECK_BITS) | check;
         (0..self.length)
             .rev()
             .map(|i| ALPHABET[((payload >> (5 * i)) & 31) as usize] as char)
@@ -189,13 +237,18 @@ impl PairingCode {
             payload = (payload << 5) | u64::from(value);
         }
         let bits = token_bits(length)?;
-        let address = u32::try_from(payload >> (PORT_BITS + bits))
+        let data = payload >> CHECK_BITS;
+        let check = (payload & ((1 << CHECK_BITS) - 1)) as u8;
+        if check != check_digit(data, length - 1) {
+            return Err(PairingCodeError::BadChecksum);
+        }
+        let address = u32::try_from(data >> (PORT_BITS + bits))
             .map_err(|_| PairingCodeError::NoSuchAddress)?;
-        let port = ((payload >> bits) & u64::from(u16::MAX)) as u16;
+        let port = ((data >> bits) & u64::from(u16::MAX)) as u16;
         Self::new(
             decode_address(address)?,
             port,
-            payload & ((1 << bits) - 1),
+            data & ((1 << bits) - 1),
             length,
         )
     }
