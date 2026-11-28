@@ -877,13 +877,6 @@ impl crate::Importer for TestImporter {
         tape_import_export::export(folder, tracks, playlists, progress)
     }
 
-    fn prepare_image(
-        &self,
-        path: &Path,
-        scratch: &Path,
-    ) -> Result<crate::PreparedFile, crate::ImportError> {
-        tape_import_export::prepare_image(path, scratch)
-    }
     fn prepare(
         &self,
         source: &crate::Source,
@@ -1039,8 +1032,9 @@ fn tag_description_and_image_commands() {
     });
 }
 
+/// A phone has no importer, and still sets a tag's picture.
 #[test]
-fn tag_image_requires_an_importer() {
+fn a_tag_image_needs_no_importer() {
     let dir = tempfile::tempdir().unwrap();
     let app = open_app(
         TapeAppConfig::new("test", dir.path().join("tape.db")),
@@ -1055,21 +1049,24 @@ fn tag_image_requires_an_importer() {
         }),
     );
     let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
-    let state = app.app_state().unwrap();
-    app.inner.runtime.block_on(async {
-        let before = state.library.catalog.clock().await.unwrap();
-        let result = crate::catalog::tags::handle(
-            &app,
-            &state,
-            crate::TagCommand::SetImage {
-                tag_id: tags.tags[0].id.clone(),
-                image: Some(dir.path().join("image.png")),
-            },
-        )
-        .await;
-        assert!(matches!(result, Err(crate::AppError::Unavailable(_))));
-        assert_eq!(state.library.catalog.clock().await.unwrap(), before);
+    let picture = dir.path().join("image.png");
+    image::RgbImage::new(3, 3).save(&picture).unwrap();
+    dispatch(
+        &view,
+        crate::AppCommand::Tags(crate::TagCommand::SetImage {
+            tag_id: tags.tags[0].id.clone(),
+            image: Some(picture),
+        }),
+    );
+    let tags = wait_for(view.views.tags.updates.clone(), |tags| {
+        tags.tags[0].has_image
     });
+    assert!(
+        tags.tags[0]
+            .image_path
+            .as_ref()
+            .is_some_and(|path| path.exists())
+    );
 }
 
 fn open_with_importer(dir: &Path, importer: Arc<TestImporter>) -> TapeApp {
@@ -7286,6 +7283,58 @@ fn full_library(group: GroupBy, _local_only: bool) -> crate::CatalogCommand {
     crate::CatalogCommand::Show(RequestType::FullLibrary(group))
 }
 
+#[test]
+fn removing_tracks_from_a_tag_keeps_the_others_and_the_tracks() {
+    use crate::{CatalogCommand, CatalogViewModel, TagCommand};
+    let (_dir, _app, view) = app_with_two_local_tracks();
+    let catalog = view.views.catalog.updates.clone();
+    let tags = view.views.tags.updates.clone();
+    catalog_command(&view, CatalogCommand::RefreshLibrary);
+    let initial = wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(4));
+    let track_ids: Vec<_> = track_rows(&initial).into_iter().map(|r| r.id).collect();
+
+    dispatch(
+        &view,
+        crate::AppCommand::Tags(TagCommand::CreateTag {
+            name: "Trip".into(),
+            with: None,
+        }),
+    );
+    let tag_id = wait_for(tags, |view| !view.tags.is_empty()).tags[0]
+        .id
+        .clone();
+    dispatch(
+        &view,
+        crate::AppCommand::Tags(TagCommand::AddTracksToTag {
+            tag_id: tag_id.clone(),
+            track_ids: track_ids[..3].to_vec(),
+        }),
+    );
+    catalog_command(&view, tag_view(&view, Some(vec![tag_id.clone()])));
+    wait_for(
+        catalog.clone(),
+        |shown| matches!(shown, CatalogViewModel::Tracks(tracks) if tracks.window.metadata.total_count == 3),
+    );
+
+    dispatch(
+        &view,
+        crate::AppCommand::Tags(TagCommand::RemoveTracksFromTag {
+            tag_id: tag_id.clone(),
+            track_ids: track_ids[..2].to_vec(),
+        }),
+    );
+    let left = wait_for(
+        catalog.clone(),
+        |shown| matches!(shown, CatalogViewModel::Tracks(tracks) if tracks.window.metadata.total_count == 1),
+    );
+    let left: Vec<_> = track_rows(&left).into_iter().map(|r| r.id).collect();
+    assert_eq!(left, vec![track_ids[2].clone()]);
+
+    // The tracks themselves stay in the library.
+    catalog_command(&view, tag_view(&view, None));
+    wait_for(catalog, |shown| tracks_total(shown) == Some(4));
+}
+
 fn tag_view(view: &AppCommandView, ids: Option<Vec<tape_core::TagId>>) -> crate::CatalogCommand {
     match ids {
         Some(ids) => crate::CatalogCommand::Show(RequestType::TagView(TagSelection::new(ids))),
@@ -8302,7 +8351,9 @@ fn untagging_or_turning_a_tag_off_removes_nothing_and_adds_nothing() {
         .laptop
         .inner
         .runtime
-        .block_on(catalog.remove_tag_from_track(&mixed.tag, &mixed.tracks[0]))
+        .block_on(
+            catalog.remove_tag_from_tracks(&mixed.tag, std::slice::from_ref(&mixed.tracks[0])),
+        )
         .unwrap();
     until_synced("the untagging on the phone", || mixed.phone_tagged() == 0);
     // The tag turned off: files stay, and a track tagged now is not fetched.

@@ -585,12 +585,10 @@ async fn import_tag_image(
 ) -> AppResult<bool> {
     let service = Arc::clone(service);
     let path = path.to_owned();
-    let file = tokio::task::spawn_blocking(move || {
-        service.importer.prepare_image(&path, &service.scratch)
-    })
-    .await
-    .map_err(|error| AppError::Failed(error.to_string()))?
-    .map_err(|error| AppError::Invalid(error.to_string()))?;
+    let file =
+        tokio::task::spawn_blocking(move || crate::files::images::prepare(&path, &service.scratch))
+            .await
+            .map_err(|error| AppError::Failed(error.to_string()))??;
     let _placing = state.device.unused_files.lock().await;
     if cancelled.load(Ordering::Acquire) {
         discard(&file).await;

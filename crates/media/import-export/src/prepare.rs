@@ -196,15 +196,6 @@ fn write_error(error: io::Error) -> ImportError {
     ImportError::Failed(format!("cannot write: {error}"))
 }
 
-/// A cover the user chose for a metadata edit, copied to `scratch`: a JPEG,
-/// PNG, GIF or WebP file under 32 MiB that decodes within bounded
-/// dimensions and memory.
-pub fn prepare_image(path: &Path, scratch: &Path) -> Result<PreparedFile, ImportError> {
-    fs::create_dir_all(scratch).map_err(write_error)?;
-    let (bytes, extension, _) = read_artwork(path)?;
-    write_cover(&bytes, extension, scratch)
-}
-
 pub(crate) fn read_artwork(
     path: &Path,
 ) -> Result<(Vec<u8>, &'static str, image::DynamicImage), ImportError> {

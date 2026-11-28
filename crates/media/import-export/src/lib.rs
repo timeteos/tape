@@ -17,7 +17,7 @@ pub use export::export;
 pub use formats::Format;
 pub(crate) use list::list;
 pub use playlists::{read_playlist, scan};
-pub use prepare::{prepare, prepare_image};
+pub use prepare::prepare;
 
 /// Read technical properties by probing the contents, including extensionless blobs.
 pub fn audio_properties(path: &std::path::Path) -> Option<tape_core::import::AudioProperties> {

@@ -67,11 +67,20 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("toggleTrackTag") { (trackId: String, tagId: String) throws in
       try self.bridge { try nativeToggleTrackTag(trackId: trackId, tagId: tagId) }
     }
-    AsyncFunction("addAlbumToTag") { (tagId: String, albumId: String) throws in
-      try self.bridge { try nativeAddAlbumToTag(tagId: tagId, albumId: albumId) }
+    AsyncFunction("setTagImage") { (tagId: String, path: String?) throws in
+      try self.bridge { try nativeSetTagImage(tagId: tagId, path: path) }
+    }
+    AsyncFunction("addAlbumsToTag") { (tagId: String, albumIdsJson: String) throws in
+      try self.bridge { try nativeAddAlbumsToTag(tagId: tagId, albumIdsJson: albumIdsJson) }
+    }
+    AsyncFunction("addArtistsToTag") { (tagId: String, artistIdsJson: String) throws in
+      try self.bridge { try nativeAddArtistsToTag(tagId: tagId, artistIdsJson: artistIdsJson) }
     }
     AsyncFunction("addTracksToTag") { (tagId: String, trackIdsJson: String) throws in
       try self.bridge { try nativeAddTracksToTag(tagId: tagId, trackIdsJson: trackIdsJson) }
+    }
+    AsyncFunction("removeTracksFromTag") { (tagId: String, trackIdsJson: String) throws in
+      try self.bridge { try nativeRemoveTracksFromTag(tagId: tagId, trackIdsJson: trackIdsJson) }
     }
     AsyncFunction("moveTracksInTag") { (tagId: String, trackIdsJson: String, side: String, anchorTrackId: String) throws in
       try self.bridge { try nativeMoveTracksInTag(tagId: tagId, trackIdsJson: trackIdsJson, side: side, anchorTrackId: anchorTrackId) }

@@ -709,7 +709,7 @@ fn tag_management_changes_the_catalog() {
             && tag.summary.description.is_none()))
     });
     bridge
-        .add_album_to_tag(tag_id.clone(), album_id.clone())
+        .add_albums_to_tag(tag_id.clone(), vec![album_id.clone()])
         .unwrap();
     dispatch_library(
         &bridge,

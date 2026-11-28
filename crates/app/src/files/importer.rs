@@ -23,11 +23,6 @@ pub trait Importer: Send + Sync {
         None
     }
 
-    /// Validate a user-selected image and write a content-addressed scratch copy.
-    fn prepare_image(&self, _path: &Path, _scratch: &Path) -> Result<PreparedFile, ImportError> {
-        Err(ImportError::Failed("Artwork editing is unavailable".into()))
-    }
-
     /// Export a catalog snapshot into a folder. Blocking; never replaces files.
     fn export(
         &self,

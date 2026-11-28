@@ -64,10 +64,13 @@ export function PageReady({ ready }: { ready: boolean }) {
 export function PageLayers({
   under,
   onBack,
+  swipeBack = true,
   children,
 }: {
   under: ReactNode;
   onBack: () => void;
+  /** `false`: the page does not go back with a swipe (a tag being edited). */
+  swipeBack?: boolean;
   children: ReactNode | null;
 }) {
   const open = children != null;
@@ -126,7 +129,7 @@ export function PageLayers({
   }, [open, ready, present, progress]);
 
   const swipe = usePanGesture({
-    enabled: open && ready && !covered,
+    enabled: open && ready && !covered && swipeBack,
     // To the right only; a vertical drag scrolls the page.
     activeOffsetX: 16,
     failOffsetY: [-12, 12],

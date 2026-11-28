@@ -15,6 +15,9 @@ import { COVER_SHARE } from "./CatalogHeading";
 import AlbumTile from "./AlbumTile";
 import { albumSubject, CatalogMenu, menuAt, MoreButton, trackSubject, type MenuTarget } from "./CatalogMenu";
 import PlayBar from "./PlayBar";
+import { albumPick } from "./AlbumsList";
+import { PickBar, PickDoneButton, pickRowAccessibility, PickSlot, usePicking, type PickItem } from "./pick";
+import { trackPick } from "./VirtualizedTrackList";
 import { PageLayers, usePageReady } from "./PageLayer";
 import ScreenHeader, { GUTTER } from "./ScreenHeader";
 import SharedIcon from "./SharedIcon";
@@ -80,6 +83,17 @@ type Props = {
 
 // Tabs share the catalog. A new tab's commands follow any already sent by the old one.
 let catalogNavigation = Promise.resolve();
+
+/**
+ * Runs `step` once the catalog commands sent before it are done: a screen
+ * that takes the catalog back (the Library, as the Add music sheet closes)
+ * shows its view after the sheet's last one.
+ */
+export function afterCatalogNavigation(step: () => Promise<void>): Promise<void> {
+  const next = catalogNavigation.then(step);
+  catalogNavigation = next.catch(() => {});
+  return next;
+}
 
 /** Restores a tab's base view before its page, and returns whether to suspend automatic back navigation. */
 export function useShownPage(
@@ -179,6 +193,7 @@ function ArtistPage(props: Props) {
           {...props}
           key={album.id}
           target={album}
+          artistId={props.target.id}
           backLabel={name}
           onBack={closeAlbum}
         />
@@ -187,11 +202,16 @@ function ArtistPage(props: Props) {
   );
 }
 
-function CatalogPageView(props: Props & { onOpenAlbum?: (target: CatalogPageTarget) => void }) {
+function CatalogPageView(props: Props & {
+  onOpenAlbum?: (target: CatalogPageTarget) => void;
+  /** An album opened from its artist's page: marking the artist marks it. */
+  artistId?: string;
+}) {
   const colors = useColors();
   const styles = useStyles();
   const { target, data, onBack, covered } = props;
   const app = useApp();
+  const picking = usePicking() != null;
   // A command the core refused (a tag renamed to nothing, a delete that
   // failed) only shows in its status.
   const error = props.error ?? app?.status.lastError ?? null;
@@ -250,6 +270,10 @@ function CatalogPageView(props: Props & { onOpenAlbum?: (target: CatalogPageTarg
 
   usePageReady(page != null || failed != null || error != null);
   const scope = { kind: target.kind, id: target.id } as const;
+  // What the Add music sheet marks of the whole page.
+  const pagePick: PickItem = target.kind === "album"
+    ? { kind: "album", id: target.id, title, subtitle: lead ?? "", artworkPath, artistId: props.artistId ?? null }
+    : { kind: "artist", id: target.id, title, subtitle, artworkPath: null };
 
   // A page the catalog showed, and that left its data for a listing while it
   // is shown (removed by a sync), goes back instead of waiting for it. Not
@@ -275,7 +299,7 @@ function CatalogPageView(props: Props & { onOpenAlbum?: (target: CatalogPageTarg
         title={title}
         onBack={onBack}
         backLabel={props.backLabel}
-        trailing={
+        trailing={picking ? <PickDoneButton /> :
           <>
             <DownloadsButton />
             {/* The album's menu, as a long press on it elsewhere. */}
@@ -321,18 +345,20 @@ function CatalogPageView(props: Props & { onOpenAlbum?: (target: CatalogPageTarg
                   {subtitle ? <Text numberOfLines={1} style={styles.subtitle}>{subtitle}</Text> : null}
                 </View>
                 {/* An album's files are told; its menu (the "…") downloads them. */}
-                {files == null ? null : target.kind === "album" ? (
+                {files == null || picking ? null : target.kind === "album" ? (
                   <CollectionSummary files={files} />
                 ) : (
                   <CollectionButton scope={scope} name={title} files={files} />
                 )}
                 {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
               </View>
-              <PlayBar
-                disabled={!playable}
-                onPlay={() => props.onPlayAll(false)}
-                onShuffle={() => props.onPlayAll(true)}
-              />
+              {picking ? <PickBar item={pagePick} /> : (
+                <PlayBar
+                  disabled={!playable}
+                  onPlay={() => props.onPlayAll(false)}
+                  onShuffle={() => props.onPlayAll(true)}
+                />
+              )}
               <View style={styles.divider} />
             </>
           }
@@ -347,6 +373,7 @@ function CatalogPageView(props: Props & { onOpenAlbum?: (target: CatalogPageTarg
                     artworkPath={album.album.artworkPath}
                     files={album.album.files}
                     style={{ width: tileWidth }}
+                    pick={albumPick(album.album, target.id)}
                     onPress={() =>
                       props.onOpenAlbum?.({ kind: "album", id: album.album.albumId, title: album.album.albumTitle })
                     }
@@ -416,8 +443,11 @@ const TrackRow = React.memo(function TrackRow({
 }) {
   const colors = useColors();
   const styles = useStyles();
+  const picking = usePicking();
   const local = track.file === "local";
-  const fileSlot = (
+  const pick = trackPick(track);
+  const pickA11y = picking != null ? pickRowAccessibility(picking.picks, pick) : null;
+  const fileSlot = picking != null ? <PickSlot item={pick} /> : (
     <View style={styles.trackAction}>
       <TrackFileIcon track={track} />
     </View>
@@ -425,9 +455,13 @@ const TrackRow = React.memo(function TrackRow({
   return (
     <Pressable
       // What is on this phone plays; a tap on another row acts on its file.
-      accessibilityLabel={`${track.title}. ${local ? "Play" : fileLabel(track)}`}
-      onPress={() => (local ? onPlay(track) : act(() => pressFile(track)))}
-      onLongPress={(event) => onLongPress(menuAt(trackSubject(track), event))}
+      // In the Add music sheet, a tap marks it.
+      {...pickA11y}
+      accessibilityLabel={pickA11y != null ? pickA11y.accessibilityLabel
+        : `${track.title}. ${local ? "Play" : fileLabel(track)}`}
+      onPress={() => picking != null ? picking.toggle(pick)
+        : local ? onPlay(track) : act(() => pressFile(track))}
+      onLongPress={picking != null ? undefined : (event) => onLongPress(menuAt(trackSubject(track), event))}
       style={({ pressed }) => [
         styles.trackRow,
         railPadding[railSide],

@@ -288,6 +288,11 @@ pub enum TagCommand {
         tag_id: TagId,
         track_ids: Vec<TrackId>,
     },
+    /// Take these tracks out of the tag; they stay in the library.
+    RemoveTracksFromTag {
+        tag_id: TagId,
+        track_ids: Vec<TrackId>,
+    },
     /// Add the tracks of these albums, each in its order (disc, track number).
     AddAlbumsToTag {
         tag_id: TagId,

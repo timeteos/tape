@@ -401,10 +401,45 @@ impl MobileBridge {
         }))
     }
 
-    pub fn add_album_to_tag(&self, tag_id: String, album_id: String) -> MobileBridgeResult<()> {
+    /// The picture at `path` becomes the tag's (the app keeps its own copy);
+    /// `None` removes the tag's picture.
+    pub fn set_tag_image(&self, tag_id: String, path: Option<String>) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Tags(TagCommand::SetImage {
+            tag_id: tag_id.into(),
+            image: path.map(std::path::PathBuf::from),
+        }))
+    }
+
+    pub fn add_albums_to_tag(
+        &self,
+        tag_id: String,
+        album_ids: Vec<String>,
+    ) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::Tags(TagCommand::AddAlbumsToTag {
             tag_id: tag_id.into(),
-            album_ids: vec![album_id.into()],
+            album_ids: album_ids.into_iter().map(Into::into).collect(),
+        }))
+    }
+
+    pub fn add_artists_to_tag(
+        &self,
+        tag_id: String,
+        artist_ids: Vec<String>,
+    ) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Tags(TagCommand::AddArtistsToTag {
+            tag_id: tag_id.into(),
+            artist_ids: artist_ids.into_iter().map(Into::into).collect(),
+        }))
+    }
+
+    pub fn remove_tracks_from_tag(
+        &self,
+        tag_id: String,
+        track_ids: Vec<String>,
+    ) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Tags(TagCommand::RemoveTracksFromTag {
+            tag_id: tag_id.into(),
+            track_ids: track_ids.into_iter().map(TrackId::from).collect(),
         }))
     }
 

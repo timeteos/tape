@@ -60,11 +60,20 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("toggleTrackTag") { trackId: String, tagId: String ->
             bridge { ensureOpen(); nativeToggleTrackTag(trackId, tagId) }
         }
-        AsyncFunction("addAlbumToTag") { tagId: String, albumId: String ->
-            bridge { ensureOpen(); nativeAddAlbumToTag(tagId, albumId) }
+        AsyncFunction("setTagImage") { tagId: String, path: String? ->
+            bridge { ensureOpen(); nativeSetTagImage(tagId, path) }
+        }
+        AsyncFunction("addAlbumsToTag") { tagId: String, albumIdsJson: String ->
+            bridge { ensureOpen(); nativeAddAlbumsToTag(tagId, albumIdsJson) }
+        }
+        AsyncFunction("addArtistsToTag") { tagId: String, artistIdsJson: String ->
+            bridge { ensureOpen(); nativeAddArtistsToTag(tagId, artistIdsJson) }
         }
         AsyncFunction("addTracksToTag") { tagId: String, trackIdsJson: String ->
             bridge { ensureOpen(); nativeAddTracksToTag(tagId, trackIdsJson) }
+        }
+        AsyncFunction("removeTracksFromTag") { tagId: String, trackIdsJson: String ->
+            bridge { ensureOpen(); nativeRemoveTracksFromTag(tagId, trackIdsJson) }
         }
         AsyncFunction("moveTracksInTag") { tagId: String, trackIdsJson: String, side: String, anchorTrackId: String ->
             bridge { ensureOpen(); nativeMoveTracksInTag(tagId, trackIdsJson, side, anchorTrackId) }

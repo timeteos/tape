@@ -77,12 +77,31 @@ export async function toggleTrackTag(trackId: string, tagId: string): Promise<vo
   await TapeMobileBridgeModule.toggleTrackTag(trackId, tagId);
 }
 
-export async function addAlbumToTag(tagId: string, albumId: string): Promise<void> {
-  await TapeMobileBridgeModule.addAlbumToTag(tagId, albumId);
+/**
+ * The picture at `path` (a file path, not a URI) becomes the tag's: the app
+ * checks it and keeps its own copy. `null` removes the tag's picture.
+ */
+export async function setTagImage(tagId: string, path: string | null): Promise<void> {
+  await TapeMobileBridgeModule.setTagImage(tagId, path);
+}
+
+/** Add the tracks of these albums, each in its order. */
+export async function addAlbumsToTag(tagId: string, albumIds: string[]): Promise<void> {
+  await TapeMobileBridgeModule.addAlbumsToTag(tagId, JSON.stringify(albumIds));
+}
+
+/** Add the tracks of these artists, each in its page's order. */
+export async function addArtistsToTag(tagId: string, artistIds: string[]): Promise<void> {
+  await TapeMobileBridgeModule.addArtistsToTag(tagId, JSON.stringify(artistIds));
 }
 
 export async function addTracksToTag(tagId: string, trackIds: string[]): Promise<void> {
   await TapeMobileBridgeModule.addTracksToTag(tagId, JSON.stringify(trackIds));
+}
+
+/** Take these tracks out of the tag; they stay in the library. */
+export async function removeTracksFromTag(tagId: string, trackIds: string[]): Promise<void> {
+  await TapeMobileBridgeModule.removeTracksFromTag(tagId, JSON.stringify(trackIds));
 }
 
 /** Move tracks before or after another track in the tag, preserving their relative tag order. */

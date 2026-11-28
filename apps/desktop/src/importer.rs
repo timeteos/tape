@@ -16,14 +16,6 @@ impl Importer for DesktopImporter {
         tape_import_export::audio_properties(path)
     }
 
-    fn prepare_image(
-        &self,
-        path: &Path,
-        scratch: &Path,
-    ) -> Result<tape_app::PreparedFile, ImportError> {
-        tape_import_export::prepare_image(path, scratch)
-    }
-
     fn export(
         &self,
         folder: &Path,

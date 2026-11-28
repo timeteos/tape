@@ -42,30 +42,37 @@ function showFailure(error: unknown) {
 }
 
 /**
- * A tag's text being typed, checked as the core checks it: `value` is the
+ * Why `text` cannot be sent as the core checks it, `null` when it can: too
+ * long, counted in characters as the core counts them; empty, unless
+ * `allowEmpty`.
+ */
+export function tagTextProblem(
+  text: string,
+  maxLength: number,
+  normalize: (text: string) => string,
+  allowEmpty: boolean,
+): string | null {
+  const count = charCount(normalize(text));
+  if (count > maxLength) return `Too long: ${count} of ${maxLength} characters.`;
+  if (count === 0 && !allowEmpty) return "The name cannot be empty.";
+  return null;
+}
+
+/**
+ * A tag's name being typed, checked as the core checks it: `value` is the
  * text as the core takes it (normalized), `problem` why it cannot be sent
- * (too long, counted in characters as the core counts them; empty, unless
- * `allowEmpty`), and `tooLong` whether that is to be told at once.
+ * (too long, or empty), and `tooLong` whether that is to be told at once.
  */
 export function useTagText({
-  initialValue = "",
   maxLength,
   normalize,
-  allowEmpty = false,
 }: {
-  initialValue?: string;
   maxLength: number;
   normalize: (text: string) => string;
-  allowEmpty?: boolean;
 }) {
-  const [text, setText] = useState(initialValue);
+  const [text, setText] = useState("");
   const value = normalize(text);
-  const count = charCount(value);
-  const tooLong = count > maxLength;
-  const problem = tooLong
-    ? `Too long: ${count} of ${maxLength} characters.`
-    : count === 0 && !allowEmpty
-      ? "The name cannot be empty."
-      : null;
+  const tooLong = charCount(value) > maxLength;
+  const problem = tagTextProblem(text, maxLength, normalize, false);
   return { text, setText, value, problem, tooLong };
 }

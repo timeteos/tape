@@ -196,7 +196,7 @@ async fn tracks_and_tags_are_written_and_read_back() {
     assert_eq!(usage[0].tag.display_name, "french house");
 
     catalog
-        .remove_tag_from_track(&tag, &tracks[0])
+        .remove_tag_from_tracks(&tag, std::slice::from_ref(&tracks[0]))
         .await
         .unwrap();
     catalog.delete_track(&tracks[2]).await.unwrap();
@@ -1490,7 +1490,10 @@ async fn collections_count_their_files_here_and_being_downloaded() {
     // What is neither here nor coming: "Two".
     assert_eq!(laptop.to_download(&in_album).await.unwrap(), (1, 4_000));
     // Marking it pending counts it as pending and excludes it from `to_download`.
-    laptop.mark_pending_downloads(&[blob(2)], true).await.unwrap();
+    laptop
+        .mark_pending_downloads(&[blob(2)], true)
+        .await
+        .unwrap();
     assert_eq!(
         laptop.collection_files(&in_album).await.unwrap(),
         CollectionFiles {
@@ -1499,7 +1502,10 @@ async fn collections_count_their_files_here_and_being_downloaded() {
         }
     );
     assert_eq!(laptop.to_download(&in_album).await.unwrap(), (0, 0));
-    laptop.mark_pending_downloads(&[blob(2)], false).await.unwrap();
+    laptop
+        .mark_pending_downloads(&[blob(2)], false)
+        .await
+        .unwrap();
     assert_eq!(laptop.to_download(&in_album).await.unwrap(), (1, 4_000));
 
     // What is on this device, the largest first; only collections with
@@ -2213,7 +2219,11 @@ async fn an_edited_track_is_found_by_its_new_names_and_not_its_old_ones() {
     assert_eq!(cleared.album, None);
     assert_eq!(cleared.album_artist, None);
     let by_credit = catalog.search("various", 50).await.unwrap();
-    assert!(found_tracks(&by_credit).iter().all(|found| found.id != track.id));
+    assert!(
+        found_tracks(&by_credit)
+            .iter()
+            .all(|found| found.id != track.id)
+    );
     assert!(!artist_names(&by_credit).contains(&"Various Artists"));
     let by_album = catalog.search("compilation", 50).await.unwrap();
     assert!(!album_titles(&by_album).contains(&"Compilation of Aliens"));
@@ -2732,7 +2742,10 @@ async fn tag_order_appends_moves_retags_and_pages() {
     let clock = catalog.clock().await.unwrap();
     catalog.add_tag_to_tracks(&tag, &t).await.unwrap();
     assert_eq!(catalog.clock().await.unwrap(), clock);
-    catalog.remove_tag_from_track(&tag, &t[1]).await.unwrap();
+    catalog
+        .remove_tag_from_tracks(&tag, std::slice::from_ref(&t[1]))
+        .await
+        .unwrap();
     assert_eq!(snapshot(&catalog).await.positions.len(), 6);
     catalog.add_tag_to_tracks(&tag, &t[1..2]).await.unwrap();
     assert_eq!(tag_order(&catalog, &tag).await.last(), Some(&t[1]));
@@ -2749,7 +2762,10 @@ async fn tag_order_appends_moves_retags_and_pages() {
             Err(CatalogError::InvalidInput(_))
         ));
     }
-    catalog.remove_tag_from_track(&tag, &t[0]).await.unwrap();
+    catalog
+        .remove_tag_from_tracks(&tag, std::slice::from_ref(&t[0]))
+        .await
+        .unwrap();
     assert!(matches!(
         catalog
             .move_tracks_in_tag(&tag, &t[..1], &Placement::After(t[1].clone()))
@@ -2796,7 +2812,10 @@ async fn tag_order_appends_after_tracks_still_tagged() {
         .unwrap();
     let tag = catalog.create_tag("playlist").await.unwrap();
     catalog.add_tag_to_tracks(&tag, &t[..1]).await.unwrap();
-    catalog.remove_tag_from_track(&tag, &t[0]).await.unwrap();
+    catalog
+        .remove_tag_from_tracks(&tag, std::slice::from_ref(&t[0]))
+        .await
+        .unwrap();
     // The tag is empty again: the untagged track's row does not count.
     catalog.add_tag_to_tracks(&tag, &t[1..]).await.unwrap();
     let key = (
@@ -2981,9 +3000,12 @@ async fn missing_metadata_remains_browsable_without_changing_track_metadata() {
     assert_eq!(count(TrackFilter::or(Vec::new())).await.unwrap(), 0);
     let all = count(TrackFilter::All).await.unwrap();
     assert_eq!(
-        count(TrackFilter::or(vec![TrackFilter::All, TrackFilter::or(Vec::new())]))
-            .await
-            .unwrap(),
+        count(TrackFilter::or(vec![
+            TrackFilter::All,
+            TrackFilter::or(Vec::new())
+        ]))
+        .await
+        .unwrap(),
         all
     );
     assert_eq!(

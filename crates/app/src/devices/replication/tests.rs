@@ -96,16 +96,16 @@ async fn catalogs_replicate_through_the_protocol() {
     // laptop tags it again (not seen by the tablet), the phone creates
     // another "jazz".
     tablet
-        .remove_tag_from_track(&jazz, &tracks[0])
+        .remove_tag_from_tracks(&jazz, std::slice::from_ref(&tracks[0]))
         .await
         .unwrap();
     tablet
-        .remove_tag_from_track(&jazz, &tracks[1])
+        .remove_tag_from_tracks(&jazz, std::slice::from_ref(&tracks[1]))
         .await
         .unwrap();
     // Re-tag after a local untag: adding an already tagged track is now a no-op.
     laptop
-        .remove_tag_from_track(&jazz, &tracks[0])
+        .remove_tag_from_tracks(&jazz, std::slice::from_ref(&tracks[0]))
         .await
         .unwrap();
     laptop.add_tag_to_tracks(&jazz, &tracks[..1]).await.unwrap();

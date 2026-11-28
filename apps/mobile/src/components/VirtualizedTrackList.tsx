@@ -24,6 +24,8 @@ import {
   type PlaceholderItem,
 } from "./useWindowedRows";
 import { fonts, makeStyles, useColors } from "./theme";
+import { pickRowAccessibility, PickSlot, usePicking, type PickItem } from "./pick";
+import { RemoveButton, useRemoval } from "./TagEdit";
 
 const TRACK_ROW_HEIGHT = 64;
 
@@ -39,6 +41,10 @@ type VirtualizedTrackListProps = {
   onPlay: (track: TrackRowDto) => void;
   /** A long press: the track's menu opens where it was. */
   onLongPress: (track: TrackRowDto, event: GestureResponderEvent) => void;
+  /** Under the rows: what an edited tag adds. */
+  footer?: React.ReactElement | null;
+  /** A new value scrolls the list to its top: a tag's edit starts with its fields in sight. */
+  scrollToTop?: number;
   onVisibleRangeChange: (start: number, end: number) => void;
   /** The listing shown, and the offsets kept for the ones seen. */
   scrollKey: string;
@@ -78,8 +84,14 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
     const styles = useStyles();
     const colors = useColors();
     const ctx = useContext(TrackListContext)!;
+    const picking = usePicking();
+    const removal = useRemoval();
+    const removed = removal?.removed.has(track.id) ?? false;
     const local = track.file === "local";
-    const fileSlot = (
+    const pick = trackPick(track);
+    const pickA11y = picking != null ? pickRowAccessibility(picking.picks, pick) : null;
+    // Picking, the slot marks the track; editing a tag, it shows the file.
+    const fileSlot = picking != null ? <PickSlot item={pick} /> : (
       <View style={styles.fileIcon}>
         <TrackFileIcon track={track} />
       </View>
@@ -89,11 +101,27 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
       <Pressable
         style={[styles.trackRow, railPadding[railSide], current && styles.trackRowCurrent]}
         // What is on this phone plays; a tap on another row acts on its file.
-        accessibilityLabel={`${track.title}. ${local ? "Play" : fileLabel(track)}`}
-        onPress={() => (local ? ctx.onPlay(track) : act(() => pressFile(track)))}
-        onLongPress={(event) => ctx.onLongPress(track, event)}
+        // Picking, a tap marks it; editing a tag, it does nothing.
+        {...pickA11y}
+        accessibilityLabel={pickA11y != null ? pickA11y.accessibilityLabel
+          : removal != null ? (removed ? `Keep ${track.title} in the tag` : `Remove ${track.title} from the tag`)
+          : `${track.title}. ${local ? "Play" : fileLabel(track)}`}
+        onPress={() => picking != null ? picking.toggle(pick)
+          : removal != null ? removal.toggle(track.id)
+          : local ? ctx.onPlay(track) : act(() => pressFile(track))}
+        onLongPress={picking != null || removal != null ? undefined : (event) => ctx.onLongPress(track, event)}
       >
         {railSide === "right" && fileSlot}
+        {removal != null ? (
+          <View style={styles.removeSlot}>
+            <RemoveButton
+              label={removed ? `Keep ${track.title}` : `Remove ${track.title} from the tag`}
+              removed={removed}
+              onPress={() => removal.toggle(track.id)}
+            />
+          </View>
+        ) : null}
+        <View style={[styles.rowBody, removed && styles.removed]}>
         <View style={styles.artwork}>
           {track.artworkPath ? (
             <Image source={{ uri: imageUri(track.artworkPath) }} style={styles.artworkImage} />
@@ -123,6 +151,7 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
         </View>
 
         <Text style={styles.trackDuration}>{track.durationLabel}</Text>
+        </View>
         {railSide === "left" && fileSlot}
       </Pressable>
     );
@@ -145,6 +174,19 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
 );
 MemoizedTrackRow.displayName = "MemoizedTrackRow";
 
+/** A track as the Add music sheet marks it. */
+export function trackPick(track: TrackRowDto): PickItem {
+  return {
+    kind: "track",
+    id: track.id,
+    title: track.title,
+    subtitle: [track.artist, track.album].filter(Boolean).join(" · "),
+    artworkPath: track.artworkPath,
+    albumId: track.albumId,
+    artistId: track.artistId,
+  };
+}
+
 // --- VirtualizedTrackList ---
 function VirtualizedTrackList({
   trackData,
@@ -152,6 +194,8 @@ function VirtualizedTrackList({
   currentTrackId,
   onPlay,
   onLongPress,
+  footer,
+  scrollToTop,
   onVisibleRangeChange,
   scrollKey,
   scrollMemory,
@@ -172,6 +216,7 @@ function VirtualizedTrackList({
     columns: 1,
     bottom: 0,
     total: trackData.totalCount,
+    toTop: scrollToTop,
   });
 
   const listData = useWindowedRows(trackData);
@@ -196,6 +241,9 @@ function VirtualizedTrackList({
         ref={list}
         {...scrollProps}
         ListHeaderComponent={<TopInset height={topInset} />}
+        ListFooterComponent={footer}
+        // A tap on a row acts even while a tag's field has the keyboard.
+        keyboardShouldPersistTaps="handled"
         data={listData}
         renderItem={renderItem}
         keyExtractor={keyExtractor}
@@ -241,6 +289,9 @@ const useStyles = makeStyles((colors) => ({
     alignItems: "center",
     backgroundColor: "rgba(0, 0, 0, 0.55)",
   },
+  rowBody: { alignItems: "center", flex: 1, flexDirection: "row", minWidth: 0 },
+  removed: { opacity: 0.35 },
+  removeSlot: { alignItems: "center", marginRight: 12 },
   trackInfo: { flex: 1, minWidth: 0, marginLeft: 12, justifyContent: "center" },
   trackTitle: { color: colors.text, fontSize: 15, fontWeight: "500" },
   currentText: { color: colors.accent },

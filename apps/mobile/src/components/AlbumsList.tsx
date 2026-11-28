@@ -19,6 +19,19 @@ import AlbumTile from "./AlbumTile";
 import type { AlbumDataDto, AlbumRowDto } from "@/src/tape/types";
 import { isPlaceholder, useViewableRange, useWindowedRows } from "./useWindowedRows";
 import { makeStyles } from "./theme";
+import type { PickItem } from "./pick";
+
+/** An album as the Add music sheet marks it. */
+export function albumPick(album: AlbumRowDto, artistId: string | null = null): PickItem {
+  return {
+    kind: "album",
+    id: album.albumId,
+    title: album.albumTitle,
+    subtitle: album.artistName,
+    artworkPath: album.artworkPath,
+    artistId,
+  };
+}
 
 const LIST_PADDING_TOP = 14;
 const LIST_PADDING_BOTTOM = 24;
@@ -109,6 +122,7 @@ export default function AlbumsList({
           artworkPath={album.artworkPath}
           files={album.files}
           style={[styles.album, cell]}
+          pick={albumPick(album)}
           onPress={() => onOpen(album)}
           onLongPress={(event) => onLongPress(album, event)}
         />
