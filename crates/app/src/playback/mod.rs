@@ -271,8 +271,7 @@ pub(crate) async fn handle(state: &AppState, request: PlaybackRequest) -> Result
             let Some(expected) = state.tracklist_versions.raw_for(version) else {
                 return Ok(());
             };
-            let cancels_confirmation =
-                matches!(command, Command::Swap(..) | Command::Remove(..));
+            let cancels_confirmation = matches!(command, Command::Swap(..) | Command::Remove(..));
             if state.playback.command_at_version(expected, command).await && cancels_confirmation {
                 cancel_confirmation(state);
             }

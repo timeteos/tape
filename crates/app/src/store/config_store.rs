@@ -46,10 +46,7 @@ impl ConfigStore {
         Self::open_with_files(db_path, files_path).await
     }
 
-    pub(crate) async fn open_with_files(
-        db_path: PathBuf,
-        files_path: PathBuf,
-    ) -> AppResult<Self> {
+    pub(crate) async fn open_with_files(db_path: PathBuf, files_path: PathBuf) -> AppResult<Self> {
         create_parent_dir(&db_path)?;
         let files = tape_storage::Storage::open(&db_path, &files_path).await?;
         let root = db_path.parent().map(Path::to_owned).unwrap_or_default();

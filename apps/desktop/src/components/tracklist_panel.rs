@@ -238,14 +238,14 @@ impl TapeRoot {
         }
         let head = self.tracklist_view.head.unwrap_or(0);
         let span = last - first + 1;
-        let target =
-            if first >= head.saturating_sub(FOLLOW_RADIUS) && last <= head + FOLLOW_RADIUS {
-                None
-            } else {
-                // Keep the lead small enough that the returned `PAGE_WINDOW` covers `last`.
-                let lead = SCROLL_LEAD.min(PAGE_WINDOW.saturating_sub(span));
-                Some(first.saturating_sub(lead))
-            };
+        let target = if first >= head.saturating_sub(FOLLOW_RADIUS) && last <= head + FOLLOW_RADIUS
+        {
+            None
+        } else {
+            // Keep the lead small enough that the returned `PAGE_WINDOW` covers `last`.
+            let lead = SCROLL_LEAD.min(PAGE_WINDOW.saturating_sub(span));
+            Some(first.saturating_sub(lead))
+        };
         if self.requested_tracklist_page == Some(target) {
             return;
         }

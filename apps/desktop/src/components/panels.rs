@@ -107,7 +107,7 @@ impl TapeRoot {
             .border_r_1()
             .border_color(t.border)
             .child(search_header)
-            .child(v_flex().px(px(4.)).child(home_row))
+            .child(home_row)
             .child(Self::sidebar_divider())
             .child(Self::sidebar_section_header(
                 "library-section-header",
@@ -121,32 +121,26 @@ impl TapeRoot {
                 }),
             ))
             .when(!library_collapsed, |this| {
-                this.child(
-                    v_flex()
-                        .px(px(4.))
-                        .children(library_rows.into_iter().enumerate().map(
-                            |(index, (label, row_icon, group))| {
-                                let request = RequestType::FullLibrary(group);
-                                let is_selected = self.tags_view.request == request;
-                                sidebar_row(
-                                    ("library-row", index),
-                                    is_selected,
-                                    icon(
-                                        row_icon,
-                                        14.,
-                                        if is_selected { t.icon } else { t.icon_muted },
-                                    ),
-                                )
-                                .child(div().flex_1().min_w_0().truncate().child(label))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.show_catalog(request.clone());
-                                        cx.notify();
-                                    },
-                                ))
-                            },
-                        )),
-                )
+                this.child(v_flex().children(library_rows.into_iter().enumerate().map(
+                    |(index, (label, row_icon, group))| {
+                        let request = RequestType::FullLibrary(group);
+                        let is_selected = self.tags_view.request == request;
+                        sidebar_row(
+                            ("library-row", index),
+                            is_selected,
+                            icon(
+                                row_icon,
+                                14.,
+                                if is_selected { t.icon } else { t.icon_muted },
+                            ),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.show_catalog(request.clone());
+                            cx.notify();
+                        }))
+                    },
+                )))
             })
             .child(Self::sidebar_divider())
             .child(
@@ -190,7 +184,6 @@ impl TapeRoot {
                                 .id("tag-panel-scroll")
                                 .flex_1()
                                 .min_h_0()
-                                .px(px(4.))
                                 .overflow_y_scroll()
                                 .child(v_flex().children(tags.into_iter().enumerate().map(
                                     |(index, tag)| {

@@ -519,7 +519,10 @@ fn row(
         .gap_4()
         .px(px(12.))
         .py(px(8.))
-        .child(label_block(label, description.map(|text| text.to_owned().into())))
+        .child(label_block(
+            label,
+            description.map(|text| text.to_owned().into()),
+        ))
         .child(div().flex_none().max_w(px(300.)).child(control))
         .into_any_element()
 }

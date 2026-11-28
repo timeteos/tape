@@ -486,7 +486,9 @@ impl TapeRoot {
                 .w(px(14.))
                 .flex_none()
                 .justify_center()
-                .when(checked, |this| this.child(icon(Icon::Check, 12., theme().accent)))
+                .when(checked, |this| {
+                    this.child(icon(Icon::Check, 12., theme().accent))
+                })
         };
         anchored_menu(
             menu.position,
@@ -533,11 +535,11 @@ impl TapeRoot {
                                 .hover(|style| style.bg(theme().ghost_hover))
                                 .active(|style| style.bg(theme().ghost_selected))
                                 .child(
-                                    h_flex()
-                                        .w(px(14.))
-                                        .flex_none()
-                                        .justify_center()
-                                        .child(icon(Icon::Plus, 12., t.icon_muted)),
+                                    h_flex().w(px(14.)).flex_none().justify_center().child(icon(
+                                        Icon::Plus,
+                                        12.,
+                                        t.icon_muted,
+                                    )),
                                 )
                                 .child("New tag…")
                                 .on_click(cx.listener(move |this, _, window, cx| {

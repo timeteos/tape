@@ -3390,7 +3390,10 @@ fn queued_ids(view: &AppCommandView) -> Vec<tape_core::TrackId> {
     let end = start + tracklist.queue_len;
     let vis_start = tracklist.visible_range.start;
     (start..end)
-        .filter_map(|pos| pos.checked_sub(vis_start).and_then(|i| tracklist.rows.get(i)))
+        .filter_map(|pos| {
+            pos.checked_sub(vis_start)
+                .and_then(|i| tracklist.rows.get(i))
+        })
         .map(|row| row.id.clone())
         .collect()
 }
@@ -4438,13 +4441,9 @@ fn an_artist_page_sorts_albums_by_album_year() {
     let playback_ids = app
         .inner
         .runtime
-        .block_on(
-            library
-                .catalog
-                .track_ids(crate::catalog::collection_tracks(&crate::Page::Artist(
-                    artist_id,
-                ))),
-        )
+        .block_on(library.catalog.track_ids(crate::catalog::collection_tracks(
+            &crate::Page::Artist(artist_id),
+        )))
         .unwrap();
     assert_eq!(playback_ids, displayed_ids);
 }

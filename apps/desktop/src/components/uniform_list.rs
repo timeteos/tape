@@ -203,7 +203,8 @@ impl Element for UniformList {
                     ListScrollHandle::Uniform(handle) => {
                         update_scroll_content(handle, bounds.size, content_size);
                         if item_count > 0 && item_height > px(0.0) {
-                            if let Some(request) = handle.0.borrow_mut().deferred_scroll_to_item.take()
+                            if let Some(request) =
+                                handle.0.borrow_mut().deferred_scroll_to_item.take()
                             {
                                 apply_deferred_scroll(
                                     request,

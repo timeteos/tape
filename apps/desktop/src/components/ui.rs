@@ -589,7 +589,7 @@ pub(crate) fn checkbox(checked: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// Zed `ListItem`-style sidebar row: 24px tall, 14px icon, single-line label.
+/// Full-width sidebar row: 24px tall, 14px icon, single-line label.
 pub(crate) fn sidebar_row(
     id: impl Into<gpui::ElementId>,
     selected: bool,
@@ -600,10 +600,9 @@ pub(crate) fn sidebar_row(
         .id(id)
         .w_full()
         .h(px(24.))
-        .px(px(6.))
+        .px(px(10.))
         .gap(px(6.))
         .flex_none()
-        .rounded_sm()
         .cursor_pointer()
         .text_sm()
         .text_color(if selected {

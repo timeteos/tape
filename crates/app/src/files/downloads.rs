@@ -159,8 +159,9 @@ impl AppStore {
     }
 
     fn is_artwork_path(&self, blob: &BlobId, path: &Path) -> bool {
-        path.parent()
-            .is_some_and(|parent| self.paths.artwork_original_path(blob, None).parent() == Some(parent))
+        path.parent().is_some_and(|parent| {
+            self.paths.artwork_original_path(blob, None).parent() == Some(parent)
+        })
     }
 
     fn in_progress_entry(&self, file: StoredFile) -> InProgress {
@@ -433,10 +434,7 @@ pub(crate) async fn open_downloading(
 /// The library's `downloading` and `pending_downloads` tables say what the
 /// device storage and queue say.
 async fn reconcile_downloading(library: &Library, pending: &PendingDownloads) {
-    let queued_set: HashSet<BlobId> = pending
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let queued_set: HashSet<BlobId> = pending.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let downloading: Vec<BlobId> = match library.files.with_status(Status::Downloading).await {
         Ok(rows) => rows
             .into_iter()
@@ -488,7 +486,8 @@ pub(crate) fn start_marks(
                         }
                     }
                     if lagged {
-                        reconcile_downloading(&shown.library, &shown.device.pending_downloads).await;
+                        reconcile_downloading(&shown.library, &shown.device.pending_downloads)
+                            .await;
                     }
                 }
                 Err(RecvError::Lagged(_)) => {
@@ -646,7 +645,9 @@ impl TransferRate {
         if state.running.values().any(|(received, _)| *received > 0) && self.started_at.is_none() {
             self.started_at = Some(now);
         }
-        let delta = state.transferred_bytes.saturating_sub(self.last_transferred);
+        let delta = state
+            .transferred_bytes
+            .saturating_sub(self.last_transferred);
         self.last_transferred = state.transferred_bytes;
         if delta > 0 {
             self.started_at.get_or_insert(now);
@@ -1028,7 +1029,13 @@ mod tests {
         );
         // Returning to idle clears state.
         assert_eq!(
-            rate.observe(&DownloadState { batch_id: 1, ..Default::default() }, t0 + Duration::from_secs(8)),
+            rate.observe(
+                &DownloadState {
+                    batch_id: 1,
+                    ..Default::default()
+                },
+                t0 + Duration::from_secs(8)
+            ),
             None
         );
     }
@@ -1041,9 +1048,10 @@ mod tests {
         let mut rate = TransferRate::new(&mid_batch);
         assert_eq!(rate.observe(&mid_batch, t0), None);
         // 1 MB new traffic arrives.
-        assert!(rate
-            .observe(&active_state(3, 51_000_000), t0 + Duration::from_secs(1))
-            .is_some());
+        assert!(
+            rate.observe(&active_state(3, 51_000_000), t0 + Duration::from_secs(1))
+                .is_some()
+        );
 
         // Paused on full disk, then resumed on the same batch: no spike from prior 51 MB.
         let mut paused = active_state(3, 51_000_000);
@@ -1054,8 +1062,9 @@ mod tests {
             None
         );
         // New batch starts without observing idle in between (higher total than before): counted cleanly.
-        assert!(rate
-            .observe(&active_state(4, 60_000_000), t0 + Duration::from_secs(4))
-            .is_some());
+        assert!(
+            rate.observe(&active_state(4, 60_000_000), t0 + Duration::from_secs(4))
+                .is_some()
+        );
     }
 }

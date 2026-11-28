@@ -64,7 +64,7 @@ impl TapeRoot {
             .border_r_1()
             .border_color(t.border_modal)
             .flex_none()
-            .p(px(8.))
+            .py(px(8.))
             .gap_1();
         for (section, (label, glyph)) in [
             ("Listening", Icon::ChartBar),

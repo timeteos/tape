@@ -91,7 +91,9 @@ impl AppNotifications {
             return;
         }
         self.settings.read(|settings| {
-            if settings.notifications.now_playing && !cfg!(any(target_os = "ios", target_os = "android")) {
+            if settings.notifications.now_playing
+                && !cfg!(any(target_os = "ios", target_os = "android"))
+            {
                 self.set_slot(
                     0,
                     Some(Notification {
