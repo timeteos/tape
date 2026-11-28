@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use tape_app::{
     AppCommand, AppView, CatalogCommand, CatalogVersion, CollectionKind, CommandView,
-    DeviceSettingsChange, DownloadScope, FileCommand, GroupBy, NewTagContent, NotificationCommand,
-    OnboardingCommand, Order, Page, PlaybackCommand, PlayerVersion, RequestType, StateView,
-    TagCommand, TagSelection, TapeApp, TracklistVersion,
+    DeviceCommand, DeviceSettingsChange, DownloadScope, FileCommand, GroupBy, NewTagContent,
+    NotificationCommand, OnboardingCommand, Order, Page, PlaybackCommand, PlayerVersion,
+    RequestType, StateView, TagCommand, TagSelection, TapeApp, TracklistVersion,
 };
 use tape_core::{AlbumSort, AlbumSortOrder, Placement, TagId, TrackId, TrackSort, TrackSortOrder};
 
@@ -544,6 +544,28 @@ impl MobileBridge {
 
     pub fn leave_library(&self) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::LeaveLibrary)
+    }
+
+    pub fn refresh_device_name(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Devices(DeviceCommand::RefreshDeviceName))
+    }
+
+    pub fn sync_now(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Devices(DeviceCommand::SyncNow))
+    }
+
+    pub fn invite_device(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Devices(DeviceCommand::InviteDevice))
+    }
+
+    pub fn cancel_invitation(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Devices(DeviceCommand::CancelInvitation))
+    }
+
+    pub fn remove_device(&self, device_id: String) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Devices(DeviceCommand::RemoveDevice {
+            device_id,
+        }))
     }
 
     /// A tapped track plays now, inserted right after the current one, as a

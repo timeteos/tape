@@ -130,6 +130,21 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("leaveLibrary") { () throws in
       try self.bridge { try nativeLeaveLibrary() }
     }
+    AsyncFunction("refreshDeviceName") { () throws in
+      try self.bridge { try nativeRefreshDeviceName() }
+    }
+    AsyncFunction("syncNow") { () throws in
+      try self.bridge { try nativeSyncNow() }
+    }
+    AsyncFunction("inviteDevice") { () throws in
+      try self.bridge { try nativeInviteDevice() }
+    }
+    AsyncFunction("cancelInvitation") { () throws in
+      try self.bridge { try nativeCancelInvitation() }
+    }
+    AsyncFunction("removeDevice") { (deviceId: String) throws in
+      try self.bridge { try nativeRemoveDevice(deviceId: deviceId) }
+    }
     AsyncFunction("download") { (scope: String, id: String) throws in
       try self.bridge { try nativeDownload(scope: scope, id: id) }
     }

@@ -273,6 +273,39 @@ pub fn native_leave_library() -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
+pub fn native_refresh_device_name() -> MobileBridgeResult<()> {
+    run_catching("nativeRefreshDeviceName", || {
+        with_bridge(|bridge| bridge.refresh_device_name())
+    })
+}
+
+#[uniffi::export]
+pub fn native_sync_now() -> MobileBridgeResult<()> {
+    run_catching("nativeSyncNow", || with_bridge(|bridge| bridge.sync_now()))
+}
+
+#[uniffi::export]
+pub fn native_invite_device() -> MobileBridgeResult<()> {
+    run_catching("nativeInviteDevice", || {
+        with_bridge(|bridge| bridge.invite_device())
+    })
+}
+
+#[uniffi::export]
+pub fn native_cancel_invitation() -> MobileBridgeResult<()> {
+    run_catching("nativeCancelInvitation", || {
+        with_bridge(|bridge| bridge.cancel_invitation())
+    })
+}
+
+#[uniffi::export]
+pub fn native_remove_device(device_id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeRemoveDevice", || {
+        with_bridge(|bridge| bridge.remove_device(device_id))
+    })
+}
+
+#[uniffi::export]
 pub fn native_play_track(track_id: String) -> MobileBridgeResult<()> {
     run_catching("nativePlayTrack", || {
         with_bridge(|bridge| bridge.play_track(track_id))

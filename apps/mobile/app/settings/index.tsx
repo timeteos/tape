@@ -93,7 +93,7 @@ export default function Settings() {
               <LinkRow
                 label={app.libraryInfo.libraryName}
                 detail="Devices and sync"
-                hint="Shows the library's devices and lets you leave it"
+                hint="Manage devices, trigger sync, or leave the library"
                 onPress={() => router.push("/settings/library-info")}
               />
               <LinkRow

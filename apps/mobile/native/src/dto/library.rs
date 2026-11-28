@@ -335,7 +335,9 @@ pub struct LibraryInfoDto {
     pub database_path: String,
     pub files_path: String,
     pub devices: Vec<DeviceDto>,
+    pub invitation_code: Option<String>,
     pub devices_message: Option<String>,
+    pub syncing: bool,
 }
 
 /// `tape_app::DownloadsViewModel`: published a few times a second at most,
@@ -991,7 +993,9 @@ impl TryFrom<LibraryInfoViewModel> for LibraryInfoDto {
                     sync: device.sync.into(),
                 })
                 .collect(),
+            invitation_code: value.invitation_code,
             devices_message: value.devices_message,
+            syncing: value.syncing,
         })
     }
 }

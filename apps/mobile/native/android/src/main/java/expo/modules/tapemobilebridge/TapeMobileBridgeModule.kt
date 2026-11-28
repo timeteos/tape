@@ -101,6 +101,11 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("clearTracklist") { bridge { ensureOpen(); nativeClearTracklist() } }
         AsyncFunction("joinLibrary") { code: String -> bridge { ensureOpen(); nativeJoinLibrary(code) } }
         AsyncFunction("leaveLibrary") { bridge { ensureOpen(); nativeLeaveLibrary() } }
+        AsyncFunction("refreshDeviceName") { bridge { ensureOpen(); nativeRefreshDeviceName() } }
+        AsyncFunction("syncNow") { bridge { ensureOpen(); nativeSyncNow() } }
+        AsyncFunction("inviteDevice") { bridge { ensureOpen(); nativeInviteDevice() } }
+        AsyncFunction("cancelInvitation") { bridge { ensureOpen(); nativeCancelInvitation() } }
+        AsyncFunction("removeDevice") { deviceId: String -> bridge { ensureOpen(); nativeRemoveDevice(deviceId) } }
         AsyncFunction("download") { scope: String, id: String -> bridge { ensureOpen(); nativeDownload(scope, id) } }
         AsyncFunction("setAutoDownloadLibrary") { keep: Boolean ->
             bridge { ensureOpen(); nativeSetAutoDownloadLibrary(keep) }

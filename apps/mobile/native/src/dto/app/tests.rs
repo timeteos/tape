@@ -101,6 +101,7 @@ fn library_info_carries_the_device_platform_and_sync_details() {
         device_name: "Phone".into(),
         invitation_code: Some("AAAA-BBBB-CCCC".into()),
         devices_message: Some("Computer joined the library".into()),
+        syncing: true,
         devices: vec![
             tape_app::DeviceViewModel {
                 platform: Some(tape_app::DevicePlatform::Ios),
@@ -118,6 +119,7 @@ fn library_info_carries_the_device_platform_and_sync_details() {
                 this_device: false,
                 sync: tape_app::DeviceSyncViewModel {
                     last_synced_at_ms: Some(123456789),
+                    reachable: true,
                     progress: Some(tape_app::SyncProgressViewModel {
                         received: 7,
                         to_receive: 10,
@@ -144,8 +146,9 @@ fn library_info_carries_the_device_platform_and_sync_details() {
     let json = serde_json::to_value(LibraryInfoDto::try_from(view).unwrap()).unwrap();
     assert_eq!(json["libraryName"], "Music");
     assert_eq!(json["deviceName"], "Phone");
-    assert!(json.get("invitationCode").is_none());
+    assert_eq!(json["invitationCode"], "AAAA-BBBB-CCCC");
     assert_eq!(json["devicesMessage"], "Computer joined the library");
+    assert_eq!(json["syncing"], true);
     assert_eq!(json["devices"][0]["platform"], "ios");
     assert_eq!(json["devices"][0]["thisDevice"], true);
     assert_eq!(json["devices"][1]["platform"], "macOs");

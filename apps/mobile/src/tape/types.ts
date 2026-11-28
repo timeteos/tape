@@ -240,7 +240,9 @@ export type LibraryInfoDto = {
   databasePath: string;
   filesPath: string;
   devices: DeviceDto[];
+  invitationCode: string | null;
   devicesMessage: string | null;
+  syncing: boolean;
 };
 
 /** Linux, macOS and Windows are computers. Android and iOS are phones. */

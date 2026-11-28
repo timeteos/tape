@@ -164,7 +164,15 @@ fn spawn_first_sync(
             let synced =
                 crate::devices::sync::first_sync(&library, network, &inviter, progress, failed)
                     .await;
-            if synced.is_ok() {
+            if let Ok(synced_at_ms) = synced {
+                if let Some(at_ms) = synced_at_ms
+                    && let Err(error) = device
+                        .store
+                        .record_peer_synced(&library.info.library_id, &inviter, at_ms)
+                        .await
+                {
+                    log::warn!("cannot remember first sync time: {error}");
+                }
                 state.publish_status(StatusViewModel::default());
                 state.publish_joining(JoiningViewModel::Synced);
                 state.wait_finished().await;

@@ -11,8 +11,8 @@ use tape_app::{AppCommand, DeviceCommand, DevicePlatform};
 use crate::components::library_export::Export;
 use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{
-    dialog_header, h_flex, icon, link_button, modal_card, modal_layer, muted_text, sidebar_row,
-    v_flex,
+    OnClick, dialog_header, h_flex, icon, link_button, modal_card, modal_layer, mono, muted_text,
+    primary_button, secondary_button, sidebar_row, v_flex,
 };
 use crate::icons::Icon;
 use crate::root::{Overlay, TapeRoot};
@@ -26,7 +26,6 @@ impl TapeRoot {
     pub(crate) fn open_library_info_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_overlay(Overlay::LibraryInfo, window, cx);
         self.library_section = 0;
-        self.request_listening_stats(self.stats_period, 0);
         self.leave_armed_at = None;
         self.dispatch(AppCommand::Devices(DeviceCommand::RefreshDeviceName));
     }
@@ -67,8 +66,8 @@ impl TapeRoot {
             .py(px(8.))
             .gap_1();
         for (section, (label, glyph)) in [
-            ("Listening", Icon::ChartBar),
             ("Devices", Icon::MonitorSmartphone),
+            ("Listening", Icon::ChartBar),
             ("Files", Icon::FolderOpen),
             ("Leave library", Icon::LogOut),
         ]
@@ -89,7 +88,7 @@ impl TapeRoot {
                 .child(div().min_w_0().truncate().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.library_section = section;
-                    if section == 0 {
+                    if section == 1 {
                         this.request_listening_stats(this.stats_period, 0);
                     }
                     cx.notify();
@@ -97,8 +96,8 @@ impl TapeRoot {
             );
         }
         let pane = match self.library_section {
-            0 => self.render_listening_stats(cx),
-            1 => self.render_devices_section(cx),
+            0 => self.render_devices_section(cx),
+            1 => self.render_listening_stats(cx),
             2 => self.render_files_section(cx),
             _ => self.render_leave_section(cx),
         };
@@ -158,82 +157,46 @@ impl TapeRoot {
             .into_any_element()
     }
 
-    /// The members of the library, and adding one with a pairing code.
+    /// The members of the library, manual sync, and adding one with a pairing code.
     fn render_devices_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let info = &self.library_info_view;
-        let add = info.invitation_code.is_none().then(|| {
-            link_button(
-                "invite-device",
-                "Add a device",
-                Some(Box::new(cx.listener(|this, _, _, cx| {
+        let sync_now = secondary_button(
+            "sync-devices",
+            "Sync now",
+            Some(Box::new(cx.listener(|this, _, _, cx| {
+                this.dispatch(AppCommand::Devices(DeviceCommand::SyncNow));
+                cx.notify();
+            }))),
+        );
+        let add_device = primary_button(
+            "invite-device",
+            "Add a device",
+            info.invitation_code.is_none().then(|| {
+                Box::new(cx.listener(|this, _, _, cx| {
                     this.dispatch(AppCommand::Devices(DeviceCommand::InviteDevice));
                     cx.notify();
-                }))),
-            )
-        });
+                })) as OnClick
+            }),
+        );
+        let actions = Some(
+            h_flex()
+                .gap_2()
+                .when(info.syncing, |row| {
+                    row.child(muted_text("syncing-indicator", "Syncing…"))
+                })
+                .child(sync_now)
+                .child(add_device)
+                .into_any_element(),
+        );
         let mut section = v_flex()
             .px(px(10.))
             .pb(px(4.))
-            .child(Self::modal_section_title("Devices", add));
-        for (index, device) in info.devices.iter().enumerate() {
-            let (glyph, platform) = match device.platform {
-                Some(DevicePlatform::Linux) => (Icon::OsLinux, "Computer · Linux"),
-                Some(DevicePlatform::MacOs) => (Icon::OsApple, "Computer · macOS"),
-                Some(DevicePlatform::Windows) => (Icon::OsWindows, "Computer · Windows"),
-                Some(DevicePlatform::Android) => (Icon::OsAndroid, "Phone · Android"),
-                Some(DevicePlatform::Ios) => (Icon::OsApple, "Phone · iOS"),
-                None => (Icon::MonitorSmartphone, "Unknown device"),
-            };
-            let (status, problem) = if device.this_device {
-                ("This device".to_owned(), false)
-            } else {
-                sync_status(&device.sync)
-            };
-            let mut row =
-                h_flex()
-                    .w_full()
-                    .py(px(5.))
-                    .gap_2()
-                    .child(icon(glyph, 20., t.icon_muted))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().text_sm().text_color(t.text_primary).child(
-                                selectable_text(("device-name", index), device.name.clone()),
-                            ))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(if problem { t.text_error } else { t.text_muted })
-                                    .child(selectable_text(
-                                        ("device-status", index),
-                                        format!("{platform} · {status}"),
-                                    )),
-                            ),
-                    );
-            if !device.this_device {
-                let device_id = device.id.clone();
-                row = row.child(link_button(
-                    SharedString::from(format!("remove-device-{}", device.id)),
-                    "Remove",
-                    Some(Box::new(cx.listener(move |this, _, _, cx| {
-                        this.dispatch(AppCommand::Devices(DeviceCommand::RemoveDevice {
-                            device_id: device_id.clone(),
-                        }));
-                        cx.notify();
-                    }))),
-                ));
-            }
-            section = section.child(row);
-        }
+            .gap_2()
+            .child(Self::modal_section_title("Devices", actions));
         if let Some(code) = &info.invitation_code {
             section = section.child(
                 v_flex()
-                    .mt_1()
-                    .mb_1()
                     .px(px(12.))
                     .py(px(12.))
                     .bg(t.bg_input)
@@ -243,7 +206,7 @@ impl TapeRoot {
                     .items_center()
                     .gap_2()
                     .child(
-                        div()
+                        mono(div())
                             .text_3xl()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.text_primary)
@@ -257,7 +220,7 @@ impl TapeRoot {
                         )
                         .text_center(),
                     )
-                    .child(link_button(
+                    .child(secondary_button(
                         "cancel-invitation",
                         "Cancel",
                         Some(Box::new(cx.listener(|this, _, _, cx| {
@@ -267,8 +230,81 @@ impl TapeRoot {
                     )),
             );
         }
+        let mut list = v_flex();
+        for (index, device) in info.devices.iter().enumerate() {
+            let (glyph, platform) = match device.platform {
+                Some(DevicePlatform::Linux) => (Icon::OsLinux, "Computer · Linux"),
+                Some(DevicePlatform::MacOs) => (Icon::OsApple, "Computer · macOS"),
+                Some(DevicePlatform::Windows) => (Icon::OsWindows, "Computer · Windows"),
+                Some(DevicePlatform::Android) => (Icon::OsAndroid, "Phone · Android"),
+                Some(DevicePlatform::Ios) => (Icon::OsApple, "Phone · iOS"),
+                None => (Icon::MonitorSmartphone, "Unknown device"),
+            };
+            let (subtitle, problem) = if device.this_device {
+                (format!("{platform} · This device"), false)
+            } else if let Some((status, problem)) = live_sync_status(&device.sync) {
+                (format!("{platform} · {status}"), problem)
+            } else {
+                (platform.to_owned(), false)
+            };
+            let last_synced = last_synced_datetime(device.sync.last_synced_at_ms);
+            let mut row = h_flex()
+                .w_full()
+                .py(px(8.))
+                .gap_2()
+                .when(index > 0, |row| row.border_t_1().border_color(t.border))
+                .child(icon(glyph, 20., t.icon_muted))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div().truncate().text_sm().text_color(t.text_primary).child(
+                                selectable_text(("device-name", index), device.name.clone()),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_xs()
+                                .text_color(if problem { t.text_error } else { t.text_muted })
+                                .child(selectable_text(("device-status", index), subtitle)),
+                        )
+                        .child(
+                            mono(div())
+                                .truncate()
+                                .text_xs()
+                                .text_color(t.text_muted)
+                                .child(selectable_text(("device-last-synced", index), last_synced)),
+                        ),
+                );
+            if !device.this_device {
+                let device_id = device.id.clone();
+                row = row.child(link_button(
+                    SharedString::from(format!("remove-device-{}", device.id)),
+                    "Remove",
+                    Some(Box::new(cx.listener(move |this, _, _, cx| {
+                        this.dispatch(AppCommand::Devices(DeviceCommand::RemoveDevice {
+                            device_id: device_id.clone(),
+                        }));
+                        cx.notify();
+                    }))),
+                ));
+            }
+            list = list.child(row);
+        }
+        section = section.child(list);
         if let Some(message) = &info.devices_message {
             section = section.child(muted_text("devices-message", message.clone()));
+        }
+        if let Some(error) = &self.status_view.last_error {
+            section = section.child(
+                div()
+                    .text_xs()
+                    .text_color(t.text_error)
+                    .child(selectable_text("devices-error", error.to_string())),
+            );
         }
         section.into_any_element()
     }
@@ -398,49 +434,41 @@ impl TapeRoot {
     }
 }
 
-/// One line about syncing with a device.
-fn sync_status(sync: &tape_app::DeviceSyncViewModel) -> (String, bool) {
+/// Active sync progress or problem with another device, when there is one.
+fn live_sync_status(sync: &tape_app::DeviceSyncViewModel) -> Option<(String, bool)> {
     use tape_app::SyncProblem;
     if let Some(progress) = sync.progress {
         let label = if progress.to_send > 0 {
-            format!("sending {}/{}", progress.sent, progress.to_send)
+            format!("Sending {}/{}", progress.sent, progress.to_send)
         } else if progress.to_receive > 0 {
-            format!("receiving {}/{}", progress.received, progress.to_receive)
+            format!("Receiving {}/{}", progress.received, progress.to_receive)
         } else {
-            "syncing".to_owned()
+            "Syncing…".to_owned()
         };
-        return (label, false);
+        return Some((label, false));
     }
     let label = match &sync.problem {
-        Some(SyncProblem::Unreachable) => "not reachable".to_owned(),
-        Some(SyncProblem::Interrupted) => "sync interrupted".to_owned(),
-        Some(SyncProblem::LibraryNotOpen) => "library not open there".to_owned(),
-        Some(SyncProblem::ClockAhead) => "a clock is ahead: check the dates".to_owned(),
-        Some(SyncProblem::Failed(message)) => format!("sync failed: {message}"),
-        None => sync
-            .last_synced_at_ms
-            .and_then(|ms| DateTime::from_timestamp_millis(i64::try_from(ms).ok()?))
-            .map_or_else(
-                || "Never synced".to_owned(),
-                |when| {
-                    let now = Local::now();
-                    let elapsed = now.signed_duration_since(when);
-                    let relative = match elapsed.num_minutes() {
-                        ..=0 => "just now".to_owned(),
-                        minutes @ 1..=59 => format!("{minutes} min ago"),
-                        _ if elapsed.num_hours() < 24 => format!("{} h ago", elapsed.num_hours()),
-                        _ if elapsed.num_days() == 1 => "1 day ago".to_owned(),
-                        _ if elapsed.num_days() < 7 => format!("{} days ago", elapsed.num_days()),
-                        _ => {
-                            return format!(
-                                "Synced on {}",
-                                when.with_timezone(&Local).format("%Y-%m-%d")
-                            );
-                        }
-                    };
-                    format!("Synced {relative}")
-                },
-            ),
+        Some(SyncProblem::Unreachable) => "Not reachable".to_owned(),
+        Some(SyncProblem::Interrupted) => "Sync interrupted".to_owned(),
+        Some(SyncProblem::LibraryNotOpen) => "Library not open there".to_owned(),
+        Some(SyncProblem::ClockAhead) => "A clock is ahead: check the dates".to_owned(),
+        Some(SyncProblem::Failed(message)) => format!("Sync failed: {message}"),
+        None => return None,
     };
-    (label, sync.problem.is_some())
+    Some((label, true))
+}
+
+/// Formatted local datetime of the last successful sync.
+fn last_synced_datetime(last_synced_at_ms: Option<u64>) -> String {
+    last_synced_at_ms
+        .and_then(|ms| DateTime::from_timestamp_millis(i64::try_from(ms).ok()?))
+        .map_or_else(
+            || "Last synced: Never".to_owned(),
+            |when| {
+                format!(
+                    "Last synced: {}",
+                    when.with_timezone(&Local).format("%Y-%m-%d %H:%M")
+                )
+            },
+        )
 }

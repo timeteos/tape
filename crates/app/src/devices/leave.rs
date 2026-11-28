@@ -52,10 +52,12 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
     }
     {
         let mut forgotten = state.auto_download.preferences.lock().await;
+        let mut sync_forgotten = state.sync_forgotten.lock().await;
         device
             .update_settings(|settings| settings.forget_library(&info.library_id))
             .await?;
         device.store.forget_library(&info.library_id).await?;
+        *sync_forgotten = true;
         *forgotten = true;
     }
     if let Some(network) = &device.network {

@@ -16,6 +16,11 @@ use crate::{AppError, AppResult, DeviceSettings};
 
 const ACTIVE_LIBRARY_KEY: &str = "active_library_id";
 const DEVICE_SETTINGS_KEY: &str = "device_settings";
+const PEER_LAST_SYNCED_PREFIX: &str = "peer_last_synced:";
+
+fn peer_last_synced_key(library_id: &LibraryId) -> String {
+    format!("{PEER_LAST_SYNCED_PREFIX}{}", library_id.0)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateLibraryInput {
@@ -191,6 +196,10 @@ impl ConfigStore {
             .delete()
             .exec(&mut tx)
             .await?;
+        ConfigEntry::filter_by_key(peer_last_synced_key(library_id))
+            .delete()
+            .exec(&mut tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -357,6 +366,53 @@ impl ConfigStore {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Last successful sync timestamp (ms since Unix epoch) per peer for this library.
+    pub(crate) async fn peer_last_synced(&self, library_id: &LibraryId) -> HashMap<PeerId, u64> {
+        let key = peer_last_synced_key(library_id);
+        let Some(raw) = self
+            .meta(&key)
+            .await
+            .inspect_err(|error| log::warn!("cannot read peer last synced times: {error}"))
+            .ok()
+            .flatten()
+        else {
+            return HashMap::new();
+        };
+        serde_json::from_str::<HashMap<String, u64>>(&raw)
+            .inspect_err(|error| log::warn!("cannot decode peer last synced times: {error}"))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(peer, at_ms)| (PeerId(peer), at_ms))
+            .collect()
+    }
+
+    pub(crate) async fn set_peer_last_synced(
+        &self,
+        library_id: &LibraryId,
+        last_synced: &HashMap<PeerId, u64>,
+    ) -> AppResult<()> {
+        let map: HashMap<&str, u64> = last_synced
+            .iter()
+            .map(|(peer, &at_ms)| (peer.0.as_str(), at_ms))
+            .collect();
+        let json = serde_json::to_string(&map).map_err(|error| {
+            AppError::Failed(format!("cannot encode peer last synced times: {error}"))
+        })?;
+        self.set_meta(&peer_last_synced_key(library_id), &json)
+            .await
+    }
+
+    pub(crate) async fn record_peer_synced(
+        &self,
+        library_id: &LibraryId,
+        peer: &PeerId,
+        at_ms: u64,
+    ) -> AppResult<()> {
+        let mut map = self.peer_last_synced(library_id).await;
+        map.insert(peer.clone(), at_ms);
+        self.set_peer_last_synced(library_id, &map).await
     }
 
     async fn meta(&self, key: &str) -> AppResult<Option<String>> {

@@ -230,6 +230,28 @@ export async function leaveLibrary(): Promise<void> {
   await TapeMobileBridgeModule.leaveLibrary();
 }
 
+export async function refreshDeviceName(): Promise<void> {
+  await TapeMobileBridgeModule.refreshDeviceName();
+}
+
+/** Trigger an immediate sync round with the library's other devices. */
+export async function syncNow(): Promise<void> {
+  await TapeMobileBridgeModule.syncNow();
+}
+
+/** Open an invitation to add a device to this library; its code arrives in `libraryInfo.invitationCode`. */
+export async function inviteDevice(): Promise<void> {
+  await TapeMobileBridgeModule.inviteDevice();
+}
+
+export async function cancelInvitation(): Promise<void> {
+  await TapeMobileBridgeModule.cancelInvitation();
+}
+
+export async function removeDevice(deviceId: string): Promise<void> {
+  await TapeMobileBridgeModule.removeDevice(deviceId);
+}
+
 // A scope is a kind ("track", "file", "album", "artist", "tags", "library")
 // and the id of what it names (a JSON array for tags, "" for the library).
 export async function download(scope: string, id: string): Promise<void> {

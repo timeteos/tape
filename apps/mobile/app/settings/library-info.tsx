@@ -1,18 +1,20 @@
-import { useEffect, useState } from "react";
-import { Stack, useRouter } from "expo-router";
-import { ActivityIndicator, Alert, BackHandler, Pressable, ScrollView, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { Stack, useFocusEffect, useRouter } from "expo-router";
+import { ActivityIndicator, Alert, BackHandler, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { Text } from "@/src/components/Text";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSettingsSheet } from "@/src/components/SettingsSheet";
 
 import SharedIcon from "@/src/components/SharedIcon";
 import { tapeMobileClient } from "@/src/tape/client";
-import { platformInfo, syncStatus } from "@/src/tape/devices";
+import { lastSyncedText, liveSyncStatus, platformInfo } from "@/src/tape/devices";
+import type { DeviceDto } from "@/src/tape/types";
 import { errorMessage, useAppSnapshot } from "@/src/tape/useAppSnapshot";
-import { makeStyles, useColors } from "@/src/components/theme";
+import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
 /**
- * The library's information: its devices, read only, and leaving the library.
+ * The library's settings: devices management first (last synced datetime,
+ * manual sync, adding and removing devices), then leaving the library.
  */
 export default function LibraryInfoScreen() {
   const colors = useColors();
@@ -38,18 +40,32 @@ export default function LibraryInfoScreen() {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => true);
     return () => subscription.remove();
   }, [isLeaving]);
-  // Relative times move on: render again each minute.
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
+
+  useFocusEffect(useCallback(() => {
+    // Best-effort refresh on focus; queued failures arrive via status.lastError.
+    void tapeMobileClient.refreshDeviceName().catch(() => {});
+  }, []));
 
   // Commands only queue: a failure while they run arrives as the status error.
   const run = async (action: () => Promise<void>) => {
     setError(null);
     try { await action(); return true; }
     catch (cause) { setError(errorMessage(cause)); return false; }
+  };
+
+  const confirmRemove = (device: DeviceDto) => {
+    Alert.alert(
+      `Remove ${device.name}?`,
+      `${device.name} will no longer sync this library. To come back, it has to be paired again.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Remove",
+          style: "destructive",
+          onPress: () => { void run(() => tapeMobileClient.removeDevice(device.id)); },
+        },
+      ],
+    );
   };
 
   const alone = info?.devices.every((device) => device.thisDevice) ?? true;
@@ -106,23 +122,90 @@ export default function LibraryInfoScreen() {
 
             <View style={styles.sectionHeader}>
               <Text accessibilityRole="header" style={styles.section}>Devices</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={info.syncing ? "Sync now, syncing" : "Sync now"}
+                accessibilityState={{ disabled: isLeaving }}
+                disabled={isLeaving}
+                hitSlop={6}
+                onPress={() => void run(tapeMobileClient.syncNow)}
+                style={({ pressed }) => [
+                  styles.syncButton,
+                  (pressed || isLeaving) && styles.pressed,
+                ]}
+              >
+                {info.syncing ? <ActivityIndicator size="small" color={colors.text} /> : null}
+                <Text style={styles.syncButtonText}>Sync now</Text>
+              </Pressable>
             </View>
 
-            {info.devices.map((device) => {
-              const platform = platformInfo(device.platform);
-              const status = device.thisDevice ? { text: "This device", problem: false } : syncStatus(device.sync, now);
-              return (
-                <View key={device.id} style={styles.device}>
-                  <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-                    <SharedIcon name={platform.icon} size={24} color={colors.secondary} />
+            {info.invitationCode != null ? (
+              <View style={styles.invitationCard}>
+                <Text selectable style={styles.invitationCode}>{info.invitationCode}</Text>
+                <Text style={styles.invitationHelp}>
+                  On the other device, choose “Join a library” and type this code. It works once, for 5 minutes, on this network.
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel invitation"
+                  onPress={() => void run(tapeMobileClient.cancelInvitation)}
+                  style={({ pressed }) => [styles.cancelInvitation, pressed && styles.pressed]}
+                >
+                  <Text style={styles.cancelInvitationText}>Cancel</Text>
+                </Pressable>
+              </View>
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Add a device"
+                accessibilityHint="Creates a pairing code to connect another device to this library"
+                accessibilityState={{ disabled: isLeaving }}
+                disabled={isLeaving}
+                onPress={() => void run(tapeMobileClient.inviteDevice)}
+                style={({ pressed }) => [styles.addDevice, (pressed || isLeaving) && styles.pressed]}
+              >
+                <SharedIcon name="plus" size={18} color={colors.onAccent} />
+                <Text style={styles.addDeviceText}>Add a device</Text>
+              </Pressable>
+            )}
+
+            <View style={styles.group}>
+              {info.devices.map((device, index) => {
+                const platform = platformInfo(device.platform);
+                const live = device.thisDevice ? null : liveSyncStatus(device.sync);
+                const subtitle = device.thisDevice
+                  ? `${platform.label} · This device`
+                  : live != null
+                    ? `${platform.label} · ${live.text}`
+                    : platform.label;
+                const lastSynced = lastSyncedText(device.sync.lastSyncedAtMs);
+                return (
+                  <View key={device.id} style={[styles.device, index > 0 && styles.separated]}>
+                    <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                      <SharedIcon name={platform.icon} size={24} color={colors.secondary} />
+                    </View>
+                    <View style={styles.deviceText} accessible accessibilityLabel={`${device.name}, ${subtitle}, ${lastSynced}`}>
+                      <Text numberOfLines={1} style={styles.text}>{device.name}</Text>
+                      <Text style={[styles.small, live?.problem && styles.problem]}>{subtitle}</Text>
+                      <Text style={styles.lastSynced}>{lastSynced}</Text>
+                    </View>
+                    {!device.thisDevice ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${device.name}`}
+                        accessibilityState={{ disabled: isLeaving }}
+                        disabled={isLeaving}
+                        hitSlop={8}
+                        onPress={() => confirmRemove(device)}
+                        style={({ pressed }) => [styles.removeButton, (pressed || isLeaving) && styles.pressed]}
+                      >
+                        <Text style={styles.removeText}>Remove</Text>
+                      </Pressable>
+                    ) : null}
                   </View>
-                  <View style={styles.deviceText} accessible accessibilityLabel={`${device.name}, ${platform.label}, ${status.text}`}>
-                    <Text numberOfLines={1} style={styles.text}>{device.name}</Text>
-                    <Text style={[styles.small, status.problem && styles.problem]}>{`${platform.label} · ${status.text}`}</Text>
-                  </View>
-                </View>
-              );
-            })}
+                );
+              })}
+            </View>
 
             {info.devicesMessage != null && <Text accessibilityLiveRegion="polite" style={styles.muted}>{info.devicesMessage}</Text>}
             {(error ?? lastError) != null && <Text accessibilityRole="alert" style={styles.error}>{error ?? lastError}</Text>}
@@ -151,27 +234,87 @@ const useStyles = makeStyles((colors) => ({
   topBar: { borderBottomColor: colors.line, borderBottomWidth: 1, paddingHorizontal: 10, paddingVertical: 8 },
   back: { alignSelf: "flex-start", alignItems: "center", flexDirection: "row", gap: 4, padding: 6 },
   backText: { color: colors.text, fontSize: 15, fontWeight: "600" },
-  content: { gap: 12, padding: 16 },
+  content: { gap: 14, padding: 16 },
   title: { color: colors.text, fontSize: 28, fontWeight: "700" },
-  sectionHeader: { alignItems: "center", flexDirection: "row", justifyContent: "space-between", minHeight: 32 },
-  section: { color: colors.muted, fontSize: 12, letterSpacing: 0.6, textTransform: "uppercase" },
-  device: { alignItems: "center", flexDirection: "row", gap: 12, minHeight: 56 },
+  sectionHeader: { alignItems: "center", flexDirection: "row", justifyContent: "space-between", minHeight: 36 },
+  section: { color: colors.muted, fontSize: 13, fontWeight: "600", letterSpacing: 0.4, textTransform: "uppercase" },
+  syncButton: {
+    alignItems: "center",
+    backgroundColor: colors.surface,
+    borderColor: colors.lineStrong,
+    borderRadius: 8,
+    borderWidth: 1,
+    flexDirection: "row",
+    gap: 6,
+    minHeight: 34,
+    paddingHorizontal: 12,
+  },
+  syncButtonText: { color: colors.text, fontSize: 14, fontWeight: "600" },
+  addDevice: {
+    alignItems: "center",
+    backgroundColor: colors.accent,
+    borderRadius: 10,
+    flexDirection: "row",
+    gap: 8,
+    justifyContent: "center",
+    minHeight: 48,
+    paddingHorizontal: 16,
+  },
+  addDeviceText: { color: colors.onAccent, fontSize: 16, fontWeight: "600" },
+  invitationCard: {
+    alignItems: "center",
+    backgroundColor: colors.surface,
+    borderColor: colors.lineStrong,
+    borderRadius: 12,
+    borderWidth: 1,
+    gap: 10,
+    padding: 16,
+  },
+  invitationCode: {
+    color: colors.text,
+    fontFamily: fonts.mono,
+    fontSize: 26,
+    fontWeight: "600",
+    letterSpacing: 1.2,
+  },
+  invitationHelp: { color: colors.muted, fontSize: 13, textAlign: "center" },
+  cancelInvitation: {
+    borderColor: colors.lineStrong,
+    borderRadius: 8,
+    borderWidth: 1,
+    minHeight: 36,
+    justifyContent: "center",
+    paddingHorizontal: 16,
+  },
+  cancelInvitationText: { color: colors.text, fontSize: 14, fontWeight: "500" },
+  group: {
+    backgroundColor: colors.surface,
+    borderColor: colors.line,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: "hidden",
+  },
+  separated: { borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth },
+  device: { alignItems: "center", flexDirection: "row", gap: 12, minHeight: 68, paddingHorizontal: 14, paddingVertical: 12 },
   deviceText: { flex: 1, gap: 2, minWidth: 0 },
-  text: { color: colors.text, fontSize: 16 },
+  text: { color: colors.text, fontSize: 16, fontWeight: "500" },
   small: { color: colors.muted, fontSize: 13 },
+  lastSynced: { color: colors.muted, fontFamily: fonts.mono, fontSize: 12, fontVariant: ["tabular-nums"] },
   problem: { color: colors.error },
+  removeButton: { justifyContent: "center", minHeight: 36, paddingHorizontal: 8 },
+  removeText: { color: colors.secondary, fontSize: 14, fontWeight: "500" },
   leavingNotice: { alignItems: "center", flexDirection: "row", gap: 10 },
   muted: { color: colors.secondary, fontSize: 14 },
   error: { color: colors.error, fontSize: 14 },
   leave: {
     alignItems: "center",
     borderColor: colors.error,
-    borderRadius: 8,
+    borderRadius: 10,
     borderWidth: 1,
     flexDirection: "row",
     gap: 8,
     justifyContent: "center",
-    marginTop: 24,
+    marginTop: 16,
     minHeight: 48,
   },
   leaveText: { color: colors.error, fontSize: 16, fontWeight: "600" },

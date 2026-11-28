@@ -128,17 +128,20 @@ fn activity_becomes_each_device_sync_status() {
         ),
     ]
     .into();
-    let shown = device_sync(&activity, &mut last_synced);
+    let (shown, changed) = device_sync(&activity, &mut last_synced);
+    assert!(changed);
     assert_eq!(
         shown[&phone.0],
         DeviceSyncViewModel {
             progress: None,
             last_synced_at_ms: Some(1_000),
+            reachable: true,
             problem: None,
         }
     );
     assert_eq!(shown[&tablet.0].progress.unwrap().received, 3);
     assert_eq!(shown[&tablet.0].last_synced_at_ms, None);
+    assert!(!shown[&tablet.0].reachable);
 
     // The phone left the network: unreachable, but its last sync is
     // still known. The tablet's clock is a week ahead.
@@ -170,11 +173,14 @@ fn activity_becomes_each_device_sync_status() {
         ),
     ]
     .into();
-    let shown = device_sync(&activity, &mut last_synced);
+    let (shown, changed) = device_sync(&activity, &mut last_synced);
+    assert!(changed);
     assert_eq!(shown[&phone.0].problem, Some(SyncProblem::Unreachable));
     assert_eq!(shown[&phone.0].last_synced_at_ms, Some(1_000));
+    assert!(!shown[&phone.0].reachable);
     assert_eq!(shown[&tablet.0].problem, Some(SyncProblem::ClockAhead));
     assert_eq!(shown[&tablet.0].last_synced_at_ms, Some(2_000));
+    assert!(shown[&tablet.0].reachable);
 
     for (error, problem) in [
         (ReplicationError::Interrupted, SyncProblem::Interrupted),
@@ -191,4 +197,139 @@ fn activity_becomes_each_device_sync_status() {
     ] {
         assert_eq!(sync_problem(&error), problem);
     }
+}
+
+#[test]
+fn peer_last_synced_survives_restart_and_starts_unreachable() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.db");
+    let library_id = tape_core::LibraryId("lib-1".into());
+    let peer = PeerId::from("00000000000000aa");
+
+    runtime.block_on(async {
+        let store = ConfigStore::open(path.clone()).await.unwrap();
+        let mut map = HashMap::new();
+        map.insert(peer.clone(), 1_700_000_000_000);
+        store.set_peer_last_synced(&library_id, &map).await.unwrap();
+    });
+
+    let loaded = runtime.block_on(async {
+        let store = ConfigStore::open(path.clone()).await.unwrap();
+        store.peer_last_synced(&library_id).await
+    });
+    assert_eq!(loaded.get(&peer), Some(&1_700_000_000_000));
+
+    let initial = initial_device_sync(&loaded);
+    assert_eq!(
+        initial[&peer.0],
+        DeviceSyncViewModel {
+            progress: None,
+            last_synced_at_ms: Some(1_700_000_000_000),
+            reachable: false,
+            problem: None,
+        }
+    );
+    assert!(!initial[&peer.0].can_provide_files());
+}
+
+#[test]
+fn forget_library_clears_peer_last_synced() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.db");
+    let library_id = tape_core::LibraryId("lib-forget".into());
+    let peer = PeerId::from("00000000000000bb");
+
+    runtime.block_on(async {
+        let store = ConfigStore::open(path).await.unwrap();
+        store
+            .record_peer_synced(&library_id, &peer, 1_700_000_000_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.peer_last_synced(&library_id).await.get(&peer),
+            Some(&1_700_000_000_000)
+        );
+        store.forget_library(&library_id).await.unwrap();
+        assert!(store.peer_last_synced(&library_id).await.is_empty());
+    });
+}
+
+#[test]
+fn self_last_synced_uses_only_current_members() {
+    let make = |id: &str, this_device: bool, at_ms: Option<u64>| DeviceViewModel {
+        platform: None,
+        id: id.into(),
+        peer: format!("peer-{id}"),
+        name: id.into(),
+        this_device,
+        sync: DeviceSyncViewModel {
+            last_synced_at_ms: at_ms,
+            ..Default::default()
+        },
+    };
+    let mut devices = vec![
+        make("self", true, None),
+        make("phone", false, Some(1_000)),
+        make("tablet", false, Some(2_500)),
+    ];
+    crate::state::app::update_self_last_synced(&mut devices);
+    assert_eq!(devices[0].sync.last_synced_at_ms, Some(2_500));
+
+    // Removing the tablet drops its timestamp from this device's last synced time.
+    devices.pop();
+    crate::state::app::update_self_last_synced(&mut devices);
+    assert_eq!(devices[0].sync.last_synced_at_ms, Some(1_000));
+
+    // With no other members, this device has no last synced time.
+    devices.pop();
+    crate::state::app::update_self_last_synced(&mut devices);
+    assert_eq!(devices[0].sync.last_synced_at_ms, None);
+}
+
+#[test]
+fn sync_now_without_network_reports_unavailable() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config = crate::TapeAppConfig::new("test-machine", dir.path().join("device.db"));
+    let app = crate::TapeApp::open(config).unwrap();
+
+    let mut sessions = app.watch_session();
+    runtime.block_on(async {
+        let onboarding = loop {
+            if let crate::StateView::Onboarding(onboarding) = app.view_state() {
+                break onboarding;
+            }
+            sessions.changed().await.unwrap();
+        };
+        onboarding
+            .commands
+            .dispatch(crate::OnboardingCommand::CreateLibrary {
+                name: "Offline".into(),
+            })
+            .unwrap();
+        let app_view = loop {
+            if let crate::StateView::App(view) = app.view_state() {
+                break view;
+            }
+            sessions.changed().await.unwrap();
+        };
+        let mut status = app_view.views.status.updates.clone();
+        app_view
+            .commands
+            .dispatch(crate::AppCommand::Devices(crate::DeviceCommand::SyncNow))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(AppError::Unavailable(msg)) = &status.borrow_and_update().last_error {
+                    assert!(msg.contains("syncing is unavailable"));
+                    break;
+                }
+                status.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("offline SyncNow reports Unavailable");
+    });
 }

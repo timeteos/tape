@@ -8,7 +8,7 @@ use crate::{
     PlayerViewModel, SearchPaletteViewModel, StatusViewModel, TagsViewModel, TrackTagsViewModel,
     TracklistViewModel, ViewNode,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
@@ -64,6 +64,9 @@ pub(crate) struct AppState {
     /// What tells the catalog, tags and search views to be computed again.
     projections: Arc<crate::projection::Projections>,
     pub(crate) auto_download: Arc<crate::files::auto_download::AutomaticDownloads>,
+    /// True once leaving has forgotten the library: guards persisting
+    /// `peer_last_synced` so a late sync task cannot recreate deleted rows.
+    pub(crate) sync_forgotten: Arc<tokio::sync::Mutex<bool>>,
     /// The commands of the playback and files owners, run one by one in the
     /// order queued by a worker task each. The receivers wait here until
     /// the session's tasks start (`start_command_workers`).
@@ -131,6 +134,7 @@ impl AppState {
             imports: Arc::default(),
             projections: Arc::default(),
             auto_download: Arc::default(),
+            sync_forgotten: Arc::new(tokio::sync::Mutex::new(false)),
         }
     }
 
@@ -321,6 +325,7 @@ impl AppState {
                     device
                 })
                 .collect();
+            update_self_last_synced(&mut info.devices);
         });
     }
 
@@ -328,10 +333,29 @@ impl AppState {
     pub(crate) fn publish_sync(&self, sync: HashMap<String, DeviceSyncViewModel>) {
         self.library_info.update(|info| {
             for device in &mut info.devices {
-                if let Some(status) = sync.get(&device.peer).cloned() {
+                if !device.this_device
+                    && let Some(status) = sync.get(&device.peer).cloned()
+                {
                     device.sync = status;
                 }
             }
+            update_self_last_synced(&mut info.devices);
+        });
+    }
+
+    pub(crate) fn active_peer_ids(&self) -> HashSet<String> {
+        self.library_info.read(|info| {
+            info.devices
+                .iter()
+                .filter(|device| !device.this_device)
+                .map(|device| device.peer.clone())
+                .collect()
+        })
+    }
+
+    pub(crate) fn publish_syncing(&self, syncing: bool) {
+        self.library_info.update(|info| {
+            info.syncing = syncing;
         });
     }
 
@@ -457,5 +481,20 @@ impl AppState {
     pub(crate) fn publish_player(&self, player: Option<PlayerViewModel>) {
         self.notifications.player(player.as_ref());
         self.player.publish(player);
+    }
+}
+
+/// Set `this_device`'s `last_synced_at_ms` to the most recent sync across
+/// current non-local members (excluding removed devices).
+pub(crate) fn update_self_last_synced(devices: &mut [DeviceViewModel]) {
+    let latest = devices
+        .iter()
+        .filter(|device| !device.this_device)
+        .filter_map(|device| device.sync.last_synced_at_ms)
+        .max();
+    for device in devices {
+        if device.this_device {
+            device.sync.last_synced_at_ms = latest;
+        }
     }
 }

@@ -41,13 +41,16 @@ fn device(id: &str, name: &str, sync: DeviceSyncViewModel) -> DeviceViewModel {
 fn synced() -> DeviceSyncViewModel {
     DeviceSyncViewModel {
         last_synced_at_ms: Some(1),
+        reachable: true,
         ..Default::default()
     }
 }
 
 fn with_problem(problem: SyncProblem) -> DeviceSyncViewModel {
+    let reachable = matches!(problem, SyncProblem::ClockAhead);
     DeviceSyncViewModel {
         last_synced_at_ms: Some(1),
+        reachable,
         problem: Some(problem),
         ..Default::default()
     }

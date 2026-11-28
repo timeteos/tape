@@ -74,6 +74,9 @@ pub(crate) struct AppPeers {
     /// next round. Only downloads notify it (a failed sync does not, or a
     /// gone member would make rounds loop).
     pub(crate) sync_wanted: Notify,
+    /// The user asked for a manual sync: run a full round now (including
+    /// covers and automatic downloads).
+    pub(crate) manual_sync_wanted: Notify,
 }
 
 /// Who the network trusts.
@@ -107,6 +110,7 @@ impl AppPeers {
             addresses: Mutex::new(addresses),
             persist,
             sync_wanted: Notify::new(),
+            manual_sync_wanted: Notify::new(),
         }
     }
 
@@ -225,11 +229,33 @@ fn library_replicator(
     ))
 }
 
+/// Initial sync view models seeded from persisted last-synced timestamps.
+/// Peers are marked unreachable until a sync succeeds in this session.
+pub(crate) fn initial_device_sync(
+    last_synced: &HashMap<PeerId, u64>,
+) -> HashMap<String, DeviceSyncViewModel> {
+    last_synced
+        .iter()
+        .map(|(peer, &at_ms)| {
+            (
+                peer.0.clone(),
+                DeviceSyncViewModel {
+                    progress: None,
+                    last_synced_at_ms: Some(at_ms),
+                    reachable: false,
+                    problem: None,
+                },
+            )
+        })
+        .collect()
+}
+
 /// Serve and sync the open library, for as long as its session lives.
 pub(crate) fn start_library_sync(
     state: &AppState,
     runtime: &Handle,
     commands: crate::CommandSender<crate::AppCommand>,
+    initial_last_synced: HashMap<PeerId, u64>,
 ) {
     let Some(network) = &state.device.network else {
         return;
@@ -239,10 +265,26 @@ pub(crate) fn start_library_sync(
     let mut activity = replicator.activity();
     let shown = state.clone();
     state.spawn_session_task(runtime, async move {
-        let mut last_synced = HashMap::new();
+        let mut last_synced = initial_last_synced;
         while activity.changed().await.is_ok() {
             let current = activity.borrow_and_update().clone();
-            shown.publish_sync(device_sync(&current, &mut last_synced));
+            let (sync, changed) = device_sync(&current, &mut last_synced);
+            shown.publish_sync(sync);
+            if changed {
+                let forgotten = shown.sync_forgotten.lock().await;
+                if !*forgotten {
+                    let active = shown.active_peer_ids();
+                    last_synced.retain(|peer, _| active.contains(&peer.0));
+                    if let Err(error) = shown
+                        .device
+                        .store
+                        .set_peer_last_synced(&shown.library.info.library_id, &last_synced)
+                        .await
+                    {
+                        log::warn!("cannot remember peer last synced times: {error}");
+                    }
+                }
+            }
         }
     });
     let state_for_task = state.clone();
@@ -303,6 +345,7 @@ async fn run_sync_loop(
                     covers_due = false;
                     break;
                 }
+                () = peers.manual_sync_wanted.notified() => break,
                 change = next_change(&mut events, own) => change,
             };
             let Some(mut change) = change else {
@@ -339,11 +382,21 @@ async fn run_sync_loop(
     }
 }
 
+struct SyncingGuard<'a>(&'a AppState);
+
+impl Drop for SyncingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.publish_syncing(false);
+    }
+}
+
 async fn sync_round(
     state: &AppState,
     peers: &AppPeers,
     replicator: &Replicator<CatalogLog, LanNetwork>,
 ) -> bool {
+    state.publish_syncing(true);
+    let _syncing = SyncingGuard(state);
     refresh_members(state).await;
     let mut synced = false;
     for peer in peers.sync_targets() {
@@ -409,41 +462,49 @@ pub(crate) async fn final_round(state: &AppState, deadline: Duration) -> usize {
 }
 
 /// The replicator's activity as each device's sync status, by peer id.
-/// `last_synced` remembers the last success of each peer, since the
-/// activity only keeps the last outcome.
+/// `last_synced` remembers the last success of each peer across attempts
+/// and restarts, since the activity only keeps the last outcome.
+/// Returns the updated view map and whether `last_synced` changed.
 fn device_sync(
     activity: &Activity,
     last_synced: &mut HashMap<PeerId, u64>,
-) -> HashMap<String, DeviceSyncViewModel> {
-    activity
-        .iter()
-        .map(|(peer, peer_activity)| {
-            let mut problem = None;
-            if let Some(outcome) = &peer_activity.last {
-                match &outcome.result {
-                    Ok(report) => {
-                        last_synced.insert(peer.clone(), outcome.at.0);
-                        if !report.held.is_empty() || !report.held_by_peer.is_empty() {
-                            problem = Some(SyncProblem::ClockAhead);
-                        }
+) -> (HashMap<String, DeviceSyncViewModel>, bool) {
+    let mut changed = false;
+    let mut statuses = initial_device_sync(last_synced);
+    for (peer, peer_activity) in activity {
+        let mut problem = None;
+        let mut reachable = false;
+        if let Some(outcome) = &peer_activity.last {
+            match &outcome.result {
+                Ok(report) => {
+                    if last_synced.insert(peer.clone(), outcome.at.0) != Some(outcome.at.0) {
+                        changed = true;
                     }
-                    Err(error) => problem = Some(sync_problem(error)),
+                    reachable = true;
+                    if !report.held.is_empty() || !report.held_by_peer.is_empty() {
+                        problem = Some(SyncProblem::ClockAhead);
+                    }
                 }
+                Err(error) => problem = Some(sync_problem(error)),
             }
-            let progress = peer_activity.running.map(|progress| SyncProgressViewModel {
-                received: progress.received,
-                to_receive: progress.to_receive,
-                sent: progress.sent,
-                to_send: progress.to_send,
-            });
-            let status = DeviceSyncViewModel {
+        }
+        let progress = peer_activity.running.map(|progress| SyncProgressViewModel {
+            received: progress.received,
+            to_receive: progress.to_receive,
+            sent: progress.sent,
+            to_send: progress.to_send,
+        });
+        statuses.insert(
+            peer.0.clone(),
+            DeviceSyncViewModel {
                 progress,
                 last_synced_at_ms: last_synced.get(peer).copied(),
+                reachable,
                 problem,
-            };
-            (peer.0.clone(), status)
-        })
-        .collect()
+            },
+        );
+    }
+    (statuses, changed)
 }
 
 fn sync_problem(error: &ReplicationError) -> SyncProblem {
@@ -600,7 +661,7 @@ pub(crate) async fn first_sync(
     inviter: &PeerId,
     progress: impl Fn(u64, u64),
     failed: impl Fn(AppError),
-) -> Result<(), AppError> {
+) -> Result<Option<u64>, AppError> {
     let replicator = library_replicator(library, network);
     let mut activity = replicator.activity();
     let syncs = async {
@@ -642,6 +703,11 @@ pub(crate) async fn first_sync(
             )));
             tokio::time::sleep(RETRY_DELAY).await;
         }
+        activity
+            .borrow_and_update()
+            .get(inviter)
+            .and_then(|peer| peer.last.as_ref())
+            .map(|outcome| outcome.at.0)
     };
     library
         .catalog

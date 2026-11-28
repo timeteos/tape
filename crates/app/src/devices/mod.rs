@@ -17,6 +17,10 @@ use crate::{AppError, AppResult, DeviceCommand};
 pub(crate) async fn handle(state: &AppState, command: DeviceCommand) -> AppResult<()> {
     match command {
         DeviceCommand::RefreshDeviceName => refresh_name(state).await,
+        DeviceCommand::SyncNow => {
+            state.update_status(|status| status.last_error = None);
+            sync_now(state)
+        }
         DeviceCommand::InviteDevice => {
             // A failure is then always a change the UI sees, even when the
             // same message is already there from an earlier attempt.
@@ -32,6 +36,16 @@ pub(crate) async fn handle(state: &AppState, command: DeviceCommand) -> AppResul
             remove(state, &device_id).await
         }
     }
+}
+
+fn sync_now(state: &AppState) -> AppResult<()> {
+    let Some(network) = &state.device.network else {
+        return Err(AppError::Unavailable(
+            "syncing is unavailable on this device",
+        ));
+    };
+    network.peers.manual_sync_wanted.notify_one();
+    Ok(())
 }
 
 /// Publish the system name and platform when this device's description changes.
@@ -155,5 +169,25 @@ pub(crate) async fn remove(state: &AppState, device_id: &str) -> AppResult<()> {
     }
     state.library.catalog.remove_device(device).await?;
     refresh_members(state).await;
+    let forgotten = state.sync_forgotten.lock().await;
+    if !*forgotten {
+        let active = state.active_peer_ids();
+        let mut saved = state
+            .device
+            .store
+            .peer_last_synced(&state.library.info.library_id)
+            .await;
+        let before = saved.len();
+        saved.retain(|peer, _| active.contains(&peer.0));
+        if saved.len() != before
+            && let Err(error) = state
+                .device
+                .store
+                .set_peer_last_synced(&state.library.info.library_id, &saved)
+                .await
+        {
+            log::warn!("cannot prune removed device sync time: {error}");
+        }
+    }
     Ok(())
 }

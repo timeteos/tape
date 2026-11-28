@@ -453,6 +453,14 @@ impl TapeApp {
             state.publish_last_error(error);
             refresh_members(&state).await;
         }
+        let initial_last_synced = state
+            .device
+            .store
+            .peer_last_synced(&state.library.info.library_id)
+            .await;
+        state.publish_sync(crate::devices::sync::initial_device_sync(
+            &initial_last_synced,
+        ));
         crate::files::auto_download::start(&state, &self.inner.runtime);
         let Some(session) = self.set_state(TapeState::App(state.clone()), Some(expected)) else {
             state.auto_download.stop().await;
@@ -469,6 +477,7 @@ impl TapeApp {
             &state,
             &self.inner.runtime,
             self.command_sender(session, RuntimeCommand::App),
+            initial_last_synced,
         );
         crate::files::downloads::start_marks(&state, changes, &self.inner.runtime);
         crate::files::downloads::start_downloads(&state, &self.inner.runtime);

@@ -38,7 +38,7 @@ apps/mobile/
     _layout.tsx           # Root layout (stack: tabs, settings and now-playing modals; setup when there is no library)
     settings/             # A sheet from the bottom, opened from Home's gear; its pages push inside it
       index.tsx           # Library, appearance, downloads, kept tags, notifications (as the desktop's sections)
-      library-info.tsx    # Devices and sync status, with an action to leave the library
+      library-info.tsx    # Devices management (last synced datetime, manual sync, add/remove device) and leaving the library
       listening.tsx       # Listening statistics by week, month, year or all time
       storage.tsx         # Storage management
     now-playing.tsx       # Player over the tabs: Now playing, with the Tracklist as its second page

@@ -316,6 +316,8 @@ pub enum TagCommand {
 pub enum DeviceCommand {
     /// Re-read the local system name and update this library membership.
     RefreshDeviceName,
+    /// Trigger an immediate sync round with the other devices in this library.
+    SyncNow,
     /// Show a pairing code to add a device to this library.
     InviteDevice,
     CancelInvitation,

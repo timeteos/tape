@@ -89,8 +89,8 @@ Rules:
 - `TapeApp::open` rend la main tout de suite : la fenêtre affiche « Opening… » tant que l'état est `Loading` ;
 - elle consomme des subscriptions séparées par surface (`player`, `catalog`, `tracklist`, `search_palette`, `tags`, `track_tags`, `status`, `library_info`, `listening_stats`, `downloads`) au lieu d'un snapshot applicatif unique ;
 
-Le nom de bibliothèque ouvre une fenêtre avec les sections Listening (par défaut),
-Devices, Files et Leave library (en bas, en rouge). Les onglets ont l'aspect des lignes du panneau de gauche (`sidebar_row`). Listening affiche les statistiques de toute
+Le nom de bibliothèque ouvre une fenêtre avec les sections Devices (par défaut),
+Listening, Files et Leave library (en bas, en rouge). Les onglets ont l'aspect des lignes du panneau de gauche (`sidebar_row`). Listening affiche les statistiques de toute
 la bibliothèque par semaine, mois, année ou depuis le début. La période choisie
 reste en mémoire pendant l'exécution ; les données sont relues à l'ouverture et
 au changement de période, sans rafraîchissement continu.
@@ -105,7 +105,7 @@ au changement de période, sans rafraîchissement continu.
 - le modal de recherche, dont le haut reste là où serait celui d'une carte pleine hauteur (500 px) centrée, de sorte que le champ ne bouge pas en tapant, affiche une liste unique classée par pertinence (artistes, albums et pistes) quand un texte est saisi, et les 10 derniers éléments cliqués sur cet appareil (« Recent » / « Clear ») quand le champ est vide ; un artiste ou un album ouvre sa page, une piste ouvre son album, chaque ouverture l'enregistre dans l'historique, et le clic du milieu sur une piste la met en `Play next` ;
 - le header de fenêtre expose le bouton settings, le bouton d'import (si l'appareil sait importer), le nom de la bibliothèque avec un chevron et, pendant un téléchargement, un bouton `Downloads` ; ils sont à gauche, et à droite sous macOS ;
 - le modal Settings, accessible depuis le bouton du header, Ctrl-, / ⌘-, ou le menu Tape sur macOS, regroupe l'apparence, l'affichage et les notifications de cet appareil ;
-- le clic sur le nom de bibliothèque ouvre un modal d'information : appareils de la bibliothèque (une ligne par appareil : icône du système, nom, « Computer · Linux · Synced 5 min ago », ou « Unknown device » tant que l'appareil ne s'est pas décrit ; `Remove` sur les autres), `Add a device` qui génère un code d'invitation, chemin des fichiers avec téléchargement ou suppression de toute la bibliothèque, et `Leave library` (deux clics) ;
+- le clic sur le nom de bibliothèque ouvre un modal d'information : appareils de la bibliothèque en première section (une ligne par appareil : icône du système, nom, plateforme et statut de synchronisation, date/heure « Last synced: YYYY-MM-DD HH:MM » ou « Last synced: Never », ou « Unknown device » tant que l'appareil ne s'est pas décrit ; `Remove` sur les autres), `Sync now` pour lancer une synchronisation manuelle, bouton principal `Add a device` qui génère un code d'invitation, chemin des fichiers avec téléchargement ou suppression de toute la bibliothèque, et `Leave library` (deux clics) ;
 - tous les modals ont la même carte : bornée à la fenêtre (marge de 16 px), en-tête (`dialog_header`) et pied (`dialog_footer`, boutons `secondary_button` / `primary_button` à droite) fixes, seul le milieu défile ;
 - l'import (`Import music`) n'a qu'un pied : `Cancel` avant le choix, `Pick another…` et `Import` sur l'aperçu, `Stop importing` pendant, `Done` à la fin ;
 - le modal `Downloads` liste les téléchargements en cours, avec `Cancel`, `Cancel all` et `Retry` ; un modal `Not enough space` apparaît quand un téléchargement ne tient pas sur le disque ;

@@ -587,6 +587,8 @@ pub struct LibraryInfoViewModel {
     pub invitation_code: Option<String>,
     /// The latest news about devices ("Phone joined the library").
     pub devices_message: Option<String>,
+    /// Whether a sync round is currently running.
+    pub syncing: bool,
 }
 
 /// The device's audio downloads, for the top bar and its overview: audio
@@ -719,7 +721,11 @@ pub struct DeviceSyncViewModel {
     /// A sync is running.
     pub progress: Option<SyncProgressViewModel>,
     /// When the last successful sync ended, in ms since the Unix epoch.
+    /// For `this_device`, this is the latest sync across current other members.
     pub last_synced_at_ms: Option<u64>,
+    /// Whether a sync succeeded in this session (persisted timestamps alone
+    /// do not make a peer reachable for file downloads).
+    pub reachable: bool,
     /// What went wrong with the last attempt, or what it found wrong.
     pub problem: Option<SyncProblem>,
 }

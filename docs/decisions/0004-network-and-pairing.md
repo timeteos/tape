@@ -117,9 +117,12 @@ missed response. Ticket connections have separate concurrency and write limits.
 
 ### 4. Pairing
 
-On desktop, users can create libraries and invite or remove members. On mobile,
-users join with a code from desktop, view members and their sync status, and
-leave the library.
+Both desktop and mobile can invite and remove members, view members and their
+sync status, and leave the library; desktop can also create libraries, while
+mobile joins existing ones with a pairing code. A phone hosting an invitation
+must stay in the foreground while waiting for the joiner, because it is the
+side listening on the local network. Pairing from a phone on real Android and
+iOS hardware remains to be validated.
 
 The invitation code is 12 Crockford Base32 characters, displayed
 `XXXX-XXXX-XXXX`: 25 bits of private IPv4 address, 16 bits of nonzero listening
