@@ -8,12 +8,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { RepeatDto } from "tape-mobile-bridge";
 import { act } from "@/src/components/Downloads";
-import { CatalogMenu, menuAt, type MenuTarget } from "./CatalogMenu";
 import type { CatalogPageTarget } from "./CatalogPage";
 import { tapeMobileClient } from "@/src/tape/client";
 import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
 import SeekBar from "./SeekBar";
 import SharedIcon from "./SharedIcon";
+import Transport from "./Transport";
 import { entryAt } from "./Tracklist";
 import { usePlayerSwipes, type SwipeDirection } from "./usePlayerSwipes";
 import { makeStyles, useColors } from "./theme";
@@ -50,7 +50,6 @@ export default function NowPlaying({
   onOpenTracklist: () => void;
   onOpenPage: (page: CatalogPageTarget) => void;
 }) {
-  const colors = useColors();
   const styles = useStyles();
   const app = useApp();
   const player = app?.player ?? null;
@@ -63,8 +62,6 @@ export default function NowPlaying({
   const edges = Platform.OS === "ios" ? insets : { ...insets, top: 0, left: 0, right: 0 };
   const [pageHeight, setPageHeight] = useState<number | null>(null);
   const [held, setHeld] = useState<Held | null>(null);
-  const [menu, setMenu] = useState<MenuTarget | null>(null);
-  const playing = player?.status === "playing";
   const hasTrack = player != null && player.trackId != null;
   const trackId = player?.trackId ?? null;
   // The Tracklist sets it; the swipe to the next cover follows it.
@@ -235,75 +232,18 @@ export default function NowPlaying({
             </View>
 
             <SeekBar player={player} />
-
-            <View style={styles.controls}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Tags"
-                onPress={(event) =>
-                  setMenu({
-                    ...menuAt(
-                      {
-                        kind: "track",
-                        id: player.trackId!,
-                        title: player.title,
-                        artist: player.artist,
-                        album: player.album ?? "",
-                        albumId: player.albumId,
-                        artistId: player.artistId,
-                        artworkPath: player.artworkPath,
-                      },
-                      event,
-                    ),
-                    start: "tags",
-                  })
-                }
-                style={({ pressed }) => [styles.side, pressed && styles.pressed]}
-              >
-                <SharedIcon name="tag" size={22} color={colors.secondary} />
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Previous track"
-                // The core restarts the track instead when it is past its first seconds.
-                onPress={() => act(() => tapeMobileClient.previousTrack())}
-                style={({ pressed }) => [styles.control, pressed && styles.pressed]}
-              >
-                <SharedIcon name="previous" size={28} />
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={playing ? "Pause" : "Play"}
-                onPress={() => act(() => tapeMobileClient.togglePlayback())}
-                style={({ pressed }) => [styles.toggle, pressed && styles.pressed]}
-              >
-                <SharedIcon
-                  name={playing ? "pause" : "play"}
-                  size={32}
-                  color={colors.background}
-                />
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Next track"
-                onPress={() => act(() => tapeMobileClient.nextTrack())}
-                style={({ pressed }) => [styles.control, pressed && styles.pressed]}
-              >
-                <SharedIcon name="next" size={28} />
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Tracklist"
-                onPress={onOpenTracklist}
-                style={({ pressed }) => [styles.side, pressed && styles.pressed]}
-              >
-                <SharedIcon name="queue" size={22} color={colors.secondary} />
-              </Pressable>
-            </View>
           </View>
         ) : null}
+        {/* At the bottom, where the Tracklist has it. */}
+        {hasTrack ? (
+          <Transport
+            player={player}
+            onTracklist={onOpenTracklist}
+            tracklistShown={false}
+            onOpenPage={onOpenPage}
+          />
+        ) : null}
       </Animated.View>
-      <CatalogMenu target={menu} onOpen={onOpenPage} onClose={() => setMenu(null)} />
     </View>
   );
 }
@@ -416,28 +356,9 @@ const useStyles = makeStyles((colors) => ({
   byline: { color: colors.secondary, fontSize: 16 },
   separator: { color: colors.faint },
   album: { color: colors.muted },
-  controls: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
   side: {
     width: 44,
     height: 44,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  control: {
-    width: 56,
-    height: 56,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  toggle: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: colors.text,
     alignItems: "center",
     justifyContent: "center",
   },
