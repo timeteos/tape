@@ -1,16 +1,26 @@
-import { useEffect, useLayoutEffect, useState } from "react";
-import { Platform, Pressable, useWindowDimensions, View } from "react-native";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentRef } from "react";
+import { Image as NativeImage, Platform, Pressable, useWindowDimensions, View } from "react-native";
 import { Text } from "./Text";
 import { Image } from "expo-image";
 import { GestureDetector } from "react-native-gesture-handler";
-import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reanimated";
+import Animated, {
+  Easing,
+  interpolate,
+  interpolateColor,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+  type SharedValue,
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { scheduleOnRN } from "react-native-worklets";
 
 import type { RepeatDto } from "tape-mobile-bridge";
 import { act } from "@/src/components/Downloads";
 import type { CatalogPageTarget } from "./CatalogPage";
 import { tapeMobileClient } from "@/src/tape/client";
 import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
+import PlayerBar, { type PlayerBarFrame } from "./PlayerBar";
 import SeekBar from "./SeekBar";
 import SharedIcon from "./SharedIcon";
 import Transport from "./Transport";
@@ -24,6 +34,16 @@ const TOP_HEIGHT = 48;
 const LOWER_MIN = 270;
 /** How long the swiped-in cover stays when the core's update does not come. */
 const HOLD_MS = 2000;
+/** How long the page takes to grow out of the player above the tab bar, or back into it. */
+const GROW_MS = 280;
+const GROW_EASING = Easing.out(Easing.cubic);
+/**
+ * Dragged down this far, the page has lost the room over its cover (the
+ * status bar's and the down button's): dragged, it starts at its cover.
+ */
+const TOP_FADE = 80;
+/** The corners of the artwork in the player above the tab bar. */
+const BAR_ARTWORK_RADIUS = 4;
 
 /**
  * The track a swipe went to, until the core says it plays: its cover stays.
@@ -37,20 +57,30 @@ type Held = { from: string; artwork: string | null };
  * artist and album, the seek bar, and one row of buttons: tags, previous,
  * play or pause, next, tracklist. The artist and album open their pages; the
  * down button and a swipe down close the page.
+ *
+ * Opened from the player above the tab bar, the page grows out of it: its
+ * top rises from the bar's, which fades out over it, and the cover flies
+ * from the bar's artwork to its place. The down button shrinks it back.
+ * Opened otherwise, it rises from the bottom.
  */
 export default function NowPlaying({
+  from: frame,
+  closeRef,
   onClose,
-  onDismissed,
   onOpenTracklist,
   onOpenPage,
 }: {
+  /** The player above the tab bar that opened the page, if one did. */
+  from: PlayerBarFrame | null;
+  /** Set to the page's own close, which shrinks it back: for the back button. */
+  closeRef: React.RefObject<(() => void) | null>;
+  /** The page has shrunk back: the screen can go. */
   onClose: () => void;
-  /** The page was swiped out of the screen: there is nothing left to animate. */
-  onDismissed: () => void;
   onOpenTracklist: () => void;
   onOpenPage: (page: CatalogPageTarget) => void;
 }) {
   const styles = useStyles();
+  const colors = useColors();
   const app = useApp();
   const player = app?.player ?? null;
   const tracklist = app?.tracklist ?? null;
@@ -124,53 +154,190 @@ export default function NowPlaying({
     });
   };
 
-  const bounds = pageHeight ?? windowHeight;
-  const { gesture, dragX, dragY } = usePlayerSwipes({
+  // The page grows (`grow` from 0 to 1) once its size and place are known;
+  // until then it is not drawn.
+  const [origin, setOrigin] = useState<{ x: number; y: number } | null>(null);
+  const screen = useRef<ComponentRef<typeof View>>(null);
+  const grow = useSharedValue(0);
+  const ready = useSharedValue(0);
+  // The full covers come once the page has landed: decoding them as it
+  // starts to grow would hold the frames it grows on. Until then the cover
+  // that flies is the bar's artwork, which is already decoded.
+  const [landed, setLanded] = useState(false);
+  // Set once the full cover is on screen, under the one that flew.
+  const covered = useSharedValue(0);
+  const showCovered = () => covered.set(1);
+  const noArtwork = (player?.coverPath ?? player?.artworkPath) == null;
+  useEffect(() => {
+    if (landed && noArtwork) covered.set(1);
+  }, [landed, noArtwork, covered]);
+  // Touches wait for the page to land, and stop once it starts to close.
+  const [closing, setClosing] = useState(false);
+  const interactive = landed && !closing;
+  const measured = pageHeight != null && origin != null;
+  useEffect(() => {
+    if (!measured) return;
+    // Two frames after the page is mounted, once it is drawn: started any
+    // sooner, the growth would be half done by its first frame.
+    let id = requestAnimationFrame(() => {
+      id = requestAnimationFrame(() => {
+        ready.set(1);
+        grow.set(
+          withTiming(1, { duration: GROW_MS, easing: GROW_EASING }, (done) => {
+            "worklet";
+            if (done) scheduleOnRN(setLanded, true);
+          }),
+        );
+      });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [measured, ready, grow]);
+  // The page shrinks back from where it is: grown, or dragged down by a
+  // swipe, which it keeps (see `pageStyle`), and its top with it.
+  const dragY = useSharedValue(0);
+  const shrinkAndClose = () => {
+    if (closing) return;
+    setClosing(true);
+    grow.set(
+      withTiming(0, { duration: GROW_MS, easing: GROW_EASING }, (done) => {
+        "worklet";
+        if (done) scheduleOnRN(onClose);
+      }),
+    );
+  };
+  useEffect(() => {
+    closeRef.current = shrinkAndClose;
+  });
+
+  const { gesture, dragX } = usePlayerSwipes({
     pageWidth: width,
-    pageHeight: bounds,
+    dragY,
     hasPrevious: previousPosition != null && held == null,
     hasNext: nextPosition != null && held == null,
     enabled: held == null,
     onSwipe,
-    onClose: onDismissed,
+    onClose: shrinkAndClose,
   });
   // The covers settle back to the middle once the swiped-in one is the held one.
   useLayoutEffect(() => {
     if (held != null) dragX.set(0);
   }, [held, dragX]);
-  const pageStyle = useAnimatedStyle(() => ({ transform: [{ translateY: dragY.get() }] }));
 
   // The cover spans the screen; it gives up height only where the rest would not fit.
   const coverSize = Math.round(
     Math.max(160, Math.min(width, (pageHeight ?? Infinity) - edges.top - edges.bottom - TOP_HEIGHT - LOWER_MIN)),
   );
 
+  // Where the page starts: its top on the bar's, or under the screen.
+  const from = frame != null && origin != null ? frame.bar.y - origin.y : (pageHeight ?? windowHeight);
+  const startColor = frame != null ? colors.surface : colors.background;
+  // What of the page is drawn: from its top down to the bar's bottom at the
+  // start, so that the tab bar stays, and to the screen's bottom once grown.
+  const fullHeight = pageHeight ?? windowHeight;
+  const barBottom = frame != null && origin != null ? frame.bar.y + frame.bar.height - origin.y : fullHeight;
+  const clipStyle = useAnimatedStyle(() => ({
+    height: barBottom + (fullHeight - barBottom) * grow.get(),
+  }));
+  // Grown, the page follows the finger; shrinking, it goes from there to the bar.
+  const pageStyle = useAnimatedStyle(() => ({
+    opacity: ready.get(),
+    transform: [{ translateY: dragY.get() * grow.get() + (1 - grow.get()) * from }],
+  }));
+  // The page's background is in two parts: the room over the cover, which a
+  // drag down fades out with the down button, and the rest.
+  const bodyStyle = useAnimatedStyle(() => ({
+    backgroundColor: interpolateColor(grow.get(), [0, 0.5], [startColor, colors.background]),
+  }));
+  const roomStyle = useAnimatedStyle(() => ({
+    backgroundColor: interpolateColor(grow.get(), [0, 0.5], [startColor, colors.background]),
+    opacity: interpolate(dragY.get(), [0, TOP_FADE], [1, 0], "clamp"),
+  }));
+  // The page's own content comes in once the bar has faded.
+  const grown = frame != null;
+  const contentStyle = useAnimatedStyle(() => ({
+    opacity: grown ? interpolate(grow.get(), [0.35, 1], [0, 1], "clamp") : 1,
+  }));
+  const topStyle = useAnimatedStyle(() => ({
+    opacity:
+      (grown ? interpolate(grow.get(), [0.35, 1], [0, 1], "clamp") : 1) *
+      interpolate(dragY.get(), [0, TOP_FADE], [1, 0], "clamp"),
+  }));
+  const barStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(grow.get(), [0, 0.3], [1, 0], "clamp"),
+  }));
+  // While the page grows, a copy of the cover flies from the bar's artwork;
+  // the real one shows once it has landed.
+  const flight =
+    frame != null && origin != null
+      ? {
+          fromX: frame.artwork.x - origin.x + frame.artwork.width / 2,
+          fromY: frame.artwork.y - frame.bar.y + frame.artwork.height / 2,
+          toX: edges.left + width / 2,
+          toY: edges.top + TOP_HEIGHT + coverSize / 2,
+          fromScale: frame.artwork.width / coverSize,
+        }
+      : null;
+  const pagerStyle = useAnimatedStyle(() => ({
+    opacity: flight == null || grow.get() >= 1 ? 1 : 0,
+  }));
+  const flightStyle = useAnimatedStyle(() => {
+    if (flight == null) return { opacity: 0 };
+    const g = grow.get();
+    const scale = flight.fromScale + (1 - flight.fromScale) * g;
+    return {
+      opacity: g < 1 || covered.get() === 0 ? 1 : 0,
+      borderRadius: (BAR_ARTWORK_RADIUS / flight.fromScale) * (1 - g),
+      transform: [
+        { translateX: flight.fromX + (flight.toX - flight.fromX) * g - coverSize / 2 },
+        { translateY: flight.fromY + (flight.toY - flight.fromY) * g - coverSize / 2 },
+        { scale },
+      ],
+    };
+  });
+
   return (
     // The screen is see-through: dragged down, the page uncovers the tabs.
-    <View style={styles.screen}>
+    <View
+      ref={screen}
+      style={styles.screen}
+      onLayout={(event) => {
+        setPageHeight(event.nativeEvent.layout.height);
+        screen.current?.measureInWindow((x, y) => setOrigin({ x, y }));
+      }}
+    >
+      <Animated.View style={[styles.clip, clipStyle]} pointerEvents={interactive ? "auto" : "none"}>
       <Animated.View
         style={[
           styles.page,
-          { paddingTop: edges.top, paddingBottom: edges.bottom, paddingLeft: edges.left, paddingRight: edges.right },
+          {
+            height: fullHeight,
+            paddingTop: edges.top,
+            paddingBottom: edges.bottom,
+            paddingLeft: edges.left,
+            paddingRight: edges.right,
+          },
           pageStyle,
         ]}
-        onLayout={(event) => setPageHeight(event.nativeEvent.layout.height)}
       >
+        <Animated.View pointerEvents="none" style={[styles.room, { height: edges.top + TOP_HEIGHT }, roomStyle]} />
+        <Animated.View pointerEvents="none" style={[styles.body, { top: edges.top + TOP_HEIGHT }, bodyStyle]} />
         {/* The swipes take the cover, or the whole page when nothing plays:
             there is no other way to close it. */}
         <GestureDetector gesture={gesture}>
           <View collapsable={false} style={!hasTrack && styles.empty}>
-            <View style={styles.top}>
+            <Animated.View style={[styles.top, topStyle]}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Close the player"
-                onPress={onClose}
+                onPress={shrinkAndClose}
                 style={({ pressed }) => [styles.side, pressed && styles.pressed]}
               >
                 <SharedIcon name="chevronDown" size={26} />
               </Pressable>
-            </View>
-            {hasTrack ? (
+            </Animated.View>
+            {hasTrack && !landed ? <View style={{ height: coverSize }} /> : null}
+            {hasTrack && landed ? (
+              <Animated.View style={pagerStyle}>
               <CoverPager
                 dragX={dragX}
                 width={width}
@@ -182,8 +349,10 @@ export default function NowPlaying({
                     : { artwork: player.coverPath ?? player.artworkPath, placeholder: player.artworkPath }
                 }
                 next={held == null && nextPosition != null ? { artwork: nextArtwork } : null}
+                onCurrentDisplay={showCovered}
               />
-            ) : (
+              </Animated.View>
+            ) : hasTrack ? null : (
               <View style={styles.emptyMessage}>
                 <Text style={styles.emptyText}>Nothing is playing.</Text>
               </View>
@@ -192,7 +361,7 @@ export default function NowPlaying({
         </GestureDetector>
 
         {hasTrack ? (
-          <View style={styles.lower}>
+          <Animated.View style={[styles.lower, contentStyle]}>
             <View style={styles.titles}>
               <Text numberOfLines={2} style={styles.title}>
                 {player.title}
@@ -232,17 +401,39 @@ export default function NowPlaying({
             </View>
 
             <SeekBar player={player} />
-          </View>
+          </Animated.View>
         ) : null}
         {/* At the bottom, where the Tracklist has it. */}
         {hasTrack ? (
-          <Transport
-            player={player}
-            onTracklist={onOpenTracklist}
-            tracklistShown={false}
-            onOpenPage={onOpenPage}
-          />
+          <Animated.View style={contentStyle}>
+            <Transport
+              player={player}
+              onTracklist={onOpenTracklist}
+              tracklistShown={false}
+              onOpenPage={onOpenPage}
+            />
+          </Animated.View>
         ) : null}
+        {frame != null ? (
+          <Animated.View
+            pointerEvents="none"
+            style={[styles.bar, { left: frame.bar.x - (origin?.x ?? 0), width: frame.bar.width }, barStyle]}
+          >
+            <PlayerBar inert />
+          </Animated.View>
+        ) : null}
+        {flight != null && hasTrack ? (
+          <Animated.View
+            pointerEvents="none"
+            style={[styles.flight, { width: coverSize, height: coverSize }, flightStyle]}
+          >
+            {player.artworkPath ? (
+              // React Native's image, as the bar's: its decoded artwork is there.
+              <NativeImage source={{ uri: imageUri(player.artworkPath) }} style={styles.flightImage} />
+            ) : null}
+          </Animated.View>
+        ) : null}
+      </Animated.View>
       </Animated.View>
     </View>
   );
@@ -287,6 +478,7 @@ function CoverPager({
   previous,
   current,
   next,
+  onCurrentDisplay,
 }: {
   dragX: SharedValue<number>;
   width: number;
@@ -294,6 +486,8 @@ function CoverPager({
   previous: Slot | null;
   current: Slot;
   next: Slot | null;
+  /** The current cover is on screen. */
+  onCurrentDisplay: () => void;
 }) {
   const style = useAnimatedStyle(() => ({ transform: [{ translateX: dragX.get() }] }));
   return (
@@ -301,7 +495,14 @@ function CoverPager({
       <Animated.View style={[{ width: width * 3, height: size, left: -width, flexDirection: "row" }, style]}>
         {[previous, current, next].map((slot, i) => (
           <View key={i} style={{ width, height: size, alignItems: "center" }}>
-            {slot ? <Cover artwork={slot.artwork} placeholder={slot.placeholder ?? null} size={size} /> : null}
+            {slot ? (
+              <Cover
+                artwork={slot.artwork}
+                placeholder={slot.placeholder ?? null}
+                size={size}
+                onDisplay={i === 1 ? onCurrentDisplay : undefined}
+              />
+            ) : null}
           </View>
         ))}
       </Animated.View>
@@ -313,10 +514,12 @@ function Cover({
   artwork,
   placeholder,
   size,
+  onDisplay,
 }: {
   artwork: string | null;
   placeholder: string | null;
   size: number;
+  onDisplay?: () => void;
 }) {
   const colors = useColors();
   const styles = useStyles();
@@ -327,6 +530,7 @@ function Cover({
       placeholder={placeholder && placeholder !== artwork ? { uri: imageUri(placeholder) } : undefined}
       placeholderContentFit="cover"
       contentFit="cover"
+      onDisplay={onDisplay}
       style={[styles.cover, { width: size, height: size }]}
     />
   ) : (
@@ -338,7 +542,14 @@ function Cover({
 
 const useStyles = makeStyles((colors) => ({
   screen: { flex: 1 },
-  page: { flex: 1, backgroundColor: colors.background },
+  // Absolute, for its height to cut the page: the page keeps the screen's.
+  clip: { position: "absolute", top: 0, left: 0, right: 0, overflow: "hidden" },
+  page: {},
+  room: { position: "absolute", top: 0, left: 0, right: 0 },
+  body: { position: "absolute", left: 0, right: 0, bottom: 0 },
+  bar: { position: "absolute", top: 0 },
+  flight: { position: "absolute", top: 0, left: 0, overflow: "hidden", backgroundColor: colors.raised },
+  flightImage: { width: "100%", height: "100%" },
   top: { height: TOP_HEIGHT, alignItems: "center", justifyContent: "center" },
   lower: { flex: 1, paddingHorizontal: 24, justifyContent: "space-evenly" },
   cover: {

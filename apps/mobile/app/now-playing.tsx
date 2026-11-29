@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, BackHandler, StyleSheet, View } from "react-native";
-import { useFocusEffect, useNavigation, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 
 import type { CatalogPageTarget } from "@/src/components/CatalogPage";
 import NowPlaying from "@/src/components/NowPlaying";
+import type { PlayerBarFrame } from "@/src/components/PlayerBar";
 import Tracklist from "@/src/components/Tracklist";
 import { useApp } from "@/src/tape/useAppSnapshot";
 import { makeStyles, useColors } from "@/src/components/theme";
@@ -26,8 +27,12 @@ export default function NowPlayingScreen() {
   const colors = useColors();
   const styles = useStyles();
   const router = useRouter();
-  const navigation = useNavigation();
   const app = useApp();
+  // Where the player above the tab bar was, when it opened this screen.
+  const params = useLocalSearchParams<{ from?: string }>();
+  const [from] = useState(() => parseFrame(params.from));
+  // Now playing's own close, which shrinks it into that player.
+  const closePlayer = useRef<(() => void) | null>(null);
   // Whether the Tracklist is the page shown, and whether it is there at all:
   // it stays while it fades out.
   const [tracklist, setTracklist] = useState(false);
@@ -51,24 +56,14 @@ export default function NowPlayingScreen() {
     if (router.canGoBack()) router.back();
     else router.replace("/(tabs)");
   }, [router]);
-  // The page already slid out of the screen: the native transition has
-  // nothing left to show. The screen goes once its new animation is set,
-  // not in the same update, which would still slide it.
-  const [swipedAway, setSwipedAway] = useState(false);
-  const dismissed = useCallback(() => {
-    navigation.setOptions({ animation: "none" });
-    setSwipedAway(true);
-  }, [navigation]);
-  useEffect(() => {
-    if (swipedAway) close();
-  }, [swipedAway, close]);
 
   // Back goes from the tracklist to the player, then closes the screen.
   useFocusEffect(
     useCallback(() => {
       const back = BackHandler.addEventListener("hardwareBackPress", () => {
-        if (!tracklist) return false;
-        showTracklist(false);
+        if (tracklist) showTracklist(false);
+        else if (closePlayer.current) closePlayer.current();
+        else return false;
         return true;
       });
       return () => back.remove();
@@ -106,8 +101,9 @@ export default function NowPlayingScreen() {
         importantForAccessibility={tracklist ? "no-hide-descendants" : "auto"}
       >
         <NowPlaying
+          from={from}
+          closeRef={closePlayer}
           onClose={close}
-          onDismissed={dismissed}
           onOpenTracklist={() => showTracklist(true)}
           onOpenPage={openPage}
         />
@@ -124,6 +120,15 @@ export default function NowPlayingScreen() {
       ) : null}
     </View>
   );
+}
+
+function parseFrame(param: string | undefined): PlayerBarFrame | null {
+  if (param == null) return null;
+  try {
+    return JSON.parse(param) as PlayerBarFrame;
+  } catch {
+    return null;
+  }
 }
 
 const useStyles = makeStyles((colors) => ({

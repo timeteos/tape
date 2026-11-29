@@ -80,9 +80,10 @@ export default function RootLayout() {
                 name="now-playing"
                 options={{
                   headerShown: false,
-                  // See-through, so that a swipe down uncovers the tabs.
+                  // See-through, so that a swipe down uncovers the tabs. The
+                  // page grows out of the player above the tab bar itself.
                   presentation: "transparentModal",
-                  animation: "slide_from_bottom",
+                  animation: "none",
                 }}
               />
             </Stack.Protected>

@@ -1,4 +1,5 @@
 import { useRouter } from "expo-router";
+import { useRef, type ComponentRef } from "react";
 import { Image, Pressable, View } from "react-native";
 import { Text } from "./Text";
 
@@ -9,16 +10,41 @@ import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
 import SharedIcon from "./SharedIcon";
 import { makeStyles, useColors } from "./theme";
 
+/** A view's place in the window, in px. */
+export type WindowRect = { x: number; y: number; width: number; height: number };
+
+/**
+ * Where the player above the tab bar was when it opened Now playing: the
+ * bar and its artwork. Now playing grows out of it, and shrinks back into it.
+ */
+export type PlayerBarFrame = { bar: WindowRect; artwork: WindowRect };
+
 /**
  * The player, above the tab bar of every tab. Its buttons drive playback; a
- * tap anywhere else opens the Now playing screen.
+ * tap anywhere else opens the Now playing screen, which grows out of it.
+ * `inert` draws it for Now playing to fade out as it grows: no button works.
  */
-export default function PlayerBar() {
+export default function PlayerBar({ inert = false }: { inert?: boolean }) {
   const colors = useColors();
   const styles = useStyles();
   const router = useRouter();
   const player = useApp()?.player ?? null;
   const position = usePlayerPosition(player, 500);
+  const bar = useRef<ComponentRef<typeof View>>(null);
+  const artwork = useRef<ComponentRef<typeof View>>(null);
+  // Now playing grows from where the bar and its artwork are: they go with
+  // the navigation, for the screen this tap opens and no other.
+  const open = () => {
+    bar.current?.measureInWindow((x, y, width, height) => {
+      artwork.current?.measureInWindow((ax, ay, aw, ah) => {
+        const from: PlayerBarFrame = {
+          bar: { x, y, width, height },
+          artwork: { x: ax, y: ay, width: aw, height: ah },
+        };
+        router.navigate({ pathname: "/now-playing", params: { from: JSON.stringify(from) } });
+      });
+    });
+  };
 
   if (player == null || player.trackId == null) {
     return null;
@@ -31,7 +57,13 @@ export default function PlayerBar() {
   const subtitle = [player.artist, player.album].filter(Boolean).join(" · ");
 
   return (
-    <View style={styles.player}>
+    <View
+      ref={bar}
+      style={styles.player}
+      pointerEvents={inert ? "none" : "auto"}
+      accessibilityElementsHidden={inert}
+      importantForAccessibility={inert ? "no-hide-descendants" : "auto"}
+    >
       <View style={styles.progressTrack}>
         <View style={[styles.progressFill, { width: `${progress * 100}%` }]} />
       </View>
@@ -39,19 +71,21 @@ export default function PlayerBar() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`Now playing: ${player.title}. Open the player`}
-          onPress={() => router.navigate("/now-playing")}
+          onPress={open}
           style={({ pressed }) => [styles.open, pressed && styles.pressed]}
         >
-          {player.artworkPath ? (
-            <Image
-              source={{ uri: imageUri(player.artworkPath) }}
-              style={styles.artwork}
-            />
-          ) : (
-            <View style={styles.artwork}>
-              <SharedIcon name="waveform" size={20} color={colors.faint} />
-            </View>
-          )}
+          <View ref={artwork} collapsable={false}>
+            {player.artworkPath ? (
+              <Image
+                source={{ uri: imageUri(player.artworkPath) }}
+                style={styles.artwork}
+              />
+            ) : (
+              <View style={styles.artwork}>
+                <SharedIcon name="waveform" size={20} color={colors.faint} />
+              </View>
+            )}
+          </View>
           <View style={styles.playerText}>
             <Text numberOfLines={1} style={styles.playerTitle}>
               {player.title}

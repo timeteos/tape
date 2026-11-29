@@ -26,14 +26,15 @@ const AXIS_Y = 2;
 
 /**
  * The pan of the player's top: horizontally it drags the covers (`dragX`, in
- * px, 0 when settled), vertically it drags the whole page down (`dragY`).
+ * px, 0 when settled), vertically it drags the whole page down (`dragY`, the
+ * page's).
  * One axis wins per drag. A swipe that turns the page calls `onSwipe` once
- * the covers have slid in; a downward one calls `onClose` once the page is
- * out of the screen.
+ * the covers have slid in; a downward one calls `onClose` as the finger
+ * lets go, from where the page is: closing takes it from there.
  */
 export function usePlayerSwipes({
   pageWidth,
-  pageHeight,
+  dragY,
   hasPrevious,
   hasNext,
   enabled,
@@ -41,15 +42,14 @@ export function usePlayerSwipes({
   onClose,
 }: {
   pageWidth: number;
-  pageHeight: number;
+  dragY: SharedValue<number>;
   hasPrevious: boolean;
   hasNext: boolean;
   enabled: boolean;
   onSwipe: (direction: SwipeDirection) => void;
   onClose: () => void;
-}): { gesture: ReturnType<typeof usePanGesture>; dragX: SharedValue<number>; dragY: SharedValue<number> } {
+}): { gesture: ReturnType<typeof usePanGesture>; dragX: SharedValue<number> } {
   const dragX = useSharedValue(0);
-  const dragY = useSharedValue(0);
   const axis = useSharedValue(AXIS_NONE);
 
   const gesture = usePanGesture({
@@ -109,12 +109,7 @@ export function usePlayerSwipes({
           event.translationY > CLOSE_DISTANCE ||
           (event.translationY > 0 && event.velocityY > CLOSE_VELOCITY)
         ) {
-          dragY.set(
-            withTiming(pageHeight, { duration: SLIDE_MS }, (done) => {
-              "worklet";
-              if (done) scheduleOnRN(onClose);
-            }),
-          );
+          scheduleOnRN(onClose);
         } else {
           dragY.set(withSpring(0, { damping: 20, stiffness: 220 }));
         }
@@ -122,5 +117,5 @@ export function usePlayerSwipes({
     },
   });
 
-  return { gesture, dragX, dragY };
+  return { gesture, dragX };
 }

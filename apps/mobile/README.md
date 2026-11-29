@@ -49,7 +49,7 @@ apps/mobile/
       search.tsx          # Search
   src/
     components/
-      PlayerBar.tsx       # The player above the tab bar; a tap opens Now playing
+      PlayerBar.tsx       # The player above the tab bar; a tap opens Now playing, which grows out of it and shrinks back into it
       NowPlaying.tsx      # The Now playing page: cover, track, SeekBar, Transport
       SeekBar.tsx         # Seek bar of the player
       Transport.tsx       # The player's buttons, at the same place under Now playing and the Tracklist
