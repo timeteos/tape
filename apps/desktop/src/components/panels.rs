@@ -37,7 +37,7 @@ impl TapeRoot {
         let tags_collapsed = self.is_tags_section_collapsed;
         let library_rows = [
             ("Tracks", Icon::AudioOn, GroupBy::Track),
-            ("Albums", Icon::BookCopy, GroupBy::Album),
+            ("Albums", Icon::RecordStack, GroupBy::Album),
             ("Artists", Icon::Person, GroupBy::Artist),
         ];
         let home_row = sidebar_row(

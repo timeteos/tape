@@ -445,7 +445,7 @@ impl TapeRoot {
             .justify_center()
             .bg(if active { t.bg_active } else { t.bg_base })
             .hover(|style| style.bg(theme().bg_muted))
-            .child(icon(Icon::Tag, 14., theme().text_primary))
+            .child(icon(Icon::Hash, 14., theme().text_primary))
             .on_click(on_click)
             .into_any_element()
     }

@@ -205,7 +205,7 @@ impl TapeRoot {
                                 cx.notify();
                             }))),
                         )
-                        .icon(Icon::ListMusic)
+                        .icon(Icon::ListPlay)
                         .label(self.tracklist_view.total_count.to_string())
                         .mono()
                         .down(self.is_tracklist_panel_open)

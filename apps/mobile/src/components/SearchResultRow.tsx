@@ -113,14 +113,14 @@ export default function SearchResultRow({
             <Image source={{ uri: imageUri(item.artworkPath) }} style={styles.albumThumb} />
           ) : (
             <View style={styles.albumFallback}>
-              <SharedIcon name="library" size={22} color={colors.muted} />
+              <SharedIcon name="waveform" size={22} color={colors.muted} />
             </View>
           )
         ) : item.artworkPath ? (
           <Image source={{ uri: imageUri(item.artworkPath) }} style={styles.trackThumb} />
         ) : (
           <View style={styles.trackFallback}>
-            <SharedIcon name="library" size={14} color={colors.muted} />
+            <SharedIcon name="waveform" size={14} color={colors.muted} />
           </View>
         )}
       </View>

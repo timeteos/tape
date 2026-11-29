@@ -49,7 +49,7 @@ export default function PlayerBar() {
             />
           ) : (
             <View style={styles.artwork}>
-              <SharedIcon name="music" size={20} color={colors.faint} />
+              <SharedIcon name="waveform" size={20} color={colors.faint} />
             </View>
           )}
           <View style={styles.playerText}>

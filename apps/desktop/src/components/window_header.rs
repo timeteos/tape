@@ -151,7 +151,7 @@ impl TapeRoot {
             .when(can_import, |d| {
                 d.child(ghost_icon_button(
                     "header-import-music",
-                    Icon::Import,
+                    Icon::FolderPlus,
                     cx.listener(|this, _, window, cx| {
                         this.open_library_onboarding_modal(
                             LibraryOnboardingModal::ImportMusic,
@@ -191,7 +191,7 @@ impl TapeRoot {
                             cx.stop_propagation();
                             this.open_library_info_modal(window, cx);
                         }))
-                        .child(icon(Icon::BookCopy, 14., t.icon))
+                        .child(icon(Icon::RecordStack, 14., t.icon))
                         .child(self.library_info_view.library_name.clone())
                         .child(icon(Icon::ChevronDown, 12., t.icon)),
                 )

@@ -166,7 +166,7 @@ export default function HomeScreen() {
               </View>
             ) : home.libraryIsEmpty ? (
               <View style={styles.centered}>
-                <SharedIcon name="music" size={32} color={colors.faint} />
+                <SharedIcon name="waveform" size={32} color={colors.faint} />
                 <Text accessibilityRole="header" style={styles.heading}>Your library is empty</Text>
                 <Text style={styles.muted}>
                   Its tracks will appear here as they arrive from other devices.
@@ -425,7 +425,7 @@ function Picture({ card }: { card: CardData }) {
       {kind === "tag" ? (
         <Text style={styles.hash}>#</Text>
       ) : (
-        <SharedIcon name={kind === "artist" ? "person" : "music"} size={32} color={colors.faint} />
+        <SharedIcon name={kind === "artist" ? "person" : "waveform"} size={32} color={colors.faint} />
       )}
     </View>
   );

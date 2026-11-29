@@ -308,7 +308,7 @@ export function TagEditAdded({
             {item.artworkPath ? (
               <Image source={{ uri: imageUri(item.artworkPath) }} style={styles.pictureImage} />
             ) : (
-              <SharedIcon name={item.kind === "artist" ? "person" : "music"} size={18} color={colors.faint} />
+              <SharedIcon name={item.kind === "artist" ? "person" : "waveform"} size={18} color={colors.faint} />
             )}
           </View>
           <View style={styles.addedText}>

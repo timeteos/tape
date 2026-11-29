@@ -304,7 +304,7 @@ function Actions({
             <Image source={{ uri: imageUri(subject.artworkPath) }} style={styles.cover} />
           ) : (
             <View style={styles.cover}>
-              <SharedIcon name="music" size={20} color={colors.faint} />
+              <SharedIcon name="waveform" size={20} color={colors.faint} />
             </View>
           )}
           <View style={styles.headingText}>
@@ -318,7 +318,7 @@ function Actions({
             <Item icon={<SharedIcon name="next" size={18} />} text="Play next" disabled={!canQueue} onPress={() => choose(queue(true))} />
             {/* With no queue, adding to it is playing next: only Play next shows. */}
             {(app?.tracklist.queueLen ?? 0) > 0 ? (
-              <Item icon={<SharedIcon name="music" size={18} />} text="Add to queue" disabled={!canQueue} onPress={() => choose(queue(false))} />
+              <Item icon={<SharedIcon name="queue" size={18} />} text="Add to queue" disabled={!canQueue} onPress={() => choose(queue(false))} />
             ) : null}
           </>
         ) : null}

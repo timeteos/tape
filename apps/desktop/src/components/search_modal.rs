@@ -41,7 +41,7 @@ fn cover_box(
             .flex()
             .items_center()
             .justify_center()
-            .child(icon(Icon::BookCopy, fallback_icon_size, t.artwork_fallback_text))
+            .child(icon(Icon::Waveform, fallback_icon_size, t.artwork_fallback_text))
             .into_any_element()
     };
     match path {

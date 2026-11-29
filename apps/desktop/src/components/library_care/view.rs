@@ -36,7 +36,7 @@ fn finding_icon(kind: FindingKind) -> Icon {
         }
         FindingKind::CheckInfo | FindingKind::ArtistNames => Icon::CircleAlert,
         FindingKind::MissingCover => Icon::FolderOpen,
-        FindingKind::Duplicates => Icon::BookCopy,
+        FindingKind::Duplicates => Icon::RecordStack,
     }
 }
 

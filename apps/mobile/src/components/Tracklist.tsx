@@ -543,7 +543,7 @@ const TracklistRow = React.memo(
             <Image source={{ uri: imageUri(entry.artworkPath) }} style={styles.artworkImage} />
           ) : (
             <View accessible={false} style={styles.artworkImage}>
-              <SharedIcon name="music" size={16} color={colors.faint} />
+              <SharedIcon name="waveform" size={16} color={colors.faint} />
             </View>
           )}
           {current && (

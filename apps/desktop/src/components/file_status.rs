@@ -147,7 +147,7 @@ impl TapeRoot {
         let lines: Vec<SharedString> = lines.into_iter().map(SharedString::from).collect();
         let icon = match &status {
             FileStatus::Local => icon(Icon::Check, 14., t.icon_muted),
-            FileStatus::Downloadable { .. } => icon(Icon::CloudDownload, 14., t.text_primary),
+            FileStatus::Downloadable { .. } => icon(Icon::TrayDown, 14., t.text_primary),
             FileStatus::Pending | FileStatus::Downloading { .. } => {
                 let indicator = match &status {
                     FileStatus::Downloading {

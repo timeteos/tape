@@ -55,7 +55,7 @@ export default function AlbumTile({
           <Image source={{ uri: imageUri(artworkPath) }} transition={120} style={styles.cover} />
         ) : (
           <View style={styles.cover}>
-            <SharedIcon name="music" size={28} color={colors.faint} />
+            <SharedIcon name="waveform" size={28} color={colors.faint} />
           </View>
         )}
         {picking ? (

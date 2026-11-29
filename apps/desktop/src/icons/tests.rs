@@ -36,10 +36,13 @@ fn icons_follow_the_style_guide() {
             );
         }
         for element in svg.split('<').filter(|e| e.contains(" stroke=\"black\"")) {
+            let round = element.contains(r#"stroke-linecap="round""#)
+                && element.contains(r#"stroke-linejoin="round""#);
+            let flat = element.contains(r#"stroke-linecap="butt""#)
+                && element.contains(r#"stroke-linejoin="miter""#);
             assert!(
-                element.contains(r#"stroke-linecap="round""#)
-                    && element.contains(r#"stroke-linejoin="round""#),
-                "{path}: round stroke caps and joins"
+                round || flat,
+                "{path}: round caps and joins, or flat caps and sharp joins"
             );
         }
         assert!(

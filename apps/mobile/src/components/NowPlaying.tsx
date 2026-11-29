@@ -176,7 +176,7 @@ export default function NowPlaying({
                 onPress={onOpenTracklist}
                 style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}
               >
-                <SharedIcon name="music" size={22} />
+                <SharedIcon name="queue" size={22} />
               </Pressable>
             </View>
             {hasTrack ? (
@@ -395,7 +395,7 @@ function Cover({
     />
   ) : (
     <View accessible={false} style={[styles.cover, { width: size, height: size }]}>
-      <SharedIcon name="music" size={size / 3} color={colors.faint} />
+      <SharedIcon name="waveform" size={size / 3} color={colors.faint} />
     </View>
   );
 }
