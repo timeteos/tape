@@ -527,8 +527,8 @@ struct Change {
     local: bool,
     /// Received from others: to show.
     remote: bool,
-    /// Covers received (pushed by a peer between rounds): their images are
-    /// asked for at once, not at the next round.
+    /// Track covers and tag images pushed by a peer between rounds are
+    /// requested immediately.
     covers: bool,
 }
 
@@ -542,6 +542,9 @@ impl Change {
                 event.operation.kind,
                 tape_core::ops::OperationKind::SetTrackField {
                     value: tape_core::ops::TrackValue::Cover { .. },
+                    ..
+                } | tape_core::ops::OperationKind::SetTagField {
+                    value: tape_core::ops::TagValue::Image { .. },
                     ..
                 }
             );

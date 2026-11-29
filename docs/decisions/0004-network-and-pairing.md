@@ -172,6 +172,8 @@ interface in the UI remains unimplemented.
 ### 5. Finding members again
 
 Remembered addresses are tried first, but they are not required to survive.
+Tape probes its listener and rebinds it on the same port if the system reclaims
+the socket, as can happen during iOS suspension.
 Every request advertises its sender's listening port so a peer can be called
 back. mDNS/DNS-SD advertises `_tape._tcp.local.` with:
 

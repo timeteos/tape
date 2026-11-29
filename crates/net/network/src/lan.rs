@@ -11,6 +11,7 @@
 //!   ([`crate::files`]).
 //! - Each side tells the other the port it listens on, so a device that
 //!   connects to us is remembered at an address we can call back.
+//! - A reclaimed listener is detected by a loopback probe and rebound on the same port.
 
 use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
@@ -472,17 +473,55 @@ impl Inner {
     // ---- Server side ----------------------------------------------------
 
     async fn serve(self: Arc<Self>, listener: TcpListener) {
+        const PROBE_INTERVAL: Duration = Duration::from_secs(30);
+        let port = self.local_addr.port();
+        let mut listener = Some(listener);
+        let mut probe = tokio::time::interval(PROBE_INTERVAL);
+        probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        probe.reset();
+
         loop {
-            // Bound the handshakes in progress: anyone on the network can
-            // connect, only trusted devices get further.
-            let Ok(permit) = Arc::clone(&self.handshakes).acquire_owned().await else {
-                return;
-            };
-            let Ok((tcp, remote)) = listener.accept().await else {
-                continue;
-            };
-            let this = Arc::clone(&self);
-            tokio::spawn(async move { this.accept(tcp, remote, permit).await });
+            if let Some(listener) = &listener {
+                tokio::select! {
+                    // A tick cancels both the permit wait and the accept,
+                    // releasing any permit already acquired.
+                    accepted = async {
+                        let permit = Arc::clone(&self.handshakes).acquire_owned().await.ok()?;
+                        Some(listener.accept().await.map(|(tcp, remote)| (tcp, remote, permit)))
+                    } => match accepted {
+                        Some(Ok((tcp, remote, permit))) => {
+                            let this = Arc::clone(&self);
+                            tokio::spawn(async move { this.accept(tcp, remote, permit).await });
+                            continue;
+                        }
+                        Some(Err(_)) => tokio::time::sleep(Duration::from_millis(100)).await,
+                        None => return,
+                    },
+                    _ = probe.tick() => {}
+                }
+
+                // Only a refusal means the listener is gone. A success is
+                // dropped at once (TLS sees EOF and releases its permit); a
+                // timeout (full backlog) or a local error (no free file
+                // descriptor) says nothing about the listener.
+                let connect = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+                match tokio::time::timeout(Duration::from_secs(2), connect).await {
+                    Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => {}
+                    _ => continue,
+                }
+            } else {
+                probe.tick().await;
+            }
+
+            // Close the old socket before binding in case it still owns the port.
+            drop(listener.take());
+            match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
+                Ok(rebound) => {
+                    log::info!("rebound LAN listener on port {port}");
+                    listener = Some(rebound);
+                }
+                Err(error) => log::warn!("cannot rebind LAN listener on port {port}: {error}"),
+            }
         }
     }
 
