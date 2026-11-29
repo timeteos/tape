@@ -18,7 +18,8 @@ import { entryAt } from "./Tracklist";
 import { usePlayerSwipes, type SwipeDirection } from "./usePlayerSwipes";
 import { makeStyles, useColors } from "./theme";
 
-const HEADER_HEIGHT = 48;
+/** The row over the cover, with the close button. */
+const TOP_HEIGHT = 48;
 /** What the titles, seek bar and transport need under the cover, gaps at their least. */
 const LOWER_MIN = 270;
 /** How long the swiped-in cover stays when the core's update does not come. */
@@ -32,8 +33,10 @@ const HOLD_MS = 2000;
 type Held = { from: string; artwork: string | null };
 
 /**
- * The Now playing page: the track, its seek bar and the transport. Its
- * artist and album open their pages; its tag button opens the track's tags.
+ * The Now playing page: the cover across the screen, the track's title, its
+ * artist and album, the seek bar, and one row of buttons: tags, previous,
+ * play or pause, next, tracklist. The artist and album open their pages; the
+ * down button and a swipe down close the page.
  */
 export default function NowPlaying({
   onClose,
@@ -142,7 +145,7 @@ export default function NowPlaying({
 
   // The cover spans the screen; it gives up height only where the rest would not fit.
   const coverSize = Math.round(
-    Math.max(160, Math.min(width, (pageHeight ?? Infinity) - edges.top - edges.bottom - HEADER_HEIGHT - LOWER_MIN)),
+    Math.max(160, Math.min(width, (pageHeight ?? Infinity) - edges.top - edges.bottom - TOP_HEIGHT - LOWER_MIN)),
   );
 
   return (
@@ -156,27 +159,18 @@ export default function NowPlaying({
         ]}
         onLayout={(event) => setPageHeight(event.nativeEvent.layout.height)}
       >
+        {/* The swipes take the cover, or the whole page when nothing plays:
+            there is no other way to close it. */}
         <GestureDetector gesture={gesture}>
-          <View collapsable={false}>
-            <View style={styles.header}>
+          <View collapsable={false} style={!hasTrack && styles.empty}>
+            <View style={styles.top}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Close the player"
                 onPress={onClose}
-                style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}
+                style={({ pressed }) => [styles.side, pressed && styles.pressed]}
               >
                 <SharedIcon name="chevronDown" size={26} />
-              </Pressable>
-              <Text accessibilityRole="header" style={styles.headerTitle}>
-                Now playing
-              </Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Tracklist"
-                onPress={onOpenTracklist}
-                style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}
-              >
-                <SharedIcon name="queue" size={22} />
               </Pressable>
             </View>
             {hasTrack ? (
@@ -192,20 +186,23 @@ export default function NowPlaying({
                 }
                 next={held == null && nextPosition != null ? { artwork: nextArtwork } : null}
               />
-            ) : null}
+            ) : (
+              <View style={styles.emptyMessage}>
+                <Text style={styles.emptyText}>Nothing is playing.</Text>
+              </View>
+            )}
           </View>
         </GestureDetector>
 
         {hasTrack ? (
           <View style={styles.lower}>
-            <View style={styles.titleRow}>
-              <View style={styles.titles}>
-                <Text numberOfLines={2} style={styles.title}>
-                  {player.title}
-                </Text>
+            <View style={styles.titles}>
+              <Text numberOfLines={2} style={styles.title}>
+                {player.title}
+              </Text>
+              <Text numberOfLines={1} style={styles.byline}>
                 <PageLink
                   text={player.artist}
-                  style={styles.artist}
                   label="Go to artist"
                   onPress={
                     player.artistId != null
@@ -214,24 +211,32 @@ export default function NowPlaying({
                   }
                 />
                 {player.album ? (
-                  <PageLink
-                    text={player.album}
-                    style={styles.album}
-                    label="Go to album"
-                    onPress={
-                      player.albumId != null
-                        ? () =>
-                            onOpenPage({
-                              kind: "album",
-                              id: player.albumId!,
-                              title: player.album!,
-                              highlightTrackId: player.trackId ?? undefined,
-                            })
-                        : null
-                    }
-                  />
+                  <>
+                    <Text style={styles.separator}>{"\u00a0—\u00a0"}</Text>
+                    <PageLink
+                      text={player.album}
+                      style={styles.album}
+                      label="Go to album"
+                      onPress={
+                        player.albumId != null
+                          ? () =>
+                              onOpenPage({
+                                kind: "album",
+                                id: player.albumId!,
+                                title: player.album!,
+                                highlightTrackId: player.trackId ?? undefined,
+                              })
+                          : null
+                      }
+                    />
+                  </>
                 ) : null}
-              </View>
+              </Text>
+            </View>
+
+            <SeekBar player={player} />
+
+            <View style={styles.controls}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Tags"
@@ -253,15 +258,10 @@ export default function NowPlaying({
                     start: "tags",
                   })
                 }
-                style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}
+                style={({ pressed }) => [styles.side, pressed && styles.pressed]}
               >
-                <SharedIcon name="tag" size={22} />
+                <SharedIcon name="tag" size={22} color={colors.secondary} />
               </Pressable>
-            </View>
-
-            <SeekBar player={player} />
-
-            <View style={styles.controls}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Previous track"
@@ -291,20 +291,27 @@ export default function NowPlaying({
               >
                 <SharedIcon name="next" size={28} />
               </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Tracklist"
+                onPress={onOpenTracklist}
+                style={({ pressed }) => [styles.side, pressed && styles.pressed]}
+              >
+                <SharedIcon name="queue" size={22} color={colors.secondary} />
+              </Pressable>
             </View>
           </View>
-        ) : (
-          <View style={styles.empty}>
-            <Text style={styles.emptyText}>Nothing is playing.</Text>
-          </View>
-        )}
+        ) : null}
       </Animated.View>
       <CatalogMenu target={menu} onOpen={onOpenPage} onClose={() => setMenu(null)} />
     </View>
   );
 }
 
-/** The artist or the album: a tap opens its page, when it has one. */
+/**
+ * The artist or the album, inside the line that holds both: a tap opens its
+ * page, when it has one.
+ */
 function PageLink({
   text,
   style,
@@ -312,27 +319,16 @@ function PageLink({
   onPress,
 }: {
   text: string;
-  style: object;
+  style?: object;
   label: string;
   onPress: (() => void) | null;
 }) {
-  const styles = useStyles();
   return onPress ? (
-    <Pressable
-      accessibilityRole="link"
-      accessibilityLabel={`${label}: ${text}`}
-      hitSlop={6}
-      onPress={onPress}
-      style={({ pressed }) => [styles.link, pressed && styles.pressed]}
-    >
-      <Text numberOfLines={1} style={style}>
-        {text}
-      </Text>
-    </Pressable>
-  ) : (
-    <Text numberOfLines={1} style={style}>
+    <Text accessibilityRole="link" accessibilityLabel={`${label}: ${text}`} onPress={onPress} style={style}>
       {text}
     </Text>
+  ) : (
+    <Text style={style}>{text}</Text>
   );
 }
 
@@ -403,42 +399,33 @@ function Cover({
 const useStyles = makeStyles((colors) => ({
   screen: { flex: 1 },
   page: { flex: 1, backgroundColor: colors.background },
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    height: HEADER_HEIGHT,
-    paddingHorizontal: 8,
-  },
-  headerButton: {
-    width: 44,
-    height: 44,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  headerTitle: { color: colors.secondary, fontSize: 13, fontWeight: "600" },
+  top: { height: TOP_HEIGHT, alignItems: "center", justifyContent: "center" },
   lower: { flex: 1, paddingHorizontal: 24, justifyContent: "space-evenly" },
   cover: {
     backgroundColor: colors.raised,
     alignItems: "center",
     justifyContent: "center",
   },
-  titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  titles: { flex: 1, gap: 4 },
-  link: { alignSelf: "flex-start", maxWidth: "100%" },
+  titles: { gap: 4 },
   title: {
     color: colors.text,
     fontSize: 22,
     fontWeight: "700",
     letterSpacing: -0.2,
   },
-  artist: { color: colors.secondary, fontSize: 16 },
-  album: { color: colors.muted, fontSize: 14 },
+  byline: { color: colors.secondary, fontSize: 16 },
+  separator: { color: colors.faint },
+  album: { color: colors.muted },
   controls: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "space-between",
+  },
+  side: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
     justifyContent: "center",
-    gap: 16,
   },
   control: {
     width: 56,
@@ -454,7 +441,8 @@ const useStyles = makeStyles((colors) => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  empty: { flex: 1, alignItems: "center", justifyContent: "center" },
+  empty: { flex: 1 },
+  emptyMessage: { flex: 1, alignItems: "center", justifyContent: "center" },
   emptyText: { color: colors.muted, fontSize: 14 },
   pressed: { opacity: 0.6 },
 }));
