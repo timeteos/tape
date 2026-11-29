@@ -77,8 +77,9 @@ export default function NowPlayingScreen() {
       </View>
     );
   }
-  // A page opens in the Library, as on the desktop: the player closes as its
-  // down button closes it, then the tab opens as Home's shortcuts open it.
+  // A page opens in the Library, as on the desktop: the player closes at
+  // once, without shrinking into the bar, then the tab opens as Home's
+  // shortcuts open it.
   const openPage = (page: CatalogPageTarget) => {
     close();
     router.navigate({
@@ -114,6 +115,11 @@ export default function NowPlayingScreen() {
             tracklist={app.tracklist}
             player={app.player}
             onBack={() => showTracklist(false)}
+            // The Tracklist fades as Now playing, under it, shrinks.
+            onMinimize={() => {
+              showTracklist(false);
+              closePlayer.current?.();
+            }}
             onOpenPage={openPage}
           />
         </Animated.View>

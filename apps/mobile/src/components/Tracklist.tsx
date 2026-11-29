@@ -17,11 +17,12 @@ import { scheduleOnRN } from "react-native-worklets";
 import type { RepeatDto, TracklistVersion } from "tape-mobile-bridge";
 import { act } from "@/src/components/Downloads";
 import { tapeMobileClient } from "@/src/tape/client";
-import { formatTime, plural } from "@/src/tape/format";
+import { formatTime } from "@/src/tape/format";
 import type { PlayerDto, TracklistDto, TracklistEntryDto } from "@/src/tape/types";
 import { imageUri } from "@/src/tape/useAppSnapshot";
 import { usePlayerPosition } from "@/src/tape/usePlayerPosition";
 import type { CatalogPageTarget } from "./CatalogPage";
+import PlayerClose, { PLAYER_TOP_HEIGHT } from "./PlayerClose";
 import SharedIcon from "./SharedIcon";
 import Transport from "./Transport";
 import { fonts, makeStyles, useColors } from "./theme";
@@ -189,16 +190,24 @@ type Drag = Swap & {
 
 /**
  * What a row's grip calls, from the gesture's thread, and the finger's
- * travel. Each call names the grip's slot: only the grip that took the row
- * moves and drops it, whatever another finger does on another grip.
+ * travel. Only the grip that took the row moves and drops it, whatever
+ * another finger does on another grip.
  */
 type DragControl = {
+  /** The slot of the grip that holds the row, or -1: one grip at a time, claimed on the gesture's thread. */
+  owner: SharedValue<number>;
   travel: SharedValue<number>;
   step: SharedValue<number>;
   start: (slot: number, rowTop: number) => void;
-  move: (slot: number, travel: number) => void;
-  end: (slot: number, canceled: boolean) => void;
+  move: (travel: number) => void;
+  end: (canceled: boolean, travel: number) => void;
 };
+
+/** Where the held row would be dropped, with the list scrolled to `scrollY`. */
+function heldTarget(layout: Layout, held: Drag, scrollY: number) {
+  const y = held.middle + held.travel + scrollY - held.scrollStart;
+  return dropTarget(layout, held.from, positionAtY(layout, y));
+}
 
 function itemAt(layout: Layout, listIndex: number): Item {
   const segment =
@@ -219,12 +228,18 @@ function itemKey(layout: Layout, listIndex: number) {
     : `tape-${item.position}`;
 }
 
+/** The current entry's section, or the queue's when none is current. */
+function currentSegment(layout: Layout) {
+  return (
+    layout.segments.find((s) => s.role === "current") ??
+    layout.segments.find((s) => s.role === "queue") ??
+    null
+  );
+}
+
 /** Where the list opens: on the current entry, or the queue when none is. */
 function startPosition(layout: Layout) {
-  const segment =
-    layout.segments.find((s) => s.role === "current") ??
-    layout.segments.find((s) => s.role === "queue");
-  return segment?.start ?? 0;
+  return currentSegment(layout)?.start ?? 0;
 }
 
 /** The entries a row can trade places with; the current entry never moves. */
@@ -269,11 +284,14 @@ export default function Tracklist({
   tracklist,
   player,
   onBack,
+  onMinimize,
   onOpenPage,
 }: {
   tracklist: TracklistDto;
   player: PlayerDto | null;
   onBack: () => void;
+  /** The down button: the player closes into the bar above the tab bar. */
+  onMinimize: () => void;
   onOpenPage: (page: CatalogPageTarget) => void;
 }) {
   const colors = useColors();
@@ -334,20 +352,32 @@ export default function Tracklist({
     act(() => tapeMobileClient.readTracklistPage(start));
   }, []);
   useEffect(ensurePages, [ensurePages, tracklist]);
+  // The rows on screen, kept for "Current" to show only where it has
+  // somewhere to go: the current section scrolled away.
+  const [onScreen, setOnScreen] = useState<{ first: number; last: number } | null>(null);
   const onViewableItemsChanged = useCallback(
     ({ viewableItems }: { viewableItems: { index?: number | null }[] }) => {
       const indices = viewableItems
         .map((v) => v.index)
         .filter((i): i is number => i != null);
-      if (indices.length === 0) return;
-      viewable.current = {
-        first: Math.min(...indices),
-        last: Math.max(...indices),
-      };
+      if (indices.length === 0) {
+        setOnScreen(null);
+        return;
+      }
+      const range = { first: Math.min(...indices), last: Math.max(...indices) };
+      viewable.current = range;
       ensurePages();
+      setOnScreen((shown) =>
+        shown != null && shown.first === range.first && shown.last === range.last ? shown : range,
+      );
     },
     [ensurePages],
   );
+  const target = currentSegment(layout);
+  const away =
+    onScreen != null &&
+    target != null &&
+    (target.start + target.count < onScreen.first || target.start > onScreen.last);
 
   const onPlay = useCallback(
     (version: TracklistVersion, position: number) =>
@@ -382,6 +412,7 @@ export default function Tracklist({
     dragging.current = next;
     setDrag(next);
   }, []);
+  const owner = useSharedValue(-1);
   const travel = useSharedValue(0);
   const step = useSharedValue(0);
   const frame = useRef<React.ComponentRef<typeof View>>(null);
@@ -391,19 +422,17 @@ export default function Tracklist({
   const retarget = useCallback(() => {
     const held = dragging.current;
     if (held == null) return;
-    const { layout: l } = latest.current;
-    const y = held.middle + held.travel + scrollY.current - held.scrollStart;
-    const to = dropTarget(l, held.from, positionAtY(l, y));
+    const to = heldTarget(latest.current.layout, held, scrollY.current);
     if (to !== held.to) updateDrag({ ...held, to });
   }, [updateDrag]);
 
   const [dropped, setDropped] = useState<Dropped | null>(null);
   const control = useMemo<DragControl>(
     () => ({
+      owner,
       travel,
       step,
       start: (position, rowTop) => {
-        if (dragging.current != null) return;
         const { tracklist: t, layout: l } = latest.current;
         const entry = entryAt(t, position);
         const index = indexOf(l, position);
@@ -421,24 +450,26 @@ export default function Tracklist({
           travel: 0,
         });
       },
-      move: (slot, distance) => {
+      move: (distance) => {
         const held = dragging.current;
-        if (held?.from !== slot) return;
+        if (held == null) return;
         dragging.current = { ...held, travel: distance };
         retarget();
       },
-      end: (slot, canceled) => {
+      end: (canceled, distance) => {
         const held = dragging.current;
-        if (held?.from !== slot) return;
+        if (held == null) return;
         updateDrag(null);
-        if (!canceled && held.to !== held.from) {
-          const { from, to, version } = held;
+        // Dropped where the finger let go, not where it last stepped.
+        const to = heldTarget(latest.current.layout, { ...held, travel: distance }, scrollY.current);
+        if (!canceled && to !== held.from) {
+          const { from, version } = held;
           setDropped({ from, to, version });
           act(() => tapeMobileClient.swapTracklistEntries(version, from, to));
         }
       },
     }),
-    [travel, step, updateDrag, retarget],
+    [owner, travel, step, updateDrag, retarget],
   );
 
   // Near an edge, the dragged row scrolls the list, as far as the list keeps
@@ -536,8 +567,19 @@ export default function Tracklist({
           <Text accessibilityRole="header" style={styles.headerTitle}>
             Tracklist
           </Text>
-          <Text style={styles.headerCount}>{plural(layout.total, "track")}</Text>
         </View>
+        {/* Kept in place when hidden, for the header not to move. */}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Scroll to the current track"
+          accessibilityElementsHidden={!away}
+          importantForAccessibility={away ? "auto" : "no-hide-descendants"}
+          disabled={!away}
+          onPress={goToCurrent}
+          style={({ pressed }) => [styles.currentButton, !away && styles.hidden, pressed && styles.pressed]}
+        >
+          <Text style={styles.link}>Current</Text>
+        </Pressable>
         {/* Off, then the whole tracklist, then the current track, then off. */}
         <Pressable
           accessibilityRole="button"
@@ -553,19 +595,11 @@ export default function Tracklist({
             color={tracklist.repeat === "off" ? colors.muted : colors.accent}
           />
         </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Scroll to the current track"
-          disabled={empty}
-          onPress={goToCurrent}
-          style={({ pressed }) => [
-            styles.currentButton,
-            empty && styles.disabled,
-            pressed && styles.pressed,
-          ]}
-        >
-          <Text style={styles.link}>Current</Text>
-        </Pressable>
+        {/* Where Now playing has it, and the same: the player closes. Over the
+            title, which spans the header, for it to take the touch. */}
+        <View pointerEvents="box-none" style={styles.headerMiddle}>
+          <PlayerClose onPress={onMinimize} />
+        </View>
       </View>
       {empty ? (
         <View style={styles.empty}>
@@ -879,16 +913,18 @@ function RowBody({ entry, role, paused }: { entry: TracklistEntryDto; role: Role
 }
 
 /**
- * The grip at the end of a row that can move: its dots say the row can be
+ * The grip at the start of a row that can move: its dots say the row can be
  * dragged, and a drag that starts on it takes the row.
  */
 function Grip({ slot, drag, hidden }: { slot: number; drag: DragControl; hidden: boolean }) {
   const styles = useStyles();
-  const { travel, step, start, move, end } = drag;
+  const { owner, travel, step, start, move, end } = drag;
   const gesture = usePanGesture({
     minDistance: 0,
     onActivate: (event) => {
       "worklet";
+      if (owner.get() !== -1) return;
+      owner.set(slot);
       travel.set(0);
       step.set(0);
       // The grip spans the row's height: the row's top is the finger's, less
@@ -897,16 +933,19 @@ function Grip({ slot, drag, hidden }: { slot: number; drag: DragControl; hidden:
     },
     onUpdate: (event) => {
       "worklet";
+      if (owner.get() !== slot) return;
       travel.set(event.translationY);
       const reached = Math.round(event.translationY / DRAG_STEP);
       if (reached !== step.get()) {
         step.set(reached);
-        scheduleOnRN(move, slot, reached * DRAG_STEP);
+        scheduleOnRN(move, reached * DRAG_STEP);
       }
     },
     onDeactivate: (event) => {
       "worklet";
-      scheduleOnRN(end, slot, event.canceled);
+      if (owner.get() !== slot) return;
+      owner.set(-1);
+      scheduleOnRN(end, event.canceled, event.translationY);
     },
   });
   return (
@@ -1053,9 +1092,15 @@ const useStyles = makeStyles((colors) => ({
   header: {
     flexDirection: "row",
     alignItems: "center",
-    height: 56,
+    // As tall as Now playing's row over the cover: the down buttons meet.
+    height: PLAYER_TOP_HEIGHT,
     paddingLeft: 16,
     paddingRight: 8,
+  },
+  headerMiddle: {
+    ...StyleSheet.absoluteFill,
+    alignItems: "center",
+    justifyContent: "center",
   },
   headerButton: {
     width: 44,
@@ -1065,7 +1110,6 @@ const useStyles = makeStyles((colors) => ({
   },
   headerText: { flex: 1 },
   headerTitle: { color: colors.text, fontSize: 18, fontWeight: "700" },
-  headerCount: { color: colors.muted, fontSize: 12 },
   currentButton: {
     minHeight: 44,
     paddingHorizontal: 10,

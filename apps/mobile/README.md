@@ -41,7 +41,7 @@ apps/mobile/
       library-info.tsx    # Devices management (last synced datetime, manual sync, add/remove device) and leaving the library
       listening.tsx       # Listening statistics by week, month, year or all time
       storage.tsx         # Storage management
-    now-playing.tsx       # Player over the tabs: Now playing, with the Tracklist as its second page
+    now-playing.tsx       # Player over the tabs: Now playing, with the Tracklist fading in over it as its second page
     setup.tsx             # Join a library with a pairing code
     (tabs)/               # Tab screens
       index.tsx           # Home
@@ -49,8 +49,9 @@ apps/mobile/
       search.tsx          # Search
   src/
     components/
-      PlayerBar.tsx       # The player above the tab bar; a tap opens Now playing, which grows out of it and shrinks back into it
-      NowPlaying.tsx      # The Now playing page: cover, track, SeekBar, Transport
+      PlayerBar.tsx       # The player above the tab bar; a tap opens Now playing with where the bar is
+      NowPlaying.tsx      # The Now playing page: cover, track, SeekBar, Transport; grows out of the bar above the tab bar and shrinks back into it
+      PlayerClose.tsx     # The down button at the top of Now playing and of the Tracklist, at the same place on both
       SeekBar.tsx         # Seek bar of the player
       Transport.tsx       # The player's buttons, at the same place under Now playing and the Tracklist
       Tracklist.tsx       # The tracklist: history, current, queue, next up; its header sets Repeat; a row's grip drags it onto another, which trade places
