@@ -31,6 +31,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -209,7 +210,8 @@ struct Announcer {
 /// thread feeds it announcements, the app the library. Tested on its own.
 struct Shared {
     own: PeerId,
-    port: u16,
+    /// The port announced; 0 while nothing listens (nothing is announced).
+    port: AtomicU16,
     peers: Arc<dyn Peers>,
     found: broadcast::Sender<PeerId>,
     changed: tokio::sync::Notify,
@@ -228,7 +230,7 @@ struct State {
 impl Discovery {
     /// Start listening for announcements. `port` is the one this device's
     /// [`LanNetwork`](crate::lan::LanNetwork) listens on, announced to the
-    /// others. Nothing is announced or recognized until
+    /// others ([`Discovery::set_port`] changes it). Nothing is announced or recognized until
     /// [`Discovery::set_library`] gives a secret.
     ///
     /// When this device's IPv4 addresses change, it announces itself under
@@ -298,6 +300,20 @@ impl Discovery {
         }
     }
 
+    /// Announce the port this device listens on now, under a fresh name, or
+    /// with `None` withdraw the announcement: nothing listens (the app is
+    /// in the background). Harmless when repeated.
+    pub fn set_port(&self, port: Option<u16>) {
+        let announcer = &self.announcer;
+        let mut announced = lock(&announcer.announced);
+        announcer
+            .shared
+            .port
+            .store(port.unwrap_or(0), Ordering::Relaxed);
+        let secret = lock(&announcer.shared.state).secret;
+        announcer.replace(&mut announced, secret.as_ref());
+    }
+
     /// Probe unrecognized beacons without revealing this device's identity.
     /// Requires a Tokio runtime; dropping discovery stops the probes.
     pub fn enable_probing(&mut self, network: Arc<crate::lan::LanNetwork>) {
@@ -328,18 +344,22 @@ impl Announcer {
         self.replace(&mut announced, secret.as_ref());
     }
 
-    /// Withdraw the current announcement and, with a secret, make a new one.
+    /// Withdraw the current announcement and, with a secret and a port,
+    /// make a new one.
     fn replace(&self, announced: &mut Option<String>, secret: Option<&DiscoverySecret>) {
         if announced.take().is_some() {
             self.transport.withdraw();
         }
-        if let Some(secret) = secret {
+        let port = self.shared.port.load(Ordering::Relaxed);
+        if let Some(secret) = secret
+            && port != 0
+        {
             let nonce: [u8; NONCE_BYTES] = rand::random();
             let name = beacon_name(secret, &self.shared.own, nonce);
             // The host name is random too: a fixed one would identify the
             // device as well as its id.
             let host = format!("tape-{}.local.", hex(&nonce));
-            match self.transport.announce(&name, &host, self.shared.port) {
+            match self.transport.announce(&name, &host, port) {
                 Ok(()) => *announced = Some(name),
                 Err(error) => log::warn!("{error}"),
             }
@@ -363,7 +383,7 @@ impl Shared {
         let (found, _) = broadcast::channel(64);
         Self {
             own,
-            port,
+            port: AtomicU16::new(port),
             peers,
             found,
             changed: tokio::sync::Notify::new(),

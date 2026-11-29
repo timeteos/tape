@@ -168,14 +168,15 @@ Discovery plays no part: the code carries the address.
 
 ## Finding members again
 
-Addresses are hints. Every process gets a new port, and DHCP changes the rest.
+Addresses are hints. Every process, and every return of a phone to the
+foreground, gets a new port, and DHCP changes the rest.
 Remembered addresses are tried first; discovery supplies new ones.
 
 Each device announces the open library over mDNS as `_tape._tcp`, under a name
 made of a random nonce and `HMAC(secret, nonce, its peer id)`, truncated. To
 anyone without the secret, two announcements of one device look unrelated. The
-nonce is drawn again at start, on a library switch and when the device's IPv4
-addresses change.
+nonce is drawn again at start, on a library switch, on returning to the
+foreground and when the device's IPv4 addresses change.
 
 ```mermaid
 flowchart TD
@@ -287,9 +288,7 @@ The ones to keep in mind when reading the code:
   at once, but open connections and their entries in the reachable peers may
   stay until the connections close.
 - **mDNS still shows something.** `_tape._tcp` says that Tape runs here, the
-  port is the same for the life of the process, and on waking up on another
-  network the old name can be announced for a while (on iOS, as long as the
-  app stays suspended).
+  on waking up on another network the old name can be announced for a while.
 - **A download ticket can be stolen** by someone in the middle, because
   platform downloaders check no certificate. File hashes protect what is kept,
   not the token ([ADR 0005](../../../docs/decisions/0005-downloads.md),

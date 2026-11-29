@@ -86,6 +86,25 @@ fn announced_under_a_fresh_name(config: &DiscoveryConfig, laptop_port: u16, phon
         seen_by_phone(&before, false),
         "the old name was never withdrawn"
     );
+    // No port, no announcement; a new port is announced under a new name.
+    laptop_discovery.set_port(None);
+    assert!(lock(&laptop_discovery.announcer.announced).is_none());
+    assert!(seen_by_phone(&after, false), "the name was not withdrawn");
+    laptop_discovery.set_port(None);
+    laptop_discovery.set_port(Some(laptop_port + 100));
+    let renewed = announced(&laptop_discovery);
+    assert_ne!(after, renewed);
+    assert!(
+        seen_by_phone(&renewed, true),
+        "the new port was not announced"
+    );
+    let seen_port = |name: &str| {
+        lock(&phone_discovery.announcer.shared.state).seen[name]
+            .first()
+            .map(SocketAddr::port)
+    };
+    assert_eq!(seen_port(&renewed), Some(laptop_port + 100));
+    let after = renewed;
     // Still recognized: same device, same secret.
     let state = lock(&phone_discovery.announcer.shared.state);
     assert_eq!(

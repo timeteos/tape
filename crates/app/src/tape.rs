@@ -295,6 +295,35 @@ impl TapeApp {
         self.inner.window_active.store(active, Ordering::Relaxed);
     }
 
+    /// Report whether the app is on screen. A device serves other devices
+    /// (sync, pairing, files) only then: leaving the foreground closes the
+    /// listening socket and withdraws the announcement, coming back
+    /// listens on a new port, announces it and syncs at once. Starts in the
+    /// foreground; a report during `Loading` or an error is lost. Runs on
+    /// the app's runtime: any executor may await it.
+    pub async fn set_foreground(&self, foreground: bool) {
+        let device = match self.inner.state.current() {
+            TapeState::Onboarding(state) => state.device,
+            TapeState::App(state) => {
+                if !foreground {
+                    // Its code names a port that is about to close.
+                    crate::devices::cancel_invitation(&state);
+                }
+                state.device
+            }
+            TapeState::Loading | TapeState::Error(_) => return,
+        };
+        let _ = self
+            .inner
+            .runtime
+            .spawn(async move {
+                if let Some(network) = &device.network {
+                    network.set_foreground(foreground).await;
+                }
+            })
+            .await;
+    }
+
     pub fn mode(&self) -> TapeMode {
         self.inner.state.current().mode()
     }

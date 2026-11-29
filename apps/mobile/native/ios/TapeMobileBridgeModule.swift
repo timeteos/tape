@@ -133,6 +133,9 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("refreshDeviceName") { () throws in
       try self.bridge { try nativeRefreshDeviceName() }
     }
+    AsyncFunction("setForeground") { (foreground: Bool) throws in
+      try self.bridge { try nativeSetForeground(foreground: foreground) }
+    }
     AsyncFunction("syncNow") { () throws in
       try self.bridge { try nativeSyncNow() }
     }

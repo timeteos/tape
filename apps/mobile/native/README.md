@@ -43,6 +43,10 @@ the `SnapshotObserver` foreign trait for change notifications; the Expo event
 carries full snapshots and JSON patches to JavaScript. Foreign callback exceptions
 become Rust errors rather than unwinding across the boundary.
 
+`setForeground(foreground)` (React Native's `AppState`, in `app/_layout.tsx`)
+tells Rust whether the app is on screen: a phone listens and announces itself
+only then ([ADR 0004](../../../docs/decisions/0004-network-and-pairing.md), section 5).
+
 The Library browse, sort, filter and paging commands cross Kotlin and Swift
 through `dispatchLibrary(command)`, and versioned playback/tracklist commands
 cross through `dispatchPlayback(command)` ([ADR 0015](../../../docs/decisions/0015-state-versioned-commands.md)).

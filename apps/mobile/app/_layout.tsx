@@ -6,11 +6,12 @@ import {
 } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect } from "react";
-import { Appearance, Platform } from "react-native";
+import { Appearance, AppState, Platform } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import "react-native-reanimated";
 
+import { tapeMobileClient } from "@/src/tape/client";
 import { useAppSnapshot } from "@/src/tape/useAppSnapshot";
 import { useColors, type Palette } from "@/src/components/theme";
 
@@ -28,6 +29,28 @@ export default function RootLayout() {
   useEffect(() => {
     if (theme != null) Appearance.setColorScheme(theme === "system" ? "unspecified" : theme);
   }, [theme]);
+
+  // A phone serves the other devices only while Tape is on screen. iOS's
+  // "inactive" (Control Center, a call banner, a permission dialog) is not
+  // leaving: only coming back from a real "background" listens again. Calls
+  // run one after the other, so the last event is the last transition.
+  useEffect(() => {
+    let left = false;
+    let queue = Promise.resolve();
+    const send = (foreground: boolean) => {
+      queue = queue.then(() => tapeMobileClient.setForeground(foreground)).catch(() => {});
+    };
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "background") {
+        left = true;
+        send(false);
+      } else if (next === "active" && left) {
+        left = false;
+        send(true);
+      }
+    });
+    return () => subscription.remove();
+  }, []);
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>

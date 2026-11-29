@@ -234,6 +234,11 @@ export async function refreshDeviceName(): Promise<void> {
   await TapeMobileBridgeModule.refreshDeviceName();
 }
 
+/** Tell the app it is on screen or not: a device serves the others (sync, pairing, files) only in the foreground. */
+export async function setForeground(foreground: boolean): Promise<void> {
+  await TapeMobileBridgeModule.setForeground(foreground);
+}
+
 /** Trigger an immediate sync round with the library's other devices. */
 export async function syncNow(): Promise<void> {
   await TapeMobileBridgeModule.syncNow();

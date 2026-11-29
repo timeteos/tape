@@ -60,6 +60,8 @@ pub(crate) struct Network {
     /// The device's downloads (ADR 0005): one downloader whichever library
     /// asked, since the files and their rows are the device's.
     pub(crate) downloads: tape_transfer::Downloads,
+    /// Held by `set_foreground`, whole.
+    transition: Mutex<()>,
 }
 
 impl Device {
@@ -132,6 +134,34 @@ impl Device {
 }
 
 impl Network {
+    /// Serve only while the app is in the foreground (ADR 0004, section 5):
+    /// going back there listens on a new port and announces it.
+    pub(crate) async fn set_foreground(&self, foreground: bool) {
+        // One transition at a time: the last call wins whole.
+        let _transition = self.transition.lock().await;
+        // Always closed and withdrawn first: coming back replaces even a
+        // listener that missed its pause (left while loading), which the
+        // system may have reclaimed, and a failed resume leaves no old
+        // port announced.
+        self.lan.pause().await;
+        if let Some(discovery) = &self.discovery {
+            discovery.set_port(None);
+        }
+        if !foreground {
+            return;
+        }
+        if let Err(error) = self.lan.resume().await {
+            log::warn!("syncing is unavailable: {error}");
+            return;
+        }
+        let port = self.lan.local_addr().port();
+        log::info!("listening for other devices on port {port}");
+        if let Some(discovery) = &self.discovery {
+            discovery.set_port(Some(port));
+        }
+        self.peers.manual_sync_wanted.notify_one();
+    }
+
     /// Listen, with discovery alongside when configured. `None` when the
     /// network cannot start.
     async fn start(
@@ -165,6 +195,7 @@ impl Network {
             };
         let port = lan.local_addr().port();
         log::info!("listening for other devices on port {port}");
+        // Announced at this port; `set_foreground` announces the next ones.
         let mut discovery = discovery.and_then(|config| {
             let trusted: Arc<dyn Peers> = peers.clone();
             Discovery::start(identity.peer_id(), port, trusted, config)
@@ -188,6 +219,7 @@ impl Network {
             peers,
             discovery,
             downloads,
+            transition: Mutex::default(),
         })
     }
 }

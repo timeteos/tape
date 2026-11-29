@@ -280,6 +280,13 @@ pub fn native_refresh_device_name() -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
+pub fn native_set_foreground(foreground: bool) -> MobileBridgeResult<()> {
+    run_catching("nativeSetForeground", || {
+        cloned_bridge()?.set_foreground(foreground)
+    })
+}
+
+#[uniffi::export]
 pub fn native_sync_now() -> MobileBridgeResult<()> {
     run_catching("nativeSyncNow", || with_bridge(|bridge| bridge.sync_now()))
 }

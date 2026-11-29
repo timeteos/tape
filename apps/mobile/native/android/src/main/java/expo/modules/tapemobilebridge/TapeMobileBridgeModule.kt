@@ -102,6 +102,9 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("joinLibrary") { code: String -> bridge { ensureOpen(); nativeJoinLibrary(code) } }
         AsyncFunction("leaveLibrary") { bridge { ensureOpen(); nativeLeaveLibrary() } }
         AsyncFunction("refreshDeviceName") { bridge { ensureOpen(); nativeRefreshDeviceName() } }
+        AsyncFunction("setForeground") { foreground: Boolean ->
+            bridge { ensureOpen(); nativeSetForeground(foreground) }
+        }
         AsyncFunction("syncNow") { bridge { ensureOpen(); nativeSyncNow() } }
         AsyncFunction("inviteDevice") { bridge { ensureOpen(); nativeInviteDevice() } }
         AsyncFunction("cancelInvitation") { bridge { ensureOpen(); nativeCancelInvitation() } }

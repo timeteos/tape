@@ -172,8 +172,14 @@ interface in the UI remains unimplemented.
 ### 5. Finding members again
 
 Remembered addresses are tried first, but they are not required to survive.
-Tape probes its listener and rebinds it on the same port if the system reclaims
-the socket, as can happen during iOS suspension.
+The listener lives while the app is in the foreground. A phone that leaves it
+closes the listening socket (the system reclaims it during suspension anyway)
+and withdraws its announcement; coming back binds a new listener on an
+OS-assigned port, announces that port under a fresh name and syncs at once.
+Leaving also cancels an open invitation (its code names the closed port).
+Established connections are left alone. The port advertised everywhere (the
+request header, discovery, pairing codes) is the current one. Desktop never
+leaves the foreground.
 Every request advertises its sender's listening port so a peer can be called
 back. mDNS/DNS-SD advertises `_tape._tcp.local.` with:
 
@@ -183,7 +189,7 @@ host     = tape-<hex(nonce)>.local.
 ```
 
 The nonce is eight random bytes, renewed at startup, when switching libraries,
-and on IPv4 address changes. Only the open library is announced.
+on returning to the foreground and on IPv4 address changes. Only the open library is announced.
 Members try the tag against known peer ids, remember recognized addresses,
 and start sync. A newer member can recognize an older one even if the older
 one missed its addition; incoming authentication accepts that unknown key.
@@ -309,17 +315,14 @@ it; only iOS selects it by default. macOS desktop keeps `mdns-sd`.
   A removal-notification protocol is outside this change.
 - Anyone possessing the secret can sync unless their signed key is locally
   removed. Members and stored credentials are trusted; operations are not signed.
-- `_tape._tcp` reveals that Tape runs on a device. The port is constant for the
-  life of the process. Traffic analysis, MAC addresses and other services are
+- A phone serves (sync, pairing, tickets) only while Tape is in the foreground.
+  Other devices sync and download from it when it comes back; changes wait,
+  nothing is lost.
+- `_tape._tcp` reveals that Tape runs on a device. Traffic analysis, MAC addresses and other services are
   outside Tape's identity protection.
 - The transport may advertise the old nonce before reporting an address change,
   especially on wake on another network. `mdns-sd` does so until it notices.
-  On iOS, mDNSResponder answers for the registration, not the app: while the app
-  is suspended (not playing), the old name stays registered on whatever network
-  the phone joins, until iOS drops the app's daemon connection or the app resumes
-  and its next 5-second check renews the name. Withdrawing when the app goes to
-  the background would close this; it needs a lifecycle signal from Swift that
-  does not exist yet. There is no durable TLS identity to probe.
+  There is no durable TLS identity to probe.
 - Discovery requires multicast reachability on the same local network and an
   open shared library. Firewalls, multicast filtering and disconnected networks
   cannot be solved by authentication.

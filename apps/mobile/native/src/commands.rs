@@ -550,6 +550,11 @@ impl MobileBridge {
         self.dispatch_app(AppCommand::Devices(DeviceCommand::RefreshDeviceName))
     }
 
+    /// The app came to the foreground or left it: serve other devices only then.
+    pub fn set_foreground(&self, foreground: bool) -> MobileBridgeResult<()> {
+        wait(self.shell.set_foreground(foreground))
+    }
+
     pub fn sync_now(&self) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::Devices(DeviceCommand::SyncNow))
     }

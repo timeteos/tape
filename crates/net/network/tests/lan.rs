@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tape_core::ops::DeviceId;
 use tape_network::identity::{Identity, peer_id_of};
-use tape_network::lan::{LanConfig, LanNetwork, MemoryPeers};
+use tape_network::lan::{LanConfig, LanNetwork, MemoryPeers, Peers};
 use tape_network::pairing::{InvitedLibrary, MAX_ATTEMPTS, PairingError};
 use tape_network::pairing_code::PairingCode;
 use tape_network::{Network, NetworkError, Protocol};
@@ -481,4 +481,52 @@ async fn silent_connections_do_not_block_trusted_devices() {
     .expect("not blocked")
     .unwrap();
     drop(silent);
+}
+
+/// A paused device accepts no connection; resumed, it listens on a new port
+/// that it also advertises to the devices it calls.
+#[tokio::test]
+async fn a_paused_device_refuses_connections_and_resumes_on_its_current_port() {
+    let laptop = Device::start().await;
+    let phone = Device::start().await;
+    laptop.trust(&phone);
+    phone.trust(&laptop);
+    laptop.echo();
+    phone.echo();
+    let old = phone.address();
+
+    phone.network.pause().await;
+    phone.network.pause().await;
+    let refused = tokio::net::TcpStream::connect(old).await.unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+    assert_eq!(
+        laptop
+            .network
+            .request(phone.network.local_peer(), ECHO, b"hi".to_vec())
+            .await,
+        Err(NetworkError::Unreachable(
+            phone.network.local_peer().clone()
+        ))
+    );
+
+    phone.network.resume().await.unwrap();
+    let port = phone.network.local_addr().port();
+    phone.network.resume().await.unwrap();
+    assert_eq!(phone.network.local_addr().port(), port);
+
+    // The phone's own request tells the laptop its current port...
+    phone
+        .network
+        .ping(laptop.network.local_peer())
+        .await
+        .unwrap();
+    let remembered = laptop.peers.addresses(phone.network.local_peer());
+    assert_eq!(remembered.first().map(SocketAddr::port), Some(port));
+    // ...which is all the laptop needs to call it back.
+    let reply = laptop
+        .network
+        .request(phone.network.local_peer(), ECHO, b"hi".to_vec())
+        .await
+        .unwrap();
+    assert!(reply.ends_with(b": hi"));
 }

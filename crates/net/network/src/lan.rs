@@ -11,12 +11,16 @@
 //!   ([`crate::files`]).
 //! - Each side tells the other the port it listens on, so a device that
 //!   connects to us is remembered at an address we can call back.
-//! - A reclaimed listener is detected by a loopback probe and rebound on the same port.
+//! - The listener lives while the app is in the foreground
+//!   ([`LanNetwork::pause`], [`LanNetwork::resume`]): each resume binds a
+//!   new OS-assigned port, and everything that advertises the port reads
+//!   the current one.
 
 use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -195,12 +199,16 @@ impl std::error::Error for LanError {}
 /// The network of this device on the local network.
 pub struct LanNetwork {
     inner: Arc<Inner>,
-    server: JoinHandle<()>,
+    /// The task accepting connections; `None` while paused. Also
+    /// serializes [`LanNetwork::pause`] and [`LanNetwork::resume`].
+    server: tokio::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Drop for LanNetwork {
     fn drop(&mut self) {
-        self.server.abort();
+        if let Some(server) = self.server.get_mut().take() {
+            server.abort();
+        }
     }
 }
 
@@ -209,7 +217,8 @@ pub(crate) struct Inner {
     pub(crate) peers: Arc<dyn Peers>,
     pub(crate) config: LanConfig,
     local_peer: PeerId,
-    pub(crate) local_addr: SocketAddr,
+    /// The port of the current listener: the last one while paused.
+    port: AtomicU16,
     listeners: Mutex<HashMap<String, mpsc::Sender<Incoming>>>,
     /// Open outgoing connections, with the key they were made to.
     connections: Mutex<HashMap<PeerId, (DeviceKey, DiscoverySecret, Sender)>>,
@@ -231,16 +240,12 @@ impl LanNetwork {
         peers: Arc<dyn Peers>,
         config: LanConfig,
     ) -> Result<Self, LanError> {
-        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))
-            .await
-            .map_err(LanError::Bind)?;
-        let local_addr = listener.local_addr().map_err(LanError::Bind)?;
         let inner = Arc::new(Inner {
             local_peer: identity.peer_id(),
             identity,
             peers,
             config,
-            local_addr,
+            port: AtomicU16::new(0),
             listeners: Mutex::new(HashMap::new()),
             connections: Mutex::new(HashMap::new()),
             open: Mutex::new(HashMap::new()),
@@ -250,14 +255,49 @@ impl LanNetwork {
             pairing: crate::pairing::Host::default(),
             tickets: std::sync::RwLock::new(None),
         });
-        let server = tokio::spawn(Inner::serve(Arc::clone(&inner), listener));
-        Ok(Self { inner, server })
+        let network = Self {
+            inner,
+            server: tokio::sync::Mutex::new(None),
+        };
+        network.resume().await?;
+        Ok(network)
+    }
+
+    /// Stop listening: the app left the foreground, where the system may
+    /// reclaim the socket. Connections already open are left alone, and
+    /// handshakes in progress finish. Harmless when already paused.
+    pub async fn pause(&self) {
+        let mut server = self.server.lock().await;
+        if let Some(server) = server.take() {
+            server.abort();
+            // The listener is closed once the task is gone.
+            let _ = server.await;
+        }
+    }
+
+    /// Listen again, on a new port the OS gives (never the previous one:
+    /// it may be taken). Harmless when already listening.
+    pub async fn resume(&self) -> Result<(), LanError> {
+        let mut server = self.server.lock().await;
+        if server.is_some() {
+            return Ok(());
+        }
+        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))
+            .await
+            .map_err(LanError::Bind)?;
+        let port = listener.local_addr().map_err(LanError::Bind)?.port();
+        self.inner.port.store(port, Ordering::Relaxed);
+        *server = Some(tokio::spawn(Inner::serve(
+            Arc::clone(&self.inner),
+            listener,
+        )));
+        Ok(())
     }
 
     /// The address this device listens on (all interfaces, so the IP is
-    /// unspecified; the port is the useful part).
+    /// unspecified; the port is the useful part, the current one).
     pub fn local_addr(&self) -> SocketAddr {
-        self.inner.local_addr
+        self.inner.local_addr()
     }
 
     pub fn identity(&self) -> &Identity {
@@ -302,7 +342,7 @@ impl Network for LanNetwork {
         let request = Request::builder()
             .method(Method::POST)
             .uri(format!("/p/{}", protocol.0))
-            .header(PORT_HEADER, self.inner.local_addr.port())
+            .header(PORT_HEADER, self.inner.local_addr().port())
             .body(Full::new(Bytes::from(payload)))
             .expect("a valid request");
         let (status, body) = self.inner.exchange(peer, request).await?;
@@ -323,7 +363,7 @@ impl Network for LanNetwork {
         let request = Request::builder()
             .method(Method::GET)
             .uri("/ping")
-            .header(PORT_HEADER, self.inner.local_addr.port())
+            .header(PORT_HEADER, self.inner.local_addr().port())
             .body(Full::new(Bytes::new()))
             .expect("a valid request");
         let (status, _) = self.inner.exchange(peer, request).await?;
@@ -342,6 +382,10 @@ impl Network for LanNetwork {
 }
 
 impl Inner {
+    fn local_addr(&self) -> SocketAddr {
+        SocketAddr::from((Ipv4Addr::UNSPECIFIED, self.port.load(Ordering::Relaxed)))
+    }
+
     // ---- Client side ----------------------------------------------------
 
     /// Send a request and read the whole response, within the request
@@ -473,54 +517,17 @@ impl Inner {
     // ---- Server side ----------------------------------------------------
 
     async fn serve(self: Arc<Self>, listener: TcpListener) {
-        const PROBE_INTERVAL: Duration = Duration::from_secs(30);
-        let port = self.local_addr.port();
-        let mut listener = Some(listener);
-        let mut probe = tokio::time::interval(PROBE_INTERVAL);
-        probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        probe.reset();
-
+        // Ends when aborted by `pause`, which closes the listener.
         loop {
-            if let Some(listener) = &listener {
-                tokio::select! {
-                    // A tick cancels both the permit wait and the accept,
-                    // releasing any permit already acquired.
-                    accepted = async {
-                        let permit = Arc::clone(&self.handshakes).acquire_owned().await.ok()?;
-                        Some(listener.accept().await.map(|(tcp, remote)| (tcp, remote, permit)))
-                    } => match accepted {
-                        Some(Ok((tcp, remote, permit))) => {
-                            let this = Arc::clone(&self);
-                            tokio::spawn(async move { this.accept(tcp, remote, permit).await });
-                            continue;
-                        }
-                        Some(Err(_)) => tokio::time::sleep(Duration::from_millis(100)).await,
-                        None => return,
-                    },
-                    _ = probe.tick() => {}
+            let Ok(permit) = Arc::clone(&self.handshakes).acquire_owned().await else {
+                return;
+            };
+            match listener.accept().await {
+                Ok((tcp, remote)) => {
+                    let this = Arc::clone(&self);
+                    tokio::spawn(async move { this.accept(tcp, remote, permit).await });
                 }
-
-                // Only a refusal means the listener is gone. A success is
-                // dropped at once (TLS sees EOF and releases its permit); a
-                // timeout (full backlog) or a local error (no free file
-                // descriptor) says nothing about the listener.
-                let connect = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
-                match tokio::time::timeout(Duration::from_secs(2), connect).await {
-                    Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => {}
-                    _ => continue,
-                }
-            } else {
-                probe.tick().await;
-            }
-
-            // Close the old socket before binding in case it still owns the port.
-            drop(listener.take());
-            match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
-                Ok(rebound) => {
-                    log::info!("rebound LAN listener on port {port}");
-                    listener = Some(rebound);
-                }
-                Err(error) => log::warn!("cannot rebind LAN listener on port {port}: {error}"),
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
             }
         }
     }
