@@ -50,7 +50,7 @@ const BAR_ARTWORK_RADIUS = 4;
  * `from` is where the tracklist was (head, queue, track), so that a swipe to
  * another occurrence of the same track is seen to land too.
  */
-type Held = { from: string; artwork: string | null };
+type Held = { from: string; slot: Slot };
 
 /**
  * The Now playing page: the cover across the screen, the track's title, its
@@ -126,10 +126,22 @@ export default function NowPlaying({
           : repeat === "all"
             ? 0
             : null;
-  const previousArtwork =
-    tracklist && previousPosition != null ? (entryAt(tracklist, previousPosition)?.artworkPath ?? null) : null;
-  const nextArtwork =
-    tracklist && nextPosition != null ? (entryAt(tracklist, nextPosition)?.artworkPath ?? null) : null;
+  // The neighbours show their full covers, as the current one does: the one
+  // swiped in is already decoded when it becomes the current one.
+  const neighbour = (position: number | null, side: string): Slot | null => {
+    if (tracklist == null || position == null) return null;
+    const entry = entryAt(tracklist, position);
+    return {
+      key: `${side}${position}`,
+      artwork: entry?.coverPath ?? entry?.artworkPath ?? null,
+      placeholder: entry?.artworkPath ?? null,
+    };
+  };
+  // An entry on both sides (two entries, Repeat All) or beside itself (one
+  // entry, Repeat All) needs another key there: the next one keeps its own,
+  // swiped to most.
+  const previousSlot = neighbour(previousPosition, previousPosition === nextPosition ? "p" : "t");
+  const nextSlot = neighbour(nextPosition, nextPosition === head ? "n" : "t");
 
   const onSwipe = (direction: SwipeDirection) => {
     const target = direction === "next" ? nextPosition : previousPosition;
@@ -138,10 +150,8 @@ export default function NowPlaying({
       dragX.set(0);
       return;
     }
-    setHeld({
-      from: at,
-      artwork: direction === "next" ? nextArtwork : previousArtwork,
-    });
+    const slot = direction === "next" ? nextSlot : previousSlot;
+    if (slot != null) setHeld({ from: at, slot: { ...slot, key: `t${target}` } });
     // A swipe picks the track beside, as a tap on it in the tracklist does, and
     // plays it: never a restart, as the Previous button does past the first seconds.
     act(async () => {
@@ -173,6 +183,8 @@ export default function NowPlaying({
   }, [landed, noArtwork, covered]);
   // Touches wait for the page to land, and stop once it starts to close.
   const [closing, setClosing] = useState(false);
+  // Set at once, for a second close before the first has rendered.
+  const closeStarted = useRef(false);
   const interactive = landed && !closing;
   const measured = pageHeight != null && origin != null;
   // The frame the growth waits for, until it starts.
@@ -201,7 +213,8 @@ export default function NowPlaying({
   // swipe, which it keeps (see `pageStyle`), and its top with it.
   const dragY = useSharedValue(0);
   const shrinkAndClose = () => {
-    if (closing) return;
+    if (closeStarted.current) return;
+    closeStarted.current = true;
     setClosing(true);
     // Closed before it started to grow, the page was never drawn: it just goes.
     if (opening.current != null) {
@@ -344,13 +357,17 @@ export default function NowPlaying({
                 dragX={dragX}
                 width={width}
                 size={coverSize}
-                previous={held == null && previousPosition != null ? { artwork: previousArtwork } : null}
+                previous={held == null ? previousSlot : null}
                 current={
                   held
-                    ? { artwork: held.artwork }
-                    : { artwork: player.coverPath ?? player.artworkPath, placeholder: player.artworkPath }
+                    ? held.slot
+                    : {
+                        key: `t${head}`,
+                        artwork: player.coverPath ?? player.artworkPath,
+                        placeholder: player.artworkPath,
+                      }
                 }
-                next={held == null && nextPosition != null ? { artwork: nextArtwork } : null}
+                next={held == null ? nextSlot : null}
                 onCurrentDisplay={showCovered}
               />
               </Animated.View>
@@ -465,13 +482,18 @@ function PageLink({
   );
 }
 
-/** A cover, and a smaller one to show while it decodes. */
-type Slot = { artwork: string | null; placeholder?: string | null };
+/**
+ * A cover, and a smaller one to show while it decodes. `key` is its place in
+ * the tracklist: a cover keeps its image as it slides from beside to the
+ * middle, and from the middle to beside, so that it is not loaded again.
+ */
+type Slot = { key: string; artwork: string | null; placeholder: string | null };
 
 /**
  * The previous, current and next covers side by side, the current one in the
  * middle of the page; `dragX` slides them with the finger. A missing
- * neighbour (`null`) leaves its page empty.
+ * neighbour (`null`) leaves its page empty. A cover that changes place keeps
+ * its image: its key goes with it.
  */
 function CoverPager({
   dragX,
@@ -496,11 +518,11 @@ function CoverPager({
     <View style={{ width, height: size, overflow: "hidden" }}>
       <Animated.View style={[{ width: width * 3, height: size, left: -width, flexDirection: "row" }, style]}>
         {[previous, current, next].map((slot, i) => (
-          <View key={i} style={{ width, height: size, alignItems: "center" }}>
+          <View key={slot?.key ?? `empty${i}`} style={{ width, height: size, alignItems: "center" }}>
             {slot ? (
               <Cover
                 artwork={slot.artwork}
-                placeholder={slot.placeholder ?? null}
+                placeholder={slot.placeholder}
                 size={size}
                 onDisplay={i === 1 ? onCurrentDisplay : undefined}
               />

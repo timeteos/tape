@@ -315,6 +315,9 @@ pub struct TrackRowViewModel {
     pub disc_number: Option<u32>,
     pub year: Option<u32>,
     pub artwork_path: Option<PathBuf>,
+    /// The cover's original file, when it is on this device: for a cover
+    /// shown larger than its thumbnails.
+    pub cover_path: Option<PathBuf>,
     pub duration_ms: Option<u64>,
     /// The audio file:[`DownloadsViewModel::running`] has its bytes while it
     /// downloads (rows are not published again for each byte).

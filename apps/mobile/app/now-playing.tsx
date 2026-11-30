@@ -33,6 +33,8 @@ export default function NowPlayingScreen() {
   const [from] = useState(() => parseFrame(params.from));
   // Now playing's own close, which shrinks it into that player.
   const closePlayer = useRef<(() => void) | null>(null);
+  // What to open once the player has shrunk and the screen has gone.
+  const afterClose = useRef<(() => void) | null>(null);
   // Whether the Tracklist is the page shown, and whether it is there at all:
   // it stays while it fades out.
   const [tracklist, setTracklist] = useState(false);
@@ -77,12 +79,12 @@ export default function NowPlayingScreen() {
       </View>
     );
   }
-  // A page opens in the Library, as on the desktop: the player closes at
-  // once, without shrinking into the bar, then the tab opens as Home's
-  // shortcuts open it.
+  // A page opens in the Library, as on the desktop: the player shrinks into
+  // the bar, then the tab opens as Home's shortcuts open it.
   const openPage = (page: CatalogPageTarget) => {
-    close();
-    router.navigate({
+    // The first page asked for is the one opened.
+    if (afterClose.current != null) return;
+    afterClose.current = () => router.navigate({
       pathname: "/(tabs)/library",
       params: {
         browse: String(Date.now()),
@@ -93,6 +95,14 @@ export default function NowPlayingScreen() {
         highlightTrackId: page.highlightTrackId ?? "",
       },
     });
+    if (tracklist) showTracklist(false);
+    if (closePlayer.current) closePlayer.current();
+    else closed();
+  };
+  const closed = () => {
+    close();
+    afterClose.current?.();
+    afterClose.current = null;
   };
   return (
     <View style={styles.screen}>
@@ -104,7 +114,7 @@ export default function NowPlayingScreen() {
         <NowPlaying
           from={from}
           closeRef={closePlayer}
-          onClose={close}
+          onClose={closed}
           onOpenTracklist={() => showTracklist(true)}
           onOpenPage={openPage}
         />

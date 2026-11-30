@@ -731,16 +731,18 @@ async fn track_rows_for_queue(
                     disc_number: None,
                     year: None,
                     artwork_path: None,
+                    cover_path: None,
                     duration_ms: None,
                     blob: None,
                     file: crate::FileStatus::Missing,
                     reported_on: Vec::new(),
                 };
             };
+            let cover_path = local.path(track.cover_art.as_ref());
             let artwork_path = track.cover_art.as_ref().and_then(|blob_id| {
                 state.library.artwork_path_for_view(
                     Some(blob_id),
-                    local.path(Some(blob_id)),
+                    cover_path.clone(),
                     TRACK_ARTWORK_EDGE_PX,
                 )
             });
@@ -760,6 +762,7 @@ async fn track_rows_for_queue(
                 disc_number: track.disc_number,
                 year: track.year,
                 artwork_path,
+                cover_path,
                 duration_ms: Some(duration_ms(track.duration_seconds)),
                 blob: Some(track.blob_id),
                 file,

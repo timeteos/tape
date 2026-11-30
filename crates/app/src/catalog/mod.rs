@@ -817,9 +817,10 @@ fn track_row_view(
         .cloned()
         .unwrap_or_default();
     let file = local.file_status(track.blob_id.as_ref(), marks);
+    let cover_path = local.path(track.artwork_blob_id.as_ref());
     let artwork_path = library.artwork_path_for_view(
         track.artwork_blob_id.as_ref(),
-        local.path(track.artwork_blob_id.as_ref()),
+        cover_path.clone(),
         TRACK_ARTWORK_EDGE_PX,
     );
     TrackRowViewModel {
@@ -833,6 +834,7 @@ fn track_row_view(
         disc_number: track.disc_number,
         year: track.year,
         artwork_path,
+        cover_path,
         duration_ms: Some(duration_ms(track.duration_seconds)),
         blob: track.blob_id,
         file,
