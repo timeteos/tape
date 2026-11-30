@@ -52,8 +52,9 @@ apps/mobile/
       PlayerBar.tsx       # The player above the tab bar; a tap opens Now playing with where the bar is
       NowPlaying.tsx      # The Now playing page: cover, track, SeekBar, Transport; grows out of the bar above the tab bar and shrinks back into it
       PlayerClose.tsx     # The down button at the top of Now playing and of the Tracklist, at the same place on both
+      OutputButton.tsx    # Where the sound goes, between the tags and the tracklist under the player's buttons: iOS's AirPlay picker, Android's output switcher
       SeekBar.tsx         # Seek bar of the player
-      Transport.tsx       # The player's buttons, at the same place under Now playing and the Tracklist
+      Transport.tsx       # The player's buttons, at the same place under Now playing and the Tracklist: previous, play, next; under them tags, output, tracklist
       Tracklist.tsx       # The tracklist: history, current, queue, next up; its header sets Repeat; a row's grip drags it onto another, which trade places
       CatalogPage.tsx     # Album or artist page, shared by Home, Library and Search; an artist's shows its albums in a grid, each opening over it
       PageLayer.tsx       # A page (album, artist, Library listing) slides in over its screen, which stays mounted under it; a swipe right goes back

@@ -1057,8 +1057,9 @@ impl Inner {
                     self.set_status(core, PlayerState::Paused);
                 }
             }
+            // Interrupted, nothing is heard: the button shows Play, and asks for it.
             Command::Toggle => {
-                let next = if core.status == PlayerState::Playing {
+                let next = if core.status == PlayerState::Playing && !core.interrupted {
                     Command::Pause
                 } else {
                     Command::Play

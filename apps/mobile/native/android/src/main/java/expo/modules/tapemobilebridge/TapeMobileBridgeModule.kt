@@ -2,6 +2,7 @@ package expo.modules.tapemobilebridge
 
 import uniffi.tapemobile.*
 import androidx.core.os.bundleOf
+import androidx.mediarouter.app.SystemOutputSwitcherDialogController
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
@@ -137,6 +138,13 @@ class TapeMobileBridgeModule : Module() {
         }
         AsyncFunction("nextTrack") { bridge { ensureOpen(); nativeNextTrack() } }
         AsyncFunction("previousTrack") { bridge { ensureOpen(); nativePreviousTrack() } }
+        // The system's output switcher (Bluetooth, Cast, the phone), as the
+        // media notification opens it; Bluetooth settings before Android 11.
+        Function("showOutputSwitcher") {
+            val context = appContext.currentActivity ?: appContext.reactContext
+                ?: throw IllegalStateException("React context is not available")
+            SystemOutputSwitcherDialogController.showDialog(context)
+        }
     }
 
     private fun ensureOpen() {

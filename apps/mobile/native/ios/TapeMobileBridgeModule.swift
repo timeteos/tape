@@ -27,6 +27,10 @@ public class TapeMobileBridgeModule: Module {
   public func definition() -> ModuleDefinition {
     Name("TapeMobileBridge")
     Events("onSnapshotChanged")
+    View(OutputPickerView.self) {
+      Prop("color") { (view: OutputPickerView, color: UIColor) in view.color = color }
+      Prop("activeColor") { (view: OutputPickerView, color: UIColor) in view.activeColor = color }
+    }
     OnStartObserving {
       do { try self.bridge { try nativeStartObserving(observer: BridgeObserver(self)) } }
       catch { NSLog("[tape-mobile] observer failed: %@", String(describing: error)) }

@@ -42,6 +42,7 @@ android {
 dependencies {
   implementation 'net.java.dev.jna:jna:5.19.1@aar'
   implementation project(':expo-modules-core')
+  implementation 'androidx.mediarouter:mediarouter:1.9.0'
   implementation project(':tape-player')
   implementation project(':tape-downloader')
   implementation project(':tape-discovery')

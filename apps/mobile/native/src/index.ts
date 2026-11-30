@@ -1,4 +1,6 @@
-import { requireNativeModule } from "expo";
+import { requireNativeModule, requireNativeView } from "expo";
+import type { ComponentType } from "react";
+import { Platform, type ViewProps } from "react-native";
 import type {
   CatalogVersion,
   LibraryCommand,
@@ -318,6 +320,16 @@ export async function listeningStatsJson(period: string, back: number): Promise<
 
 export async function nextTrack(): Promise<void> { await TapeMobileBridgeModule.nextTrack(); }
 export async function previousTrack(): Promise<void> { await TapeMobileBridgeModule.previousTrack(); }
+
+/**
+ * iOS: the output button as iOS draws it, its symbol following the output in
+ * use (lit in `activeColor` off the phone); a touch opens the system's picker.
+ */
+export const OutputPickerView: ComponentType<ViewProps & { color: string; activeColor: string }> | null =
+  Platform.OS === "ios" ? requireNativeView("TapeMobileBridge") : null;
+
+/** Android: open the system's output switcher (Bluetooth, Cast, the phone). */
+export function showOutputSwitcher(): void { TapeMobileBridgeModule.showOutputSwitcher(); }
 
 export async function requestNotificationPermission(): Promise<void> { await TapeMobileBridgeModule.requestNotificationPermission(); }
 export async function refreshNotificationPermission(): Promise<void> { await TapeMobileBridgeModule.refreshNotificationPermission(); }

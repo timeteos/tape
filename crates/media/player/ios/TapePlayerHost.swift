@@ -41,6 +41,12 @@ public final class TapePlayerHost: PlayerHost, @unchecked Sendable {
   }
 }
 
+// DIAG: temporary, removed after the AirPlay investigation.
+func diag(_ message: String) {
+  let route = AVAudioSession.sharedInstance().currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+  FileHandle.standardError.write("[tape-diag] \(message) | route=\(route)\n".data(using: .utf8)!)
+}
+
 /// Each AVPlayerItem is an occurrence, not a track. Refills keep the current
 /// item and its decoder; only the future portion of AVQueuePlayer is edited.
 final class TapePlayer {
@@ -71,21 +77,31 @@ final class TapePlayer {
   init(emit: @escaping (NativePlayerEvent) -> Void, snapshot: @escaping (UInt64) -> Void) {
     self.emit = emit; self.snapshot = snapshot
     player.automaticallyWaitsToMinimizeStalling = false
+    diag("init allowsExternalPlayback=\(player.allowsExternalPlayback)")
+    observations.append(player.observe(\.isExternalPlaybackActive, options: [.new]) { player, _ in
+      diag("externalPlaybackActive=\(player.isExternalPlaybackActive)")
+    })
     observations.append(player.observe(\.currentItem, options: [.new]) { [weak self] _, _ in self?.scheduleReconcile() })
     observations.append(player.observe(\.status, options: [.new]) { [weak self] player, _ in
+      diag("player.status=\(player.status.rawValue) error=\(String(describing: player.error))")
       if player.status == .failed { DispatchQueue.main.async { self?.release() } }
     })
-    observations.append(player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in self?.scheduleReconcile() })
+    observations.append(player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+      diag("timeControlStatus=\(player.timeControlStatus.rawValue) waiting=\(player.reasonForWaitingToPlay?.rawValue ?? "-") t=\(player.currentTime().seconds)")
+      self?.scheduleReconcile()
+    })
     tick = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 1000), queue: .main) { [weak self] _ in
       self?.reconcile()
     }
     let center = NotificationCenter.default
     notifications.append(center.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self] note in
+      diag("failedToPlayToEnd current=\((note.object as AnyObject) === self?.player.currentItem) error=\(String(describing: note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey]))")
       guard let self, let item = note.object as? AVPlayerItem, self.player.currentItem === item else { return }
       self.failures[ObjectIdentifier(item)] = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "Audio decoding failed"
       self.reconcile()
     })
     notifications.append(center.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
+      if let item = note.object as? AVPlayerItem { diag("didPlayToEnd t=\(item.currentTime().seconds) duration=\(item.duration.seconds) current=\(item === self?.player.currentItem) items=\(self?.player.items().count ?? -1)") }
       guard let self, let item = note.object as? AVPlayerItem, let record = self.records[ObjectIdentifier(item)] else { return }
       // Only the last item ends the window. Intermediate transitions are owned
       // by AVQueuePlayer and announce Started when audio actually begins.
@@ -97,11 +113,13 @@ final class TapePlayer {
       self?.interruption(note)
     })
     notifications.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+      diag("routeChange reason=\(note.userInfo?[AVAudioSessionRouteChangeReasonKey] ?? "-") previous=\((note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)?.outputs.map { $0.portName } ?? [])")
       guard let self, let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
             reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
       self.pause(); self.emit(.command(command: .pause))
     })
     notifications.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+      diag("mediaServicesWereReset")
       // Close the broken native session. Rust can create another on next Play.
       self?.release()
     })
@@ -117,7 +135,10 @@ final class TapePlayer {
     // URL(fileURLWithPath:) cannot create a remote/network asset.
     let item = AVPlayerItem(url: URL(fileURLWithPath: record.path))
     records[ObjectIdentifier(item)] = record
-    itemObservations[ObjectIdentifier(item)] = item.observe(\.status, options: [.new]) { [weak self] _, _ in self?.scheduleReconcile() }
+    itemObservations[ObjectIdentifier(item)] = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+      diag("item.status=\(item.status.rawValue) error=\(String(describing: item.error)) \(record.title)")
+      self?.scheduleReconcile()
+    }
     return item
   }
   func setWindow(_ window: PlayerWindow) {
@@ -126,6 +147,7 @@ final class TapePlayer {
       emit(.window(seq: window.seq, applied: false)); return
     }
     emit(.window(seq: window.seq, applied: true))
+    diag("setWindow current=\(window.current) items=\(window.items.map { $0.title })")
     generation = window.generation
     editing = true
     let oldItems = player.items()
@@ -173,7 +195,9 @@ final class TapePlayer {
     guard !released else { return }
     desired = true
     if ended != nil { ended = nil; announced = nil; player.seek(to: .zero) }
-    guard !interrupted else { publish(); return }
+    // An explicit Play takes the audio back: some interruptions never end,
+    // as an AirPlay speaker gone. If iOS refuses, activation fails and pauses.
+    if interrupted { interrupted = false; emit(.interrupted(interrupted: false)) }
     if sessionReady { resumeIfAllowed(); reconcile(); return }
     activation &+= 1
     let request = activation
@@ -198,7 +222,12 @@ final class TapePlayer {
     }
   }
   private func resumeIfAllowed() { if desired && sessionReady && !interrupted && ended == nil { player.play() } }
-  func pause() { desired = false; activation &+= 1; player.pause(); publish() }
+  /// A user Pause ends an interruption: it will not resume by itself.
+  func pause() {
+    desired = false; activation &+= 1; player.pause()
+    if interrupted { interrupted = false; emit(.interrupted(interrupted: false)) }
+    publish()
+  }
   func seek(_ ms: UInt64) {
     ended = nil
     let duration = player.currentItem?.duration.seconds ?? .nan
@@ -219,6 +248,7 @@ final class TapePlayer {
   private func reconcile() {
     guard !released && !editing else { return }
     while let item = player.currentItem, let record = current, desired && ended != record.id && (item.status == .failed || failures[ObjectIdentifier(item)] != nil) {
+      diag("reconcile: emit failed for \(record.title)")
       emit(.failed(id: record.id, generation: generation, reason: failures[ObjectIdentifier(item)] ?? item.error?.localizedDescription ?? "Unable to play audio file"))
       if player.items().count > 1 { player.advanceToNextItem(); announced = nil; resumeIfAllowed() }
       else { finish(record); break }
@@ -235,10 +265,12 @@ final class TapePlayer {
   }
   private func finish(_ record: WindowItem) {
     guard !released && !editing && ended != record.id else { return }
+    diag("finish \(record.title)")
     ended = record.id; player.pause()
     emit(.ended(id: record.id, generation: generation)); publish()
   }
   private func interruption(_ note: Notification) {
+    diag("interruption \(note.userInfo ?? [:])")
     guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
           let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
     if type == .began {
@@ -285,6 +317,7 @@ final class TapePlayer {
       command.isEnabled = true
       let target = command.addTarget { [weak self] event in
         guard let self, !self.released, let value = action(event) else { return .commandFailed }
+        diag("remote command \(value) from \(event.command)")
         DispatchQueue.main.async { [weak self] in
           guard let self, !self.released else { return }
           self.emit(.command(command: value))
@@ -314,6 +347,7 @@ final class TapePlayer {
     transports.append((center.changePlaybackPositionCommand, seekTarget))
   }
   func release() {
+    diag("release")
     guard !released else { return }
     stop(); released = true
     if let tick { player.removeTimeObserver(tick) }

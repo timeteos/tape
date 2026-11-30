@@ -108,7 +108,7 @@ export default function PlayerBar({ inert = false }: { inert?: boolean }) {
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={player.status === "playing" ? "Pause" : "Play"}
+          accessibilityLabel={player.positionMoving ? "Pause" : "Play"}
           onPress={() => act(() => tapeMobileClient.togglePlayback())}
           style={({ pressed }) => [
             styles.playerButton,
@@ -117,7 +117,7 @@ export default function PlayerBar({ inert = false }: { inert?: boolean }) {
         >
           <View style={styles.toggle}>
             <SharedIcon
-              name={player.status === "playing" ? "pause" : "play"}
+              name={player.positionMoving ? "pause" : "play"}
               size={18}
               color={colors.background}
             />

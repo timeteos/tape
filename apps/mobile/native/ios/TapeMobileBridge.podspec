@@ -8,7 +8,7 @@ Pod::Spec.new do |s|
   s.platforms      = { :ios => '16.4' }
   s.source         = { git: '' }
   s.static_framework = true
-  s.frameworks = 'UserNotifications', 'WidgetKit'
+  s.frameworks = 'UserNotifications', 'WidgetKit', 'AVKit'
 
   s.dependency 'ExpoModulesCore'
   s.dependency 'TapeDownloaderNative'
@@ -19,7 +19,7 @@ Pod::Spec.new do |s|
   unless system('bash', File.join(__dir__, 'build-rust.sh'))
     raise 'Tape Rust / UniFFI generation failed'
   end
-  s.source_files = 'TapeMobileBridgeModule.swift', 'TapeMobileRuntime.swift', 'PlayerWidgetState.swift', 'DeviceName.swift', 'build/generated/TapeMobile.swift', 'build/generated/TapeMobileFFI.h'
+  s.source_files = 'TapeMobileBridgeModule.swift', 'TapeMobileRuntime.swift', 'PlayerWidgetState.swift', 'DeviceName.swift', 'OutputPicker.swift', 'build/generated/TapeMobile.swift', 'build/generated/TapeMobileFFI.h'
   s.preserve_paths = 'build/generated/*'
   s.vendored_frameworks = 'build/TapeRust.xcframework'
   s.pod_target_xcconfig = {

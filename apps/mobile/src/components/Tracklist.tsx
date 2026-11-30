@@ -20,9 +20,9 @@ import { tapeMobileClient } from "@/src/tape/client";
 import { formatTime } from "@/src/tape/format";
 import type { PlayerDto, TracklistDto, TracklistEntryDto } from "@/src/tape/types";
 import { imageUri } from "@/src/tape/useAppSnapshot";
-import { usePlayerPosition } from "@/src/tape/usePlayerPosition";
 import type { CatalogPageTarget } from "./CatalogPage";
 import PlayerClose, { PLAYER_TOP_HEIGHT } from "./PlayerClose";
+import Fade from "./Fade";
 import SharedIcon from "./SharedIcon";
 import Transport from "./Transport";
 import { fonts, makeStyles, useColors } from "./theme";
@@ -560,6 +560,8 @@ export default function Tracklist({
     [layout],
   );
   const empty = layout.count === 0;
+  // The buttons lie over the list's bottom, which scrolls out from under them.
+  const [transportHeight, setTransportHeight] = useState(0);
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom", "left", "right"]}>
       <View style={styles.header}>
@@ -601,6 +603,7 @@ export default function Tracklist({
           <PlayerClose onPress={onMinimize} />
         </View>
       </View>
+      <View style={styles.body}>
       {empty ? (
         <View style={styles.empty}>
           <Text style={styles.emptyText}>The tracklist is empty.</Text>
@@ -624,24 +627,30 @@ export default function Tracklist({
             keyExtractor={keyExtractor}
             getItemType={getItemType}
             onViewableItemsChanged={onViewableItemsChanged}
+            bottomInset={transportHeight}
             onScroll={(y) => {
               scrollY.current = y;
               retarget();
             }}
           />
           {drag != null ? <HeldRow drag={drag} travel={travel} paused={paused} /> : null}
+          {/* A slight fade under the header, as under the buttons. */}
+          <View pointerEvents="none" style={styles.topFade}>
+            <Fade id="tracklistTopFade" clear={1} opaque={0} />
+          </View>
         </View>
       )}
       {/* The player's buttons, where Now playing has them: the tracklist button goes back. */}
       {player != null && player.trackId != null ? (
-        <Transport
-          player={player}
-          onTracklist={onBack}
-          tracklistShown
-          onOpenPage={onOpenPage}
-          above={<Progress player={player} />}
-        />
+        <View
+          pointerEvents="box-none"
+          style={styles.transport}
+          onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
+        >
+          <Transport player={player} onTracklist={onBack} tracklistShown onOpenPage={onOpenPage} />
+        </View>
       ) : null}
+      </View>
       <RowActions
         target={stale ? null : actions}
         onSwap={onSwap}
@@ -667,6 +676,7 @@ function PositionList({
   keyExtractor,
   getItemType,
   onViewableItemsChanged,
+  bottomInset,
   onScroll,
 }: {
   listRef: React.RefObject<FlashListRef<number> | null>;
@@ -679,6 +689,8 @@ function PositionList({
   onViewableItemsChanged: (info: {
     viewableItems: { index?: number | null }[];
   }) => void;
+  /** The height of the buttons over the list's bottom: its last row scrolls above them. */
+  bottomInset: number;
   onScroll: (y: number) => void;
 }) {
   const [initialIndex] = useState(() =>
@@ -696,6 +708,7 @@ function PositionList({
       drawDistance={ROW_HEIGHT * DRAW_ROWS}
       onViewableItemsChanged={onViewableItemsChanged}
       viewabilityConfig={VIEWABILITY}
+      contentContainerStyle={{ paddingBottom: bottomInset }}
       onScroll={(event) => onScroll(event.nativeEvent.contentOffset.y)}
       scrollEventThrottle={16}
     />
@@ -986,18 +999,6 @@ function HeldRow({ drag, travel, paused }: { drag: Drag; travel: SharedValue<num
 }
 
 /** How far the track playing is, along the top edge of the buttons under the list. */
-function Progress({ player }: { player: PlayerDto }) {
-  const styles = useStyles();
-  const position = usePlayerPosition(player, 500);
-  const duration = player.durationMs ?? 0;
-  const ratio = duration > 0 ? Math.min(1, position / duration) : 0;
-  return (
-    <View style={styles.progress}>
-      <View style={[styles.progressFill, { width: `${ratio * 100}%` }]} />
-    </View>
-  );
-}
-
 /** The actions of a long-pressed row, in a sheet. */
 function RowActions({
   target,
@@ -1128,7 +1129,10 @@ const useStyles = makeStyles((colors) => ({
   },
   sectionTitle: { color: colors.text, fontSize: 14, fontWeight: "700" },
   sectionCount: { color: colors.muted, fontWeight: "400" },
+  body: { flex: 1 },
   frame: { flex: 1 },
+  transport: { position: "absolute", left: 0, right: 0, bottom: 0 },
+  topFade: { position: "absolute", left: 0, right: 0, top: 0, height: 24 },
   row: {
     height: ROW_HEIGHT,
     flexDirection: "row",
@@ -1176,15 +1180,6 @@ const useStyles = makeStyles((colors) => ({
     shadowOffset: { width: 0, height: 8 },
     elevation: 8,
   },
-  progress: {
-    position: "absolute",
-    top: -1,
-    left: 0,
-    right: 0,
-    height: 2,
-    backgroundColor: colors.raised,
-  },
-  progressFill: { height: 2, backgroundColor: colors.accent },
   artwork: {
     width: 40,
     height: 40,

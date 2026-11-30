@@ -1355,6 +1355,21 @@ async fn interruptions_keep_intent_and_pause_during_one_prevents_resume() {
 }
 
 #[tokio::test]
+async fn toggle_during_an_interruption_asks_to_play() {
+    let rig = rig();
+    rig.play_list(ts(1..=2), 0).await;
+    rig.advance(100).await;
+    rig.sim.set_interrupted(true);
+    rig.settle().await;
+    rig.command(Command::Toggle).await;
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Playing);
+    rig.sim.set_interrupted(false);
+    rig.settle().await;
+    rig.command(Command::Toggle).await;
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Paused);
+}
+
+#[tokio::test]
 async fn accounting_stream_orders_intent_starts_interruptions_and_stop() {
     let mut rig = rig();
     rig.files
