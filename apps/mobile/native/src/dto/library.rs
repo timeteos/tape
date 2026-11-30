@@ -621,6 +621,9 @@ pub struct TracklistEntryDto {
     pub title: String,
     pub artist: String,
     pub artwork_path: Option<String>,
+    /// The cover's original file, when it is on this phone: the player's
+    /// swipe shows it beside the current cover.
+    pub cover_path: Option<String>,
     pub duration_ms: Option<u64>,
     pub file: FileStatusDto,
     pub position: u32,
@@ -1030,6 +1033,7 @@ fn tracklist_entries(
             title: track.title,
             artist: track.artist,
             artwork_path: track.artwork_path.map(|path| path.display().to_string()),
+            cover_path: track.cover_path.map(|path| path.display().to_string()),
             duration_ms: track.duration_ms,
             file: (&track.file).into(),
             position,

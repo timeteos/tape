@@ -13,6 +13,9 @@ const EXTENSION_FILES = [
   ['native/ios', 'TapeWidgetsBundle.swift'],
 ];
 
+// The app's font, for the player widget to set its text as the app does.
+const EXTENSION_FONTS = ['IBMPlexSans-Regular.ttf', 'IBMPlexSans-SemiBold.ttf'];
+
 module.exports = function withIosWidgets(config) {
   const bundleId = config.ios.bundleIdentifier;
   const appGroup = `group.${bundleId}`;
@@ -52,6 +55,9 @@ module.exports = function withIosWidgets(config) {
     for (const [dir, file] of EXTENSION_FILES) {
       fs.copyFileSync(path.resolve(projectRoot, dir, file), path.join(extFolder, file));
     }
+    for (const font of EXTENSION_FONTS) {
+      fs.copyFileSync(path.resolve(projectRoot, '../../assets/fonts', font), path.join(extFolder, font));
+    }
 
     fs.writeFileSync(
       path.join(extFolder, 'Info.plist'),
@@ -66,6 +72,7 @@ module.exports = function withIosWidgets(config) {
 <key>CFBundleShortVersionString</key><string>${config.version || '1.0.0'}</string>
 <key>CFBundleVersion</key><string>${config.ios?.buildNumber || '1'}</string>
 <key>TapeAppGroup</key><string>${appGroup}</string>
+<key>UIAppFonts</key><array>${EXTENSION_FONTS.map((font) => `<string>${font}</string>`).join('')}</array>
 <key>NSExtension</key><dict><key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string></dict>
 </dict></plist>
 `,
@@ -90,8 +97,12 @@ module.exports = function withIosWidgets(config) {
       project.addToPbxGroup(group.uuid, project.getFirstProject().firstProject.mainGroup);
       project.addBuildPhase([], 'PBXSourcesBuildPhase', 'Sources', target.uuid);
       project.addBuildPhase([], 'PBXFrameworksBuildPhase', 'Frameworks', target.uuid);
+      project.addBuildPhase([], 'PBXResourcesBuildPhase', 'Resources', target.uuid);
       for (const [, file] of EXTENSION_FILES) {
         project.addSourceFile(file, { target: target.uuid }, group.uuid);
+      }
+      for (const font of EXTENSION_FONTS) {
+        project.addResourceFile(font, { target: target.uuid }, group.uuid);
       }
     }
 

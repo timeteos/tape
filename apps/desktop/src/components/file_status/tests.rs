@@ -14,6 +14,7 @@ fn track(file: TrackFile, holders: &[(&str, &str)]) -> TrackRowViewModel {
         disc_number: None,
         year: None,
         artwork_path: None,
+        cover_path: None,
         duration_ms: None,
         blob: Some(BlobId([1; 32])),
         file,

@@ -324,6 +324,8 @@ export type TracklistEntryDto = {
   title: string;
   artist: string;
   artworkPath: string | null;
+  /** The cover's original file, when it is on this phone. */
+  coverPath: string | null;
   durationMs: number | null;
   file: FileStatusDto;
   /** Absolute zero-based position on the unified tracklist tape. */

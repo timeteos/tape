@@ -126,21 +126,32 @@ class TapePlayerWidgetProvider : AppWidgetProvider() {
                 if (bitmap != null) {
                     views.setImageViewBitmap(R.id.widget_cover, bitmap)
                 } else {
-                    views.setImageViewResource(R.id.widget_cover, R.drawable.tape_widget_music)
+                    views.setImageViewResource(R.id.widget_cover, R.drawable.tape_widget_waveform)
                 }
             } else {
                 views.setTextViewText(R.id.widget_title, "Nothing playing")
                 views.setTextViewText(R.id.widget_subtitle, "Open Tape")
-                views.setImageViewResource(R.id.widget_cover, R.drawable.tape_widget_music)
+                views.setImageViewResource(R.id.widget_cover, R.drawable.tape_widget_waveform)
             }
 
-            views.setViewVisibility(R.id.widget_playing_controls, if (playing) View.VISIBLE else View.GONE)
-            views.setViewVisibility(R.id.widget_play_pill, if (player != null && !playing) View.VISIBLE else View.GONE)
+            // The app's player buttons: play or pause in the middle.
+            views.setImageViewResource(
+                R.id.widget_play_pause_icon,
+                if (playing) R.drawable.tape_widget_pause else R.drawable.tape_widget_play,
+            )
+            views.setContentDescription(R.id.widget_play_pause, if (playing) "Pause" else "Play")
+            // Nothing to play: no buttons, a tap opens the app.
+            val buttons = if (player != null) View.VISIBLE else View.GONE
+            for (id in intArrayOf(R.id.widget_prev, R.id.widget_play_pause, R.id.widget_next)) {
+                views.setViewVisibility(id, buttons)
+            }
             views.setOnClickPendingIntent(R.id.widget_root, openAppIntent(context, player != null))
             views.setOnClickPendingIntent(R.id.widget_prev, actionIntent(context, ACTION_PREVIOUS, 1))
-            views.setOnClickPendingIntent(R.id.widget_play_pause, actionIntent(context, ACTION_PAUSE, 2))
+            views.setOnClickPendingIntent(
+                R.id.widget_play_pause,
+                if (playing) actionIntent(context, ACTION_PAUSE, 2) else actionIntent(context, ACTION_PLAY, 4),
+            )
             views.setOnClickPendingIntent(R.id.widget_next, actionIntent(context, ACTION_NEXT, 3))
-            views.setOnClickPendingIntent(R.id.widget_play_pill, actionIntent(context, ACTION_PLAY, 4))
             manager.updateAppWidget(ids, views)
         }
 

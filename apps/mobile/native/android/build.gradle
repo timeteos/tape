@@ -9,6 +9,7 @@ def nativeRoot = file("${projectDir}/..")
 def generatedJniLibsDir = file("${buildDir}/generated/rustJniLibs")
 def generatedBindingsDir = file("${buildDir}/generated/uniffi")
 def cargoTargetDir = file("${buildDir}/cargo-target")
+def generatedFontResDir = file("${buildDir}/generated/widgetFontRes")
 
 android {
   namespace "expo.modules.tapemobilebridge"
@@ -24,6 +25,7 @@ android {
   sourceSets {
     main {
       jniLibs.srcDirs += generatedJniLibsDir
+      res.srcDirs += generatedFontResDir
       java.srcDir file("${generatedBindingsDir}/uniffi/tapemobile")
       java.srcDir file("${generatedBindingsDir}/uniffi/tapenotifications")
     }
@@ -155,6 +157,16 @@ tasks.register("generateUniffiBindings") {
   }
 }
 
+// The app's font, for the player widget to set its text as the app does.
+tasks.register("copyWidgetFonts", Copy) {
+  from("${repoRoot}/assets/fonts") {
+    include "IBMPlexSans-Regular.ttf", "IBMPlexSans-SemiBold.ttf"
+  }
+  into("${generatedFontResDir}/font")
+  rename { name -> "tape_widget_plex_" + name.replace("IBMPlexSans-", "").replace(".ttf", "").toLowerCase() + ".ttf" }
+}
+
 tasks.matching { it.name == "preBuild" }.configureEach {
   dependsOn("generateUniffiBindings")
+  dependsOn("copyWidgetFonts")
 }

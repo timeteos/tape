@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The app's palette (src/components/theme.ts). -->
 <resources>
+  <color name="tape_widget_background">#F6F3EE</color>
   <color name="tape_widget_surface">#FBF9F5</color>
   <color name="tape_widget_raised">#E7E2D9</color>
   <color name="tape_widget_text">#231F1A</color>
+  <color name="tape_widget_secondary">#4F483E</color>
   <color name="tape_widget_muted">#6F675B</color>
   <color name="tape_widget_faint">#8A8174</color>
-  <color name="tape_widget_accent">#A6583B</color>
-  <color name="tape_widget_on_accent">#FFF4F1</color>
 </resources>

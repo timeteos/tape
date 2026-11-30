@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The empty artwork, as the player above the tab bar has it: the waveform on its square. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Sized as the artwork, for the glyph to keep its size in it. -->
+  <item
+    android:width="44dp"
+    android:height="44dp"
+    android:drawable="@drawable/tape_widget_artwork" />
+  <item
+    android:width="20dp"
+    android:height="20dp"
+    android:drawable="@drawable/tape_widget_waveform_glyph"
+    android:gravity="center" />
+</layer-list>

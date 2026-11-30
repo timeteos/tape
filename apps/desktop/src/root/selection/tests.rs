@@ -85,6 +85,7 @@ fn track(id: &str) -> TrackRowViewModel {
         disc_number: None,
         year: None,
         artwork_path: None,
+        cover_path: None,
         duration_ms: None,
         blob: None,
         file: tape_app::FileStatus::Remote,
