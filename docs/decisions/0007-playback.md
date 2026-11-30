@@ -471,6 +471,30 @@ The desktop player plays FLAC, MP3, AAC and ALAC (in MP4) and WAV. Ogg
 (Vorbis, Opus) is not a goal on desktop; Apple's players do not read it
 either.
 
+**Output device.** The desktop player plays to this computer's default output
+or, when speakers are selected, to every selected AirPlay speaker together,
+each with its own volume. The choice belongs to the session and is not saved.
+Changing the speakers moves the stream and keeps the position; losing every
+selected speaker pauses, as for a lost device. Discovery updates a selected
+speaker found again at another address, which moves the stream. Tape sends AirPlay 1 (RAOP)
+itself, to speakers that take unencrypted, uncompressed ALAC: sound servers'
+RAOP sinks have no flush (a pause is heard seconds late), no groups and were
+silent on HomePods. macOS uses the same sender: its public API cannot send
+one app's own decoded audio to chosen AirPlay speakers. CoreAudio lists no
+AirPlay device for an app to choose; AirPlay is reached as the system output.
+`AVSampleBufferAudioRenderer` plays only to a CoreAudio device.
+`AVRoutePickerView` routes only an `AVPlayer` or the whole system, through
+Apple's picker, and `AVOutputContext` is private. Packets are sent 500 ms
+before they play, so the shown
+position and the `Started` events follow what is heard (a packet publishes its
+position once its last sample has played), and a pause is a `FLUSH` that drops
+what was sent and not heard; the engine then rewinds to the heard position.
+RTSP requests run on one control thread per receiver, never on the pacing
+thread, so a receiver that stops answering cannot delay the others' audio; a
+failed request drops it from the group. A
+tracklist edit that replaces the next track within the last 500 ms of the
+current one lets up to 500 ms of the old next track play.
+
 The Android player is implemented in `crates/media/player/android/` and
 `src/mobile.rs`. Its Expo module is autolinked by the mobile app. The bridge
 installs the `PlayerHost` foreign trait before opening Rust; its `PlayerFactory`

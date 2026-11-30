@@ -14,6 +14,7 @@ use crate::components::confirmation::Confirmation;
 use crate::components::cover_viewer::CoverViewer;
 use crate::components::library_care::LibraryCare;
 use crate::components::metadata_editor::{ArtistRenameOrigin, EditorOrigin, MetadataEditor};
+use crate::components::output_menu::OutputMenu;
 use crate::components::removal_modal::RemovalModal;
 use crate::components::text_input::TextInput;
 
@@ -37,6 +38,7 @@ pub(crate) enum Overlay {
     TrackMenu(TrackContextMenuContext),
     CollectionMenu(CollectionContextMenu),
     TagMenu(TagContextMenu),
+    OutputMenu(OutputMenu),
     /// An album's cover at full size.
     Cover(CoverViewer),
 }
@@ -75,7 +77,11 @@ impl Overlay {
     fn is_menu(&self) -> bool {
         matches!(
             self,
-            Self::TagPicker(_) | Self::TrackMenu(_) | Self::CollectionMenu(_) | Self::TagMenu(_)
+            Self::TagPicker(_)
+                | Self::TrackMenu(_)
+                | Self::CollectionMenu(_)
+                | Self::TagMenu(_)
+                | Self::OutputMenu(_)
         )
     }
 
@@ -134,6 +140,7 @@ accessors! {
     care: Care(LibraryCare);
     editor: Editor(MetadataEditor);
     tag_picker: TagPicker(TagPicker);
+    output_menu: OutputMenu(OutputMenu);
 }
 
 accessors! { mut
@@ -143,6 +150,7 @@ accessors! { mut
     care_mut: Care(LibraryCare);
     editor_mut: Editor(MetadataEditor);
     track_menu_mut: TrackMenu(TrackContextMenuContext);
+    output_menu_mut: OutputMenu(OutputMenu);
     cover_viewer_mut: Cover(CoverViewer);
 }
 
@@ -263,6 +271,7 @@ impl TapeRoot {
             Overlay::TrackMenu(menu) => self.render_track_context_menu_overlay(menu, cx),
             Overlay::CollectionMenu(menu) => self.render_collection_context_menu_overlay(menu, cx),
             Overlay::TagMenu(menu) => self.render_tag_context_menu_overlay(menu, cx),
+            Overlay::OutputMenu(menu) => self.render_output_menu_overlay(menu, cx),
             Overlay::Cover(viewer) => self.render_cover_viewer(viewer, cx),
         }
     }

@@ -35,6 +35,8 @@ cat > "$bundle_path/Contents/Info.plist" <<'PLIST'
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>LSAppNapIsDisabled</key><true/>
+  <key>NSLocalNetworkUsageDescription</key><string>Tape plays to AirPlay speakers on your network.</string>
 </dict></plist>
 PLIST
 codesign --force --deep --sign - "$bundle_path"

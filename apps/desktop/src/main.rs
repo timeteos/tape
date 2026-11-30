@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use clap::Parser;
 use tape_app::{PlayerFactory, TapeApp, TapeAppConfig, TapeAppServices};
+use tape_player::desktop::{AirPlaySpeakers, OutputSelection};
 use tape_player::{DesktopPlayer, NewPlayer};
 use tokio::sync::mpsc;
 
@@ -56,19 +57,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     config.opens_on_home = true;
     config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
     let files_path = config.files_path.clone();
+    let outputs = OutputSelection::default();
     let app = TapeApp::open_with_services(
         config,
         TapeAppServices {
             library_storage: Arc::new(library_storage::DesktopLibraryStorageService::new(
                 files_path,
             )),
-            player: Arc::new(DesktopPlayerFactory),
+            player: Arc::new(DesktopPlayerFactory(outputs.clone())),
             importer: Some(Arc::new(importer::DesktopImporter)),
             notifications: tape_notifications::platform(notification_app_id()),
             ..TapeAppServices::default()
         },
     )?;
-    tape_ui::run(app, files_dir)?;
+    let speakers = AirPlaySpeakers::start(outputs.clone())
+        .inspect_err(|error| log::warn!("AirPlay discovery unavailable: {error}"))
+        .ok();
+    tape_ui::run(app, files_dir, outputs, speakers)?;
     Ok(())
 }
 
@@ -127,13 +132,13 @@ fn os_machine_id() -> Option<String> {
     None
 }
 
-struct DesktopPlayerFactory;
+struct DesktopPlayerFactory(OutputSelection);
 
 impl PlayerFactory for DesktopPlayerFactory {
     fn create(&self) -> Result<NewPlayer, String> {
         let (events, receiver) = mpsc::unbounded_channel();
-        let player =
-            DesktopPlayer::new(events).map_err(|error| format!("audio output error: {error}"))?;
+        let player = DesktopPlayer::new(events, &self.0)
+            .map_err(|error| format!("audio output error: {error}"))?;
         Ok((Box::new(player), receiver))
     }
 }

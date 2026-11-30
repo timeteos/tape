@@ -106,6 +106,10 @@ pub(crate) struct TapeRoot {
     pub(crate) status_view: StatusViewModel,
     pub(crate) settings: DeviceSettings,
     pub(crate) files_dir: crate::files_dir::FilesDirConfig,
+    /// Where this device plays; chosen in the player bar.
+    pub(crate) outputs: tape_player::desktop::OutputSelection,
+    /// The AirPlay speakers on the network; `None` if discovery could not start.
+    pub(crate) speakers: Option<tape_player::desktop::AirPlaySpeakers>,
     pub(crate) files_dir_error: Option<String>,
     pub(crate) library_info_view: LibraryInfoViewModel,
     pub(crate) listening_stats_view: tape_app::ListeningStatsViewModel,
@@ -274,6 +278,8 @@ impl TapeRoot {
     pub(crate) fn new(
         app_shell: TapeApp,
         files_dir: crate::files_dir::FilesDirConfig,
+        outputs: tape_player::desktop::OutputSelection,
+        speakers: Option<tape_player::desktop::AirPlaySpeakers>,
         cx: &mut Context<Self>,
     ) -> Self {
         // Subscribe before reading the initial state so no transition is missed.
@@ -299,6 +305,8 @@ impl TapeRoot {
             settings: Default::default(),
             files_dir_error: files_dir.error.clone(),
             files_dir,
+            outputs,
+            speakers,
             library_info_view: Default::default(),
             downloads_view: Default::default(),
             listening_stats_view: Default::default(),

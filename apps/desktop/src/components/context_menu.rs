@@ -125,6 +125,8 @@ pub(crate) fn render_context_menu(
                 } => {
                     let on_action = on_action.clone();
                     item(index)
+                        .justify_between()
+                        .gap_3()
                         .child(label)
                         .when(enabled, |this| {
                             this.cursor_pointer()

@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 use tape_core::ops::{DeviceId, OpId, TrackId};
-use tape_player::{DesktopPlayer, Item, Player, PlayerEvent, Window, desktop::Engine};
+use tape_player::{
+    DesktopPlayer, Item, Player, PlayerEvent, Window,
+    desktop::{Engine, OutputSelection},
+};
 
 fn item(n: u32, file: &str) -> Item {
     Item {
@@ -252,7 +255,8 @@ fn failures_and_repeat() {
 #[ignore = "requires a working default output device"]
 fn real_output() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut player = DesktopPlayer::new(tx).expect("default output device");
+    let mut player =
+        DesktopPlayer::new(tx, &OutputSelection::default()).expect("default output device");
     player.set_window(Window {
         seq: 1,
         generation: 1,

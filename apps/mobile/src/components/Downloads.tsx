@@ -20,6 +20,7 @@ import {
   cancelDownloads,
   confirmRemoval,
   formatBytes,
+  formatBytesOf,
   formatSpeed,
   fraction,
   requestDownload,
@@ -227,7 +228,7 @@ function Pie({ share, size, color }: { share: number; size: number; color: strin
 
 /**
  * How much of a collection is on this phone: a pie, its tracks here of all
- * ("4/10") and what they take. It only tells: the collection's menu
+ * ("4/10") and their size of all ("120/300 MB"). It only tells: the collection's menu
  * downloads and removes.
  */
 export function CollectionSummary({ files }: { files: CollectionFilesDto }) {
@@ -248,7 +249,7 @@ export function CollectionSummary({ files }: { files: CollectionFilesDto }) {
         <Pie share={files.local / files.tracks} size={14} color={colors.secondary} />
       )}
       <Text style={styles.summaryCount}>{`${files.local}/${files.tracks}`}</Text>
-      <Text style={styles.summarySize}>{formatBytes(files.localBytes)}</Text>
+      <Text style={styles.summarySize}>{formatBytesOf(files.localBytes, files.bytes)}</Text>
     </View>
   );
 }
