@@ -108,6 +108,15 @@ impl TapeRoot {
             cx.notify();
             return;
         }
+        if event.dragging()
+            && self
+                .output_menu()
+                .is_some_and(|menu| menu.dragging.is_some())
+        {
+            self.drag_output_volume(event.position);
+            cx.notify();
+            return;
+        }
         if !matches!(
             self.progress_interaction,
             ProgressInteractionState::Dragging { .. }
@@ -147,6 +156,10 @@ impl TapeRoot {
                 width.as_f32().round() as u16,
             ));
             cx.notify();
+        }
+
+        if let Some(menu) = self.output_menu_mut() {
+            menu.dragging = None;
         }
 
         if matches!(

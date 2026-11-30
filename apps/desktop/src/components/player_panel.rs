@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt, Context, MouseButton, MouseDownEvent, ObjectFit, SharedString, canvas,
-    div, ease_out_quint, px, relative, rems,
+    Animation, AnimationExt, ClickEvent, Context, MouseButton, MouseDownEvent, ObjectFit,
+    SharedString, canvas, div, ease_out_quint, px, relative, rems,
 };
 use tape_app::{Page, PlaybackState, Repeat};
 
@@ -11,7 +11,7 @@ use crate::components::track_list::artwork;
 use crate::components::ui::{FLUSH_KEY_SIZE, Key, StripForm, h_flex, key_strip, mono, v_flex};
 use crate::helpers::{format_audio_info, format_millis};
 use crate::icons::Icon;
-use crate::root::{ProgressInteractionState, TagTarget, TapeRoot};
+use crate::root::{Overlay, ProgressInteractionState, TagTarget, TapeRoot};
 use crate::theme::theme;
 
 /// The progress bar's thickness at rest, and under the pointer.
@@ -188,6 +188,17 @@ impl TapeRoot {
                 key_strip(
                     StripForm::FlushRight,
                     [
+                        Key::new(
+                            "output-picker",
+                            Some(Box::new(cx.listener(
+                                |this, event: &ClickEvent, window, cx| {
+                                    this.open_output_menu(event.position(), window, cx);
+                                },
+                            ))),
+                        )
+                        .icon(Icon::AudioOn)
+                        .down(matches!(self.overlays.last(), Some(Overlay::OutputMenu(_))))
+                        .led(!self.outputs.speakers().is_empty()),
                         Key::new(
                             "repeat-toggle",
                             Some(Box::new(cx.listener(|this, _, _, cx| {

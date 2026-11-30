@@ -5,22 +5,31 @@ import { tapeMobileClient, type Scope } from "./client";
 import type { DeviceDto, DownloadPlanDto, RemovalPlanDto, TrackRowDto } from "./types";
 import { currentApp, errorMessage } from "./useAppSnapshot";
 
+const UNITS = ["B", "KB", "MB", "GB", "TB"];
+
+/** `bytes` in `UNITS[unit]`: one decimal under 100 (none for bytes). */
+function amount(bytes: number, unit: number): string {
+  const value = bytes / 1000 ** unit;
+  return unit === 0 || value >= 99.95 ? value.toFixed(0) : value.toFixed(1);
+}
+
+/** The unit `bytes` reads best in, rounded before choosing. */
+function unitOf(bytes: number): number {
+  let unit = 0;
+  while (unit < UNITS.length - 1 && Number(amount(bytes, unit)) >= 1000) unit += 1;
+  return unit;
+}
+
 /** "46.0 MB", "1.4 GB", as on desktop. */
 export function formatBytes(bytes: number): string {
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  // One decimal under 100 (none for bytes), rounded before choosing the unit.
-  const shown = (value: number, unit: number) =>
-    unit === 0 || value >= 99.95 ? Math.round(value) : Math.round(value * 10) / 10;
-  let value = bytes;
-  let unit = 0;
-  while (unit < units.length - 1 && shown(value, unit) >= 1000) {
-    value /= 1000;
-    unit += 1;
-  }
-  value = shown(value, unit);
-  return unit === 0 || value >= 100
-    ? `${value.toFixed(0)} ${units[unit]}`
-    : `${value.toFixed(1)} ${units[unit]}`;
+  const unit = unitOf(bytes);
+  return `${amount(bytes, unit)} ${UNITS[unit]}`;
+}
+
+/** "494/657 MB": a part of a whole, in the whole's unit. */
+export function formatBytesOf(part: number, whole: number): string {
+  const unit = unitOf(whole);
+  return `${amount(part, unit)}/${amount(whole, unit)} ${UNITS[unit]}`;
 }
 
 /** "820 KB/s", "12.4 MB/s", as on desktop. */

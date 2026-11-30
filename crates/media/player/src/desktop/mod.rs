@@ -1,12 +1,18 @@
 //! Desktop output and a device-free decoding engine.
+mod airplay;
 mod decode;
 mod engine;
 mod mix;
+mod output;
+pub use airplay::AirPlaySpeakers;
 pub use engine::Engine;
+pub use output::{DEFAULT_VOLUME, OutputSelection, Speaker, SpeakerId};
 
 use crate::{Player, PlayerEvent, PlayerEvents, PlayerState, Window};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use output::Volumes;
 use std::{
+    any::Any,
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
@@ -17,6 +23,7 @@ use std::{
     thread,
     time::Duration,
 };
+use tokio::sync::watch;
 
 #[derive(Clone, Copy)]
 struct Sample {
@@ -35,6 +42,8 @@ struct Shared {
     consumed: AtomicU64,
     position: AtomicU64,
     error: AtomicBool,
+    /// The decoder has nothing more to push for the current generation.
+    ended: AtomicBool,
     skip_start: AtomicU64,
     skip_end: AtomicU64,
 }
@@ -59,16 +68,20 @@ pub struct DesktopPlayer {
     shared: Arc<Shared>,
 }
 impl DesktopPlayer {
-    /// Opens the default device. Fails if it has no usable output configuration.
-    pub fn new(events: PlayerEvents) -> Result<Self, String> {
+    /// Opens the selected speakers, or this computer's default device. Fails
+    /// if it cannot. Later selections move the stream.
+    pub fn new(events: PlayerEvents, outputs: &OutputSelection) -> Result<Self, String> {
         let (commands, receiver) = mpsc::channel();
         let shared = Arc::new(Shared::default());
         let state = shared.clone();
         let (ready, opened) = mpsc::sync_channel(1);
+        let mut selection = outputs.subscribe_speakers();
+        let volumes = outputs.subscribe_volumes();
         thread::Builder::new()
             .name("tape-audio".into())
             .spawn(move || {
-                let result = open_stream(state.clone());
+                let speakers = selection.borrow_and_update().clone();
+                let result = open_stream(state.clone(), &speakers, &volumes);
                 match result {
                     Ok((stream, producer, rate, channels)) => {
                         if ready.send(Ok(())).is_ok() {
@@ -78,7 +91,8 @@ impl DesktopPlayer {
                                 (stream, producer, rate, channels),
                                 state,
                                 events,
-                                move || open_stream(reopening.clone()),
+                                selection,
+                                move |speakers| open_stream(reopening.clone(), speakers, &volumes),
                             );
                         }
                     }
@@ -118,8 +132,23 @@ impl Player for DesktopPlayer {
     }
 }
 
-type Output<S = cpal::Stream> = (S, rtrb::Producer<Sample>, u32, usize);
-fn open_stream(shared: Arc<Shared>) -> Result<Output, String> {
+/// A stream, its ring, its sample rate and its channel count. The stream is
+/// only held: dropping it closes the output.
+type Opened<S = Box<dyn Any>> = (S, rtrb::Producer<Sample>, u32, usize);
+/// Opens this computer's default output, or the AirPlay speakers if any.
+fn open_stream(
+    shared: Arc<Shared>,
+    speakers: &[Speaker],
+    volumes: &watch::Receiver<Volumes>,
+) -> Result<Opened, String> {
+    if speakers.is_empty() {
+        let (stream, producer, rate, channels) = open_computer(shared)?;
+        return Ok((Box::new(stream), producer, rate, channels));
+    }
+    let (stream, producer) = airplay::Stream::open(shared, speakers, volumes.clone())?;
+    Ok((Box::new(stream), producer, airplay::RATE, 2))
+}
+fn open_computer(shared: Arc<Shared>) -> Result<Opened<cpal::Stream>, String> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or("no default output device")?;
@@ -194,26 +223,36 @@ fn render<T: cpal::SizedSample + cpal::FromSample<f32>>(
 ) {
     // The unwind boundary stays inside CPAL's callback, before any backend
     // or FFI frame. The normal path only uses stack state and atomics.
-    if catch_unwind(AssertUnwindSafe(|| render_buffer(out, consumer, shared))).is_err() {
+    let rendered = catch_unwind(AssertUnwindSafe(|| {
+        let Some(_gate) = CallbackGate::acquire(&shared.gate) else {
+            out.fill(T::EQUILIBRIUM);
+            return;
+        };
+        #[cfg(test)]
+        assert!(
+            !shared.panic_in_callback.swap(false, Ordering::AcqRel),
+            "injected callback panic"
+        );
+        render_buffer(out, consumer, shared, |serial, position| {
+            shared.position.store(position, Ordering::Release);
+            shared.consumed.store(serial, Ordering::Release);
+        });
+    }));
+    if rendered.is_err() {
         out.fill(T::EQUILIBRIUM);
         shared.playing.store(false, Ordering::Release);
         shared.error.store(true, Ordering::Release);
     }
 }
+/// Fills `out` with the samples to play now, silence when not playing or when
+/// there are none, and tells `publish` the serial and position of each sample
+/// taken. The caller holds the gate.
 fn render_buffer<T: cpal::SizedSample + cpal::FromSample<f32>>(
     out: &mut [T],
     consumer: &mut rtrb::Consumer<Sample>,
     shared: &Shared,
+    mut publish: impl FnMut(u64, u64),
 ) {
-    let Some(_gate) = CallbackGate::acquire(&shared.gate) else {
-        out.fill(T::EQUILIBRIUM);
-        return;
-    };
-    #[cfg(test)]
-    assert!(
-        !shared.panic_in_callback.swap(false, Ordering::AcqRel),
-        "injected callback panic"
-    );
     for value in out {
         let mut sample = 0.0;
         if shared.playing.load(Ordering::Acquire) {
@@ -225,8 +264,7 @@ fn render_buffer<T: cpal::SizedSample + cpal::FromSample<f32>>(
                     continue;
                 }
                 sample = next.value;
-                shared.position.store(next.position, Ordering::Release);
-                shared.consumed.store(next.serial, Ordering::Release);
+                publish(next.serial, next.position);
                 break;
             }
         } else {
@@ -293,13 +331,17 @@ fn observe(
 
 fn run<S>(
     receiver: mpsc::Receiver<Command>,
-    output: Output<S>,
+    output: Opened<S>,
     shared: Arc<Shared>,
     events: PlayerEvents,
-    mut reopen: impl FnMut() -> Result<Output<S>, String>,
+    mut selection: watch::Receiver<Vec<Speaker>>,
+    mut reopen: impl FnMut(&[Speaker]) -> Result<Opened<S>, String>,
 ) {
     let (stream, mut producer, mut rate, mut channels) = output;
     let mut stream = Some(stream);
+    // Whether the stream plays to AirPlay speakers: what was sent and not
+    // heard is lost on pause, so a pause rewinds to the heard position.
+    let mut remote = !selection.borrow().is_empty();
     let mut engine = Engine::new(rate, channels);
     let mut segments = VecDeque::<Segment>::new();
     let mut audible = (None, 0, false);
@@ -310,6 +352,60 @@ fn run<S>(
     let mut exhausted = false;
     let mut trailing = Vec::new();
     let mut buffer = vec![0.0; 256 * channels];
+    // Drops the stream, keeping the consumed position. Queued, unheard audio
+    // is discarded. Dropping the stream finishes any callback before the final
+    // consumed cursor is read.
+    macro_rules! lose_stream {
+        () => {
+            shared.playing.store(false, Ordering::Release);
+            drop(stream.take());
+            observe(
+                &mut segments,
+                &shared,
+                &events,
+                channels,
+                &mut audible,
+                event_generation,
+            );
+            engine.restore(audible);
+            segments.clear();
+            trailing.clear();
+            exhausted = false;
+            generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            shared.skip_start.store(0, Ordering::Release);
+            shared.skip_end.store(0, Ordering::Release);
+        };
+    }
+    // Opens a stream on the selected output. On failure it pauses and
+    // evaluates to false.
+    macro_rules! reopen_stream {
+        () => {{
+            let speakers = selection.borrow_and_update().clone();
+            remote = !speakers.is_empty();
+            match reopen(&speakers) {
+                Ok((replacement, next_producer, next_rate, next_channels)) => {
+                    engine.reconfigure(next_rate, next_channels, audible);
+                    audible = engine.cursor();
+                    producer = next_producer;
+                    stream = Some(replacement);
+                    rate = next_rate;
+                    channels = next_channels;
+                    buffer.resize(256 * channels, 0.0);
+                    shared
+                        .position
+                        .store(engine.position_ms(), Ordering::Release);
+                    true
+                }
+                Err(error) => {
+                    log::error!("cannot reopen audio output: {error}");
+                    state = PlayerState::Paused;
+                    shared.playing.store(false, Ordering::Release);
+                    let _ = events.send(PlayerEvent::Command(crate::Command::Pause));
+                    false
+                }
+            }
+        }};
+    }
     loop {
         observe(
             &mut segments,
@@ -327,28 +423,17 @@ fn run<S>(
             shared.playing.store(false, Ordering::Release);
         }
         if shared.error.swap(false, Ordering::AcqRel) {
-            shared.playing.store(false, Ordering::Release);
-            // Dropping the stream finishes any callback before the final
-            // consumed cursor is read. Queued, unheard audio is discarded.
-            drop(stream.take());
-            observe(
-                &mut segments,
-                &shared,
-                &events,
-                channels,
-                &mut audible,
-                event_generation,
-            );
-            engine.restore(audible);
-            segments.clear();
-            trailing.clear();
-            exhausted = false;
-            generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-            shared.skip_start.store(0, Ordering::Release);
-            shared.skip_end.store(0, Ordering::Release);
-            log::warn!("audio output lost; Play will reopen the default device");
+            lose_stream!();
+            log::warn!("audio output lost; Play will reopen the selected output");
             let _ = events.send(PlayerEvent::Command(crate::Command::Pause));
             state = PlayerState::Paused;
+        }
+        // A new output moves the stream. A paused player reopens on Play.
+        if stream.is_some() && selection.has_changed().unwrap_or(false) {
+            lose_stream!();
+            if state == PlayerState::Playing && reopen_stream!() {
+                shared.playing.store(true, Ordering::Release);
+            }
         }
         // There is no callback to monitor while disconnected. Retry only
         // when Play arrives, and sleep on the command channel until then.
@@ -457,30 +542,9 @@ fn run<S>(
                         exhausted = false;
                     }
                     Command::Play => {
-                        if stream.is_none() {
-                            match reopen() {
-                                Ok((replacement, next_producer, next_rate, next_channels)) => {
-                                    engine.reconfigure(next_rate, next_channels, audible);
-                                    audible = engine.cursor();
-                                    producer = next_producer;
-                                    stream = Some(replacement);
-                                    rate = next_rate;
-                                    channels = next_channels;
-                                    buffer.resize(256 * channels, 0.0);
-                                    shared
-                                        .position
-                                        .store(engine.position_ms(), Ordering::Release);
-                                }
-                                Err(error) => {
-                                    log::error!("cannot reopen audio output: {error}");
-                                    state = PlayerState::Paused;
-                                    shared.playing.store(false, Ordering::Release);
-                                    let _ =
-                                        events.send(PlayerEvent::Command(crate::Command::Pause));
-                                    shared.gate.store(0, Ordering::Release);
-                                    continue;
-                                }
-                            }
+                        if stream.is_none() && !reopen_stream!() {
+                            shared.gate.store(0, Ordering::Release);
+                            continue;
                         }
                         if audible.0.is_some() && state != PlayerState::Playing {
                             state = PlayerState::Playing;
@@ -489,6 +553,12 @@ fn run<S>(
                     Command::Pause => {
                         if state == PlayerState::Playing {
                             state = PlayerState::Paused;
+                            if remote {
+                                flush = true;
+                                engine.restore(audible);
+                                audible = engine.cursor();
+                                exhausted = false;
+                            }
                         }
                     }
                 }
@@ -513,6 +583,9 @@ fn run<S>(
             Err(mpsc::TryRecvError::Disconnected) => break,
             Err(mpsc::TryRecvError::Empty) => {}
         }
+        // Every reset of `exhausted` is followed by this store, before any
+        // sample of the new generation is pushed.
+        shared.ended.store(exhausted, Ordering::Release);
         if stream.is_some() && !exhausted && audible.0.is_some() && producer.slots() >= buffer.len()
         {
             let count = engine.fill(&mut buffer);

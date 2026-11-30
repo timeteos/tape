@@ -6,11 +6,14 @@ version.workspace = true
 
 [features]
 uniffi = ["dep:uniffi"]
-desktop = ["dep:cpal", "dep:symphonia", "dep:rtrb", "dep:rubato"]
+desktop = ["dep:cpal", "dep:symphonia", "dep:rtrb", "dep:rubato", "dep:mdns-sd", "dep:if-addrs", "dep:rand"]
 
 [dependencies]
 uniffi = { workspace = true, optional = true }
 cpal = { version = "0.18.2", optional = true }
+if-addrs = { workspace = true, optional = true }
+mdns-sd = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
 rtrb = { version = "0.3.6", optional = true }
 rubato = { version = "0.16.2", optional = true }
 symphonia = { version = "0.5.5", default-features = false, features = ["flac", "mp3", "aac", "alac", "isomp4", "wav", "pcm"], optional = true }
@@ -24,3 +27,7 @@ tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
+
+[[example]]
+name = "airplay_tone"
+required-features = ["desktop"]

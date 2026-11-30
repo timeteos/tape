@@ -7603,7 +7603,10 @@ name = "tape-player"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "if-addrs",
  "log",
+ "mdns-sd",
+ "rand 0.10.3",
  "rtrb",
  "rubato",
  "serde",

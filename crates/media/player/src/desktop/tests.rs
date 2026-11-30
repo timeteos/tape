@@ -16,6 +16,9 @@ fn item(id: u64) -> Item {
         duration_ms: Some(1000),
     }
 }
+fn idle() -> watch::Receiver<Vec<Speaker>> {
+    OutputSelection::default().subscribe_speakers()
+}
 fn wait(mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(3);
     while !condition() {
@@ -59,7 +62,8 @@ fn callback_panic_silences_the_buffer_and_pauses_the_worker() {
             (stream, producer, 48_000, 2),
             state,
             events,
-            || Err("no test device".into()),
+            idle(),
+            |_| Err("no test device".into()),
         )
     });
     shared.playing.store(true, Ordering::Release);
@@ -92,9 +96,14 @@ async fn worker_exit_closes_events_while_the_player_is_alive() {
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         let state = shared.clone();
         let worker = thread::spawn(move || {
-            run(receiver, ((), producer, 48_000, 2), state, events, || {
-                Err("no test device".into())
-            })
+            run(
+                receiver,
+                ((), producer, 48_000, 2),
+                state,
+                events,
+                idle(),
+                |_| Err("no test device".into()),
+            )
         });
         let mut player = DesktopPlayer { commands, shared };
         player.send(Command::EndWorker { panic });
@@ -142,7 +151,8 @@ fn device_loss_reopens_on_play_and_restores_the_consumed_cursor() {
             (initial, producer, 48_000, 2),
             state,
             events,
-            move || {
+            idle(),
+            move |_| {
                 if opened.fetch_add(1, Ordering::AcqRel) == 0 {
                     return Err("device still disconnected".into());
                 }
@@ -283,9 +293,14 @@ fn consumption_drives_events_and_refill_checks() {
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
     let state = shared.clone();
     let worker = thread::spawn(move || {
-        run(receiver, ((), producer, 48_000, 2), state, events, || {
-            Err("no test device".into())
-        })
+        run(
+            receiver,
+            ((), producer, 48_000, 2),
+            state,
+            events,
+            idle(),
+            |_| Err("no test device".into()),
+        )
     });
     sender
         .send(Command::Window(Window {
@@ -427,9 +442,14 @@ async fn playback_with_desktop_worker_repeats_one_track() {
             let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
             let state = self.shared.clone();
             let handle = thread::spawn(move || {
-                run(receiver, ((), producer, 48_000, 2), state, events_tx, || {
-                    Err("no test device".into())
-                })
+                run(
+                    receiver,
+                    ((), producer, 48_000, 2),
+                    state,
+                    events_tx,
+                    idle(),
+                    |_| Err("no test device".into()),
+                )
             });
             *self.consumer.lock().unwrap() = Some(consumer);
             *self.worker.lock().unwrap() = Some(handle);
@@ -467,8 +487,12 @@ async fn playback_with_desktop_worker_repeats_one_track() {
     let mut out = [0.0f32; 512];
     render(&mut out, &mut consumer, &shared);
     // Switch to Repeat::All then Repeat::One mid-track (as the desktop UI cycles).
-    playback.command(crate::Command::SetRepeat(Repeat::All)).await;
-    playback.command(crate::Command::SetRepeat(Repeat::One)).await;
+    playback
+        .command(crate::Command::SetRepeat(Repeat::All))
+        .await;
+    playback
+        .command(crate::Command::SetRepeat(Repeat::One))
+        .await;
     playback.command(crate::Command::Seek(950)).await;
 
     let mut started = Vec::new();
@@ -488,4 +512,155 @@ async fn playback_with_desktop_worker_repeats_one_track() {
         worker.join().unwrap();
     }
     assert_eq!(started, vec![t2, t2, t2, t2], "expected t2 to repeat");
+}
+
+struct Switching {
+    commands: mpsc::Sender<Command>,
+    shared: Arc<Shared>,
+    selection: OutputSelection,
+    consumer: rtrb::Consumer<Sample>,
+    closed: Arc<AtomicBool>,
+    targets: Arc<std::sync::Mutex<Vec<Vec<Speaker>>>>,
+    replacements: mpsc::Receiver<rtrb::Consumer<Sample>>,
+    events: tokio::sync::mpsc::UnboundedReceiver<PlayerEvent>,
+    worker: thread::JoinHandle<()>,
+}
+fn speaker(name: &str) -> Speaker {
+    Speaker {
+        id: SpeakerId(name.into()),
+        name: name.into(),
+        address: "127.0.0.1:7000".parse().unwrap(),
+    }
+}
+/// A worker playing item 1 on its first output, which `selection` can switch.
+fn playing_worker(reopens: bool) -> Switching {
+    struct TestStream(Arc<AtomicBool>);
+    impl Drop for TestStream {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let shared = Arc::new(Shared::default());
+    let closed = Arc::new(AtomicBool::new(false));
+    let targets = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let selection = OutputSelection::default();
+    let (producer, mut consumer) = rtrb::RingBuffer::new(48_000);
+    let (commands, receiver) = mpsc::channel();
+    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let (replacement_tx, replacements) = mpsc::channel();
+    let state = shared.clone();
+    let initial = TestStream(closed.clone());
+    let seen = targets.clone();
+    let receiver_selection = selection.subscribe_speakers();
+    let worker = thread::spawn(move || {
+        run(
+            receiver,
+            (initial, producer, 48_000, 2),
+            state,
+            events,
+            receiver_selection,
+            move |speakers| {
+                seen.lock().unwrap().push(speakers.to_vec());
+                if !reopens {
+                    return Err("output gone".into());
+                }
+                let (producer, consumer) = rtrb::RingBuffer::new(48_000);
+                replacement_tx.send(consumer).unwrap();
+                Ok((
+                    TestStream(Arc::new(AtomicBool::new(false))),
+                    producer,
+                    48_000,
+                    2,
+                ))
+            },
+        )
+    });
+    commands
+        .send(Command::Window(Window {
+            seq: 1,
+            generation: 7,
+            items: vec![item(1)],
+            current: 0,
+            if_playing: None,
+        }))
+        .unwrap();
+    commands.send(Command::Play).unwrap();
+    wait(|| consumer.slots() >= 512 && shared.playing.load(Ordering::Acquire));
+    render(&mut [0.0f32; 512], &mut consumer, &shared);
+    wait(|| {
+        received.try_recv().is_ok_and(|event| {
+            event
+                == PlayerEvent::Started {
+                    id: 1,
+                    generation: 7,
+                }
+        })
+    });
+    Switching {
+        commands,
+        shared,
+        selection,
+        consumer,
+        closed,
+        targets,
+        replacements,
+        events: received,
+        worker,
+    }
+}
+fn pause_events(events: &mut tokio::sync::mpsc::UnboundedReceiver<PlayerEvent>) -> usize {
+    let mut pauses = 0;
+    while let Ok(event) = events.try_recv() {
+        pauses += usize::from(event == PlayerEvent::Command(crate::Command::Pause));
+    }
+    pauses
+}
+
+#[test]
+fn switching_output_while_playing_reopens_at_once_and_keeps_the_position() {
+    let mut w = playing_worker(true);
+    let position = w.shared.position.load(Ordering::Acquire);
+    w.selection.toggle(speaker("sink-a"));
+    let mut replacement = w.replacements.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(w.closed.load(Ordering::Acquire));
+    assert_eq!(*w.targets.lock().unwrap(), [vec![speaker("sink-a")]]);
+    wait(|| replacement.slots() >= 240 && w.shared.playing.load(Ordering::Acquire));
+    render(&mut [0.0f32; 240], &mut replacement, &w.shared);
+    let resumed = w.shared.position.load(Ordering::Acquire);
+    assert!(resumed >= position && resumed <= position + 10);
+    assert_eq!(pause_events(&mut w.events), 0);
+    drop(w.commands);
+    w.worker.join().unwrap();
+}
+
+#[test]
+fn switching_output_while_paused_reopens_on_play() {
+    let mut w = playing_worker(true);
+    w.commands.send(Command::Pause).unwrap();
+    wait(|| !w.shared.playing.load(Ordering::Acquire));
+    w.selection.toggle(speaker("sink-b"));
+    wait(|| w.closed.load(Ordering::Acquire));
+    assert!(w.targets.lock().unwrap().is_empty());
+    w.commands.send(Command::Play).unwrap();
+    let _replacement = w.replacements.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(*w.targets.lock().unwrap(), [vec![speaker("sink-b")]]);
+    wait(|| w.shared.playing.load(Ordering::Acquire));
+    assert_eq!(pause_events(&mut w.events), 0);
+    drop((w.commands, w.consumer));
+    w.worker.join().unwrap();
+}
+
+#[test]
+fn failing_to_reopen_after_a_switch_pauses() {
+    let mut w = playing_worker(false);
+    w.selection.toggle(speaker("sink-c"));
+    wait(|| {
+        w.events
+            .try_recv()
+            .is_ok_and(|event| event == PlayerEvent::Command(crate::Command::Pause))
+    });
+    assert!(!w.shared.playing.load(Ordering::Acquire));
+    assert_eq!(w.targets.lock().unwrap().len(), 1);
+    drop((w.commands, w.consumer));
+    w.worker.join().unwrap();
 }

@@ -125,7 +125,8 @@ export default function LibraryListing({
       <CollapsingCatalogTop offset={offset} height={height} onHeight={setHeight}>
         {heading ?? (
           <CatalogHeading
-            facts={`${plural(listing.totalCount, listing.kind)} · ${duration(header.durationSeconds)} · ${formatBytes(header.downloadedBytes)} on this phone`}
+            // A tag's summary below tells what is on this phone.
+            facts={`${plural(listing.totalCount, listing.kind)} · ${duration(header.durationSeconds)}${tag ? "" : ` · ${formatBytes(header.downloadedBytes)} on this phone`}`}
             tag={tag ?? null}
           >
             {picking ? null : (

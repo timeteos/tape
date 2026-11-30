@@ -21,6 +21,7 @@ pub(crate) mod library_onboarding_modal;
 mod listening_stats;
 pub(crate) mod metadata_editor;
 pub(crate) mod onboarding;
+pub(crate) mod output_menu;
 mod panels;
 mod player_panel;
 mod progress_ring;

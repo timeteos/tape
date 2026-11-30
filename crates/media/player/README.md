@@ -56,9 +56,34 @@ items from `Tracks` reach the player.
 
 ## Desktop player
 
-Enable `desktop` and construct `DesktopPlayer::new(events)`. It opens the
-system's default output device, or returns an error. The feature keeps cpal,
-Symphonia, rtrb and rubato out of builds that do not use desktop audio.
+Enable `desktop` and construct `DesktopPlayer::new(events, &outputs)`. It plays
+to this computer's default output (cpal) when the `OutputSelection` holds no
+speaker, else to the selected AirPlay speakers together: opening succeeds with
+any reachable subset and returns an error only when none connects.
+Changing the selected speakers moves every player's stream, keeping the
+position; a paused player reopens on Play. Volumes are per speaker and a
+volume change never moves the stream. The selection is not saved.
+`AirPlaySpeakers::start(outputs)` browses `_raop._tcp` with mDNS and lists the
+speakers Tape can play to (no encryption, uncompressed ALAC, no password),
+except this computer's own receiver (a Mac is one); it updates the address of
+a selected speaker found again elsewhere. On macOS 15 and later this needs the
+Local Network permission of the app (`Tape.app`, or the terminal for
+`cargo run`). The bundle disables App Nap: with only AirPlay playing, macOS
+does not see Tape as playing audio and would delay the sending thread.
+The feature keeps cpal, Symphonia, rtrb, rubato and mdns-sd out of builds that
+do not use desktop audio.
+
+`desktop/airplay` is Tape's own AirPlay 1 (RAOP) sender: one thread paces
+352-frame ALAC packets, sent `LATENCY` (500 ms) before they play, to a group
+of receivers on one timeline, answers retransmit requests and syncs every
+second; another answers timing requests. Each receiver has a control thread
+that makes its RTSP requests (FLUSH, volume) in order, so a slow receiver never
+delays the audio of the others, and sends a `POST /feedback` after 2 s without
+a request: a HomePod ends a silent session after 30 s. A failed request, or a
+454 to the feedback, drops the receiver from the group; Play connects it again. Playback semantics (position, pause,
+the track-boundary limit) are in `docs/decisions/0007-playback.md`.
+`examples/airplay_tone.rs` plays a given file to one speaker through the whole
+`DesktopPlayer` (play, pause, seek, volume), to check it by ear or microphone.
 
 The device-free `desktop::Engine` decodes a window to interleaved f32 at the
 requested rate and channel count. It prepares the next item before handing
@@ -113,7 +138,8 @@ unused output speakers stay silent. CPAL provides a channel count rather
 than speaker positions.
 
 A terminal stream error closes the stream and pauses on the last consumed
-frame. The next Play opens the default device again. A replacement with a
+frame. The next Play opens the current selection again (the default device
+when no speaker is selected). A replacement with a
 different rate or channel count rebuilds decoding and resumes at the saved
 position. Device loss and failed reopening both report a system Pause
 command so Playback reflects the imposed pause. If opening fails, the player
