@@ -3,7 +3,7 @@ import { Stack, useFocusEffect, useRouter } from "expo-router";
 import { ActivityIndicator, Alert, BackHandler, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { Text } from "@/src/components/Text";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useSettingsSheet } from "@/src/components/SettingsSheet";
+import { SheetPull, useSettingsSheet } from "@/src/components/SettingsSheet";
 
 import SharedIcon from "@/src/components/SharedIcon";
 import { tapeMobileClient } from "@/src/tape/client";
@@ -92,20 +92,22 @@ export default function LibraryInfoScreen() {
   return (
     <View style={styles.screen}>
       <Stack.Screen options={{ gestureEnabled: !isLeaving }} />
-      <View style={styles.topBar}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Back to Settings"
-          accessibilityState={{ disabled: isLeaving }}
-          disabled={isLeaving}
-          hitSlop={8}
-          onPress={() => router.back()}
-          style={({ pressed }) => [styles.back, (pressed || isLeaving) && styles.pressed]}
-        >
-          <SharedIcon name="back" size={20} />
-          <Text style={styles.backText}>Settings</Text>
-        </Pressable>
-      </View>
+      <SheetPull>
+        <View style={styles.topBar}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back to Settings"
+            accessibilityState={{ disabled: isLeaving }}
+            disabled={isLeaving}
+            hitSlop={8}
+            onPress={() => router.back()}
+            style={({ pressed }) => [styles.back, (pressed || isLeaving) && styles.pressed]}
+          >
+            <SharedIcon name="back" size={20} />
+            <Text style={styles.backText}>Settings</Text>
+          </Pressable>
+        </View>
+      </SheetPull>
       <ScrollView {...sheet.scroll} contentContainerStyle={[styles.content, { paddingBottom: 40 + insets.bottom }]}>
         {info == null ? (
           isLeaving ? (

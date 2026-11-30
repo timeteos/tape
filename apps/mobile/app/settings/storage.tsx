@@ -3,7 +3,7 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
 import { Text } from "@/src/components/Text";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useSettingsSheet } from "@/src/components/SettingsSheet";
+import { SheetPull, useSettingsSheet } from "@/src/components/SettingsSheet";
 import Svg, { Path } from "react-native-svg";
 
 import { act, Icon } from "@/src/components/Downloads";
@@ -59,20 +59,22 @@ export default function StorageScreen() {
 
   return (
     <View style={styles.screen}>
-      <View style={styles.topBar}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Back to Settings"
-          hitSlop={8}
-          onPress={() => router.back()}
-          style={({ pressed }) => [styles.back, pressed && styles.pressed]}
-        >
-          <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
-            <Path d="M15 5l-7 7 7 7" stroke={colors.text} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
-          </Svg>
-          <Text style={styles.backText}>Settings</Text>
-        </Pressable>
-      </View>
+      <SheetPull>
+        <View style={styles.topBar}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back to Settings"
+            hitSlop={8}
+            onPress={() => router.back()}
+            style={({ pressed }) => [styles.back, pressed && styles.pressed]}
+          >
+            <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
+              <Path d="M15 5l-7 7 7 7" stroke={colors.text} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+            </Svg>
+            <Text style={styles.backText}>Settings</Text>
+          </Pressable>
+        </View>
+      </SheetPull>
       <ScrollView {...sheet.scroll} contentContainerStyle={[styles.content, { paddingBottom: 40 + insets.bottom }]}>
         <Text style={styles.title}>Storage</Text>
         {storage == null ? (

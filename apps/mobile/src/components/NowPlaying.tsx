@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef } from "react";
 import { Image as NativeImage, Platform, useWindowDimensions, View } from "react-native";
 import { Text } from "./Text";
 import { Image } from "expo-image";
@@ -9,8 +9,8 @@ import Animated, {
   interpolateColor,
   useAnimatedStyle,
   useDerivedValue,
+  useFrameCallback,
   useSharedValue,
-  withTiming,
   type SharedValue,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -37,6 +37,12 @@ const HOLD_MS = 2000;
 /** How long the page takes to grow out of the player above the tab bar, or back into it. */
 const GROW_MS = 280;
 const GROW_EASING = Easing.out(Easing.cubic);
+/**
+ * The most a frame moves the growth on: one frame's worth at 60 Hz. A frame
+ * that comes late (the page's first drawing, a decode) holds the growth
+ * where it is instead of making it jump ahead.
+ */
+const GROW_STEP_MS = 1000 / 60;
 /**
  * Dragged down this far, the page has lost the room over its cover (the
  * status bar's and the down button's): dragged, it starts at its cover.
@@ -181,6 +187,36 @@ export default function NowPlaying({
   useEffect(() => {
     if (landed && noArtwork) covered.set(1);
   }, [landed, noArtwork, covered]);
+  // The growth runs on the frames drawn, not on the clock (see `GROW_STEP_MS`):
+  // from `growFrom` to `growTo`, `growPhase` its time, 0 to 1.
+  const growFrom = useSharedValue(0);
+  const growTo = useSharedValue(0);
+  const growPhase = useSharedValue(1);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+  const growDone = useCallback((to: number) => {
+    if (to === 1) setLanded(true);
+    else onCloseRef.current();
+  }, []);
+  const growth = useFrameCallback((frame) => {
+    "worklet";
+    if (growPhase.get() >= 1) return;
+    const step = Math.min(frame.timeSincePreviousFrame ?? 0, GROW_STEP_MS);
+    const phase = Math.min(1, growPhase.get() + step / GROW_MS);
+    growPhase.set(phase);
+    const from = growFrom.get();
+    grow.set(from + (growTo.get() - from) * GROW_EASING(phase));
+    if (phase >= 1) scheduleOnRN(growDone, growTo.get());
+  }, false);
+  const growTowards = (to: number) => {
+    growFrom.set(grow.get());
+    growTo.set(to);
+    growPhase.set(0);
+    growth.setActive(true);
+  };
+  useEffect(() => () => growth.setActive(false), [growth]);
   // Touches wait for the page to land, and stop once it starts to close.
   const [closing, setClosing] = useState(false);
   // Set at once, for a second close before the first has rendered.
@@ -197,18 +233,15 @@ export default function NowPlaying({
       opening.current = requestAnimationFrame(() => {
         opening.current = null;
         ready.set(1);
-        grow.set(
-          withTiming(1, { duration: GROW_MS, easing: GROW_EASING }, (done) => {
-            "worklet";
-            if (done) scheduleOnRN(setLanded, true);
-          }),
-        );
+        growTowards(1);
       });
     });
     return () => {
       if (opening.current != null) cancelAnimationFrame(opening.current);
     };
-  }, [measured, ready, grow]);
+    // Once, when the page has its size and place.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [measured]);
   // The page shrinks back from where it is: grown, or dragged down by a
   // swipe, which it keeps (see `pageStyle`), and its top with it.
   const dragY = useSharedValue(0);
@@ -223,12 +256,7 @@ export default function NowPlaying({
       onClose();
       return;
     }
-    grow.set(
-      withTiming(0, { duration: GROW_MS, easing: GROW_EASING }, (done) => {
-        "worklet";
-        if (done) scheduleOnRN(onClose);
-      }),
-    );
+    growTowards(0);
   };
   useEffect(() => {
     closeRef.current = shrinkAndClose;

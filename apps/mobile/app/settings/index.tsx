@@ -3,7 +3,7 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { Pressable, ScrollView, View } from "react-native";
 import { Text } from "@/src/components/Text";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useSettingsSheet } from "@/src/components/SettingsSheet";
+import { SheetPull, useSettingsSheet } from "@/src/components/SettingsSheet";
 import { LinkRow, Row, Section, Segmented, StackedRow, SwitchRow } from "@/src/components/SettingsList";
 import { tapeMobileClient } from "@/src/tape/client";
 import { formatBytes } from "@/src/tape/downloads";
@@ -72,18 +72,20 @@ export default function Settings() {
 
   return (
     <View style={styles.screen}>
-      <View style={styles.topBar}>
-        <Text accessibilityRole="header" style={styles.heading}>Settings</Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Close Settings"
-          hitSlop={8}
-          onPress={sheet.close}
-          style={({ pressed }) => [styles.done, pressed && styles.pressed]}
-        >
-          <Text style={styles.doneText}>Done</Text>
-        </Pressable>
-      </View>
+      <SheetPull>
+        <View style={styles.topBar}>
+          <Text accessibilityRole="header" style={styles.heading}>Settings</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close Settings"
+            hitSlop={8}
+            onPress={sheet.close}
+            style={({ pressed }) => [styles.done, pressed && styles.pressed]}
+          >
+            <Text style={styles.doneText}>Done</Text>
+          </Pressable>
+        </View>
+      </SheetPull>
       <ScrollView {...sheet.scroll} contentContainerStyle={[styles.content, { paddingBottom: 24 + insets.bottom }]}>
         {app == null ? (
           <Text style={styles.muted}>Open a library to see its settings.</Text>

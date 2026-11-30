@@ -1,9 +1,7 @@
 import { Stack, useNavigation, useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
-import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
-  cancelAnimation,
   Easing,
   interpolate,
   useAnimatedStyle,
@@ -14,7 +12,15 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 
-import { SettingsSheetContext, type SettingsSheet } from "@/src/components/SettingsSheet";
+import {
+  FULL,
+  HALF,
+  HIDDEN,
+  SettingsSheetContext,
+  SheetPull,
+  sheetTop,
+  type SettingsSheet,
+} from "@/src/components/SettingsSheet";
 import { makeStyles } from "@/src/components/theme";
 
 /**
@@ -24,15 +30,6 @@ import { makeStyles } from "@/src/components/theme";
  */
 export const unstable_settings = { initialRouteName: "index" };
 
-/** Where the sheet is: 0 out of the screen, 1 at two thirds, 2 the whole screen. */
-const HIDDEN = 0;
-const HALF = 1;
-const FULL = 2;
-/** The share of the screen the sheet leaves above it at first. */
-const HALF_TOP = 0.35;
-/** How far a pull goes (px), or how fast (px/s), to change the sheet's place. */
-const PULL = 80;
-const PULL_VELOCITY = 800;
 /** Past the top of its content, a pull down this far (px) lowers the sheet. */
 const OVERSCROLL = 70;
 const SPRING = { damping: 30, stiffness: 300, mass: 0.8 };
@@ -43,7 +40,8 @@ const HANDLE_HEIGHT = 18;
  * The settings sheet: it rises to two thirds of the screen over the app
  * dimmed, and to the whole screen once its content is scrolled or it is
  * pulled up; there it is a page of its own, its background under the status
- * bar. Pulled down, or a tap on the app around it, it goes.
+ * bar. Pulled down (by its handle or a page's header), or a tap on the app
+ * around it, it goes.
  */
 export default function SettingsLayout() {
   const styles = useStyles();
@@ -54,7 +52,6 @@ export default function SettingsLayout() {
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const place = useSharedValue(HIDDEN);
-  const start = useSharedValue(HALF);
   const [full, setFull] = useState(false);
 
   const leave = useCallback(() => {
@@ -88,34 +85,6 @@ export default function SettingsLayout() {
   // status bar it is under. On Android it is laid out under the app's band
   // of the status bar, which has the sheet's color (as `NowPlaying` does).
   const statusBar = Platform.OS === "ios" ? insets.top : 0;
-  const toY = (value: number) => {
-    "worklet";
-    return interpolate(value, [HIDDEN, HALF, FULL], [height, height * HALF_TOP, 0]);
-  };
-
-  const pull = usePanGesture({
-    activeOffsetY: [-8, 8],
-    onActivate: () => {
-      "worklet";
-      // Taken from a spring on its way: from where it is, and from its size
-      // the nearest (two thirds, or the whole screen) once let go.
-      cancelAnimation(place);
-      start.set(place.get());
-    },
-    onUpdate: (event) => {
-      "worklet";
-      const y = Math.min(height, Math.max(0, toY(start.get()) + event.translationY));
-      place.set(interpolate(y, [height, height * HALF_TOP, 0], [HIDDEN, HALF, FULL]));
-    },
-    onDeactivate: (event) => {
-      "worklet";
-      const from = start.get() > (HALF + FULL) / 2 ? FULL : HALF;
-      const down = event.translationY > PULL || event.velocityY > PULL_VELOCITY;
-      const up = event.translationY < -PULL || event.velocityY < -PULL_VELOCITY;
-      scheduleOnRN(moveTo, down ? (from === FULL ? HALF : HIDDEN) : up ? FULL : from);
-    },
-  });
-
   const scroll: SettingsSheet["scroll"] = {
     scrollEventThrottle: 16,
     onScroll: (event) => {
@@ -130,7 +99,7 @@ export default function SettingsLayout() {
   const sheetStyle = useAnimatedStyle(() => {
     const value = place.get();
     return {
-      transform: [{ translateY: toY(value) }],
+      transform: [{ translateY: sheetTop(value, height) }],
       // A page of its own once full: square corners, its top under the status bar.
       borderTopLeftRadius: interpolate(value, [HALF, FULL], [16, 0], "clamp"),
       borderTopRightRadius: interpolate(value, [HALF, FULL], [16, 0], "clamp"),
@@ -144,17 +113,17 @@ export default function SettingsLayout() {
   }));
 
   return (
-    <SettingsSheetContext value={{ scroll, close }}>
+    <SettingsSheetContext value={{ scroll, close, place, height, moveTo }}>
       <View style={StyleSheet.absoluteFill}>
         <Animated.View style={[StyleSheet.absoluteFill, styles.dim, dimStyle]}>
           <Pressable accessibilityRole="button" accessibilityLabel="Close Settings" style={StyleSheet.absoluteFill} onPress={close} />
         </Animated.View>
         <Animated.View style={[styles.sheet, { height }, sheetStyle]}>
-          <GestureDetector gesture={pull}>
+          <SheetPull>
             <Animated.View style={[styles.handle, handleStyle]}>
               <View style={styles.grabber} />
             </Animated.View>
-          </GestureDetector>
+          </SheetPull>
           <View style={styles.pages}>
             <Stack screenOptions={{ headerShown: false }} />
           </View>

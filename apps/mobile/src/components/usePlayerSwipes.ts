@@ -20,6 +20,12 @@ const CLOSE_VELOCITY = 900;
 /** How far the cover follows the finger where there is no track to go to. */
 const RUBBER_BAND = 0.3;
 const SLIDE_MS = 180;
+/**
+ * The spring that takes the covers or the page back where they were:
+ * critically damped (damping = 2√stiffness), so it lands without passing
+ * its place and coming back.
+ */
+const SETTLE = { stiffness: 220, damping: 30, overshootClamping: true };
 const AXIS_NONE = 0;
 const AXIS_X = 1;
 const AXIS_Y = 2;
@@ -83,8 +89,8 @@ export function usePlayerSwipes({
       "worklet";
       // A drag the system took away (a call, an edge gesture) changes nothing.
       if (event.canceled) {
-        dragX.set(withSpring(0, { damping: 20, stiffness: 220 }));
-        dragY.set(withSpring(0, { damping: 20, stiffness: 220 }));
+        dragX.set(withSpring(0, SETTLE));
+        dragY.set(withSpring(0, SETTLE));
         return;
       }
       if (axis.get() === AXIS_X) {
@@ -102,7 +108,7 @@ export function usePlayerSwipes({
             }),
           );
         } else {
-          dragX.set(withSpring(0, { damping: 20, stiffness: 220 }));
+          dragX.set(withSpring(0, SETTLE));
         }
       } else if (axis.get() === AXIS_Y) {
         if (
@@ -111,7 +117,7 @@ export function usePlayerSwipes({
         ) {
           scheduleOnRN(onClose);
         } else {
-          dragY.set(withSpring(0, { damping: 20, stiffness: 220 }));
+          dragY.set(withSpring(0, SETTLE));
         }
       }
     },
