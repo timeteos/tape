@@ -20,6 +20,7 @@ import { PickBar, PickDoneButton, pickRowAccessibility, PickSlot, usePicking, ty
 import { trackPick } from "./VirtualizedTrackList";
 import { PageLayers, usePageReady } from "./PageLayer";
 import ScreenHeader, { GUTTER } from "./ScreenHeader";
+import { TrackSwipe } from "./SwipeRow";
 import SharedIcon from "./SharedIcon";
 
 import {
@@ -453,6 +454,7 @@ const TrackRow = React.memo(function TrackRow({
     </View>
   );
   return (
+    <TrackSwipe trackId={track.id} enabled={picking == null && local}>
     <Pressable
       // What is on this phone plays; a tap on another row acts on its file.
       // In the Add music sheet, a tap marks it.
@@ -492,6 +494,7 @@ const TrackRow = React.memo(function TrackRow({
       <Text style={styles.duration}>{track.durationLabel}</Text>
       {railSide === "left" && fileSlot}
     </Pressable>
+    </TrackSwipe>
   );
 });
 

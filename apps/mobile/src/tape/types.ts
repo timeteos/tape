@@ -408,6 +408,8 @@ export type SearchTrackDto = {
   album: string | null;
   durationSeconds: number;
   artworkPath: string | null;
+  /** Its audio file is on this phone: it can be queued. */
+  local: boolean;
 };
 
 export type SearchResultDto =

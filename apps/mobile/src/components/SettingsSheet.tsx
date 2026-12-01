@@ -71,6 +71,11 @@ export function SheetPull({ children }: { children: ReactNode }) {
     onDeactivate: (event) => {
       "worklet";
       const from = start.get() > (HALF + FULL) / 2 ? FULL : HALF;
+      // A drag the system took away (a call, an edge gesture) changes nothing.
+      if (event.canceled) {
+        scheduleOnRN(moveTo, from);
+        return;
+      }
       const down = event.translationY > PULL || event.velocityY > PULL_VELOCITY;
       const up = event.translationY < -PULL || event.velocityY < -PULL_VELOCITY;
       scheduleOnRN(moveTo, down ? (from === FULL ? HALF : HIDDEN) : up ? FULL : from);

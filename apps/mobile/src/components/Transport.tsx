@@ -91,7 +91,7 @@ export default function Transport({
           }
           style={({ pressed }) => [styles.side, pressed && styles.pressed]}
         >
-          <SharedIcon name="tag" size={28} color={colors.secondary} />
+          <SharedIcon name="tag" size={24} color={colors.secondary} />
         </Pressable>
         <OutputButton />
         <Pressable
@@ -101,7 +101,7 @@ export default function Transport({
           onPress={onTracklist}
           style={({ pressed }) => [styles.side, pressed && styles.pressed]}
         >
-          <SharedIcon name="queue" size={28} color={tracklistShown ? colors.accent : colors.secondary} />
+          <SharedIcon name="queue" size={24} color={tracklistShown ? colors.accent : colors.secondary} />
         </Pressable>
       </View>
       <CatalogMenu target={menu} onOpen={onOpenPage} onClose={() => setMenu(null)} />
@@ -109,16 +109,26 @@ export default function Transport({
   );
 }
 
+/** Between the bar's edges and its rows, and between its two rows. */
+const BAR_PADDING = 8;
+const ROWS_GAP = 16;
+/** Its rows' heights: the play button's, the side buttons'. */
+const CONTROLS_HEIGHT = 72;
+const EXTRAS_HEIGHT = 44;
+/** The bar's height under Now playing, which lays out the rest above it. */
+export const TRANSPORT_HEIGHT = BAR_PADDING + CONTROLS_HEIGHT + ROWS_GAP + EXTRAS_HEIGHT + BAR_PADDING;
+
 const useStyles = makeStyles((colors) => ({
   // Both pages hold the bar by its bottom edge: the buttons stay in place.
   // Spread as the system's Music app spreads them.
   bar: {
     paddingHorizontal: 48,
-    paddingVertical: 12,
+    paddingVertical: BAR_PADDING,
   },
   // Room for the fade above the buttons, over the Tracklist's rows.
   barFaded: { paddingTop: 56 },
   controls: {
+    height: CONTROLS_HEIGHT,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -127,7 +137,8 @@ const useStyles = makeStyles((colors) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginTop: 40,
+    height: EXTRAS_HEIGHT,
+    marginTop: ROWS_GAP,
   },
   side: {
     width: 44,

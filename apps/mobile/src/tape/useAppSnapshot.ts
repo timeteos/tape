@@ -121,6 +121,20 @@ export function useApp(): AppDto | null {
   return current?.state === "home" ? current.app : null;
 }
 
+/**
+ * What a track can be added to: nothing while the tracklist is empty, the
+ * tracklist (to play next), or a queue too (to play next or add to it).
+ */
+export type QueueState = "none" | "tracklist" | "queue";
+
+/** What a track can be added to now; it changes only with the queue, not with every state. */
+export function useQueueState(): QueueState {
+  return useSyncExternalStore(subscribe, () => {
+    if (state?.state !== "home" || state.app.tracklist.totalCount === 0) return "none";
+    return state.app.tracklist.queueLen > 0 ? "queue" : "tracklist";
+  });
+}
+
 /** The catalog rail's side; the phone's default, the right, until the app is there. */
 export function useRailSide(): RailSideDto {
   return useSyncExternalStore(subscribe, () => currentApp()?.railSide ?? "right");

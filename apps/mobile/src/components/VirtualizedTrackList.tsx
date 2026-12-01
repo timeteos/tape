@@ -7,6 +7,7 @@ import React, {
 } from "react";
 import { Image, Pressable, StyleSheet, View, type GestureResponderEvent } from "react-native";
 import { Text } from "./Text";
+import { TrackSwipe } from "./SwipeRow";
 import SharedIcon from "./SharedIcon";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import Animated, { type SharedValue } from "react-native-reanimated";
@@ -98,6 +99,7 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
     );
 
     return (
+      <TrackSwipe trackId={track.id} enabled={picking == null && removal == null && local}>
       <Pressable
         style={[styles.trackRow, railPadding[railSide], current && styles.trackRowCurrent]}
         // What is on this phone plays; a tap on another row acts on its file.
@@ -154,6 +156,7 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
         </View>
         {railSide === "left" && fileSlot}
       </Pressable>
+      </TrackSwipe>
     );
   },
   (prev, next) =>

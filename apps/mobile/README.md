@@ -57,6 +57,8 @@ apps/mobile/
       Transport.tsx       # The player's buttons, at the same place under Now playing and the Tracklist: previous, play, next; under them tags, output, tracklist
       Tracklist.tsx       # The tracklist: history, current, queue, next up; its header sets Repeat; a row's grip drags it onto another, which trade places
       CatalogPage.tsx     # Album or artist page, shared by Home, Library and Search; an artist's shows its albums in a grid, each opening over it
+      MarqueeText.tsx     # A line that never wraps nor changes size: cut with …, a tap makes it go by (Now playing's title)
+      SwipeRow.tsx        # A row that slides: to the right a track's Play next / Add to queue (TrackSwipe), to the left the tracklist's Remove
       PageLayer.tsx       # A page (album, artist, Library listing) slides in over its screen, which stays mounted under it; a swipe right goes back
       CatalogMenu.tsx     # The context menu of a track, an album, a tag or an artist, opened where the finger is; its tags and a new tag's name are pages of it; a tag's Edit opens its page in edit mode
       TagEdit.tsx         # A tag edited on its page: picture (the system's photo picker and square crop), name, description, tracks to remove and to add; saved on ✓

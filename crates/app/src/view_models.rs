@@ -504,6 +504,8 @@ pub struct SearchTrackViewModel {
     pub duration_seconds: u32,
     /// The track's cover, or its album's.
     pub artwork_path: Option<PathBuf>,
+    /// Its audio file is on this device: it can be queued.
+    pub local: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

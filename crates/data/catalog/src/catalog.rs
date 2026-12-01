@@ -1387,12 +1387,13 @@ impl Catalog {
         let track_prefix = format!(
             "SELECT id, title, {artist_label}, artist_id, album_id, \
                     CASE WHEN album IS NOT NULL AND NOT ({blank_album}) THEN album END, \
-                    duration_seconds, cover_blob_id \
+                    duration_seconds, cover_blob_id, blob_id \
              FROM tracks WHERE id IN"
         );
         let mut tracks = self
             .rows_by_id(&track_prefix, &track_ids, |row| {
                 let id = TrackId(row.get(0)?);
+                let blob: String = row.get(8)?;
                 Ok((
                     id.clone(),
                     FoundTrack {
@@ -1404,6 +1405,7 @@ impl Catalog {
                         album: row.get(5)?,
                         duration_seconds: i64_to_u32(row.get(6)?, "duration_seconds")?,
                         cover_art: option_blob(row.get(7)?)?,
+                        blob_id: BlobId::parse_text(&blob).map_err(invalid_id)?,
                     },
                 ))
             })

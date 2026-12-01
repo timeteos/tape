@@ -47,6 +47,8 @@ pub struct SearchTrackDto {
     pub album: Option<String>,
     pub duration_seconds: u32,
     pub artwork_path: Option<String>,
+    /// Its audio file is on this phone: it can be queued.
+    pub local: bool,
 }
 
 fn result_dto(hit: SearchResultViewModel) -> SearchResultDto {
@@ -72,6 +74,7 @@ fn result_dto(hit: SearchResultViewModel) -> SearchResultDto {
             album: track.album,
             duration_seconds: track.duration_seconds,
             artwork_path: path(track.artwork_path),
+            local: track.local,
         }),
     }
 }

@@ -79,6 +79,8 @@ pub struct FoundTrack {
     pub album: Option<String>,
     pub duration_seconds: u32,
     pub cover_art: Option<BlobId>,
+    /// Its audio file.
+    pub blob_id: BlobId,
 }
 
 /// An album a search found: its artist is the album artist, or the artist

@@ -3,6 +3,7 @@ import { Image, Pressable, View } from "react-native";
 import { albumSubject, menuAt, trackSubject, type MenuTarget } from "./CatalogMenu";
 import { pickRowAccessibility, PickSlot, usePickAction, usePicking, type PickItem } from "./pick";
 import SharedIcon from "./SharedIcon";
+import { TrackSwipe } from "./SwipeRow";
 import { Text } from "./Text";
 import { fonts, makeStyles, useColors } from "./theme";
 
@@ -90,7 +91,7 @@ export default function SearchResultRow({
         ? styles.artistRow
         : styles.trackRow;
 
-  return (
+  const row = (
     <Pressable
       {...a11y}
       onPress={() => onPress(item)}
@@ -143,6 +144,13 @@ export default function SearchResultRow({
         <SharedIcon name="chevron" size={16} color={colors.faint} />
       )}
     </Pressable>
+  );
+  return item.kind === "track" ? (
+    <TrackSwipe trackId={item.id} enabled={!picking && item.local}>
+      {row}
+    </TrackSwipe>
+  ) : (
+    row
   );
 }
 
