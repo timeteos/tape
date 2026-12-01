@@ -24,7 +24,7 @@ import type { CatalogPageTarget } from "./CatalogPage";
 import PlayerClose, { PLAYER_TOP_HEIGHT } from "./PlayerClose";
 import Fade from "./Fade";
 import SharedIcon from "./SharedIcon";
-import SwipeRow from "./SwipeRow";
+import SwipeRow, { closeSwipedRow } from "./SwipeRow";
 import Transport from "./Transport";
 import { fonts, makeStyles, useColors } from "./theme";
 
@@ -39,6 +39,8 @@ const PAGE_ROWS = 50;
 const LEAD_ROWS = 10;
 /** Rows the list draws past each edge of the screen. */
 const DRAW_ROWS = 12;
+/** The name the rows' swipes go by: put away, the list closes only its own. */
+const SWIPE_LIST = "tracklist";
 /** The width of a row's grip, which drags it, at its start. */
 const GRIP_WIDTH = 40;
 /** The finger's travel, in px, that the drag reports to the page at a time. */
@@ -282,12 +284,15 @@ type Actions = {
  * its side of the current entry, and the two trade places.
  */
 export default function Tracklist({
+  shown,
   tracklist,
   player,
   onBack,
   onMinimize,
   onOpenPage,
 }: {
+  /** Whether it is on screen: it stays drawn, unseen, while Now playing shows. */
+  shown: boolean;
   tracklist: TracklistDto;
   player: PlayerDto | null;
   onBack: () => void;
@@ -304,9 +309,9 @@ export default function Tracklist({
 
   // The list covers the whole tracklist; the core loads a page of it around
   // what is on screen.
-  const latest = useRef({ tracklist, layout });
+  const latest = useRef({ tracklist, layout, shown });
   useLayoutEffect(() => {
-    latest.current = { tracklist, layout };
+    latest.current = { tracklist, layout, shown };
   });
 
   // The page follows the current track while the page is open and after.
@@ -325,7 +330,8 @@ export default function Tracklist({
   }, [visibleStart, visibleEnd]);
   const ensurePages = useCallback(() => {
     const range = viewable.current;
-    if (range == null) return;
+    // Unseen, the list asks for nothing: the page follows the current track.
+    if (range == null || !latest.current.shown) return;
     const { tracklist: t, layout: l } = latest.current;
     let span: [number, number] | null = null;
     for (const segment of l.segments) {
@@ -516,6 +522,29 @@ export default function Tracklist({
     () => Array.from({ length: layout.count }, (_, i) => i),
     [layout.count],
   );
+  // Shown again, it opens on the current track, as when first drawn; put
+  // away, it lets go of its sheet and of a row open on its buttons, and the
+  // page follows the current track again, for Now playing's covers.
+  const [wasShown, setWasShown] = useState(shown);
+  if (shown !== wasShown) {
+    setWasShown(shown);
+    if (!shown) setActions(null);
+  }
+  const firstShown = useRef(true);
+  useEffect(() => {
+    if (firstShown.current) {
+      firstShown.current = false;
+      return;
+    }
+    if (!following(latest.current.tracklist)) {
+      act(() => tapeMobileClient.readTracklistPage(null));
+    }
+    if (shown) {
+      list.current?.scrollToIndex({ index: startPosition(latest.current.layout), animated: false });
+    } else {
+      closeSwipedRow(SWIPE_LIST);
+    }
+  }, [shown]);
   const goToCurrent = () => {
     if (!following(tracklist)) {
       act(() => tapeMobileClient.readTracklistPage(null));
@@ -816,6 +845,7 @@ const TracklistRow = React.memo(
       <SwipeRow
         onRemove={current || gap ? undefined : () => onRemove(version, entry.position)}
         resetKey={`${version}:${entry.position}:${entry.id}`}
+        list={SWIPE_LIST}
       >
       <View style={[styles.row, current && styles.rowCurrent]}>
         {gap ? <View style={styles.gap} /> : null}

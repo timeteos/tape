@@ -90,6 +90,7 @@ export default function NowPlaying({
   from: frame,
   closeRef,
   onClose,
+  onLanded,
   onOpenTracklist,
   onOpenPage,
 }: {
@@ -99,6 +100,8 @@ export default function NowPlaying({
   closeRef: React.RefObject<(() => void) | null>;
   /** The page has shrunk back: the screen can go. */
   onClose: () => void;
+  /** The page has grown to its place: what waited for it can come. */
+  onLanded: () => void;
   onOpenTracklist: () => void;
   onOpenPage: (page: CatalogPageTarget) => void;
 }) {
@@ -210,8 +213,10 @@ export default function NowPlaying({
   const growTo = useSharedValue(0);
   const growPhase = useSharedValue(1);
   const onCloseRef = useRef(onClose);
+  const onLandedRef = useRef(onLanded);
   useEffect(() => {
     onCloseRef.current = onClose;
+    onLandedRef.current = onLanded;
   });
   // The frame callback, once made: it runs only while the page grows or shrinks.
   const growthRef = useRef<FrameCallback | null>(null);
@@ -221,8 +226,10 @@ export default function NowPlaying({
   const growDone = useCallback((to: number, move: number) => {
     if (move !== growMove.current) return;
     growthRef.current?.setActive(false);
-    if (to === 1) setLanded(true);
-    else onCloseRef.current();
+    if (to === 1) {
+      setLanded(true);
+      onLandedRef.current();
+    } else onCloseRef.current();
   }, []);
   const growFrame = useCallback(
     (frame: FrameInfo) => {

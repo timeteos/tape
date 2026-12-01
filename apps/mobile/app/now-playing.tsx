@@ -2,7 +2,6 @@ import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, BackHandler, StyleSheet, View } from "react-native";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
-import { scheduleOnRN } from "react-native-worklets";
 
 import type { CatalogPageTarget } from "@/src/components/CatalogPage";
 import NowPlaying from "@/src/components/NowPlaying";
@@ -22,6 +21,9 @@ const FADE_MS = 120;
  * The Tracklist fades in over Now playing, which stays under it, and out.
  * Both draw the player's buttons at the same place: under the fade those
  * stay as they are.
+ *
+ * The Tracklist is drawn once Now playing has landed, unseen, and stays:
+ * drawing it takes several frames, which the fade would lose.
  */
 export default function NowPlayingScreen() {
   const colors = useColors();
@@ -35,24 +37,33 @@ export default function NowPlayingScreen() {
   const closePlayer = useRef<(() => void) | null>(null);
   // What to open once the player has shrunk and the screen has gone.
   const afterClose = useRef<(() => void) | null>(null);
-  // Whether the Tracklist is the page shown, and whether it is there at all:
-  // it stays while it fades out.
+  // Whether the Tracklist is the page shown, and whether it is drawn yet.
   const [tracklist, setTracklist] = useState(false);
   const [tracklistMounted, setTracklistMounted] = useState(false);
   const fade = useSharedValue(0);
+  // Whether it has been laid out once, and whether it was asked for before:
+  // the fade waits for its first layout.
+  const laidOut = useRef(false);
+  const fadeOnLayout = useRef(false);
   const showTracklist = useCallback(
     (shown: boolean) => {
       setTracklist(shown);
-      if (shown) setTracklistMounted(true);
-      fade.set(
-        withTiming(shown ? 1 : 0, { duration: FADE_MS }, (done) => {
-          "worklet";
-          if (done && !shown) scheduleOnRN(setTracklistMounted, false);
-        }),
-      );
+      if (shown && !laidOut.current) {
+        setTracklistMounted(true);
+        fadeOnLayout.current = true;
+        return;
+      }
+      fadeOnLayout.current = false;
+      fade.set(withTiming(shown ? 1 : 0, { duration: FADE_MS }));
     },
     [fade],
   );
+  const tracklistLaidOut = () => {
+    laidOut.current = true;
+    if (!fadeOnLayout.current) return;
+    fadeOnLayout.current = false;
+    fade.set(withTiming(1, { duration: FADE_MS }));
+  };
   const fadeStyle = useAnimatedStyle(() => ({ opacity: fade.get() }));
   const close = useCallback(() => {
     if (router.canGoBack()) router.back();
@@ -115,13 +126,21 @@ export default function NowPlayingScreen() {
           from={from}
           closeRef={closePlayer}
           onClose={closed}
+          onLanded={() => setTracklistMounted(true)}
           onOpenTracklist={() => showTracklist(true)}
           onOpenPage={openPage}
         />
       </View>
       {tracklistMounted ? (
-        <Animated.View style={[styles.layer, fadeStyle]} pointerEvents={tracklist ? "auto" : "none"}>
+        <Animated.View
+          style={[styles.layer, fadeStyle]}
+          pointerEvents={tracklist ? "auto" : "none"}
+          accessibilityElementsHidden={!tracklist}
+          importantForAccessibility={tracklist ? "auto" : "no-hide-descendants"}
+          onLayout={tracklistLaidOut}
+        >
           <Tracklist
+            shown={tracklist}
             tracklist={app.tracklist}
             player={app.player}
             onBack={() => showTracklist(false)}
