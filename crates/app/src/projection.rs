@@ -23,8 +23,9 @@ use crate::{AppResult, Page, PanelViewModel};
 struct SearchWork {
     /// A new search query to run, until the search task takes it.
     query: Option<String>,
-    /// Refresh only the recent search history (without re-running FTS).
-    refresh_history: bool,
+    /// Search the text shown again, and reload the recent history: what they
+    /// show (a file now on this device) changed.
+    refresh: bool,
 }
 
 impl Default for SearchWork {
@@ -32,14 +33,14 @@ impl Default for SearchWork {
         Self {
             query: None,
             // Load initial search history when the session starts.
-            refresh_history: true,
+            refresh: true,
         }
     }
 }
 
 enum NextSearch {
     Query(String),
-    History,
+    Refresh,
 }
 
 #[derive(Default)]
@@ -66,7 +67,7 @@ impl Projections {
     pub(crate) fn data_changed(&self) {
         self.data.fetch_add(1, Ordering::Release);
         self.library.notify_one();
-        self.refresh_search_history();
+        self.refresh_search();
     }
 
     pub(crate) fn plays_changed(&self) {
@@ -78,16 +79,16 @@ impl Projections {
     pub(crate) fn search(&self, text: String) {
         let mut work = lock(&self.search_work);
         work.query = Some(text);
-        work.refresh_history = false;
+        work.refresh = false;
         drop(work);
         self.search.notify_one();
     }
 
-    /// Reload recent search history without re-running FTS for a previous query.
-    pub(crate) fn refresh_search_history(&self) {
+    /// Search the text shown again and reload the recent history, unless a new text waits.
+    pub(crate) fn refresh_search(&self) {
         let mut work = lock(&self.search_work);
         if work.query.is_none() {
-            work.refresh_history = true;
+            work.refresh = true;
         }
         drop(work);
         self.search.notify_one();
@@ -96,11 +97,11 @@ impl Projections {
     fn take_search(&self) -> Option<NextSearch> {
         let mut work = lock(&self.search_work);
         if let Some(query) = work.query.take() {
-            work.refresh_history = false;
+            work.refresh = false;
             Some(NextSearch::Query(query))
-        } else if work.refresh_history {
-            work.refresh_history = false;
-            Some(NextSearch::History)
+        } else if work.refresh {
+            work.refresh = false;
+            Some(NextSearch::Refresh)
         } else {
             None
         }
@@ -268,7 +269,7 @@ pub(crate) async fn search(state: AppState) {
         };
         let result = match next {
             NextSearch::Query(text) => search::palette(&state, text).await,
-            NextSearch::History => search::refresh_history(&state).await,
+            NextSearch::Refresh => search::refresh(&state).await,
         };
         if let Err(error) = result {
             state.publish_last_error(error);

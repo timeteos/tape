@@ -28,6 +28,7 @@ fn the_answer_keeps_its_query_ids_and_order() {
                 album: Some("Post".into()),
                 duration_seconds: 234,
                 artwork_path: None,
+                local: true,
             }),
             SearchResultViewModel::Track(SearchTrackViewModel {
                 id: "1:2".into(),
@@ -38,6 +39,7 @@ fn the_answer_keeps_its_query_ids_and_order() {
                 album: None,
                 duration_seconds: 0,
                 artwork_path: None,
+                local: false,
             }),
         ],
         history: vec![SearchResultViewModel::Artist(SearchArtistViewModel {
@@ -56,6 +58,7 @@ fn the_answer_keeps_its_query_ids_and_order() {
     assert_eq!(json["results"][2]["albumId"], "Björk\0Post");
     assert_eq!(json["results"][2]["album"], "Post");
     assert_eq!(json["results"][2]["durationSeconds"], 234);
+    assert_eq!(json["results"][2]["local"], true);
     assert_eq!(json["results"][3]["kind"], "track");
     assert_eq!(json["results"][3]["albumId"], "unknown-album:single");
     assert_eq!(json["results"][3]["artistId"], "artist:Björk");

@@ -17,6 +17,8 @@ const UNDER_DIM = 0.25;
 /** Past this share of the width, or this speed (px/s), a swipe goes back. */
 const BACK_RATIO = 0.33;
 const BACK_VELOCITY = 600;
+/** The strip at the screen's left edge a swipe back starts on, as the system's. */
+export const BACK_EDGE = 24;
 
 type Layer = {
   /** The page has what it shows: it may slide in. */
@@ -128,22 +130,34 @@ export function PageLayers({
     }
   }, [open, ready, present, progress]);
 
+  // The swipe started at the screen's left edge: it takes the page back.
+  const fromEdge = useSharedValue(false);
   const swipe = usePanGesture({
     enabled: open && ready && !covered && swipeBack,
-    // To the right only; a vertical drag scrolls the page.
-    activeOffsetX: 16,
+    // A vertical drag scrolls the page. A sideways one is the page's, so that
+    // it is never a tap on what is under the finger; it goes back only from
+    // the screen's left edge, as the system's does (a track's row takes the
+    // swipes that start on it, see `SwipeRow`).
+    activeOffsetX: [-16, 16],
     failOffsetY: [-12, 12],
+    onBegin: (event) => {
+      "worklet";
+      fromEdge.set(event.absoluteX < BACK_EDGE);
+    },
     onActivate: () => {
       "worklet";
+      if (!fromEdge.get()) return;
       cancelAnimation(progress);
       dragStart.set(progress.get());
     },
     onUpdate: (event) => {
       "worklet";
+      if (!fromEdge.get()) return;
       progress.set(Math.min(1, Math.max(0, dragStart.get() - event.translationX / width)));
     },
     onDeactivate: (event) => {
       "worklet";
+      if (!fromEdge.get()) return;
       const back =
         !event.canceled &&
         (event.translationX > width * BACK_RATIO || (event.translationX > 0 && event.velocityX > BACK_VELOCITY));

@@ -25,7 +25,7 @@ export default function OutputButton() {
       onPress={() => tapeMobileClient.showOutputSwitcher()}
       style={({ pressed }) => [styles.button, pressed && styles.pressed]}
     >
-      <SharedIcon name="speaker" size={22} color={colors.secondary} />
+      <SharedIcon name="speaker" size={18} color={colors.secondary} />
     </Pressable>
   );
 }

@@ -14,19 +14,24 @@ const PALETTE_LIMIT: usize = 64;
 /// Record a clicked search item and refresh the palette history.
 pub(crate) async fn record_history(state: &AppState, item: SearchItem) -> Result<(), AppError> {
     state.library.catalog.record_search_history(&item).await?;
-    state.projections().refresh_search_history();
+    state.projections().refresh_search();
     Ok(())
 }
 
 /// Clear this device's search history and refresh the palette history.
 pub(crate) async fn clear_history(state: &AppState) -> Result<(), AppError> {
     state.library.catalog.clear_search_history().await?;
-    state.projections().refresh_search_history();
+    state.projections().refresh_search();
     Ok(())
 }
 
-/// Reload recent search history and publish it without re-running FTS.
-pub(crate) async fn refresh_history(state: &AppState) -> Result<(), AppError> {
+/// Search the text shown again (its results say what is on this device),
+/// or, with no text, reload the recent history alone.
+pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
+    let query = state.search_palette.read(|palette| palette.query.clone());
+    if !query.is_empty() {
+        return palette(state, query).await;
+    }
     let recent = state.library.catalog.search_history().await?;
     let history = to_view_models(&state.library, recent).await?;
     let mut next = state.search_palette.read(Clone::clone);
@@ -61,12 +66,16 @@ async fn to_view_models(
     if hits.is_empty() {
         return Ok(Vec::new());
     }
-    let covers = hits.iter().filter_map(|hit| match hit {
-        SearchResult::Album(album) => album.cover_art.as_ref(),
-        SearchResult::Track(track) => track.cover_art.as_ref(),
-        SearchResult::Artist(_) => None,
-    });
-    let local = library.local_files(covers).await?;
+    // The covers, and the tracks' audio files: what of them is on this device.
+    let files = hits
+        .iter()
+        .flat_map(|hit| match hit {
+            SearchResult::Album(album) => [album.cover_art.as_ref(), None],
+            SearchResult::Track(track) => [track.cover_art.as_ref(), Some(&track.blob_id)],
+            SearchResult::Artist(_) => [None, None],
+        })
+        .flatten();
+    let local = library.local_files(files).await?;
     let artwork = |blob: Option<&tape_core::BlobId>, edge_px: u32| {
         library.artwork_path_for_view(blob, local.path(blob), edge_px)
     };
@@ -85,6 +94,7 @@ async fn to_view_models(
                 artwork_path: artwork(album.cover_art.as_ref(), ALBUM_ARTWORK_EDGE_PX),
             }),
             SearchResult::Track(track) => SearchResultViewModel::Track(SearchTrackViewModel {
+                local: local.path(Some(&track.blob_id)).is_some(),
                 id: track.id,
                 title: track.title,
                 artist: track.artist,

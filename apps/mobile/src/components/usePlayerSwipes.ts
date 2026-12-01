@@ -21,9 +21,8 @@ const CLOSE_VELOCITY = 900;
 const RUBBER_BAND = 0.3;
 const SLIDE_MS = 180;
 /**
- * The spring that takes the covers or the page back where they were:
- * critically damped (damping = 2√stiffness), so it lands without passing
- * its place and coming back.
+ * The spring that takes the covers or the page back where they were,
+ * clamped: it lands without passing its place and coming back.
  */
 const SETTLE = { stiffness: 220, damping: 30, overshootClamping: true };
 const AXIS_NONE = 0;

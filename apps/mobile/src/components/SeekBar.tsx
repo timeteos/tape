@@ -200,8 +200,16 @@ export default function SeekBar({ player }: { player: PlayerDto }) {
   );
 }
 
+/** The slider's touch area, and the line of the times under it. */
+const TOUCH_HEIGHT = 40;
+const TIME_LINE = 16;
+/** Its height, for Now playing to lay out around it. */
+export const SEEK_HEIGHT = TOUCH_HEIGHT + TIME_LINE;
+/** How far under its top the thumb shows: the rest of the touch area is empty. */
+export const SEEK_INSET = (TOUCH_HEIGHT - THUMB) / 2;
+
 const useStyles = makeStyles((colors) => ({
-  touch: { height: 40, justifyContent: "center" },
+  touch: { height: TOUCH_HEIGHT, justifyContent: "center" },
   track: {
     height: 4,
     borderRadius: 2,
@@ -221,6 +229,7 @@ const useStyles = makeStyles((colors) => ({
   time: {
     color: colors.muted,
     fontSize: 12,
+    lineHeight: TIME_LINE,
     fontFamily: fonts.mono,
     fontVariant: ["tabular-nums"],
   },

@@ -24,6 +24,7 @@ import type { CatalogPageTarget } from "./CatalogPage";
 import PlayerClose, { PLAYER_TOP_HEIGHT } from "./PlayerClose";
 import Fade from "./Fade";
 import SharedIcon from "./SharedIcon";
+import SwipeRow from "./SwipeRow";
 import Transport from "./Transport";
 import { fonts, makeStyles, useColors } from "./theme";
 
@@ -811,6 +812,11 @@ const TracklistRow = React.memo(
       ...(!current ? [{ name: "remove", label: "Remove from tracklist" }] : []),
     ];
     return (
+      // A swipe to the left removes the row; the one playing stays.
+      <SwipeRow
+        onRemove={current || gap ? undefined : () => onRemove(version, entry.position)}
+        resetKey={`${version}:${entry.position}:${entry.id}`}
+      >
       <View style={[styles.row, current && styles.rowCurrent]}>
         {gap ? <View style={styles.gap} /> : null}
         {/* Kept while the row is a gap: the finger that holds a row holds this
@@ -861,6 +867,7 @@ const TracklistRow = React.memo(
           <RowBody entry={entry} role={role} paused={paused} />
         </Pressable>
       </View>
+      </SwipeRow>
     );
   },
   (prev, next) =>
@@ -1103,9 +1110,10 @@ const useStyles = makeStyles((colors) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  // As high as the header: a touch is not taken outside it.
   headerButton: {
     width: 44,
-    height: 44,
+    height: PLAYER_TOP_HEIGHT,
     alignItems: "center",
     justifyContent: "center",
   },
