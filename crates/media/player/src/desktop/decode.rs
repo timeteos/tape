@@ -2,14 +2,12 @@ use std::{collections::VecDeque, fs::File};
 
 use rubato::{FftFixedInOut, Resampler};
 use symphonia::core::{
-    audio::SampleBuffer,
-    codecs::{Decoder, DecoderOptions},
-    errors::Error,
-    formats::{FormatOptions, FormatReader, SeekMode, SeekTo},
+    audio::{Channels, Position},
+    codecs::audio::{AudioDecoder, AudioDecoderOptions},
+    formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType, probe::Hint},
     io::MediaSourceStream,
     meta::MetadataOptions,
-    probe::Hint,
-    units::{Time, TimeBase},
+    units::{TimeBase, Timestamp},
 };
 
 use crate::Item;
@@ -19,9 +17,10 @@ pub(super) struct Audio {
     #[cfg(test)]
     pub(super) panic_on_decode: bool,
     format: Box<dyn FormatReader>,
-    decoder: Box<dyn Decoder>,
+    decoder: Box<dyn AudioDecoder>,
     track: u32,
     time_base: TimeBase,
+    start_ts: Timestamp,
     duration_ts: Option<u64>,
     source_skip: usize,
     source_rate: u32,
@@ -43,24 +42,25 @@ impl Audio {
         if let Some(ext) = item.path.extension().and_then(|e| e.to_str()) {
             hint.with_extension(ext);
         }
-        let probed = symphonia::default::get_probe()
-            .format(
+        let format = symphonia::default::get_probe()
+            .probe(
                 &hint,
                 MediaSourceStream::new(Box::new(file), Default::default()),
-                &FormatOptions {
-                    enable_gapless: true,
-                    ..Default::default()
-                },
-                &MetadataOptions::default(),
+                FormatOptions::default(),
+                MetadataOptions::default(),
             )
             .map_err(|e| e.to_string())?;
-        let track = probed.format.default_track().ok_or("no audio track")?;
-        let source_rate = track
+        let track = format
+            .default_track(TrackType::Audio)
+            .ok_or("no audio track")?;
+        let params = track
             .codec_params
-            .sample_rate
-            .ok_or("missing sample rate")?;
+            .as_ref()
+            .and_then(|params| params.audio())
+            .ok_or("missing audio codec parameters")?;
+        let source_rate = params.sample_rate.ok_or("missing sample rate")?;
         let decoder = symphonia::default::get_codecs()
-            .make(&track.codec_params, &DecoderOptions::default())
+            .make_audio_decoder(params, &AudioDecoderOptions::default())
             .map_err(|e| e.to_string())?;
         let resampler = if source_rate != rate {
             Some(
@@ -72,18 +72,18 @@ impl Audio {
         };
         let skip = resampler.as_ref().map_or(0, |r| r.output_delay());
         let time_base = track
-            .codec_params
             .time_base
-            .unwrap_or(TimeBase::new(1, source_rate));
-        let duration_ts = track.codec_params.n_frames;
+            .or_else(|| TimeBase::try_from_recip(source_rate))
+            .ok_or("invalid sample rate")?;
         let mut audio = Self {
             #[cfg(test)]
             panic_on_decode: false,
             track: track.id,
-            format: probed.format,
+            start_ts: track.start_ts,
+            duration_ts: track.duration.map(|duration| duration.get()),
+            format,
             decoder,
             time_base,
-            duration_ts,
             source_skip: 0,
             source_rate,
             rate,
@@ -110,25 +110,21 @@ impl Audio {
         assert!(!self.panic_on_decode, "injected decoder panic");
         // Convert with integers first. A float round-trip through seconds
         // can otherwise move an exact PCM seek back by one sample.
-        let target = (frame as u128 * u128::from(self.time_base.denom)
-            / (u128::from(self.rate) * u128::from(self.time_base.numer)))
+        let target = (frame as u128 * u128::from(self.time_base.denom.get())
+            / (u128::from(self.rate) * u128::from(self.time_base.numer.get())))
         .min(u128::from(u64::MAX)) as u64;
         let target = self
             .duration_ts
             .map_or(target, |duration| target.min(duration));
-        let ticks = u128::from(target) * u128::from(self.time_base.numer);
-        let denominator = u128::from(self.time_base.denom);
-        let time = Time::new(
-            (ticks / denominator) as u64,
-            (ticks % denominator) as f64 / f64::from(self.time_base.denom),
-        );
+        let absolute =
+            (i128::from(self.start_ts.get()) + i128::from(target)).min(i128::from(i64::MAX)) as i64;
         let reached = self
             .format
             .seek(
                 SeekMode::Accurate,
-                SeekTo::Time {
-                    time,
-                    track_id: Some(self.track),
+                SeekTo::Timestamp {
+                    ts: Timestamp::new(absolute),
+                    track_id: self.track,
                 },
             )
             .map_err(|e| e.to_string())?;
@@ -137,8 +133,12 @@ impl Audio {
             resampler.reset();
         }
         self.skip = self.resampler.as_ref().map_or(0, |r| r.output_delay());
-        self.source_skip =
-            self.timestamp_frames(target.saturating_sub(reached.actual_ts), self.source_rate);
+        // The decoder trims any preroll before the playable start.
+        let actual = reached.actual_ts.max(self.start_ts);
+        self.source_skip = self.timestamp_frames(
+            (i128::from(absolute) - i128::from(actual.get())).max(0) as u64,
+            self.source_rate,
+        );
         for channel in &mut self.input {
             channel.clear();
         }
@@ -149,8 +149,8 @@ impl Audio {
         Ok(self.timestamp_frames(target, self.rate))
     }
     fn timestamp_frames(&self, ts: u64, rate: u32) -> usize {
-        (u128::from(ts) * u128::from(self.time_base.numer) * u128::from(rate)
-            / u128::from(self.time_base.denom))
+        (u128::from(ts) * u128::from(self.time_base.numer.get()) * u128::from(rate)
+            / u128::from(self.time_base.denom.get()))
         .min(usize::MAX as u128) as usize
     }
     pub fn buffered_samples(&self) -> usize {
@@ -172,27 +172,31 @@ impl Audio {
             .as_ref()
             .map_or(1024, |r| r.input_frames_next());
         while !self.eof && self.input[0].len() < needed {
-            let packet = match self.format.next_packet() {
-                Ok(packet) => packet,
-                Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    self.eof = true;
-                    break;
-                }
-                Err(e) => return Err(e.to_string()),
+            let Some(packet) = self.format.next_packet().map_err(|e| e.to_string())? else {
+                self.eof = true;
+                break;
             };
-            if packet.track_id() != self.track {
+            if packet.track_id != self.track {
                 continue;
             }
             let decoded = self.decoder.decode(&packet).map_err(|e| e.to_string())?;
-            if decoded.spec().rate != self.source_rate {
+            if decoded.spec().rate() != self.source_rate {
                 return Err("sample rate changed within track".into());
             }
-            let layout = decoded.spec().channels;
-            let source_channels = layout.count();
-            let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
-            buffer.copy_interleaved_ref(decoded);
+            let channels = decoded.spec().channels();
+            let source_channels = channels.count();
+            let layout = match channels {
+                Channels::Positioned(positions) => *positions,
+                _ => Position::from_count(source_channels as u32)
+                    .ok_or("unsupported channel layout")?,
+            };
+            if source_channels == 0 {
+                return Err("missing audio channels".into());
+            }
+            let mut buffer = Vec::new();
+            decoded.copy_to_vec_interleaved(&mut buffer);
             let mut mixed = vec![0.0; self.channels];
-            for frame in buffer.samples().chunks_exact(source_channels) {
+            for frame in buffer.chunks_exact(source_channels) {
                 if self.source_skip > 0 {
                     self.source_skip -= 1;
                     continue;

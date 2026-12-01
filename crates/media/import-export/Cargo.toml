@@ -12,5 +12,5 @@ tape-core.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
-symphonia = { version = "0.5.5", default-features = false, features = ["aac", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+symphonia = { workspace = true, features = ["aac", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 tempfile.workspace = true

@@ -16,7 +16,7 @@ mdns-sd = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 rtrb = { version = "0.3.6", optional = true }
 rubato = { version = "0.16.2", optional = true }
-symphonia = { version = "0.5.5", default-features = false, features = ["flac", "mp3", "aac", "alac", "isomp4", "wav", "pcm"], optional = true }
+symphonia = { workspace = true, features = ["flac", "mp3", "aac", "alac", "isomp4", "wav", "pcm"], optional = true }
 log.workspace = true
 serde.workspace = true
 tape-core.workspace = true

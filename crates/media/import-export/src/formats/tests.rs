@@ -203,35 +203,34 @@ fn a_file_cut_in_its_headers_is_refused_as_damaged() {
 /// The frames decoded and the sample rate (frames are `None` for Opus,
 /// which symphonia does not decode: only demuxed).
 fn decode(bytes: &[u8], extension: &str) -> (Option<u64>, u32) {
-    use symphonia::core::codecs::DecoderOptions;
-    use symphonia::core::errors::Error;
-    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
     use symphonia::core::io::MediaSourceStream;
     use symphonia::core::meta::MetadataOptions;
-    use symphonia::core::probe::Hint;
 
     let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
     let mut hint = Hint::new();
     hint.with_extension(extension);
     let mut reader = symphonia::default::get_probe()
-        .format(
+        .probe(
             &hint,
             stream,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
-        .unwrap_or_else(|error| panic!("{extension}: {error}"))
-        .format;
-    let track = reader.default_track().unwrap().clone();
-    let rate = track.codec_params.sample_rate.unwrap_or(48_000);
+        .unwrap_or_else(|error| panic!("{extension}: {error}"));
+    let track = reader.default_track(TrackType::Audio).unwrap().clone();
+    let params = track.codec_params.as_ref().unwrap().audio().unwrap();
+    let rate = params.sample_rate.unwrap_or(48_000);
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(false))
         .ok();
     let mut frames = 0;
     let mut packets = 0;
     loop {
         match reader.next_packet() {
-            Ok(packet) if packet.track_id() == track.id => {
+            Ok(Some(packet)) if packet.track_id == track.id => {
                 packets += 1;
                 if let Some(decoder) = decoder.as_mut() {
                     frames += decoder
@@ -240,10 +239,8 @@ fn decode(bytes: &[u8], extension: &str) -> (Option<u64>, u32) {
                         .frames() as u64;
                 }
             }
-            Ok(_) => {}
-            Err(Error::IoError(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-                break;
-            }
+            Ok(Some(_)) => {}
+            Ok(None) => break,
             Err(error) => panic!("{extension}: {error}"),
         }
     }

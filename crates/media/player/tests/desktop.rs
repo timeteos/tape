@@ -113,6 +113,42 @@ fn formats_and_rates() {
     }
 }
 #[test]
+fn mp3_decodes_an_empty_channel_at_the_end_of_main_data() {
+    // MPEG-1 Layer III stereo at 320 kbps. The first three channel/granule
+    // lengths exhaust the main data (4092 + 3300 + 672 bits), and the last
+    // channel has zero bits. Its offset is exactly at the end of the data.
+    let mut frame = [0xff; 1044];
+    frame[..36].copy_from_slice(&[
+        0xff, 0xfb, 0xe0, 0x40, 0x00, 0x00, 0x0f, 0xfc, 0x00, 0x4b, 0x80, 0x00, 0x00, 0x09, 0x9c,
+        0x80, 0x09, 0x70, 0x00, 0x00, 0x01, 0x0a, 0x80, 0x01, 0x2e, 0x00, 0x00, 0x00, 0x20, 0x00,
+        0x00, 0x25, 0xc0, 0x00, 0x00, 0x04,
+    ]);
+    let directory = tempfile::tempdir().unwrap();
+    let mut track = item(1, "empty-channel.mp3");
+    track.path = directory.path().join("empty-channel.mp3");
+    std::fs::write(&track.path, frame.repeat(3)).unwrap();
+
+    let mut engine = Engine::new(44_100, 2);
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 1,
+            items: vec![track],
+            current: 0,
+            if_playing: None,
+        },
+    );
+    let (samples, events, _) = drain(&mut engine);
+    assert_eq!(samples.len(), 3 * 1152 * 2, "{events:?}");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, PlayerEvent::Failed { .. }))
+    );
+}
+
+#[test]
 fn continuous_window() {
     let items = ["sine.flac", "sine.mp3", "sine.m4a", "sine.wav"]
         .iter()

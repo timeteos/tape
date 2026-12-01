@@ -97,6 +97,8 @@ directories = "6.0.0"
 gpui = { git = "https://github.com/zed-industries/zed", rev = "c4273271092b0287f7d181f616bd5171e0a2f70c" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "c4273271092b0287f7d181f616bd5171e0a2f70c", default-features = false, features = ["font-kit", "wayland"] }
 image = "0.25.10"
+# Pin the upstream #536 merge revision until a release includes both #528 and #536.
+symphonia = { git = "https://github.com/pdeljanov/Symphonia.git", rev = "ca710cc463f954f48a35109ad7c75858398fc996", default-features = false }
 lofty = "0.25.5"
 log = "0.4"
 mdns-sd = "0.21.6"
