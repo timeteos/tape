@@ -53,8 +53,13 @@ const OPEN_REMOVE = 2;
 const RUN_OUTER = 3;
 const REMOVE = 4;
 
-/** The row open on its buttons, if one is: opening another closes it. */
-let openRow: { owner: object; close: () => void } | null = null;
+/** The row open on its buttons, if one is, and its list: opening another closes it. */
+let openRow: { owner: object; list: string | undefined; close: () => void } | null = null;
+
+/** Closes the row open on its buttons if it is one of `list`'s: for a list put away. */
+export function closeSwipedRow(list: string) {
+  if (openRow?.list === list) openRow.close();
+}
 
 /**
  * A row that slides under the finger. To the right it uncovers `actions`:
@@ -71,11 +76,14 @@ export default function SwipeRow({
   actions = NONE,
   onRemove,
   resetKey,
+  list,
   children,
 }: {
   actions?: SwipeActions;
   onRemove?: () => void;
   resetKey: string;
+  /** The list the row is in, for `closeSwipedRow`. */
+  list?: string;
   children: ReactNode;
 }) {
   const styles = useStyles();
@@ -107,8 +115,8 @@ export default function SwipeRow({
   }, [x, closed]);
   const opened = useCallback(() => {
     setOpen(true);
-    openRow = { owner, close };
-  }, [owner, close]);
+    openRow = { owner, list, close };
+  }, [owner, list, close]);
   const claim = useCallback(() => {
     if (openRow != null && openRow.owner !== owner) openRow.close();
   }, [owner]);
