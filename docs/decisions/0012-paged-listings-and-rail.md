@@ -43,14 +43,15 @@ sequenceDiagram
     participant C as Catalog (SQL)
 
     U->>A: Show(RequestType) / SortAlbums
-    A->>C: count rows and totals
-    A->>C: rail query (one ordered pass, keeps 1 row in step)
-    A->>C: window query (LIMIT 1024 OFFSET 0)
-    A-->>U: view: total, totals, rail, rows 0..1024
+    A->>C: count rows ∥ totals (reuses totals on sort)
+    A->>C: window query (LIMIT 1024 OFFSET 0) ∥ rail query
+    A-->>U: view: total, totals, empty rail (if still running), rows 0..1024
+    C-->>A: rail ticks
+    A-->>U: same CatalogVersion + populated rail
     U->>U: scrolls to row 5,000
     U->>A: SetRange(4,488..5,512)
-    A->>C: window query only
-    A-->>U: same total, totals and rail; rows 4,488..5,512
+    A->>C: window query for uncovered slice only (reuses overlap)
+    A-->>U: same total, totals and rail; spliced rows 4,488..5,512
 ```
 
 ### The window

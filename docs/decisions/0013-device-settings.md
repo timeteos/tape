@@ -81,18 +81,27 @@ The stored text is an envelope:
 
 ### Edits
 
-Every edit goes through `Device::update_settings` as a closure that edits the
-current value. Settings commands carry a `DeviceSettingsChange` (such as
-`SetTheme` or `SetTrackColumn`), which the controller applies to
-`DeviceSettings`. Internal callers use methods on `DeviceSettings` to edit
-listings and automatic download choices. `Device::update_settings`:
+Every edit goes through `Device` as a closure that edits the current value.
+Settings commands carry a `DeviceSettingsChange` (such as `SetTheme` or
+`SetTrackColumn`), which the controller applies via `Device::update_settings`.
+Internal callers use `Device::update_settings` when they wait for durability
+(automatic downloads, leaving a library), and `Device::edit_settings` for
+high-frequency navigation preferences (All Music grouping and listing sorts) so
+view switches and sorts update `CatalogState` immediately without blocking on a
+disk fsync.
 
-1. takes `Device::settings_write`, so edits run one at a time;
-2. applies the change to the current settings;
-3. writes the whole value to the device database;
-4. publishes it on the `device.settings` runtime node;
-5. returns the settings before and after, for callers that react to a
-   difference (notifications turned off, a new margin).
+- `Device::update_settings`:
+  1. takes `Device::settings_write`, so disk writes run one at a time;
+  2. applies the edit to the last durable settings;
+  3. writes the whole value to the device database (a failed write leaves the
+     durable value untouched so rejected edits never leak into later saves);
+  4. publishes it on `device.settings` and returns `(before, after)`.
+- `Device::edit_settings`:
+  1. records the edit on the in-memory requested snapshot (read by catalog
+     navigation and library startup) and queues it for a background coalescing
+     writer under the same `settings_write` lock;
+  2. on shutdown, intake closes and queued edits flush alongside playback
+     shutdown.
 
 An edit names one field rather than carrying a whole value. Two quick clicks
 (two columns hidden in a row, a sort changed while a tag is ticked) then
