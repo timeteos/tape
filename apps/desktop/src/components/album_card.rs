@@ -277,7 +277,7 @@ impl Element for GridAlbumCardContent {
         cx: &mut App,
     ) {
         let t = theme();
-        let radius = rems(0.125).to_pixels(window.rem_size());
+        let radius = rems(0.25).to_pixels(window.rem_size());
         if self.selected {
             rounded_fill(
                 bounds.dilate(px(SELECTED_DILATE)),

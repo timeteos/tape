@@ -876,11 +876,8 @@ async fn track_rows(
     marks: &DownloadMarks,
     rows: Vec<CatalogTrackRow>,
 ) -> AppResult<Vec<TrackRowViewModel>> {
-    let blobs = rows.iter().filter_map(|row| row.blob_id).collect();
-    let read = library.clone();
-    let holders = tokio::spawn(async move { reported_for(&read, blobs).await });
     let local = local_files(library, &rows).await?;
-    let reported = join_task(holders).await?;
+    let reported = reported_on(library, &rows, &local).await;
     let mut artwork = library.artwork_lookup(TRACK_ARTWORK_EDGE_PX);
     Ok(rows
         .into_iter()

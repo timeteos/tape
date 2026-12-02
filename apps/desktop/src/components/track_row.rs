@@ -690,7 +690,7 @@ pub(crate) fn rounded_fill(
 pub(crate) fn paint_note_bg(bounds: Bounds<Pixels>, window: &mut Window) {
     rounded_fill(
         bounds,
-        rems(0.125).to_pixels(window.rem_size()),
+        rems(0.25).to_pixels(window.rem_size()),
         theme().artwork_fallback_bg,
         window,
     );

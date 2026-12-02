@@ -96,3 +96,12 @@ fn a_scrub_jumps_again_only_to_another_tick() {
     jump.to(px(110.), px(200.), &state);
     assert_eq!(scroll.first_visible(), 55);
 }
+
+#[test]
+fn hit_bounds_cover_the_top_and_bottom_ticks() {
+    let rail = Bounds::new(point(px(10.), px(100.)), size(HIT_WIDTH, px(200.)));
+    let hit = hit_bounds(rail);
+    assert!(hit.contains(&point(px(15.), px(100.) - TICK_HEIGHT / 2.)));
+    assert!(hit.contains(&point(px(15.), px(300.) + TICK_HEIGHT / 2.)));
+    assert!(!hit.contains(&point(px(15.), px(100.) - HIT_PAD_Y - px(1.))));
+}

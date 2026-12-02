@@ -79,6 +79,22 @@ impl Catalog {
         Ok(files.into_iter().map(|(id, f)| (ArtistId(id), f)).collect())
     }
 
+    async fn has_active_transfers(&self) -> Result<bool, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                "SELECT EXISTS(SELECT 1 FROM downloading) OR EXISTS(SELECT 1 FROM pending_downloads)",
+                (),
+            )
+            .await?;
+        let active: i64 = match rows.next().await? {
+            Some(row) => row.get(0)?,
+            None => 0,
+        };
+        Ok(active != 0)
+    }
+
     async fn materialized_files_by(
         &self,
         view: &str,
@@ -87,22 +103,34 @@ impl Catalog {
     ) -> Result<HashMap<String, CollectionFiles>, CatalogError> {
         ids.sort_unstable();
         ids.dedup();
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let active_transfers = self.has_active_transfers().await?;
         let mut found = HashMap::new();
         for chunk in ids.chunks(400) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
-            let sql = format!(
-                "SELECT files.id, files.tracks, files.local_tracks, d.n, p.n, files.bytes, files.local_bytes
-                 FROM {view} AS files
-                 LEFT JOIN (
-                    SELECT tracks.{track_key} AS id, COUNT(*) AS n {DL_FROM}
-                    GROUP BY tracks.{track_key}
-                 ) AS d ON d.id = files.id
-                 LEFT JOIN (
-                    SELECT tracks.{track_key} AS id, COUNT(*) AS n {PENDING_FROM}
-                    GROUP BY tracks.{track_key}
-                 ) AS p ON p.id = files.id
-                 WHERE files.id IN ({placeholders})"
-            );
+            let sql = if active_transfers {
+                format!(
+                    "SELECT files.id, files.tracks, files.local_tracks, d.n, p.n, files.bytes, files.local_bytes
+                     FROM {view} AS files
+                     LEFT JOIN (
+                        SELECT tracks.{track_key} AS id, COUNT(*) AS n {DL_FROM}
+                        GROUP BY tracks.{track_key}
+                     ) AS d ON d.id = files.id
+                     LEFT JOIN (
+                        SELECT tracks.{track_key} AS id, COUNT(*) AS n {PENDING_FROM}
+                        GROUP BY tracks.{track_key}
+                     ) AS p ON p.id = files.id
+                     WHERE files.id IN ({placeholders})"
+                )
+            } else {
+                format!(
+                    "SELECT id, tracks, local_tracks, 0, 0, bytes, local_bytes
+                     FROM {view}
+                     WHERE id IN ({placeholders})"
+                )
+            };
             let mut rows = self
                 .inner
                 .readers

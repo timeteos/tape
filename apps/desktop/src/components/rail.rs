@@ -205,7 +205,8 @@ impl Rail<'_> {
                             point(bounds.left(), area.origin.y + top),
                             size(HIT_WIDTH, height),
                         );
-                        let hitbox = window.insert_hitbox(rail_bounds, HitboxBehavior::Normal);
+                        let hitbox =
+                            window.insert_hitbox(hit_bounds(rail_bounds), HitboxBehavior::Normal);
                         let first = scroll.first_visible();
                         let current = current_tick(first, step, count);
                         let pointer = prepaint_state.0.hover.get().map(|y| y - rail_bounds.top());
@@ -301,7 +302,14 @@ impl Rail<'_> {
                                 },
                             ));
                         }
-                        listeners(window, &state, &jump, frame.rail_bounds, notify_id);
+                        listeners(
+                            window,
+                            &state,
+                            &jump,
+                            frame.rail_bounds,
+                            frame.hitbox,
+                            notify_id,
+                        );
                     },
                 )
                 .absolute()
@@ -311,21 +319,37 @@ impl Rail<'_> {
     }
 }
 
-/// The mouse handlers of the rail, whose bounds are `bounds`.
+/// Extra vertical hit margin above the first tick and below the last tick so
+/// clicking directly on the top or bottom tick always registers.
+const HIT_PAD_Y: Pixels = px(4.);
+
+fn hit_bounds(rail_bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(
+        point(rail_bounds.left(), rail_bounds.top() - HIT_PAD_Y),
+        size(
+            rail_bounds.size.width,
+            rail_bounds.size.height + HIT_PAD_Y * 2.,
+        ),
+    )
+}
+
+/// The mouse handlers of the rail, whose tick bounds are `bounds`.
 fn listeners(
     window: &mut Window,
     state: &RailState,
     jump: &Jump,
     bounds: Bounds<Pixels>,
+    hitbox: Hitbox,
     notify_id: EntityId,
 ) {
     // Press on the rail: jump, and start scrubbing.
     let (state_down, jump_down) = (state.clone(), jump.clone());
+    let hitbox_down = hitbox.clone();
     window.on_mouse_event(
-        move |event: &MouseDownEvent, phase: DispatchPhase, _: &mut Window, cx: &mut App| {
+        move |event: &MouseDownEvent, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
             if phase == DispatchPhase::Bubble
                 && event.button == MouseButton::Left
-                && bounds.contains(&event.position)
+                && hitbox_down.is_hovered(window)
             {
                 state_down.0.scrubbing.set(true);
                 state_down.0.hover.set(Some(event.position.y));
@@ -342,8 +366,9 @@ fn listeners(
     );
     // Move: hover, and while scrubbing jump, even off the rail.
     let (state_move, jump_move) = (state.clone(), jump.clone());
+    let hitbox_move = hitbox.clone();
     window.on_mouse_event(
-        move |event: &MouseMoveEvent, phase: DispatchPhase, _: &mut Window, cx: &mut App| {
+        move |event: &MouseMoveEvent, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
             if phase != DispatchPhase::Bubble {
                 return;
             }
@@ -355,7 +380,7 @@ fn listeners(
                     &state_move,
                 );
             }
-            let hover = (scrubbing || bounds.contains(&event.position)).then_some(event.position.y);
+            let hover = (scrubbing || hitbox_move.is_hovered(window)).then_some(event.position.y);
             if hover.is_some() || state_move.0.hover.get().is_some() {
                 state_move.0.hover.set(hover);
                 cx.notify(notify_id);
@@ -365,13 +390,13 @@ fn listeners(
     // Release: end the scrub.
     let state_up = state.clone();
     window.on_mouse_event(
-        move |event: &MouseUpEvent, phase: DispatchPhase, _: &mut Window, cx: &mut App| {
+        move |event: &MouseUpEvent, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
             if phase == DispatchPhase::Bubble
                 && event.button == MouseButton::Left
                 && state_up.0.scrubbing.take()
             {
                 state_up.0.last_scrub_tick.set(None);
-                if !bounds.contains(&event.position) {
+                if !hitbox.is_hovered(window) {
                     state_up.0.hover.set(None);
                 }
                 cx.notify(notify_id);
