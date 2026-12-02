@@ -58,7 +58,7 @@ pub(crate) async fn set_library(state: &AppState, keep: bool) -> AppResult<()> {
 
 async fn update_preferences(
     state: &AppState,
-    edit: impl FnOnce(&mut DeviceSettings, &LibraryId),
+    edit: impl Fn(&mut DeviceSettings, &LibraryId),
 ) -> AppResult<()> {
     let forgotten = state.auto_download.preferences.lock().await;
     if *forgotten {

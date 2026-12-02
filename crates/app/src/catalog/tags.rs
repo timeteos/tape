@@ -247,7 +247,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
     let request = state
         .catalog_state
         .read(|catalog| catalog.library.request());
-    let settings = state.device.requested_settings();
+    let settings = state.device.settings.current();
     let group = settings.all_music_group_by;
     if let Some(resolved) = state
         .tags

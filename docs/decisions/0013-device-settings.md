@@ -92,15 +92,13 @@ disk fsync.
 
 - `Device::update_settings`:
   1. takes `Device::settings_write`, so disk writes run one at a time;
-  2. applies the edit to the last durable settings;
-  3. writes the whole value to the device database (a failed write leaves the
-     durable value untouched so rejected edits never leak into later saves);
-  4. publishes it on `device.settings` and returns `(before, after)`.
+  2. applies the edit to a clone of `device.settings` and writes the whole value
+     to the device database (a failed write leaves `device.settings` untouched);
+  3. applies the edit to `device.settings` and returns `(before, after)`.
 - `Device::edit_settings`:
-  1. records the edit on the in-memory requested snapshot (read by catalog
-     navigation and library startup) and queues it for a background coalescing
-     writer under the same `settings_write` lock;
-  2. on shutdown, intake closes and queued edits flush alongside playback
+  1. optimistically updates `device.settings` in memory and spawns a background
+     write under `settings_write` (saving the latest `device.settings`);
+  2. on shutdown, any in-flight optimistic write is awaited alongside playback
      shutdown.
 
 An edit names one field rather than carrying a whole value. Two quick clicks

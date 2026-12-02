@@ -12,7 +12,8 @@ use tape_network::discovery::{Discovery, DiscoveryConfig};
 use tape_network::identity::Identity;
 use tape_network::lan::{LanConfig, LanNetwork, Peers};
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex, Notify, broadcast};
+use tokio::sync::{Mutex, broadcast};
+use tokio::task::JoinHandle;
 
 use crate::devices::device_name::DeviceName;
 use crate::devices::sync::{AppPeers, MAX_ADDRESSES};
@@ -22,36 +23,6 @@ use crate::store::ConfigStore;
 use crate::{
     AppError, AppResult, DeviceSettings, LibraryStorageService, TapeAppConfig, TapeAppServices,
 };
-
-type CoalescedEdit = Box<dyn Fn(&mut DeviceSettings) + Send>;
-
-struct SettingsState {
-    durable: DeviceSettings,
-    coalesced: Vec<CoalescedEdit>,
-    requested: DeviceSettings,
-    closed: bool,
-    last_coalesced_error: Option<String>,
-}
-
-impl SettingsState {
-    fn new(durable: DeviceSettings) -> Self {
-        Self {
-            requested: durable.clone(),
-            durable,
-            coalesced: Vec::new(),
-            closed: false,
-            last_coalesced_error: None,
-        }
-    }
-
-    fn recompute_requested(&mut self) {
-        let mut next = self.durable.clone();
-        for edit in &self.coalesced {
-            edit(&mut next);
-        }
-        self.requested = next;
-    }
-}
 
 pub(crate) struct Device {
     /// This device's key pair: who it is to the other devices.
@@ -65,9 +36,8 @@ pub(crate) struct Device {
     pub(crate) settings: RuntimeNode<DeviceSettings>,
     /// Serializes disk writes of `DeviceSettings` (ADR 0013).
     settings_write: Arc<Mutex<()>>,
-    /// Durable snapshot plus coalesced navigation edits awaiting persistence.
-    settings_state: Arc<StdMutex<SettingsState>>,
-    settings_wake: Arc<Notify>,
+    /// Latest optimistic background write, awaited on shutdown.
+    settings_task: StdMutex<Option<JoinHandle<()>>>,
     /// Each change of a `downloading` row of the device storage (ADR 0005):
     /// the open library's table and its file reports (ADR 0001, section 4,
     /// `AcquiredFile`) follow them.
@@ -139,37 +109,14 @@ impl Device {
             // Nothing else settles the files a stopped run was writing.
             crate::files::imports::settle_leftovers(&store.files).await;
         }
-        let settings_write = Arc::new(Mutex::new(()));
-        let settings_state = Arc::new(StdMutex::new(SettingsState::new(settings.current())));
-        let settings_wake = Arc::new(Notify::new());
-        let write_store = store.clone();
-        let write_settings = settings.clone();
-        let write_lock = settings_write.clone();
-        let write_state = settings_state.clone();
-        let wake = settings_wake.clone();
-        tokio::spawn(async move {
-            loop {
-                wake.notified().await;
-                let _ =
-                    flush_coalesced(&write_store, &write_settings, &write_lock, &write_state).await;
-                let done = {
-                    let state = write_state.lock().unwrap_or_else(|e| e.into_inner());
-                    state.closed && state.coalesced.is_empty()
-                };
-                if done {
-                    break;
-                }
-            }
-        });
         Ok(Self {
             identity,
             name: DeviceName::new(name, services.device_name.clone()),
             name_refresh: Mutex::default(),
             store,
             settings,
-            settings_write,
-            settings_state,
-            settings_wake,
+            settings_write: Arc::new(Mutex::new(())),
+            settings_task: StdMutex::new(None),
             row_changes,
             pending_downloads,
             network,
@@ -177,138 +124,47 @@ impl Device {
         })
     }
 
-    /// Schedule persistence for non-blocking navigation preferences. Queued
-    /// edits coalesce into one disk write and never block callers.
-    pub(crate) fn edit_settings(&self, edit: impl Fn(&mut DeviceSettings) + Send + 'static) {
-        let mut state = self
-            .settings_state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if state.closed {
-            return;
-        }
-        edit(&mut state.requested);
-        state.coalesced.push(Box::new(edit));
-        drop(state);
-        self.settings_wake.notify_one();
-    }
-
-    /// Catalog navigation and startup see the latest requested preferences even
-    /// while a disk write is still in flight.
-    pub(crate) fn requested_settings(&self) -> DeviceSettings {
-        self.settings_state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .requested
-            .clone()
+    /// Optimistically update navigation preferences in memory and persist them
+    /// in the background so view and sort clicks never block on disk fsync.
+    pub(crate) fn edit_settings(&self, edit: impl FnOnce(&mut DeviceSettings)) {
+        self.settings.update(edit);
+        let store = self.store.clone();
+        let settings = self.settings.clone();
+        let lock = self.settings_write.clone();
+        let handle = tokio::spawn(async move {
+            let _guard = lock.lock().await;
+            let latest = settings.current();
+            if let Err(error) = store.set_device_settings(&latest).await {
+                log::warn!("could not save device settings: {error}");
+            }
+        });
+        *self.settings_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
     }
 
     /// Apply a settings edit and wait until it has reached disk. A failed write
-    /// leaves durable settings unchanged and never leaks into a later save.
+    /// leaves `self.settings` unchanged so it never leaks into a later save.
     pub(crate) async fn update_settings(
         &self,
-        edit: impl FnOnce(&mut DeviceSettings),
+        edit: impl Fn(&mut DeviceSettings),
     ) -> AppResult<(DeviceSettings, DeviceSettings)> {
         let _guard = self.settings_write.lock().await;
-        let (previous, next) = {
-            let state = self
-                .settings_state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if state.closed {
-                return Err(AppError::Failed("settings writer closed".to_owned()));
-            }
-            let previous = state.durable.clone();
-            let mut next = previous.clone();
-            edit(&mut next);
-            (previous, next)
-        };
+        let previous = self.settings.current();
+        let mut next = previous.clone();
+        edit(&mut next);
         self.store.set_device_settings(&next).await?;
-        let has_coalesced = {
-            let mut state = self
-                .settings_state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            state.durable = next.clone();
-            state.recompute_requested();
-            !state.coalesced.is_empty()
-        };
-        self.settings.publish(next.clone());
-        if has_coalesced {
-            self.settings_wake.notify_one();
-        }
+        self.settings.update(&edit);
         Ok((previous, next))
     }
 
-    /// Close settings intake and flush any queued edits to disk, reporting if
-    /// the final coalesced write failed.
-    pub(crate) async fn close_and_flush_settings(&self) -> AppResult<()> {
-        {
-            let mut state = self
-                .settings_state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            state.closed = true;
-        }
-        self.settings_wake.notify_one();
-        let _guard = self.settings_write.lock().await;
-        flush_coalesced_locked(&self.store, &self.settings, &self.settings_state).await?;
-        let error = self
-            .settings_state
+    /// Wait for the latest optimistic settings write to finish before exit.
+    pub(crate) async fn flush_settings(&self) {
+        let handle = self
+            .settings_task
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .last_coalesced_error
             .take();
-        if let Some(error) = error {
-            return Err(AppError::Failed(error));
-        }
-        Ok(())
-    }
-}
-
-async fn flush_coalesced(
-    store: &ConfigStore,
-    settings: &RuntimeNode<DeviceSettings>,
-    write_lock: &Mutex<()>,
-    state_lock: &StdMutex<SettingsState>,
-) -> AppResult<()> {
-    let _guard = write_lock.lock().await;
-    flush_coalesced_locked(store, settings, state_lock).await
-}
-
-async fn flush_coalesced_locked(
-    store: &ConfigStore,
-    settings: &RuntimeNode<DeviceSettings>,
-    state_lock: &StdMutex<SettingsState>,
-) -> AppResult<()> {
-    let next = {
-        let mut state = state_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if state.coalesced.is_empty() {
-            return Ok(());
-        }
-        state.last_coalesced_error = None;
-        let batch = std::mem::take(&mut state.coalesced);
-        let mut next = state.durable.clone();
-        for edit in &batch {
-            edit(&mut next);
-        }
-        next
-    };
-    match store.set_device_settings(&next).await {
-        Ok(()) => {
-            let mut state = state_lock.lock().unwrap_or_else(|e| e.into_inner());
-            state.durable = next.clone();
-            state.recompute_requested();
-            drop(state);
-            settings.publish(next);
-            Ok(())
-        }
-        Err(error) => {
-            log::warn!("could not save device settings: {error}");
-            let mut state = state_lock.lock().unwrap_or_else(|e| e.into_inner());
-            state.recompute_requested();
-            state.last_coalesced_error = Some(error.to_string());
-            Err(error)
+        if let Some(handle) = handle {
+            let _ = handle.await;
         }
     }
 }

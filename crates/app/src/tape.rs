@@ -181,13 +181,8 @@ impl TapeAppInner {
                 let device = state.device.clone();
                 let finished = state.start_shutdown(&self.runtime, deadline);
                 run_on_runtime(&self.runtime, deadline, async move {
-                    let (shutdown_ok, flush_res) = tokio::join!(
-                        wait_for_shutdown(finished),
-                        device.close_and_flush_settings()
-                    );
-                    if let Err(error) = flush_res {
-                        log::warn!("failed to flush device settings on shutdown: {error}");
-                    }
+                    let (shutdown_ok, ()) =
+                        tokio::join!(wait_for_shutdown(finished), device.flush_settings());
                     shutdown_ok
                 });
                 if let Some(network) = &state.device.network {
@@ -201,12 +196,8 @@ impl TapeAppInner {
                 state.close();
                 let device = state.device;
                 run_on_runtime(&self.runtime, deadline, async move {
-                    if let Err(error) = device.close_and_flush_settings().await {
-                        log::warn!("failed to flush device settings on shutdown: {error}");
-                        false
-                    } else {
-                        true
-                    }
+                    device.flush_settings().await;
+                    true
                 });
             }
             TapeState::Loading | TapeState::Error(_) => {}
@@ -492,7 +483,7 @@ impl TapeApp {
         ));
         let state = AppState::new(library, playback, device, notifications);
         // Compute the first catalog view before publishing the session.
-        let settings = state.device.requested_settings();
+        let settings = state.device.settings.current();
         let request = if self.inner.config.opens_on_home {
             crate::RequestType::Home
         } else {

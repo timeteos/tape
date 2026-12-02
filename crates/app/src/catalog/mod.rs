@@ -123,7 +123,7 @@ fn is_one_tag(selected_tags: Option<&[TagId]>) -> bool {
 }
 
 fn show(state: &AppState, request: RequestType) {
-    let settings = state.device.requested_settings();
+    let settings = state.device.settings.current();
     let group = settings.all_music_group_by;
     let view = state
         .tags
