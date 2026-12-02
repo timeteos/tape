@@ -252,9 +252,14 @@ impl Element for TrackRowElement {
                     Some(ContentMask { bounds: visible }),
                 );
             }
-            self.frame
-                .input
-                .prepaint_tooltip(&track.id, status_bounds, &self.status, window, cx);
+            self.frame.input.prepaint_tooltip(
+                &track.id,
+                status_bounds.intersect(&visible),
+                hitbox.clone(),
+                &self.status,
+                window,
+                cx,
+            );
         }
 
         let mut artwork = track.artwork_path.as_ref().map(|path| {
@@ -444,7 +449,7 @@ impl RowTextStyles {
     }
 }
 
-fn shape(text: &str, style: &TextStyle, window: &Window) -> Arc<LineLayout> {
+pub(crate) fn shape(text: &str, style: &TextStyle, window: &Window) -> Arc<LineLayout> {
     let text = if text.contains(['\n', '\r']) {
         Cow::Owned(text.replace(['\n', '\r'], " "))
     } else {
@@ -529,59 +534,56 @@ fn format_number<'a>(buffer: &'a mut [u8; 32], args: Arguments<'_>) -> &'a str {
 
 impl TextCell {
     fn paint(&self, ellipsis: &LineLayout, window: &mut Window) {
-        let width = self.bounds.size.width;
-        if self.line.width <= width {
-            paint_line(
-                &self.line,
-                self.bounds.origin,
-                self.bounds.size.height,
-                self.color,
-                None,
-                window,
-            );
-        } else if ellipsis.width <= width {
-            let available = width - ellipsis.width;
-            // Cut at the start of the next visual glyph cluster. Using visual
-            // positions also works when glyph indices run backwards (RTL).
-            let mut end = px(0.);
-            let mut cut = 0;
-            let mut cluster = None;
-            for (index, glyph) in self
-                .line
-                .runs
-                .iter()
-                .flat_map(|run| &run.glyphs)
-                .enumerate()
-            {
-                if cluster != Some(glyph.index) {
-                    if glyph.position.x > available {
-                        break;
-                    }
-                    cluster = Some(glyph.index);
-                    end = glyph.position.x.max(px(0.));
-                    cut = index;
+        paint_truncated_line(&self.line, self.bounds, self.color, ellipsis, window);
+    }
+}
+
+pub(crate) fn paint_truncated_line(
+    line: &LineLayout,
+    bounds: Bounds<Pixels>,
+    color: Hsla,
+    ellipsis: &LineLayout,
+    window: &mut Window,
+) {
+    let width = bounds.size.width;
+    if line.width <= width {
+        paint_line(line, bounds.origin, bounds.size.height, color, None, window);
+    } else if ellipsis.width <= width {
+        let available = width - ellipsis.width;
+        // Cut at the start of the next visual glyph cluster. Using visual
+        // positions also works when glyph indices run backwards (RTL).
+        let mut end = px(0.);
+        let mut cut = 0;
+        let mut cluster = None;
+        for (index, glyph) in line.runs.iter().flat_map(|run| &run.glyphs).enumerate() {
+            if cluster != Some(glyph.index) {
+                if glyph.position.x > available {
+                    break;
                 }
+                cluster = Some(glyph.index);
+                end = glyph.position.x.max(px(0.));
+                cut = index;
             }
-            let origin = self.bounds.origin;
-            let height = self.bounds.size.height;
-            if cut > 0 {
-                paint_line(&self.line, origin, height, self.color, Some(cut), window);
-            }
-            paint_line(
-                ellipsis,
-                origin + point(end, px(0.)),
-                height,
-                self.color,
-                None,
-                window,
-            );
         }
+        let origin = bounds.origin;
+        let height = bounds.size.height;
+        if cut > 0 {
+            paint_line(line, origin, height, color, Some(cut), window);
+        }
+        paint_line(
+            ellipsis,
+            origin + point(end, px(0.)),
+            height,
+            color,
+            None,
+            window,
+        );
     }
 }
 
 /// GPUI's baseline formula for an undecorated, unwrapped, left-aligned line.
 /// Here the caller owns the layer and can omit complete clusters past a cut.
-fn paint_line(
+pub(crate) fn paint_line(
     line: &LineLayout,
     origin: Point<Pixels>,
     height: Pixels,
@@ -660,7 +662,7 @@ fn centered_icon(frame: Bounds<Pixels>, side: Pixels) -> Bounds<Pixels> {
     centered_square(frame, frame.center().x - side / 2., side)
 }
 
-fn prepaint_at(
+pub(crate) fn prepaint_at(
     element: &mut AnyElement,
     bounds: Bounds<Pixels>,
     window: &mut Window,
@@ -674,13 +676,18 @@ fn prepaint_at(
     );
 }
 
-fn rounded_fill(bounds: Bounds<Pixels>, radius: Pixels, color: Rgba, window: &mut Window) {
+pub(crate) fn rounded_fill(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    color: Rgba,
+    window: &mut Window,
+) {
     let mut quad = fill(bounds, color);
     quad.corner_radii = radius.into();
     window.paint_quad(quad);
 }
 
-fn paint_note_bg(bounds: Bounds<Pixels>, window: &mut Window) {
+pub(crate) fn paint_note_bg(bounds: Bounds<Pixels>, window: &mut Window) {
     rounded_fill(
         bounds,
         rems(0.125).to_pixels(window.rem_size()),
@@ -689,7 +696,7 @@ fn paint_note_bg(bounds: Bounds<Pixels>, window: &mut Window) {
     );
 }
 
-fn paint_note_glyph(bounds: Bounds<Pixels>, note: &LineLayout, window: &mut Window) {
+pub(crate) fn paint_note_glyph(bounds: Bounds<Pixels>, note: &LineLayout, window: &mut Window) {
     let origin = point(bounds.center().x - note.width / 2., bounds.top());
     paint_line(
         note,
@@ -701,7 +708,7 @@ fn paint_note_glyph(bounds: Bounds<Pixels>, note: &LineLayout, window: &mut Wind
     );
 }
 
-fn paint_note(bounds: Bounds<Pixels>, note: &LineLayout, window: &mut Window) {
+pub(crate) fn paint_note(bounds: Bounds<Pixels>, note: &LineLayout, window: &mut Window) {
     paint_note_bg(bounds, window);
     window.paint_layer(bounds, |window| paint_note_glyph(bounds, note, window));
 }

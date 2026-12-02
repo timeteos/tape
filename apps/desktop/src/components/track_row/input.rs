@@ -73,6 +73,7 @@ impl TrackListInput {
         &self,
         id: &TrackId,
         bounds: Bounds<Pixels>,
+        hitbox: Hitbox,
         status: &FileStatus,
         window: &mut Window,
         cx: &mut App,
@@ -94,7 +95,9 @@ impl TrackListInput {
                 view,
                 mouse_position: tooltip.position,
                 check_visible_and_update: Rc::new(move |_, window, cx| {
-                    !cx.has_active_drag() && bounds.contains(&window.mouse_position())
+                    !cx.has_active_drag()
+                        && hitbox.is_hovered(window)
+                        && bounds.contains(&window.mouse_position())
                 }),
             });
         }

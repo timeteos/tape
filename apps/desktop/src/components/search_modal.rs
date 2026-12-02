@@ -41,7 +41,11 @@ fn cover_box(
             .flex()
             .items_center()
             .justify_center()
-            .child(icon(Icon::Waveform, fallback_icon_size, t.artwork_fallback_text))
+            .child(icon(
+                Icon::Waveform,
+                fallback_icon_size,
+                t.artwork_fallback_text,
+            ))
             .into_any_element()
     };
     match path {
@@ -177,7 +181,14 @@ impl TapeRoot {
                     .child(icon(Icon::Person, 18., t.icon_muted))
                     .into_any_element();
                 let chevron = Some(icon(Icon::ChevronRight, 14., t.icon_muted));
-                (50., badge, artist.name.clone(), "Artist", String::new(), chevron)
+                (
+                    50.,
+                    badge,
+                    artist.name.clone(),
+                    "Artist",
+                    String::new(),
+                    chevron,
+                )
             }
             SearchResultViewModel::Album(album) => {
                 let cover = cover_box(album.artwork_path.as_ref(), 44., 3., 18.);

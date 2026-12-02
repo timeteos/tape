@@ -154,6 +154,7 @@ impl TapeRoot {
                 // The selection is of the rows shown: other rows clear it.
                 if this.scroll.show(&next_view) {
                     this.leave_selection_surface(false);
+                    this.rails.reset();
                     this.row_motion = Default::default();
                     this.requested_rows = None;
                 }

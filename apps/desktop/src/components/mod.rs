@@ -1,5 +1,6 @@
 //! Desktop UI surfaces and shared components, including editable and selectable text.
 
+mod album_card;
 mod album_detail;
 pub(crate) mod album_grid;
 mod artist_detail;

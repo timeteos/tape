@@ -129,7 +129,7 @@ fn item_at(handle: &ScrollHandle, position: Point<Pixels>) -> Option<usize> {
 impl TapeRoot {
     pub(crate) fn render_tracklist_panel(
         &self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
@@ -183,16 +183,18 @@ impl TapeRoot {
             // The row under the pointer shows its buttons; none under a
             // modal or a menu, which take the pointer, or during a drag.
             let covered = !self.overlays.is_empty() || self.tracklist_view.replacement.is_some();
-            let hovered = (!covered && !cx.has_active_drag())
-                .then(|| item_at(&base_handle, window.mouse_position()))
-                .flatten();
+            let hovered_cell = std::rc::Rc::new(std::cell::Cell::new(None));
+            let hovered_for_items = hovered_cell.clone();
+            let handle_for_items = base_handle.clone();
             // Draw the tracklist again when the pointer moves to another row.
             let hover_handle = base_handle.clone();
+            let hovered_for_move = hovered_cell.clone();
             let track_hover = move |_, _, window: &mut Window, _: &mut App| {
+                let painted = hovered_for_move.get();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Bubble
                         && !cx.has_active_drag()
-                        && item_at(&hover_handle, event.position) != hovered
+                        && item_at(&hover_handle, event.position) != painted
                     {
                         cx.notify(notify_id);
                     }
@@ -208,10 +210,14 @@ impl TapeRoot {
                         item_count,
                         px(ROW_HEIGHT),
                         self.tracklist_scroll_handle.clone(),
-                        move |index, _width, _window, cx| {
+                        move |index, _width, window, cx| {
                             let Some(item) = layout.item_at(index) else {
                                 return div().into_any_element();
                             };
+                            let hovered = (!covered && !cx.has_active_drag())
+                                .then(|| item_at(&handle_for_items, window.mouse_position()))
+                                .flatten();
+                            hovered_for_items.set(hovered);
                             entity.update(cx, |this, cx| match item {
                                 TracklistItem::Row(position) => {
                                     let this = &*this;

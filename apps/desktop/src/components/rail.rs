@@ -11,8 +11,9 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, DispatchPhase, EntityId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Window, canvas, div, fill, point, px, size,
+    AnyElement, App, AvailableSpace, Bounds, DispatchPhase, EntityId, Hitbox, HitboxBehavior,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Size, Window, canvas, div,
+    fill, point, px, size,
 };
 use tape_app::{ListingRail, RailSide, SortValue};
 
@@ -77,6 +78,12 @@ impl RailState {
     pub(crate) fn is_scrubbing(&self) -> bool {
         self.0.scrubbing.get()
     }
+
+    pub(crate) fn clear(&self) {
+        self.0.hover.set(None);
+        self.0.scrubbing.set(false);
+        self.0.last_scrub_tick.set(None);
+    }
 }
 
 /// The rail of every listing, whose state lives on the root.
@@ -85,6 +92,14 @@ pub(crate) struct Rails {
     pub tracks: RailState,
     pub albums: RailState,
     pub artists: RailState,
+}
+
+impl Rails {
+    pub(crate) fn reset(&self) {
+        self.tracks.clear();
+        self.albums.clear();
+        self.artists.clear();
+    }
 }
 
 /// The rail over the scrolling content of `scroll`: place it as a sibling of
@@ -131,120 +146,167 @@ impl Jump {
     }
 }
 
+struct RailFrame {
+    rail_bounds: Bounds<Pixels>,
+    hitbox: Hitbox,
+    current: usize,
+    pointer: Option<Pixels>,
+    spacing: Pixels,
+}
+
 impl Rail<'_> {
     pub(crate) fn render(self) -> AnyElement {
         let t = theme();
-        let handle = self.scroll.base_handle();
-        let area = handle.bounds();
-        let max_offset = handle.max_offset().y;
         let ticks = &self.rail.ticks;
-        // Nothing to scroll: no rail.
-        if max_offset <= px(0.) || area.size.height <= px(0.) || ticks.is_empty() || self.total == 0
-        {
-            self.state.0.hover.set(None);
-            self.state.0.scrubbing.set(false);
-            self.state.0.last_scrub_tick.set(None);
+        if ticks.is_empty() || self.total == 0 {
+            self.state.clear();
             return div().into_any_element();
         }
         let step = self.rail.step.max(1);
-        let height = area.size.height * HEIGHT_SHARE;
-        let top = (area.size.height - height) / 2.;
-
-        let first = self.scroll.first_visible();
-        let current = current_tick(first, step, ticks.len());
-        // The pointer's height from the rail's top.
-        let pointer = self.state.0.hover.get().map(|y| y - area.origin.y - top);
-        let spacing = height * (step as f32 / self.total as f32);
-
-        // The ticks are painted, not laid out: up to 64 quads.
-        let (side, total, count) = (self.side, self.total, ticks.len());
-        let (current_color, color) = (t.text_secondary, t.scrollbar_thumb_active);
-        let paint_ticks = move |bounds: Bounds<Pixels>, window: &mut Window| {
-            for i in 0..count {
-                let y = tick_y(i, step, total, height);
-                let base = if i == current {
-                    CURRENT_TICK_WIDTH
-                } else {
-                    TICK_WIDTH
-                };
-                let growth = pointer.map_or(0., |pointer| magnification((y - pointer) / spacing));
-                let width = base + MAX_GROWTH * growth;
-                let x = match side {
-                    RailSide::Left => bounds.left() + px(2.),
-                    RailSide::Right => bounds.right() - px(2.) - width,
-                };
-                let tick = Bounds::new(
-                    point(x, bounds.top() + y - TICK_HEIGHT / 2.),
-                    size(width, TICK_HEIGHT),
-                );
-                window.paint_quad(fill(tick, if i == current { current_color } else { color }));
-            }
-        };
-
-        let card = pointer.and_then(|pointer| {
-            let tick = nearest_tick(pointer, step, self.total, height, ticks.len());
-            let label = tick_label(ticks[tick].as_ref()?);
-            let y = tick_y(tick, step, self.total, height);
-            // The card is as wide as its label, up to the box it is in: an
-            // absolute element is laid out within its parent, the rail,
-            // whose width would leave it none.
-            let card = div()
-                .absolute()
-                .top(y - CARD_HEIGHT / 2.)
-                .w(CARD_MAX_WIDTH)
-                .flex();
-            let offset = HIT_WIDTH + px(4.);
-            let card = match self.side {
-                RailSide::Left => card.left(offset),
-                RailSide::Right => card.right(offset).justify_end(),
-            };
-            Some(
-                card.child(
-                    div()
-                        .min_w(px(0.))
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded_md()
-                        .bg(t.bg_panel)
-                        .border_1()
-                        .border_color(t.border_modal)
-                        .shadow_md()
-                        .truncate()
-                        .text_sm()
-                        .text_color(t.text_primary)
-                        .child(label),
-                ),
-            )
-        });
-
+        let side = self.side;
+        let total = self.total;
+        let count = ticks.len();
+        let tick_values = ticks.clone();
+        let scroll = self.scroll.clone();
+        let state = self.state.clone();
+        let notify_id = self.notify_id;
         let jump = Jump {
-            scroll: self.scroll.clone(),
+            scroll: scroll.clone(),
             step,
-            total: self.total,
-            ticks: ticks.len(),
+            total,
+            ticks: count,
         };
-        let (state, notify_id) = (self.state.clone(), self.notify_id);
+        let prepaint_state = state.clone();
+        let (current_color, color) = (t.text_secondary, t.scrollbar_thumb_active);
 
         div()
             .id("rail")
             .absolute()
-            .map(|rail| on_side(rail, self.side, px(0.)))
-            .top(top)
+            .top_0()
+            .bottom_0()
+            .map(|rail| on_side(rail, side, px(0.)))
             .w(HIT_WIDTH)
-            .h(height)
-            .cursor(gpui::CursorStyle::Arrow)
             .child(
                 canvas(
-                    |bounds: Bounds<Pixels>, _, _| bounds,
-                    move |_, bounds: Bounds<Pixels>, window, _| {
-                        paint_ticks(bounds, window);
-                        listeners(window, &state, &jump, bounds, notify_id);
+                    move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+                        // Read scroll geometry after the sibling list/grid has run prepaint
+                        // in this frame so the rail appears on the very first visit and
+                        // follows resizes immediately.
+                        let handle = scroll.base_handle();
+                        let area = handle.bounds();
+                        let max_offset = handle.max_offset().y;
+                        if max_offset <= px(0.) || area.size.height <= px(0.) {
+                            prepaint_state.clear();
+                            return None;
+                        }
+                        let height = area.size.height * HEIGHT_SHARE;
+                        let top = (area.size.height - height) / 2.;
+                        let rail_bounds = Bounds::new(
+                            point(bounds.left(), area.origin.y + top),
+                            size(HIT_WIDTH, height),
+                        );
+                        let hitbox = window.insert_hitbox(rail_bounds, HitboxBehavior::Normal);
+                        let first = scroll.first_visible();
+                        let current = current_tick(first, step, count);
+                        let pointer = prepaint_state.0.hover.get().map(|y| y - rail_bounds.top());
+                        let spacing = height * (step as f32 / total as f32);
+
+                        if let Some(pointer_y) = pointer {
+                            let tick = nearest_tick(pointer_y, step, total, height, count);
+                            if let Some(value) = tick_values[tick].as_ref() {
+                                let label = tick_label(value);
+                                let y = tick_y(tick, step, total, height);
+                                let card_row = div().w(CARD_MAX_WIDTH).flex();
+                                let card_row = match side {
+                                    RailSide::Left => card_row,
+                                    RailSide::Right => card_row.justify_end(),
+                                };
+                                let mut card = card_row
+                                    .child(
+                                        div()
+                                            .min_w(px(0.))
+                                            .px(px(10.))
+                                            .py(px(4.))
+                                            .rounded_md()
+                                            .bg(t.bg_panel)
+                                            .border_1()
+                                            .border_color(t.border_modal)
+                                            .shadow_md()
+                                            .truncate()
+                                            .text_sm()
+                                            .text_color(t.text_primary)
+                                            .child(label),
+                                    )
+                                    .into_any_element();
+                                card.layout_as_root(
+                                    Size::new(
+                                        AvailableSpace::Definite(CARD_MAX_WIDTH),
+                                        AvailableSpace::MaxContent,
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                                let offset = HIT_WIDTH + px(4.);
+                                let card_x = match side {
+                                    RailSide::Left => rail_bounds.left() + offset,
+                                    RailSide::Right => {
+                                        rail_bounds.right() - offset - CARD_MAX_WIDTH
+                                    }
+                                };
+                                let card_origin =
+                                    point(card_x, rail_bounds.top() + y - CARD_HEIGHT / 2.);
+                                window.defer_draw(card, card_origin, 0, None);
+                            }
+                        }
+
+                        Some(RailFrame {
+                            rail_bounds,
+                            hitbox,
+                            current,
+                            pointer,
+                            spacing,
+                        })
+                    },
+                    move |_, frame: Option<RailFrame>, window, _| {
+                        let Some(frame) = frame else {
+                            return;
+                        };
+                        window.set_cursor_style(gpui::CursorStyle::Arrow, &frame.hitbox);
+                        let height = frame.rail_bounds.size.height;
+                        for i in 0..count {
+                            let y = tick_y(i, step, total, height);
+                            let base = if i == frame.current {
+                                CURRENT_TICK_WIDTH
+                            } else {
+                                TICK_WIDTH
+                            };
+                            let growth = frame
+                                .pointer
+                                .map_or(0., |pointer| magnification((y - pointer) / frame.spacing));
+                            let width = base + MAX_GROWTH * growth;
+                            let x = match side {
+                                RailSide::Left => frame.rail_bounds.left() + px(2.),
+                                RailSide::Right => frame.rail_bounds.right() - px(2.) - width,
+                            };
+                            let tick = Bounds::new(
+                                point(x, frame.rail_bounds.top() + y - TICK_HEIGHT / 2.),
+                                size(width, TICK_HEIGHT),
+                            );
+                            window.paint_quad(fill(
+                                tick,
+                                if i == frame.current {
+                                    current_color
+                                } else {
+                                    color
+                                },
+                            ));
+                        }
+                        listeners(window, &state, &jump, frame.rail_bounds, notify_id);
                     },
                 )
                 .absolute()
                 .size_full(),
             )
-            .children(card)
             .into_any_element()
     }
 }
