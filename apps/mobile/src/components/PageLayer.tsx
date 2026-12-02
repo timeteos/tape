@@ -109,11 +109,18 @@ export function PageLayers({
   const dragStart = useSharedValue(1);
   useEffect(() => {
     if (open && ready) {
-      // A frame for the page's views to be put on screen before it moves.
-      const frame = requestAnimationFrame(() => {
-        progress.set(withTiming(1, { duration: OPEN_MS, easing: Easing.out(Easing.cubic) }));
+      // Wait two frames so the newly mounted list commits layout and native
+      // views before the slide-in animation begins moving pixels.
+      let inner = 0;
+      const outer = requestAnimationFrame(() => {
+        inner = requestAnimationFrame(() => {
+          progress.set(withTiming(1, { duration: OPEN_MS, easing: Easing.out(Easing.cubic) }));
+        });
       });
-      return () => cancelAnimationFrame(frame);
+      return () => {
+        cancelAnimationFrame(outer);
+        cancelAnimationFrame(inner);
+      };
     }
     if (open) {
       // Opened again while it closed: it waits where it is for its content.

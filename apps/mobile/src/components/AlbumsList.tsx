@@ -101,6 +101,9 @@ export default function AlbumsList({
       {...scrollProps}
       getItemLayout={getItemLayout}
       data={data}
+      initialNumToRender={6}
+      maxToRenderPerBatch={6}
+      windowSize={5}
       ListHeaderComponent={<TopInset height={topInset} />}
       numColumns={GRID_COLUMNS}
       keyExtractor={(a) => (isPlaceholder(a) ? a.id : a.albumId)}

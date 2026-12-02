@@ -102,11 +102,14 @@ export default function SwipeRow({
   const current = useRef(shape);
   const removeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [open, setOpen] = useState(false);
+  // Mount uncovered action buttons only once the user starts swiping this row.
+  const [swiping, setSwiping] = useState(false);
   // What tells this row from the others, for `openRow`.
   const [owner] = useState(() => ({}));
 
   const closed = useCallback(() => {
     setOpen(false);
+    setSwiping(false);
     if (openRow?.owner === owner) openRow = null;
   }, [owner]);
   const close = useCallback(() => {
@@ -118,6 +121,7 @@ export default function SwipeRow({
     openRow = { owner, list, close };
   }, [owner, list, close]);
   const claim = useCallback(() => {
+    setSwiping(true);
     if (openRow != null && openRow.owner !== owner) openRow.close();
   }, [owner]);
   const tick = useCallback(() => {
@@ -243,17 +247,18 @@ export default function SwipeRow({
   const innerStyle = useAnimatedStyle(() => ({ left: Math.max(0, x.get()) - inner.get(), width: inner.get() }));
   const removeStyle = useAnimatedStyle(() => ({ right: 0, width: Math.max(0, -x.get()) }));
 
+  const showActions = swiping || open;
   const outer = count > 0 ? actions[count - 1] : null;
   const first = count > 1 ? actions[0] : null;
   return (
     <View onLayout={(event) => width.set(event.nativeEvent.layout.width)} style={styles.frame}>
-      {outer != null ? (
+      {showActions && outer != null ? (
         <ActionButton action={outer} hidden={!open} style={outerStyle} onPress={() => { close(); outer.onPress(); }} />
       ) : null}
-      {first != null ? (
+      {showActions && first != null ? (
         <ActionButton action={first} hidden={!open} style={innerStyle} onPress={() => { close(); first.onPress(); }} />
       ) : null}
-      {canRemove ? (
+      {showActions && canRemove ? (
         <ActionButton
           action={{ label: "Remove from tracklist", icon: "close", color: colors.error }}
           hidden={!open}
@@ -348,6 +353,9 @@ export function TrackSwipe({
     };
     return [playNext, addToQueue];
   }, [enabled, queue, trackId]);
+  if (!enabled || queue === "none") {
+    return <>{children}</>;
+  }
   return (
     <SwipeRow actions={actions} resetKey={trackId}>
       {children}

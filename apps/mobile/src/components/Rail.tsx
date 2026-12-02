@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { Text } from "./Text";
 import {
@@ -102,9 +102,11 @@ export default function Rail({
   onScrollTo: (offset: number) => void;
   /** Told when a drag along the rail starts and ends. */
 }) {
+  const colors = useColors();
   const styles = useStyles();
   const height = viewport;
   const [touched, setTouched] = useState<number | null>(null);
+  const [touching, setTouching] = useState(false);
   const pointer = useSharedValue(-1);
   const lastTick = useSharedValue(-1);
 
@@ -156,19 +158,26 @@ export default function Rail({
       tick === 0 ? 0 : top + Math.floor((tick * step) / columns) * rowHeight;
     onScrollTo(Math.max(0, Math.min(offset, contentHeight - height)));
   };
+  const beginTouch = () => setTouching(true);
   const select = (tick: number) => {
     setTouched(tick);
     scrollToTick(tick);
     void Haptics.selectionAsync().catch(() => {});
   };
-  const release = () => setTouched(null);
+  const release = () => {
+    setTouching(false);
+    setTouched(null);
+  };
   // The finger at `y`: the ticks near it grow; `jump` goes to the nearest tick.
   const touch = (y: number, jump: boolean) => {
     "worklet";
     const length = place.get().length;
     // Not seen yet (the top of the Library still covers the list): not touched.
     if (length < MIN_LENGTH) return;
-    held.set(true);
+    if (!held.get()) {
+      held.set(true);
+      scheduleOnRN(beginTouch);
+    }
     const clamped = Math.min(Math.max(y, 0), length);
     pointer.set(clamped);
     if (!jump) return;
@@ -240,6 +249,35 @@ export default function Rail({
   const cardStyle = useAnimatedStyle(() => ({
     top: place.get().length * touchedShare - CARD_HEIGHT / 2,
   }));
+  // One animated tick tracks the current row without mounting 64 worklets.
+  const currentTickStyle = useAnimatedStyle(() => {
+    const idx = current.get();
+    const y = place.get().length * ((idx * step) / Math.max(total, 1));
+    return {
+      top: y - TICK_HEIGHT / 2,
+      width: CURRENT_TICK_WIDTH,
+      backgroundColor: colors.secondary,
+    };
+  });
+  const staticTicks = useMemo(
+    () =>
+      rail.ticks.map((_, i) => (
+        <View
+          key={i}
+          pointerEvents="none"
+          style={[
+            styles.tick,
+            styles.staticTick,
+            {
+              [side]: 4,
+              top: `${((i * step) / Math.max(total, 1)) * 100}%`,
+              backgroundColor: colors.faint,
+            },
+          ]}
+        />
+      )),
+    [rail.ticks, step, total, side, styles.tick, styles.staticTick, colors.faint],
+  );
   return (
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
       {scrolls && (
@@ -250,18 +288,28 @@ export default function Rail({
             pointerEvents={visible ? "auto" : "none"}
             style={[styles.rail, { [side]: 0 }, railStyle]}
           >
-            {rail.ticks.map((_, i) => (
-              <Tick
-                key={i}
-                index={i}
-                side={side}
-                share={(i * step) / total}
-                spacingShare={step / total}
-                place={place}
-                pointer={pointer}
-                current={current}
-              />
-            ))}
+            {touching
+              ? rail.ticks.map((_, i) => (
+                  <Tick
+                    key={i}
+                    index={i}
+                    side={side}
+                    share={(i * step) / total}
+                    spacingShare={step / total}
+                    place={place}
+                    pointer={pointer}
+                    current={current}
+                  />
+                ))
+              : (
+                  <>
+                    {staticTicks}
+                    <Animated.View
+                      pointerEvents="none"
+                      style={[styles.tick, { [side]: 4 }, currentTickStyle]}
+                    />
+                  </>
+                )}
             {label != null && touched != null && (
               <Animated.View
                 pointerEvents="none"
@@ -327,6 +375,10 @@ const useStyles = makeStyles((colors) => ({
     position: "absolute",
     height: TICK_HEIGHT,
     borderRadius: TICK_HEIGHT / 2,
+  },
+  staticTick: {
+    width: TICK_WIDTH,
+    marginTop: -TICK_HEIGHT / 2,
   },
   // As wide as its label, up to the box it is in, beside the rail.
   cardBox: {

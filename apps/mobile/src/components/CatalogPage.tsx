@@ -330,6 +330,9 @@ function CatalogPageView(props: Props & {
       ) : (
         <FlatList
           data={items}
+          initialNumToRender={14}
+          maxToRenderPerBatch={10}
+          windowSize={5}
           keyExtractor={(item) =>
             item.kind === "track" ? item.track.id : item.kind === "albums" ? `albums:${item.albums[0].album.albumId}` : "loose"
           }

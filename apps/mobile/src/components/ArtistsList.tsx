@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import React, { useRef } from "react";
 import { FlatList, Pressable, View, type GestureResponderEvent } from "react-native";
 import { Text } from "./Text";
 import Animated, { type SharedValue } from "react-native-reanimated";
@@ -91,6 +91,9 @@ export default function ArtistsList({
       {...scrollProps}
       getItemLayout={getItemLayout}
       data={data}
+      initialNumToRender={14}
+      maxToRenderPerBatch={10}
+      windowSize={5}
       ListHeaderComponent={<TopInset height={topInset} />}
       keyExtractor={(a) => (isPlaceholder(a) ? a.id : a.artistId)}
       onViewableItemsChanged={onViewableItemsChanged}
@@ -116,7 +119,7 @@ export default function ArtistsList({
 }
 
 /** An artist's row: a tap opens it, a long press its menu; picking, a ⊕ marks it. */
-function ArtistRow({
+const ArtistRow = React.memo(function ArtistRow({
   artist,
   railSide,
   onOpen,
@@ -158,7 +161,7 @@ function ArtistRow({
       {picking ? <PickSlot item={pick} /> : null}
     </Pressable>
   );
-}
+});
 
 const useStyles = makeStyles((colors) => ({
   page: { flex: 1 },

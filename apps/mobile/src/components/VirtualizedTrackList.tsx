@@ -250,8 +250,7 @@ function VirtualizedTrackList({
         data={listData}
         renderItem={renderItem}
         keyExtractor={keyExtractor}
-        drawDistance={TRACK_ROW_HEIGHT * 16}
-        // drawDistance=3000
+        drawDistance={TRACK_ROW_HEIGHT * 4}
         ListEmptyComponent={
           <Text style={styles.empty}>
             {localOnly ? "Nothing on this phone yet." : "No songs match this selection."}
