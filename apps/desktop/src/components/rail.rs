@@ -12,8 +12,8 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, DispatchPhase, EntityId, Hitbox, HitboxBehavior,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Size, Window, canvas, div,
-    fill, point, px, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, Window, canvas,
+    div, fill, point, px, size,
 };
 use tape_app::{ListingRail, RailSide, SortValue};
 
@@ -205,11 +205,18 @@ impl Rail<'_> {
                             point(bounds.left(), area.origin.y + top),
                             size(HIT_WIDTH, height),
                         );
-                        let hitbox =
-                            window.insert_hitbox(hit_bounds(rail_bounds), HitboxBehavior::Normal);
+                        let hit = hit_bounds(rail_bounds);
+                        let hitbox = window.insert_hitbox(hit, HitboxBehavior::Normal);
                         let first = scroll.first_visible();
                         let current = current_tick(first, step, count);
-                        let pointer = prepaint_state.0.hover.get().map(|y| y - rail_bounds.top());
+                        let hover = reconcile_hover(
+                            prepaint_state.0.scrubbing.get(),
+                            prepaint_state.0.hover.get(),
+                            window.mouse_position(),
+                            hit,
+                        );
+                        prepaint_state.0.hover.set(hover);
+                        let pointer = hover.map(|y| y - rail_bounds.top());
                         let spacing = height * (step as f32 / total as f32);
 
                         if let Some(pointer_y) = pointer {
@@ -331,6 +338,23 @@ fn hit_bounds(rail_bounds: Bounds<Pixels>) -> Bounds<Pixels> {
             rail_bounds.size.height + HIT_PAD_Y * 2.,
         ),
     )
+}
+
+/// Drop stale hover when the rail moves or resizes away from the pointer,
+/// while keeping off-rail movement intact during an active scrub.
+fn reconcile_hover(
+    scrubbing: bool,
+    hover: Option<Pixels>,
+    mouse: Point<Pixels>,
+    hit: Bounds<Pixels>,
+) -> Option<Pixels> {
+    if scrubbing {
+        hover
+    } else if hover.is_some() {
+        hit.contains(&mouse).then_some(mouse.y)
+    } else {
+        None
+    }
 }
 
 /// The mouse handlers of the rail, whose tick bounds are `bounds`.

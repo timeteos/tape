@@ -555,10 +555,22 @@ impl Inner {
     /// record's, as in the app's sources, so `follow_to` finds it by id.
     fn source_of(&self, core: &Core, tracks: &[TrackId]) -> Option<Source<Occurrence>> {
         let mut source = core.tracklist.source();
-        tracks
-            .iter()
-            .try_for_each(|&track| source.push_with(|id| Occurrence { track, id }))
-            .and_then(|()| source.finish())
+        for chunk in tracks.chunks(256) {
+            if *self.closing.borrow() {
+                return None;
+            }
+            for &track in chunk {
+                if let Err(error) = source.push_with(|id| Occurrence { track, id }) {
+                    self.emit(PlaybackEvent::Error(format!("tracklist: {error}")));
+                    return None;
+                }
+            }
+        }
+        if *self.closing.borrow() {
+            return None;
+        }
+        source
+            .finish()
             .inspect_err(|error| self.emit(PlaybackEvent::Error(format!("tracklist: {error}"))))
             .ok()
     }
@@ -632,7 +644,9 @@ impl Inner {
             }
             return false;
         }
-        Self::follow_to(core, &entry);
+        if !self.follow_to(core, &entry) {
+            return false;
+        }
         self.emit(PlaybackEvent::Started {
             track: entry.occurrence.track,
             duration_ms: entry.duration_ms,
@@ -650,15 +664,13 @@ impl Inner {
         });
         core.fails += 1;
         let moved = core.playing != Some(id);
-        if moved {
-            Self::follow_to(core, &entry);
-        }
+        let followed = !moved || self.follow_to(core, &entry);
         if core.fails >= core.budget() {
             // Nothing plays: do not go round again.
             self.stop_player(core);
             return false;
         }
-        moved
+        moved && followed
     }
 
     /// The window ran out. If the tracklist has more, it goes on.
@@ -666,8 +678,9 @@ impl Inner {
         let Some(entry) = core.find(id) else {
             return;
         };
-        if core.playing != Some(id) {
-            Self::follow_to(core, &entry);
+        if core.playing != Some(id) && !self.follow_to(core, &entry) {
+            self.set_status(core, PlayerState::Stopped);
+            return;
         }
         if core.fails >= core.budget() {
             self.set_status(core, PlayerState::Stopped);
@@ -692,8 +705,9 @@ impl Inner {
 
     /// The player went on by itself to `entry`: the tracklist is put on its
     /// occurrence, wherever it is now. The player's choice is the truth;
-    /// what the user inserted meanwhile stays ahead.
-    fn follow_to(core: &mut Core, entry: &Entry) {
+    /// what the user inserted meanwhile stays ahead. Returns `false` if the
+    /// lookup failed so the caller does not refill from an unreconciled head.
+    fn follow_to(&self, core: &mut Core, entry: &Entry) -> bool {
         if !entry.copy {
             let occurrence = entry.occurrence;
             let tracklist = &mut core.tracklist;
@@ -717,15 +731,14 @@ impl Inner {
                 // the tape again, once.
                 (Ok(None), _) => tracklist.play_record(occurrence.id, occurrence),
                 (Err(error), _) => {
-                    log::warn!(
-                        "failed to locate tracklist occurrence {}: {error}",
-                        occurrence.id
-                    );
+                    self.emit(PlaybackEvent::Error(format!("tracklist: {error}")));
+                    return false;
                 }
             }
         }
         core.playing = Some(entry.id);
         let _ = core.sync_occurrence_revision();
+        true
     }
 
     fn stop_player(&self, core: &mut Core) {

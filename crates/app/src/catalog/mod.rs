@@ -218,7 +218,30 @@ pub(crate) struct Known {
     pub(crate) rail_in_flight: bool,
 }
 
-type RailTask = tokio::task::JoinHandle<Result<ListingRail, tape_catalog::CatalogError>>;
+/// A background rail query that aborts itself if dropped before completion.
+pub(crate) struct RailTask(
+    tokio::task::JoinHandle<Result<ListingRail, tape_catalog::CatalogError>>,
+);
+
+impl RailTask {
+    fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+
+    pub(crate) async fn finish(mut self) -> AppResult<ListingRail> {
+        (&mut self.0)
+            .await
+            .map_err(|error| crate::AppError::Failed(error.to_string()))?
+            .map_err(Into::into)
+    }
+}
+
+impl Drop for RailTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 pub(crate) type CatalogRead = (CatalogViewModel, Option<RailTask>);
 
 pub(crate) async fn join_task<T>(task: tokio::task::JoinHandle<T>) -> AppResult<T> {
@@ -376,10 +399,7 @@ pub(crate) async fn catalog_view(
         (None, Shown::Artists) => artist_list_view(library, version, listing, known).await?,
     };
     if rail.as_ref().is_some_and(RailTask::is_finished) {
-        match join_task(rail.take().unwrap())
-            .await
-            .and_then(|rail| Ok(rail?))
-        {
+        match rail.take().unwrap().finish().await {
             Ok(rail) => apply_rail(&mut view, rail),
             Err(error) => log::warn!("cannot load the listing rail: {error}"),
         }
@@ -448,12 +468,12 @@ where
         return None;
     }
     let step = metadata.total_count.div_ceil(RAIL_TICKS).max(1);
-    Some(tokio::spawn(async move {
+    Some(RailTask(tokio::spawn(async move {
         Ok(ListingRail {
             step,
             ticks: read(step).await?,
         })
-    }))
+    })))
 }
 
 fn cached_view(known: &Option<Known>, version: CatalogVersion) -> Option<&CatalogViewModel> {

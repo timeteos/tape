@@ -30,6 +30,7 @@ struct SettingsState {
     coalesced: Vec<CoalescedEdit>,
     requested: DeviceSettings,
     closed: bool,
+    last_coalesced_error: Option<String>,
 }
 
 impl SettingsState {
@@ -39,6 +40,7 @@ impl SettingsState {
             durable,
             coalesced: Vec::new(),
             closed: false,
+            last_coalesced_error: None,
         }
     }
 
@@ -238,7 +240,8 @@ impl Device {
         Ok((previous, next))
     }
 
-    /// Close settings intake and flush any queued edits to disk.
+    /// Close settings intake and flush any queued edits to disk, reporting if
+    /// the final coalesced write failed.
     pub(crate) async fn close_and_flush_settings(&self) -> AppResult<()> {
         {
             let mut state = self
@@ -248,13 +251,18 @@ impl Device {
             state.closed = true;
         }
         self.settings_wake.notify_one();
-        flush_coalesced(
-            &self.store,
-            &self.settings,
-            &self.settings_write,
-            &self.settings_state,
-        )
-        .await
+        let _guard = self.settings_write.lock().await;
+        flush_coalesced_locked(&self.store, &self.settings, &self.settings_state).await?;
+        let error = self
+            .settings_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_coalesced_error
+            .take();
+        if let Some(error) = error {
+            return Err(AppError::Failed(error));
+        }
+        Ok(())
     }
 }
 
@@ -265,11 +273,20 @@ async fn flush_coalesced(
     state_lock: &StdMutex<SettingsState>,
 ) -> AppResult<()> {
     let _guard = write_lock.lock().await;
+    flush_coalesced_locked(store, settings, state_lock).await
+}
+
+async fn flush_coalesced_locked(
+    store: &ConfigStore,
+    settings: &RuntimeNode<DeviceSettings>,
+    state_lock: &StdMutex<SettingsState>,
+) -> AppResult<()> {
     let next = {
         let mut state = state_lock.lock().unwrap_or_else(|e| e.into_inner());
         if state.coalesced.is_empty() {
             return Ok(());
         }
+        state.last_coalesced_error = None;
         let batch = std::mem::take(&mut state.coalesced);
         let mut next = state.durable.clone();
         for edit in &batch {
@@ -290,6 +307,7 @@ async fn flush_coalesced(
             log::warn!("could not save device settings: {error}");
             let mut state = state_lock.lock().unwrap_or_else(|e| e.into_inner());
             state.recompute_requested();
+            state.last_coalesced_error = Some(error.to_string());
             Err(error)
         }
     }

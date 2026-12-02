@@ -1053,6 +1053,8 @@ impl Catalog {
 
     // ---- Reading ----------------------------------------------------------
 
+    /// Read matching tracks without aggregating `listen_count` (left at `0`).
+    /// Use [`Catalog::tracks_with_listens`] when listen counts are needed.
     pub async fn tracks(&self, query: TrackQuery) -> Result<Vec<Track>, CatalogError> {
         self.read_tracks(query, false).await
     }

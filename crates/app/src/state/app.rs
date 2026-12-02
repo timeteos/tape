@@ -466,6 +466,7 @@ impl AppState {
         mut computed_for: CatalogState,
         view: Option<CatalogViewModel>,
         panel: Option<Option<PanelViewModel>>,
+        preserve_rail: bool,
     ) -> Option<CatalogState> {
         let resolved_panel = match &panel {
             Some(item) => item.as_ref().map(PanelViewModel::page),
@@ -476,8 +477,11 @@ impl AppState {
                 log::debug!("discarding catalog view computed for an outdated query");
                 return false;
             }
-            if let Some(view) = view {
-                self.catalog.publish(view);
+            if let Some(mut view) = view {
+                self.catalog.update(|current_view| {
+                    merge_preserved_rail(current_view, &mut view, preserve_rail);
+                    *current_view = view;
+                });
                 self.tags.update(|tags| {
                     tags.request = current.library.request();
                     tags.local_only = current.library.local_only;
@@ -510,6 +514,27 @@ impl AppState {
     }
 }
 
+/// Copy a rail that finished publishing onto `current` into a same-version
+/// window whose snapshot was taken while that rail was still loading.
+fn merge_preserved_rail(
+    current: &CatalogViewModel,
+    next: &mut CatalogViewModel,
+    preserve_rail: bool,
+) {
+    if preserve_rail
+        && current.version() == next.version()
+        && next
+            .listing()
+            .is_some_and(|listing| listing.rail.ticks.is_empty())
+        && let Some(rail) = current
+            .listing()
+            .filter(|listing| !listing.rail.ticks.is_empty())
+            .map(|listing| listing.rail.clone())
+    {
+        crate::catalog::apply_rail(next, rail);
+    }
+}
+
 /// Set `this_device`'s `last_synced_at_ms` to the most recent sync across
 /// current non-local members (excluding removed devices).
 pub(crate) fn update_self_last_synced(devices: &mut [DeviceViewModel]) {
@@ -522,5 +547,45 @@ pub(crate) fn update_self_last_synced(devices: &mut [DeviceViewModel]) {
         if device.this_device {
             device.sync.last_synced_at_ms = latest;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CatalogVersion, ListingRail, SortValue, TracksViewModel};
+
+    fn tracks_view(version: CatalogVersion, rail: ListingRail) -> CatalogViewModel {
+        let mut view = TracksViewModel::default();
+        view.window.metadata.version = version;
+        view.window.metadata.total_count = 100;
+        view.window.metadata.rail = rail;
+        view.window.metadata.visible_range = 0..20;
+        CatalogViewModel::Tracks(view)
+    }
+
+    #[test]
+    fn same_version_window_preserves_rail_published_mid_scroll() {
+        let v1 = CatalogVersion::next();
+        let v2 = CatalogVersion::next();
+        let populated = ListingRail {
+            step: 2,
+            ticks: vec![Some(SortValue::Text("A".into()))],
+        };
+        let current = tracks_view(v1, populated.clone());
+
+        let mut scrolled = tracks_view(v1, ListingRail::default());
+        merge_preserved_rail(&current, &mut scrolled, true);
+        assert_eq!(scrolled.listing().unwrap().rail, populated);
+
+        // Data change (preserve_rail = false) must not keep a stale rail.
+        let mut refreshed = tracks_view(v1, ListingRail::default());
+        merge_preserved_rail(&current, &mut refreshed, false);
+        assert!(refreshed.listing().unwrap().rail.ticks.is_empty());
+
+        // Different query version must not inherit the old rail.
+        let mut next_query = tracks_view(v2, ListingRail::default());
+        merge_preserved_rail(&current, &mut next_query, true);
+        assert!(next_query.listing().unwrap().rail.ticks.is_empty());
     }
 }

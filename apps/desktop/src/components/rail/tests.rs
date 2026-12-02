@@ -105,3 +105,26 @@ fn hit_bounds_cover_the_top_and_bottom_ticks() {
     assert!(hit.contains(&point(px(15.), px(300.) + TICK_HEIGHT / 2.)));
     assert!(!hit.contains(&point(px(15.), px(100.) - HIT_PAD_Y - px(1.))));
 }
+
+#[test]
+fn hover_revalidates_against_moved_rail_unless_scrubbing() {
+    let hit = hit_bounds(Bounds::new(
+        point(px(10.), px(100.)),
+        size(HIT_WIDTH, px(200.)),
+    ));
+    // Rail moved away from the pointer: drop stale hover.
+    assert_eq!(
+        reconcile_hover(false, Some(px(150.)), point(px(500.), px(150.)), hit),
+        None
+    );
+    // Pointer still over the resized rail: track its current y.
+    assert_eq!(
+        reconcile_hover(false, Some(px(150.)), point(px(15.), px(160.)), hit),
+        Some(px(160.))
+    );
+    // Active scrub off the rail keeps its hover y.
+    assert_eq!(
+        reconcile_hover(true, Some(px(150.)), point(px(500.), px(150.)), hit),
+        Some(px(150.))
+    );
+}

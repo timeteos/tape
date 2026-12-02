@@ -50,14 +50,6 @@ struct RailKey {
     local_only_files: Option<u64>,
 }
 
-struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
-
-impl<T> Drop for AbortOnDrop<T> {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 struct ActiveRail {
     key: RailKey,
     handle: tokio::task::JoinHandle<()>,
@@ -250,7 +242,7 @@ async fn compute_catalog(
     let rail_in_flight = lock(&projections.active_rail)
         .as_ref()
         .is_some_and(|active| active.key == rail_key && !active.handle.is_finished());
-    let (view, rail) = if catalog_changed {
+    let (view, rail, same_rail_snapshot) = if catalog_changed {
         let known = shown
             .as_ref()
             .filter(|shown| catalog::same_listing(&shown.catalog, &wanted))
@@ -264,10 +256,11 @@ async fn compute_catalog(
                     })
                 })
             });
+        let same_rail_snapshot = known.is_some();
         let (view, rail) = catalog::catalog_view(&state.library, &wanted, &marks, known).await?;
-        (Some(view), rail)
+        (Some(view), rail, same_rail_snapshot)
     } else {
-        (None, None)
+        (None, None, false)
     };
     let (panel, panel_error) = match panel_request {
         Some(page) => match panel_view(state, &marks, page).await {
@@ -280,14 +273,13 @@ async fn compute_catalog(
         || projections.files.load(Ordering::Acquire) != files
         || (wanted.shows_home() && projections.plays.load(Ordering::Acquire) != plays)
     {
-        if let Some(rail) = rail {
-            rail.abort();
-        }
         return Ok(());
     }
+    // Preserve any rail published while this same-listing window was loading.
+    let preserve_rail = same_rail_snapshot && rail.is_none();
     // Not published if the state changed meanwhile: that change woke the
     // projection, which computes for it next.
-    if let Some(catalog) = state.publish_catalog_for(wanted, view, panel) {
+    if let Some(catalog) = state.publish_catalog_for(wanted, view, panel, preserve_rail) {
         if let Some(error) = panel_error {
             state.publish_last_error(error);
         }
@@ -299,14 +291,8 @@ async fn compute_catalog(
         });
         if let Some(rail) = rail {
             let task = state.clone();
-            let rail = AbortOnDrop(rail);
             let handle = tokio::spawn(async move {
-                let mut rail = rail;
-                let joined = (&mut rail.0).await;
-                let outcome = joined
-                    .map_err(|error| crate::AppError::Failed(error.to_string()))
-                    .and_then(|res| Ok(res?));
-                match outcome {
+                match rail.finish().await {
                     Ok(rail) => task.publish_rail_for(&catalog, rail, || {
                         task.projections().data.load(Ordering::Acquire) == data
                             && (!catalog.library.local_only
@@ -322,8 +308,6 @@ async fn compute_catalog(
         } else if !rail_in_flight && catalog_changed {
             *lock(&projections.active_rail) = None;
         }
-    } else if let Some(rail) = rail {
-        rail.abort();
     }
     Ok(())
 }
