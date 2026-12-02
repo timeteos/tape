@@ -13,6 +13,8 @@
 //! is its surface. A surface notified draws the root again too, which only
 //! lays the surfaces out.
 
+use std::rc::Rc;
+
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, StyleRefinement, WeakEntity, Window, div, relative,
@@ -22,6 +24,7 @@ use tape_app::CatalogViewModel;
 use super::TapeRoot;
 use crate::components::selectable_text::selectable_text;
 use crate::components::side_panel::DetailView;
+use crate::components::track_row::TrackListInput;
 use crate::components::ui::v_flex;
 use crate::theme::theme;
 
@@ -47,7 +50,10 @@ impl Surfaces {
         Self {
             sidebar: cx.new(|_| SidebarSurface(root.clone())),
             player_bar: cx.new(|_| PlayerBarSurface(root.clone())),
-            catalog: cx.new(|_| CatalogSurface(root.clone())),
+            catalog: cx.new(|_| CatalogSurface {
+                root: root.clone(),
+                tracks: Rc::default(),
+            }),
             tracklist: cx.new(|_| TracklistSurface(root)),
         }
     }
@@ -150,11 +156,16 @@ impl Render for PlayerBarSurface {
     }
 }
 
-pub(crate) struct CatalogSurface(WeakEntity<TapeRoot>);
+pub(crate) struct CatalogSurface {
+    root: WeakEntity<TapeRoot>,
+    tracks: Rc<TrackListInput>,
+}
 
 impl Render for CatalogSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        render_root(&self.0, cx, |root, cx| root.render_catalog(window, cx))
+        render_root(&self.root, cx, |root, cx| {
+            root.render_catalog(window, self.tracks.clone(), cx)
+        })
     }
 }
 
@@ -171,9 +182,19 @@ impl Render for TracklistSurface {
 impl TapeRoot {
     /// The catalog column (its header, the error, the listing, Home or a
     /// page, the sidebar's knob) and the side panel beside it.
-    fn render_catalog(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_catalog(
+        &self,
+        window: &mut Window,
+        tracks: Rc<TrackListInput>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme();
         let side_panel_full = self.is_side_panel_full_view();
+        if side_panel_full
+            || !matches!(&self.catalog_view, CatalogViewModel::Tracks(data) if data.window.metadata.total_count > 0)
+        {
+            tracks.clear();
+        }
         let error = self.local_error.clone().or_else(|| {
             self.status_view
                 .last_error
@@ -213,7 +234,7 @@ impl TapeRoot {
                 CatalogViewModel::Artist { .. } => self.render_artist_detail(cx),
                 CatalogViewModel::Home(_) => self.render_home(cx),
                 CatalogViewModel::Albums(_) => self.render_album_grid(cx),
-                CatalogViewModel::Tracks(_) => self.render_track_list(cx),
+                CatalogViewModel::Tracks(_) => self.render_track_list(tracks, cx),
                 CatalogViewModel::Artists(_) => self.render_artist_list(cx),
             })
             // Over the content, in its left gutter.

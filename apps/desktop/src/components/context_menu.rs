@@ -437,44 +437,64 @@ impl TapeRoot {
         panel_page: Option<Page>,
         cx: &mut Context<Self>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-        let track_id = track.id.clone();
-        let track_title = track.title.clone();
-        let album_id = track.album_id.clone();
-        let artist_id = track.artist_id.clone();
-        // Only a track whose file is on this device can be played or queued.
-        let playable = matches!(track.file, FileStatus::Local(_));
+        let menu = Self::track_menu_context(track);
         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-            let tracks = if this
-                .selection
-                .contains_track(&track_id, panel_page.is_some())
-            {
-                this.selection.tracks()
-            } else {
-                this.clear_selection();
-                vec![track_id.clone()]
-            };
-            let menu = TrackContextMenuContext {
-                track_id: track_id.clone(),
-                row_page: panel_page.clone().or_else(|| match &this.catalog_view {
-                    CatalogViewModel::Album { album, .. } => Some(Page::Album(album.id.clone())),
-                    CatalogViewModel::Artist { artist, .. } => {
-                        Some(Page::Artist(artist.id.clone()))
-                    }
-                    _ => None,
-                }),
-                album_id: album_id.clone(),
-                artist_id: artist_id.clone(),
-                track_title: track_title.clone(),
-                tracks: tracks.clone(),
-                playable,
-                position: event.position,
-                download: None,
-                removal: None,
-            };
-            this.open_overlay(Overlay::TrackMenu(menu), window, cx);
-            this.count_menu_tracks(tracks, cx);
-            cx.stop_propagation();
+            this.show_track_menu(menu.clone(), panel_page.as_ref(), event, window, cx);
         })
+    }
+
+    pub(crate) fn open_track_context_menu(
+        &mut self,
+        track: &TrackRowViewModel,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_track_menu(Self::track_menu_context(track), None, event, window, cx);
+    }
+
+    fn track_menu_context(track: &TrackRowViewModel) -> TrackContextMenuContext {
+        TrackContextMenuContext {
+            track_id: track.id.clone(),
+            row_page: None,
+            album_id: track.album_id.clone(),
+            artist_id: track.artist_id.clone(),
+            track_title: track.title.clone(),
+            tracks: Vec::new(),
+            playable: matches!(track.file, FileStatus::Local(_)),
+            position: Default::default(),
+            download: None,
+            removal: None,
+        }
+    }
+
+    fn show_track_menu(
+        &mut self,
+        mut menu: TrackContextMenuContext,
+        panel_page: Option<&Page>,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tracks = if self
+            .selection
+            .contains_track(&menu.track_id, panel_page.is_some())
+        {
+            self.selection.tracks()
+        } else {
+            self.clear_selection();
+            vec![menu.track_id.clone()]
+        };
+        menu.tracks = tracks.clone();
+        menu.position = event.position;
+        menu.row_page = panel_page.cloned().or_else(|| match &self.catalog_view {
+            CatalogViewModel::Album { album, .. } => Some(Page::Album(album.id.clone())),
+            CatalogViewModel::Artist { artist, .. } => Some(Page::Artist(artist.id.clone())),
+            _ => None,
+        });
+        self.open_overlay(Overlay::TrackMenu(menu), window, cx);
+        self.count_menu_tracks(tracks, cx);
+        cx.stop_propagation();
     }
 
     /// Counts what downloading and removing the menu's tracks would do.

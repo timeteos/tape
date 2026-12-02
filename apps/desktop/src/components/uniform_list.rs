@@ -12,7 +12,8 @@ use crate::root::scroll::{AnchoredScrollHandle, ScrollGeometry};
 const DEFAULT_OVERSCAN: usize = 2;
 
 type VisibleRangeCallback = dyn Fn(std::ops::Range<usize>, &mut Window, &mut App);
-type RenderItem = dyn Fn(usize, &mut Window, &mut App) -> AnyElement;
+type FramePaintCallback = dyn FnOnce(&Hitbox, &mut Window, &mut App);
+type RenderItem = dyn Fn(usize, Pixels, &mut Window, &mut App) -> AnyElement;
 
 #[derive(Clone)]
 pub(crate) enum ListScrollHandle {
@@ -38,6 +39,7 @@ pub(crate) struct UniformList {
     inset: Pixels,
     scroll_handle: ListScrollHandle,
     on_visible_range: Option<Rc<VisibleRangeCallback>>,
+    on_frame_paint: Option<Box<FramePaintCallback>>,
     interactivity: Interactivity,
     render_item: Rc<RenderItem>,
 }
@@ -52,7 +54,7 @@ impl UniformList {
         item_count: usize,
         item_height: Pixels,
         scroll_handle: ListScrollHandle,
-        render_item: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+        render_item: impl Fn(usize, Pixels, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         let mut interactivity = Interactivity::new();
         interactivity.element_id = Some(id.into());
@@ -68,6 +70,7 @@ impl UniformList {
             inset: px(0.),
             scroll_handle,
             on_visible_range: None,
+            on_frame_paint: None,
             interactivity,
             render_item: Rc::new(render_item),
         };
@@ -80,6 +83,15 @@ impl UniformList {
         callback: impl Fn(std::ops::Range<usize>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_visible_range = Some(Rc::new(callback));
+        self
+    }
+
+    /// Install frame-local input handlers after painting the visible items.
+    pub(crate) fn on_frame_paint(
+        mut self,
+        callback: impl FnOnce(&Hitbox, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_frame_paint = Some(Box::new(callback));
         self
     }
 
@@ -239,6 +251,11 @@ impl Element for UniformList {
                     callback(start..end, window, cx);
                 }
 
+                let row_width = (bounds.size.width - inset * 2.).max(px(0.));
+                let available_space = size(
+                    AvailableSpace::Definite(row_width),
+                    AvailableSpace::Definite(item_height),
+                );
                 let content_mask = ContentMask { bounds };
                 window.with_content_mask(Some(content_mask), |window| {
                     for idx in start..end {
@@ -247,12 +264,7 @@ impl Element for UniformList {
                             bounds.origin.y + item_height * idx as f32 + scroll_offset.y,
                         );
 
-                        let mut item = (render_item)(idx, window, cx);
-                        let available_space = size(
-                            AvailableSpace::Definite((bounds.size.width - inset * 2.).max(px(0.))),
-                            AvailableSpace::Definite(item_height),
-                        );
-
+                        let mut item = (render_item)(idx, row_width, window, cx);
                         item.layout_as_root(available_space, window, cx);
                         item.prepaint_at(origin, window, cx);
                         frame_state.items.push(item);
@@ -286,7 +298,10 @@ impl Element for UniformList {
                     item.paint(window, cx);
                 }
             },
-        )
+        );
+        if let (Some(callback), Some(hitbox)) = (self.on_frame_paint.take(), hitbox) {
+            callback(hitbox, window, cx);
+        }
     }
 }
 
@@ -354,7 +369,7 @@ pub(crate) fn uniform_list(
     item_count: usize,
     item_height: Pixels,
     scroll_handle: impl Into<ListScrollHandle>,
-    render_item: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    render_item: impl Fn(usize, Pixels, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> UniformList {
     UniformList::new(
         id,

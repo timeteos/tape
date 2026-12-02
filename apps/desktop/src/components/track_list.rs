@@ -1,25 +1,23 @@
 //! Catalog track rows and the selectable empty-results message.
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{Context, Div, ObjectFit, Pixels, Stateful, div, img, px, rems};
 use tape_app::{
     AppCommand, CatalogCommand, CatalogViewModel, MAX_ROWS, Page, PlaybackCommand, QueueSource,
-    TagCommand, TrackRowViewModel, TracksViewModel,
+    TrackRowViewModel, TracksViewModel,
 };
-use tape_core::{Placement, TagId, TrackSort};
+use tape_core::{TagId, TrackId, TrackSort};
 
-use crate::components::drag::{DragPreview, DraggedTracks};
+use crate::components::drag::{DraggedTracks, TrackDrag};
 use crate::components::rail::{HIT_WIDTH, Rail};
-use crate::components::reveal_text::reveal_text;
 use crate::components::selectable_text::selectable_text;
 use crate::components::side_panel::DetailView;
-use crate::components::sort_header::{
-    ALBUM_BASIS, ARTIST_BASIS, NUMBER_WIDTH, TITLE_BASIS, YEAR_WIDTH, fixed, growing,
-    track_column_visible,
-};
+use crate::components::sort_header::TrackColumnsForFrame;
+use crate::components::track_row::{TrackListFrame, TrackListInput, TrackRowElement};
 use crate::components::ui::{anchored_menu, h_flex, icon, mono, v_flex};
 use crate::components::uniform_list::uniform_list;
 use crate::helpers::format_millis;
@@ -57,7 +55,7 @@ impl TapeRoot {
 
     /// The tag whose order the rows can be dragged to change: the one tag
     /// selected, when its tracks are listed in its order.
-    fn reorderable_tag(&self) -> Option<&TagId> {
+    pub(crate) fn reorderable_tag(&self) -> Option<&TagId> {
         let [tag] = self.listed_tags()? else {
             return None;
         };
@@ -72,22 +70,23 @@ impl TapeRoot {
     /// The tracks a drag of row `index` (`track`) moves: the whole selection
     /// if it is part of it, rows not loaded included, otherwise only it. The
     /// catalog keeps their order.
-    fn dragged_tracks(
+    pub(crate) fn dragged_tracks(
         &self,
         index: usize,
-        track: &TrackRowViewModel,
+        id: &TrackId,
+        title: &str,
         in_panel: bool,
-    ) -> DraggedTracks {
-        let tracks = if self.selection.contains_track(&track.id, in_panel) {
+    ) -> TrackDrag {
+        let tracks = if self.selection.contains_track(id, in_panel) {
             self.selection.tracks()
         } else {
-            vec![track.id.clone()]
+            vec![id.clone()]
         };
         let label = match tracks.len() {
-            1 => track.title.clone().into(),
+            1 => title.to_owned().into(),
             count => format!("{count} tracks").into(),
         };
-        DraggedTracks {
+        TrackDrag {
             from: (!in_panel).then_some(index),
             tracks,
             label,
@@ -110,6 +109,9 @@ impl TapeRoot {
         // Only a track whose file is on this device can be played.
         let playable = matches!(track.file, tape_app::FileStatus::Local(_));
         let panel_page = panel_page.cloned();
+        let title = track.title.clone();
+        let drag_id = track_id.clone();
+        let root = cx.entity();
         row.when(self.selection.contains_track(&track.id, in_panel), |row| {
             row.bg(theme().ghost_selected)
         })
@@ -133,10 +135,12 @@ impl TapeRoot {
                 )
             },
         )
-        .on_drag(
-            self.dragged_tracks(index, track, in_panel),
-            |dragged, _, _, cx| DragPreview::new(&dragged.label, cx),
-        )
+        .on_drag(DraggedTracks::default(), move |dragged, _, _, cx| {
+            let drag = root
+                .read(cx)
+                .dragged_tracks(index, &drag_id, &title, in_panel);
+            dragged.start(drag, cx)
+        })
         .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
             this.track_clicked(
                 index,
@@ -246,119 +250,11 @@ impl TapeRoot {
             .into_any_element()
     }
 
-    pub(crate) fn render_track_row(
+    pub(crate) fn render_track_list(
         &self,
-        index: usize,
-        track: &TrackRowViewModel,
+        input: Rc<TrackListInput>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let t = theme();
-        // Only a track whose file is on this device can be played.
-        let playable = matches!(track.file, tape_app::FileStatus::Local(_));
-        let duration = track
-            .duration_ms
-            .map(format_millis)
-            .unwrap_or_else(|| "--:--".to_owned());
-        let reorderable = self.reorderable_tag().is_some();
-        let drop_track_id = track.id.clone();
-        let visible = |key| track_column_visible(self.settings.columns, key);
-        // The row is hovered whenever one of its cells is; its full text
-        // stays inside the row (see the row's `overflow_hidden`).
-        let text_cell = |basis, text: gpui::SharedString| {
-            reveal_text(
-                growing(div(), basis).child(text.clone()),
-                text,
-                t.track_bg_hover,
-            )
-        };
-
-        let row = h_flex()
-            .id(("track-row", index))
-            .w_full()
-            .h(self.track_row_height())
-            .relative()
-            .overflow_hidden()
-            .px(px(12.))
-            .py(ROW_PADDING_Y)
-            .when(!playable, |row| row.text_color(t.text_muted))
-            .hover(|style| style.bg(theme().track_bg_hover))
-            .border_b_1()
-            .border_color(t.border)
-            .cursor_pointer()
-            .gap(px(8.))
-            .child(self.file_status_icon(("track-file-status", index), track, cx))
-            .child(self.track_row_artwork(track))
-            .child(text_cell(TITLE_BASIS, track.title.clone().into()))
-            .when(visible(TrackSort::Album), |row| {
-                row.child(text_cell(
-                    ALBUM_BASIS,
-                    track.album.clone().unwrap_or_default().into(),
-                ))
-            })
-            .when(visible(TrackSort::Artist), |row| {
-                row.child(text_cell(ARTIST_BASIS, track.artist.clone().into()))
-            })
-            .when(visible(TrackSort::Year), |row| {
-                row.child(
-                    fixed(mono(div()), px(YEAR_WIDTH))
-                        .text_color(t.text_muted)
-                        .children(track.year.map(|year| year.to_string())),
-                )
-            })
-            .when(visible(TrackSort::TrackNumber), |row| {
-                row.child(
-                    fixed(mono(div()), px(NUMBER_WIDTH))
-                        .text_color(t.text_muted)
-                        .children(track.track_number.map(|number| number.to_string())),
-                )
-            })
-            .child(self.track_tags_button(("track-tags", index), track, cx))
-            .when(visible(TrackSort::Duration), |row| {
-                row.child(fixed(mono(div()), t.duration_column_width).child(duration))
-            });
-        self.track_row_behaviour(row, index, track, None, cx)
-            .when(reorderable, |row| {
-                let over_id = drop_track_id.clone();
-                row
-                    // A line where the tracks would land: above the row when they
-                    // come from below it, under it otherwise.
-                    .drag_over::<DraggedTracks>(move |style, dragged, _, _| {
-                        let Some(from) = dragged.from else {
-                            return style;
-                        };
-                        let accent = theme().accent;
-                        if dragged.tracks.contains(&over_id) {
-                            style
-                        } else if index > from {
-                            style.border_b_2().border_color(accent)
-                        } else {
-                            style.border_t_2().border_b_0().border_color(accent)
-                        }
-                    })
-                    .on_drop(cx.listener(move |this, dragged: &DraggedTracks, _, _| {
-                        let Some(from) = dragged.from else { return };
-                        if dragged.tracks.contains(&drop_track_id) {
-                            return;
-                        }
-                        let Some(tag_id) = this.reorderable_tag().cloned() else {
-                            return;
-                        };
-                        let placement = if index > from {
-                            Placement::After(drop_track_id.clone())
-                        } else {
-                            Placement::Before(drop_track_id.clone())
-                        };
-                        this.dispatch(AppCommand::Tags(TagCommand::MoveTracks {
-                            tag_id,
-                            track_ids: dragged.tracks.clone(),
-                            placement,
-                        }));
-                    }))
-            })
-            .into_any_element()
-    }
-
-    pub(crate) fn render_track_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let Some(track_data) = self.track_data() else {
             return div().into_any_element();
@@ -376,43 +272,61 @@ impl TapeRoot {
         }
 
         let notify_id = self.surfaces.id(Surface::Catalog);
-        let rows = window.rows.clone();
-        let loaded_from = window.metadata.visible_range.start;
         let row_count = window.metadata.total_count;
         let entity = cx.entity().clone();
         let window_entity = entity.clone();
         let row_height = self.track_row_height();
 
+        let columns = Rc::new(TrackColumnsForFrame::new(
+            self.settings.columns,
+            t.duration_column_width,
+        ));
+        let frame = Rc::new(TrackListFrame::new(
+            window.rows.clone(),
+            window.metadata.visible_range.start,
+            row_height,
+            input,
+            notify_id,
+        ));
+        let item_frame = frame.clone();
+        let item_columns = columns.clone();
+        let list = uniform_list(
+            "track-scroll",
+            row_count,
+            row_height,
+            self.scroll.tracks.clone(),
+            move |index, width, _window, cx| {
+                if let Some(track) = item_frame.track(index) {
+                    let root = entity.read(cx);
+                    TrackRowElement::new(
+                        item_frame.clone(),
+                        index,
+                        item_columns.at_width(width),
+                        track,
+                        root,
+                    )
+                    .into_any_element()
+                } else {
+                    track_placeholder(index, row_height)
+                }
+            },
+        )
+        .inset(HIT_WIDTH)
+        .on_visible_range(move |visible, _window, cx| {
+            window_entity.update(cx, |this, _| this.request_rows(visible));
+        });
+        let list = frame.configure_list(list, self.reorderable_tag().is_some(), cx.entity());
+
         v_flex()
             .flex_1()
             .overflow_hidden()
-            .child(self.render_sort_header(cx))
+            .child(self.render_sort_header(track_data, columns, cx))
             .child(
                 div()
                     .flex_1()
                     .relative()
                     .overflow_hidden()
-                    .child(
-                        uniform_list(
-                            "track-scroll",
-                            row_count,
-                            row_height,
-                            self.scroll.tracks.clone(),
-                            move |index, _window, cx| {
-                                entity.update(cx, |this, cx| {
-                                    match index.checked_sub(loaded_from).and_then(|at| rows.get(at))
-                                    {
-                                        Some(track) => this.render_track_row(index, track, cx),
-                                        None => track_placeholder(index, row_height),
-                                    }
-                                })
-                            },
-                        )
-                        .inset(HIT_WIDTH)
-                        .on_visible_range(move |visible, _window, cx| {
-                            window_entity.update(cx, |this, _| this.request_rows(visible));
-                        }),
-                    )
+                    .child(list)
                     .child(
                         Rail {
                             side: self.settings.rail_side,

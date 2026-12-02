@@ -1,21 +1,20 @@
 use gpui::prelude::*;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Focusable, Window, div, ease_in_out, px, rems};
 
 use tape_app::{
-    AppCommand, CatalogViewModel, Order, Page, TagCommand, clicked_sort, default_track_sort,
+    AppCommand, CatalogViewModel, Order, Page, TagCommand, TracksViewModel, clicked_sort,
 };
 use tape_core::{TrackSort, TrackSortOrder};
 
 use crate::components::album_detail::ALBUM_ARTWORK_SIZE;
 use crate::components::home::empty_picture;
-use crate::components::rail::catalog_gutters;
+use crate::components::rail::{HIT_WIDTH, catalog_gutters};
 use crate::components::sort_header::{
-    ALBUM_BASIS, ARTIST_BASIS, LEADING_WIDTH, NUMBER_WIDTH, SortMark, TAG_BUTTON_WIDTH,
-    TITLE_BASIS, YEAR_WIDTH, fixed, growing, sort_header_cell, sort_mark, sort_row,
-    track_column_visible,
+    SortMark, TrackColumnsForFrame, sort_header_cell, sort_mark, track_sort_header,
 };
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
@@ -443,12 +442,14 @@ impl TapeRoot {
         )
     }
 
-    pub(crate) fn render_sort_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = theme();
-        let (sort, version) = match &self.catalog_view {
-            CatalogViewModel::Tracks(data) => (data.sort, Some(data.window.metadata.version)),
-            _ => (default_track_sort(), None),
-        };
+    pub(crate) fn render_sort_header(
+        &self,
+        data: &TracksViewModel,
+        columns: Rc<TrackColumnsForFrame>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let sort = data.sort;
+        let version = data.window.metadata.version;
         // A column of the sort: its click builds the sort it asks for.
         let column = |index: usize, key: TrackSort| {
             let next = clicked_sort(&sort, key);
@@ -457,70 +458,54 @@ impl TapeRoot {
                 track_sort_label(key),
                 sort_mark(&sort, key),
                 cx.listener(move |this, _, _, cx| {
-                    if let Some(version) = version {
-                        this.update_sort(version, next);
-                        cx.notify();
-                    }
+                    this.update_sort(version, next);
+                    cx.notify();
                 }),
             )
+            .w_full()
+            .truncate()
+            .into_any_element()
         };
-        let visible = |key| track_column_visible(self.settings.columns, key);
-        let header = sort_row()
-            .child({
-                let cell = div().w(px(LEADING_WIDTH)).flex_none();
-                // A tag's own order: only a selection of one tag has one.
-                if self.listed_tags().is_some_and(|tags| tags.len() == 1) {
-                    // It has no direction: no arrow, and a click while it
-                    // sorts first changes nothing.
-                    let mark = sort_mark(&sort, TrackSort::TagOrder).map(|mark| SortMark {
-                        ascending: None,
-                        ..mark
-                    });
-                    let first = mark.is_some_and(|mark| mark.rank == 1);
-                    cell.child(sort_header_cell(
-                        "sort-tag-order",
-                        "#",
-                        mark,
-                        cx.listener(move |this, _, _, cx| {
-                            if !first && let Some(version) = version {
-                                this.update_sort(
-                                    version,
-                                    TrackSortOrder::new(TrackSort::TagOrder, true),
-                                );
-                                cx.notify();
-                            }
-                        }),
-                    ))
-                    .into_any_element()
-                } else {
-                    cell.into_any_element()
-                }
-            })
-            .child(growing(column(0, TrackSort::Title), TITLE_BASIS))
-            .when(visible(TrackSort::Album), |header| {
-                header.child(growing(column(1, TrackSort::Album), ALBUM_BASIS))
-            })
-            .when(visible(TrackSort::Artist), |header| {
-                header.child(growing(column(2, TrackSort::Artist), ARTIST_BASIS))
-            })
-            .when(visible(TrackSort::Year), |header| {
-                header.child(fixed(
-                    column(3, TrackSort::year_column(&sort)),
-                    px(YEAR_WIDTH),
-                ))
-            })
-            .when(visible(TrackSort::TrackNumber), |header| {
-                header.child(fixed(column(4, TrackSort::TrackNumber), px(NUMBER_WIDTH)))
-            })
-            // The row's tag button.
-            .child(div().w(px(TAG_BUTTON_WIDTH)).flex_none())
-            .when(visible(TrackSort::Duration), |header| {
-                header.child(fixed(
-                    column(5, TrackSort::Duration),
-                    t.duration_column_width,
-                ))
+
+        // A tag's own order is available for a selection of one tag. It has
+        // no direction, and a click while it sorts first changes nothing.
+        let leading = self
+            .listed_tags()
+            .is_some_and(|tags| tags.len() == 1)
+            .then(|| {
+                let mark = sort_mark(&sort, TrackSort::TagOrder).map(|mark| SortMark {
+                    ascending: None,
+                    ..mark
+                });
+                let first = mark.is_some_and(|mark| mark.rank == 1);
+                sort_header_cell(
+                    "sort-tag-order",
+                    "#",
+                    mark,
+                    cx.listener(move |this, _, _, cx| {
+                        if !first {
+                            this.update_sort(
+                                version,
+                                TrackSortOrder::new(TrackSort::TagOrder, true),
+                            );
+                            cx.notify();
+                        }
+                    }),
+                )
+                .into_any_element()
             });
-        catalog_gutters(div()).child(header).into_any_element()
+        let visible = self.settings.columns;
+        let text = [
+            Some(column(0, TrackSort::Title)),
+            visible.album.then(|| column(1, TrackSort::Album)),
+            visible.artist.then(|| column(2, TrackSort::Artist)),
+            visible
+                .year
+                .then(|| column(3, TrackSort::year_column(&sort))),
+            visible.number.then(|| column(4, TrackSort::TrackNumber)),
+            visible.duration.then(|| column(5, TrackSort::Duration)),
+        ];
+        track_sort_header(columns, HIT_WIDTH, leading, text).into_any_element()
     }
 
     /// The Play and Shuffle buttons of the view shown, for a place that has

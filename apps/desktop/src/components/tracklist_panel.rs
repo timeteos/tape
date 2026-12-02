@@ -208,7 +208,7 @@ impl TapeRoot {
                         item_count,
                         px(ROW_HEIGHT),
                         self.tracklist_scroll_handle.clone(),
-                        move |index, _window, cx| {
+                        move |index, _width, _window, cx| {
                             let Some(item) = layout.item_at(index) else {
                                 return div().into_any_element();
                             };

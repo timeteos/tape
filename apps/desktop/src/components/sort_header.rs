@@ -1,61 +1,176 @@
 //! The header cell of a sortable column, shared by the track list and the
 //! album grid, and the column widths the track header and its rows share.
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, Div, ElementId, FontWeight, Stateful, Styled, Window, div, px, relative, rems,
+    AnyElement, App, AvailableSpace, Bounds, ClickEvent, Div, ElementId, FontWeight, Pixels,
+    Stateful, Styled, Window, canvas, div, fill, point, px, rems, size,
 };
 use tape_app::TrackColumns;
-use tape_core::{SortOrder, TrackSort};
+use tape_core::SortOrder;
 
 use crate::components::ui::{h_flex, mono};
 use crate::theme::theme;
 
-/// The row's status icon (20), its gap (8) and the artwork (28).
-pub(crate) const LEADING_WIDTH: f32 = 20. + 8. + 28.;
-pub(crate) const YEAR_WIDTH: f32 = 96.;
-pub(crate) const NUMBER_WIDTH: f32 = 44.;
-/// The row's tag button, which the header leaves empty.
-pub(crate) const TAG_BUTTON_WIDTH: f32 = 28.;
-pub(crate) const TITLE_BASIS: f32 = 0.38;
-pub(crate) const ALBUM_BASIS: f32 = 0.28;
-pub(crate) const ARTIST_BASIS: f32 = 0.24;
+pub(crate) const STATUS_WIDTH: Pixels = px(20.);
+pub(crate) const ARTWORK_WIDTH: Pixels = px(28.);
+pub(crate) const COLUMN_GAP: Pixels = px(8.);
+pub(crate) const ROW_PADDING: Pixels = px(12.);
+const LEADING_WIDTH: Pixels = px(20. + 8. + 28.);
+const YEAR_WIDTH: Pixels = px(96.);
+const NUMBER_WIDTH: Pixels = px(44.);
+pub(crate) const TAG_BUTTON_WIDTH: Pixels = px(28.);
+const BASES: [f32; 3] = [0.38, 0.28, 0.24];
+const HEADER_HEIGHT: Pixels = px(28.);
 
-/// Settings affect metadata columns. The title and tag order stay eligible.
-pub(crate) fn track_column_visible(columns: TrackColumns, key: TrackSort) -> bool {
-    match key {
-        TrackSort::TagOrder | TrackSort::Title => true,
-        TrackSort::Album => columns.album,
-        TrackSort::Artist => columns.artist,
-        TrackSort::Year | TrackSort::AlbumYear => columns.year,
-        TrackSort::TrackNumber => columns.number,
-        TrackSort::Duration => columns.duration,
+#[derive(Clone, Copy)]
+pub(crate) struct TrackColumn {
+    pub x: Pixels,
+    pub width: Pixels,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TrackColumnLayout {
+    pub leading: TrackColumn,
+    pub text: [Option<TrackColumn>; 6],
+    pub tags: TrackColumn,
+}
+
+impl TrackColumnLayout {
+    pub(crate) fn compute(row_width: Pixels, columns: TrackColumns, duration: Pixels) -> Self {
+        let inner = (row_width - ROW_PADDING * 2.).max(px(0.));
+        let widths = [
+            Some(inner * BASES[0]),
+            columns.album.then_some(inner * BASES[1]),
+            columns.artist.then_some(inner * BASES[2]),
+            columns.year.then_some(YEAR_WIDTH),
+            columns.number.then_some(NUMBER_WIDTH),
+            columns.duration.then_some(duration),
+        ];
+        let gaps = widths.iter().flatten().count() + 1;
+        let reserved = LEADING_WIDTH + TAG_BUTTON_WIDTH + COLUMN_GAP * gaps as f32;
+        let fixed: Pixels = widths[3..].iter().flatten().copied().sum();
+        let flex_space = (inner - reserved - fixed).max(px(0.));
+        let basis: Pixels = widths[..3].iter().flatten().copied().sum();
+        let flex_count = widths[..3].iter().flatten().count() as f32;
+        let mut x = ROW_PADDING;
+        let mut place = |width| {
+            let column = TrackColumn { x, width };
+            x += width + COLUMN_GAP;
+            column
+        };
+        let leading = place(LEADING_WIDTH);
+        let mut text = [None; 6];
+        for i in 0..5 {
+            text[i] = widths[i].map(|width| {
+                // The old flex items have equal grow factors and shrink in
+                // proportion to their bases. Fixed items never shrink.
+                let width = if i >= 3 {
+                    width
+                } else if flex_space >= basis {
+                    width + (flex_space - basis) / flex_count
+                } else {
+                    flex_space * (width / basis)
+                };
+                place(width)
+            });
+        }
+        let tags = place(TAG_BUTTON_WIDTH);
+        text[5] = widths[5].map(place);
+        Self {
+            leading,
+            text,
+            tags,
+        }
     }
 }
 
-/// A column that shares the row's free width, in proportion to `basis`.
-pub(crate) fn growing<E: Styled>(cell: E, basis: f32) -> E {
-    cell.flex_grow(1.)
-        .flex_basis(relative(basis))
-        .min_w_0()
-        .truncate()
-        .text_left()
+/// The header and rows have the same inset and share the geometry computed
+/// at the first prepaint after a width change.
+pub(crate) struct TrackColumnsForFrame {
+    columns: TrackColumns,
+    duration: Pixels,
+    layout: Cell<Option<(Pixels, TrackColumnLayout)>>,
 }
 
-/// A column of a fixed width.
-pub(crate) fn fixed<E: Styled>(cell: E, width: gpui::Pixels) -> E {
-    cell.w(width).flex_none().truncate().text_left()
+impl TrackColumnsForFrame {
+    pub(crate) fn new(columns: TrackColumns, duration: Pixels) -> Self {
+        Self {
+            columns,
+            duration,
+            layout: Cell::new(None),
+        }
+    }
+
+    pub(crate) fn at_width(&self, width: Pixels) -> TrackColumnLayout {
+        if let Some((cached_width, layout)) = self.layout.get()
+            && cached_width == width
+        {
+            return layout;
+        }
+        let layout = TrackColumnLayout::compute(width, self.columns, self.duration);
+        self.layout.set(Some((width, layout)));
+        layout
+    }
 }
 
+pub(crate) fn track_sort_header(
+    columns: Rc<TrackColumnsForFrame>,
+    inset: Pixels,
+    mut leading: Option<AnyElement>,
+    mut text: [Option<AnyElement>; 6],
+) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let row_width = (bounds.size.width - inset * 2.).max(px(0.));
+            let layout = columns.at_width(row_width);
+            for (column, cell) in std::iter::once((Some(layout.leading), &mut leading))
+                .chain(layout.text.into_iter().zip(&mut text))
+            {
+                if let (Some(column), Some(cell)) = (column, cell.as_mut()) {
+                    let available = size(
+                        AvailableSpace::Definite(column.width),
+                        AvailableSpace::Definite(HEADER_HEIGHT),
+                    );
+                    let cell_size = cell.layout_as_root(available, window, cx);
+                    let origin = bounds.origin
+                        + point(
+                            inset + column.x,
+                            (HEADER_HEIGHT - px(1.) - cell_size.height) / 2.,
+                        );
+                    cell.prepaint_at(origin, window, cx);
+                }
+            }
+            (leading, text)
+        },
+        move |bounds, (mut leading, mut text), window, cx| {
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(bounds.left() + inset, bounds.bottom() - px(1.)),
+                    size((bounds.size.width - inset * 2.).max(px(0.)), px(1.)),
+                ),
+                theme().border,
+            ));
+            for cell in leading.iter_mut().chain(text.iter_mut().flatten()) {
+                cell.paint(window, cx);
+            }
+        },
+    )
+    .w_full()
+    .h(HEADER_HEIGHT)
+    .flex_none()
+}
 /// The row of sort cells under the content header, inside the catalog
 /// gutters: the tracks' column header and the albums' sort keys are at the
 /// same place.
 pub(crate) fn sort_row() -> Div {
     h_flex()
         .w_full()
-        .h(px(28.))
-        .px(px(12.))
-        .gap(px(8.))
+        .h(HEADER_HEIGHT)
+        .px(ROW_PADDING)
+        .gap(COLUMN_GAP)
         .border_b_1()
         .border_color(theme().border)
 }

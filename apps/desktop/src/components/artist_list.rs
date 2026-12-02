@@ -52,7 +52,7 @@ impl TapeRoot {
                     window.metadata.total_count,
                     px(ARTIST_ROW_HEIGHT),
                     self.scroll.artists.clone(),
-                    move |index, _window, _cx| {
+                    move |index, _width, _window, _cx| {
                         let row = h_flex()
                             .id(("artist-row", index))
                             .w_full()
