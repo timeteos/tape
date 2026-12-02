@@ -1,10 +1,5 @@
 //! Album cards and the selectable empty-results message.
 
-use std::cell::RefCell;
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
-
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
 use tape_app::{
@@ -95,8 +90,6 @@ impl TapeRoot {
         let window_entity = entity.clone();
         let panel_page = self.side_panel_page();
         let selection = self.selection.clone();
-        let scrubbing = self.rails.albums.is_scrubbing();
-        let covers = self.album_covers.clone();
         let styles: std::cell::OnceCell<std::sync::Arc<AlbumCardStyles>> =
             std::cell::OnceCell::new();
         let grid = uniform_grid(
@@ -120,15 +113,7 @@ impl TapeRoot {
                 let styles = styles
                     .get_or_init(|| std::sync::Arc::new(AlbumCardStyles::new(window)))
                     .clone();
-                grid_album_card(
-                    index,
-                    album,
-                    selected,
-                    &selection,
-                    covers.draws(album.artwork_path.as_deref(), scrubbing),
-                    styles,
-                    &entity,
-                )
+                grid_album_card(index, album, selected, &selection, styles, &entity)
             },
         )
         .on_visible_range(move |visible, _window, cx| {
@@ -170,36 +155,6 @@ impl TapeRoot {
                     .child(rail),
             )
             .into_any_element()
-    }
-}
-
-/// The covers the album grid has asked for, which GPUI then keeps decoded,
-/// up to [`WarmCovers::MAX`] (then forgotten all at once). While the rail
-/// scrubs, the grid draws only these: a frame of a scrub is soon replaced,
-/// and a cover first asked for in it would be decoded for nothing.
-#[derive(Clone, Default)]
-pub(crate) struct WarmCovers(Rc<RefCell<HashSet<PathBuf>>>);
-
-impl WarmCovers {
-    const MAX: usize = 2_048;
-
-    /// Whether a card draws the cover at `path`, during a scrub or not; a
-    /// cover drawn is remembered.
-    fn draws(&self, path: Option<&Path>, scrubbing: bool) -> bool {
-        let Some(path) = path else {
-            return true;
-        };
-        let mut covers = self.0.borrow_mut();
-        if scrubbing {
-            return covers.contains(path);
-        }
-        if !covers.contains(path) {
-            if covers.len() >= Self::MAX {
-                covers.clear();
-            }
-            covers.insert(path.to_owned());
-        }
-        true
     }
 }
 

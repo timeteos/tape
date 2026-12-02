@@ -177,8 +177,6 @@ pub(crate) struct TapeRoot {
     /// last page asked for was `None`), not a page scrolled to.
     pub(crate) tracklist_follows_head: bool,
     pub(crate) rails: Rails,
-    /// The album covers the grid draws while its rail scrubs.
-    pub(crate) album_covers: crate::components::album_grid::WarmCovers,
     /// The scrollbar of the playback queue.
     pub(crate) tracklist_scrollbar: ScrollbarState,
     /// Subscriptions bound to the current core session; replaced (and thereby
@@ -352,7 +350,6 @@ impl TapeRoot {
             requested_tracklist_page: None,
             tracklist_follows_head: true,
             rails: Rails::default(),
-            album_covers: Default::default(),
             tracklist_scrollbar: ScrollbarState::default(),
             session_tasks: Vec::new(),
             surfaces: Surfaces::new(cx),

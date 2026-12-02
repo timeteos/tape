@@ -74,11 +74,6 @@ struct RailCells {
 pub(crate) struct RailState(Rc<RailCells>);
 
 impl RailState {
-    /// The rail is pressed, and the listing jumps along with the pointer.
-    pub(crate) fn is_scrubbing(&self) -> bool {
-        self.0.scrubbing.get()
-    }
-
     pub(crate) fn clear(&self) {
         self.0.hover.set(None);
         self.0.scrubbing.set(false);

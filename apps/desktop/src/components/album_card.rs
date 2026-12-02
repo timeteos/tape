@@ -19,8 +19,7 @@ use crate::assets::MONO_FONT_FAMILY;
 use crate::components::downloads::collection_badge;
 use crate::components::drag::{DragPreview, DraggedCollections};
 use crate::components::track_row::{
-    paint_line, paint_note, paint_note_bg, paint_note_glyph, paint_truncated_line, prepaint_at,
-    rounded_fill, shape,
+    paint_line, paint_note, paint_truncated_line, prepaint_at, rounded_fill, shape,
 };
 use crate::components::ui::CARD_CAPTION_HEIGHT;
 use crate::root::{Selection, TapeRoot};
@@ -76,7 +75,6 @@ pub(crate) fn grid_album_card(
     album: &AlbumRowViewModel,
     selected: bool,
     selection: &Selection,
-    draws_cover: bool,
     styles: Arc<AlbumCardStyles>,
     root: &gpui::Entity<TapeRoot>,
 ) -> AnyElement {
@@ -107,7 +105,6 @@ pub(crate) fn grid_album_card(
         .child(GridAlbumCardContent {
             album: album.clone(),
             selected,
-            draws_cover,
             styles,
         })
         .into_any_element()
@@ -116,14 +113,12 @@ pub(crate) fn grid_album_card(
 struct GridAlbumCardContent {
     album: AlbumRowViewModel,
     selected: bool,
-    draws_cover: bool,
     styles: Arc<AlbumCardStyles>,
 }
 
 struct CardPaint {
     cover_bounds: Bounds<Pixels>,
     cover_img: Option<AnyElement>,
-    show_note_glyph: bool,
     badge: Option<AnyElement>,
     title_line: Arc<LineLayout>,
     title_bounds: Bounds<Pixels>,
@@ -178,33 +173,28 @@ impl Element for GridAlbumCardContent {
             .min(bounds.size.width)
             .max(px(0.));
         let cover_bounds = Bounds::new(bounds.origin, size(cover_side, cover_side));
-        let mut cover_img = self
-            .draws_cover
-            .then_some(self.album.artwork_path.as_ref())
-            .flatten()
-            .map(|path| {
-                let note = self.styles.note.clone();
-                img(path.clone())
+        let mut cover_img = self.album.artwork_path.as_ref().map(|path| {
+            let note = self.styles.note.clone();
+            img(path.clone())
+                .size(cover_side)
+                .rounded_sm()
+                .object_fit(ObjectFit::Cover)
+                .with_fallback(move || {
+                    let note = note.clone();
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, _| {
+                            paint_note(bounds, &note, window);
+                        },
+                    )
                     .size(cover_side)
-                    .rounded_sm()
-                    .object_fit(ObjectFit::Cover)
-                    .with_fallback(move || {
-                        let note = note.clone();
-                        canvas(
-                            |_, _, _| {},
-                            move |bounds, (), window, _| {
-                                paint_note(bounds, &note, window);
-                            },
-                        )
-                        .size(cover_side)
-                        .into_any_element()
-                    })
                     .into_any_element()
-            });
+                })
+                .into_any_element()
+        });
         if let Some(cover) = &mut cover_img {
             prepaint_at(cover, cover_bounds, window, cx);
         }
-        let show_note_glyph = self.draws_cover && self.album.artwork_path.is_none();
 
         let caption_top = bounds.top() + cover_side + px(CAPTION_TOP_PAD);
         let mut badge = collection_badge(&self.album.files);
@@ -256,7 +246,6 @@ impl Element for GridAlbumCardContent {
         CardPaint {
             cover_bounds,
             cover_img,
-            show_note_glyph,
             badge,
             title_line,
             title_bounds,
@@ -290,12 +279,7 @@ impl Element for GridAlbumCardContent {
         if let Some(cover) = &mut state.cover_img {
             cover.paint(window, cx);
         } else {
-            paint_note_bg(state.cover_bounds, window);
-            if state.show_note_glyph {
-                window.paint_layer(state.cover_bounds, |window| {
-                    paint_note_glyph(state.cover_bounds, &self.styles.note, window);
-                });
-            }
+            paint_note(state.cover_bounds, &self.styles.note, window);
         }
 
         if let Some(badge) = &mut state.badge {
