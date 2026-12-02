@@ -8,7 +8,6 @@ pub(crate) struct Record {
     pub(crate) id: i64,
     pub(crate) source: Option<i64>,
     pub(crate) ordinal: Option<i64>,
-    #[index]
     pub(crate) value: String,
 }
 
@@ -29,4 +28,4 @@ pub(crate) struct SavedState {
     pub(crate) value: String,
 }
 
-pub(crate) const VERSION: i64 = 2;
+pub(crate) const VERSION: i64 = 3;

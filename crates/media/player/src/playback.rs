@@ -11,9 +11,10 @@
 //!
 //! What identifies an entry is in the tracklist itself: it holds
 //! [`Occurrence`]s, a track with an id of its own, so a track twice in a
-//! list is two entries. The id of an occurrence is the id of its item in
-//! the window. A window that refills (the player is on item `p`) is applied
-//! by the player only if it still plays `p`; one that moves is applied
+//! list is two entries. The id of an occurrence is the id of its record in
+//! the tracklist (`find_record`) and of its item in the window. A window
+//! that refills (the player is on item `p`) is applied by the player only
+//! if it still plays `p`; one that moves is applied
 //! always and starts a new generation, so what the player said before it is
 //! ignored. `Playback` never calls a player, a factory or `Tracks` from
 //! inside them: its lock is held.
@@ -26,8 +27,8 @@ use tape_core::ops::TrackId;
 use tokio::sync::{Mutex, broadcast, mpsc, watch};
 
 use crate::{
-    Command, Item, Player, PlayerEvent, PlayerFactory, PlayerState, Repeat, Tracklist, Tracks,
-    Window,
+    Command, Item, Player, PlayerEvent, PlayerFactory, PlayerState, Repeat, Source, Tracklist,
+    Tracks, Window,
 };
 
 /// How many tracks after the current one the player is given.
@@ -550,15 +551,16 @@ impl Inner {
         }
     }
 
-    /// New occurrences of `tracks`, one id each.
-    fn occurrences(core: &mut Core, tracks: &[TrackId]) -> Vec<Occurrence> {
+    /// A source of new occurrences of `tracks`. The id of each is its
+    /// record's, as in the app's sources, so `follow_to` finds it by id.
+    fn source_of(&self, core: &Core, tracks: &[TrackId]) -> Option<Source<Occurrence>> {
+        let mut source = core.tracklist.source();
         tracks
             .iter()
-            .map(|track| Occurrence {
-                track: *track,
-                id: Self::fresh_id(core),
-            })
-            .collect()
+            .try_for_each(|&track| source.push_with(|id| Occurrence { track, id }))
+            .and_then(|()| source.finish())
+            .inspect_err(|error| self.emit(PlaybackEvent::Error(format!("tracklist: {error}"))))
+            .ok()
     }
 
     /// True if the tracklist followed the player: the window must be
@@ -695,7 +697,7 @@ impl Inner {
         if !entry.copy {
             let occurrence = entry.occurrence;
             let tracklist = &mut core.tracklist;
-            match (tracklist.find(occurrence), tracklist.head()) {
+            match (tracklist.find_record(occurrence.id), tracklist.head()) {
                 (Some(position), Some(head)) if position <= head => {
                     // Behind: the list went round, or it was swapped behind.
                     // (At the head, it is there already.)
@@ -713,7 +715,7 @@ impl Inner {
                 }
                 // The user removed it meanwhile: it is heard, so it is on
                 // the tape again, once.
-                (None, _) => tracklist.play_track(occurrence),
+                (None, _) => tracklist.play_record(occurrence.id, occurrence),
             }
         }
         core.playing = Some(entry.id);
@@ -796,7 +798,7 @@ impl Inner {
                 }
             }
             if let Some(track) = missing {
-                core.tracklist.forget_matching(|o| o.track == track);
+                blocking(|| core.tracklist.forget_matching(|o| o.track == track));
                 self.emit(PlaybackEvent::Missing(track));
                 continue;
             }
@@ -943,6 +945,16 @@ impl Inner {
         }
     }
 
+    /// `PlayNext` (`next`) or `AddToQueue`.
+    async fn queue(&self, core: &mut Core, tracks: &[TrackId], next: bool) {
+        blocking(|| {
+            if let Some(source) = self.source_of(core, tracks) {
+                core.tracklist.queue_source(source, next);
+            }
+        });
+        self.refresh(core).await;
+    }
+
     async fn run(&self, core: &mut Core, command: Command) {
         if core.closed || (core.player.is_none() && !edits_only(&command)) {
             return;
@@ -953,17 +965,17 @@ impl Inner {
                 start,
                 shuffle,
             } => {
-                if core
-                    .tracklist
-                    .create_unless(source, start, shuffle, || *self.closing.borrow())
-                    .is_some()
-                    && !*self.closing.borrow()
-                {
+                let created = blocking(|| {
+                    core.tracklist
+                        .create_unless(source, start, shuffle, || *self.closing.borrow())
+                        .is_some()
+                });
+                if created && !*self.closing.borrow() {
                     self.start(core, true).await;
                 }
             }
             Command::QueueSource { source, next } => {
-                core.tracklist.queue_source(source, next);
+                blocking(|| core.tracklist.queue_source(source, next));
                 self.refresh(core).await;
             }
             Command::PlayList {
@@ -971,14 +983,18 @@ impl Inner {
                 start,
                 shuffle,
             } => {
-                let tracks = Self::occurrences(core, &tracks);
-                if core.tracklist.create_list(tracks, start, shuffle).is_some() {
+                let created = blocking(|| {
+                    self.source_of(core, &tracks)
+                        .and_then(|source| core.tracklist.create(source, start, shuffle))
+                        .is_some()
+                });
+                if created {
                     self.start(core, true).await;
                 }
             }
             Command::PlayTrack(track) => {
-                let track = Self::occurrences(core, &[track])[0];
-                core.tracklist.play_track(track);
+                let id = Self::fresh_id(core);
+                core.tracklist.play_record(id, Occurrence { track, id });
                 self.start(core, true).await;
             }
             Command::Jump(position) => {
@@ -1005,16 +1021,8 @@ impl Inner {
                     self.emit_restart(core);
                 }
             }
-            Command::PlayNext(tracks) => {
-                let tracks = Self::occurrences(core, &tracks);
-                core.tracklist.play_next(&tracks);
-                self.refresh(core).await;
-            }
-            Command::AddToQueue(tracks) => {
-                let tracks = Self::occurrences(core, &tracks);
-                core.tracklist.add_to_queue(&tracks);
-                self.refresh(core).await;
-            }
+            Command::PlayNext(tracks) => self.queue(core, &tracks, true).await,
+            Command::AddToQueue(tracks) => self.queue(core, &tracks, false).await,
             Command::Swap(a, b) => {
                 core.tracklist.swap(a, b);
                 self.refresh(core).await;
@@ -1028,7 +1036,7 @@ impl Inner {
                 self.refresh(core).await;
             }
             Command::Forget(track) => {
-                core.tracklist.forget_matching(|o| o.track == track);
+                blocking(|| core.tracklist.forget_matching(|o| o.track == track));
                 self.refresh(core).await;
             }
             Command::SetRepeat(repeat) => {
@@ -1069,6 +1077,19 @@ impl Inner {
             Command::Seek(position_ms) => Self::seek(core, position_ms),
             Command::Stop => self.stop_player(core),
         }
+    }
+}
+
+/// Long tracklist writes (sources of a whole library) let the runtime move
+/// its other tasks to another worker meanwhile. A current-thread runtime
+/// has none: there they simply run.
+fn blocking<R>(write: impl FnOnce() -> R) -> R {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(write)
+    } else {
+        write()
     }
 }
 

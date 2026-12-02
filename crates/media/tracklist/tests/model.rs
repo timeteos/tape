@@ -158,21 +158,6 @@ fn agree(model: &Model, tracklist: &Tracklist<u32>, step: &str) {
                 .collect()),
         "{step}: recent"
     );
-    let at = model.at();
-    let order: Vec<usize> = (at..model.tape.len())
-        .chain(0..at.min(model.tape.len()))
-        .collect();
-    let mut values: Vec<u32> = model.tape[at.saturating_sub(2)..]
-        .iter()
-        .take(6)
-        .chain(model.tape.first())
-        .copied()
-        .collect();
-    values.push(9999);
-    for value in values {
-        let expected = order.iter().copied().find(|p| model.tape[*p] == value);
-        assert_eq!(tracklist.find(value), expected, "{step}: find({value})");
-    }
 }
 
 fn random_list(rng: &mut StdRng) -> Vec<u32> {

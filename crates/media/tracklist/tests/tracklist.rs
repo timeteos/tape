@@ -148,6 +148,39 @@ fn playing_one_track_inserts_it_and_keeps_the_rest() {
 }
 
 #[test]
+fn a_record_is_found_by_id_ahead_of_the_head_first() {
+    // Values made with their record's id, as the player's occurrences.
+    let mut tracklist = Tracklist::<(u32, u64)>::new();
+    let mut source = tracklist.source();
+    for track in 1..=4 {
+        source.push_with(|id| (track, id)).unwrap();
+    }
+    let source = source.finish().unwrap();
+    tracklist.create(source.clone(), 2, None);
+    tracklist.queue_source(source, false);
+    let tape = tracklist.read(0..tracklist.len());
+    let id = |track: u32| tape.iter().find(|(t, _)| *t == track).unwrap().1;
+    // [1 2 (3) | 1 2 3 4 | 4]: the same records, twice.
+    assert_eq!(tracklist.find_record(id(1)), Some(3));
+    assert_eq!(tracklist.find_record(id(4)), Some(6));
+    tracklist.jump(5);
+    assert_eq!(tracklist.find_record(id(4)), Some(6));
+    assert_eq!(tracklist.find_record(id(1)), Some(0), "wraps to the start");
+    assert_eq!(tracklist.find_record(id(3)), Some(2));
+    assert_eq!(tracklist.find_record(u64::MAX), None);
+
+    // Played again after it was removed: the same record, back on the tape.
+    let removed = id(2);
+    tracklist.remove(4);
+    tracklist.remove(1);
+    assert_eq!(tracklist.find_record(removed), None);
+    tracklist.play_record(removed, (2, removed));
+    assert_eq!(tracklist.find_record(removed), tracklist.head());
+    assert_eq!(tracklist.current(), Some((2, removed)));
+    assert_eq!(tracklist.take_error(), None);
+}
+
+#[test]
 fn a_random_list_plays_each_track_once() {
     let mut tracklist = Tracklist::new();
     let first = tracklist.create_list(list(50), 0, Some(1234)).unwrap();

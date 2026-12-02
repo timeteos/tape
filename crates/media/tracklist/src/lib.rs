@@ -25,8 +25,8 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
+use storage::{INSERT_ROWS, Storage, execute, insert_rows, scalar, shift, shift_range, value};
 pub use storage::{Result, Source, SourceBuilder};
-use storage::{Storage, execute, scalar, shift, shift_range, value};
 use turso::{Connection, params};
 
 pub trait Track: Copy + Eq + Hash + Serialize + DeserializeOwned {}
@@ -179,6 +179,13 @@ impl<T: Track> Tracklist<T> {
         if start >= source.len || !Arc::ptr_eq(&self.storage, &source.storage) {
             return None;
         }
+        let cancel = || -> Result<()> {
+            if cancelled() {
+                Err("tracklist activation cancelled".into())
+            } else {
+                Ok(())
+            }
+        };
         self.edit(|c, s| {
             if scalar(
                 c,
@@ -190,16 +197,34 @@ impl<T: Track> Tracklist<T> {
                 return Err("source is no longer available".into());
             }
             execute(c, "DELETE FROM sequence", ())?;
-            let mut insert = block_on(c.prepare(
-                "INSERT INTO sequence SELECT ?,id FROM records WHERE source=? AND ordinal=?",
-            ))?;
-            let permutation = seed.map(|seed| FeistelPermutation::new(source.len, seed));
-            for p in 0..source.len {
-                if p % 128 == 0 && cancelled() {
-                    return Err("tracklist activation cancelled".into());
+            if let Some(seed) = seed {
+                // The record ids in source order, then written in permuted
+                // order: no lookup per entry.
+                let mut ids = Vec::with_capacity(source.len);
+                let mut statement = block_on(
+                    c.prepare_cached("SELECT id FROM records WHERE source=? ORDER BY ordinal"),
+                )?;
+                let mut rows = block_on(statement.query([source.id as i64]))?;
+                while let Some(row) = block_on(rows.next())? {
+                    ids.push(row.get::<i64>(0)?);
                 }
-                let ordinal = permutation.map_or(p, |f| f.permute(p));
-                block_on(insert.execute(params![p as i64, source.id as i64, ordinal as i64]))?;
+                drop(rows);
+                let permutation = FeistelPermutation::new(ids.len(), seed);
+                for start in (0..ids.len()).step_by(INSERT_ROWS) {
+                    cancel()?;
+                    let end = (start + INSERT_ROWS).min(ids.len());
+                    let chunk: Vec<[turso::Value; 2]> = (start..end)
+                        .map(|p| [(p as i64).into(), ids[permutation.permute(p)].into()])
+                        .collect();
+                    insert_rows(c, "sequence", &chunk)?;
+                }
+            } else {
+                cancel()?;
+                execute(
+                    c,
+                    "INSERT INTO sequence SELECT ordinal,id FROM records WHERE source=?",
+                    [source.id as i64],
+                )?;
             }
             s.len = source.len;
             s.head = Some(if seed.is_some() { 0 } else { start });
@@ -235,13 +260,17 @@ impl<T: Track> Tracklist<T> {
     /// Insert `track` immediately after the head (or at 0 if empty) and move
     /// the head to it: "play next", then "next". Preserves the pending queue.
     pub fn play_track(&mut self, track: T) {
-        let id = self.fresh_id();
+        self.play_record(self.fresh_id(), track)
+    }
+    /// `play_track` as the record `id`: a fresh id, or the one `track` was
+    /// made with (`push_with`), which keeps the record if it still exists.
+    pub fn play_record(&mut self, id: u64, track: T) {
         self.edit(|c, s| {
             let at = s.after_head();
             shift(c, at, 1)?;
             execute(
                 c,
-                "INSERT INTO records VALUES(?,NULL,NULL,?)",
+                "INSERT OR IGNORE INTO records VALUES(?,NULL,NULL,?)",
                 params![id as i64, serde_json::to_string(&track)?],
             )?;
             execute(
@@ -363,21 +392,16 @@ impl<T: Track> Tracklist<T> {
         if len == 0 || n == 0 {
             return Vec::new();
         }
-        let mut p = self.after_head();
-        let mut result = Vec::with_capacity(n.min(len));
-        while result.len() < n {
-            if p >= len {
-                if self.repeat() != Repeat::All {
+        let at = self.after_head().min(len);
+        let mut result = self.read(at..at.saturating_add(n));
+        if self.repeat() == Repeat::All {
+            while result.len() < n {
+                let more = self.read(0..n - result.len());
+                if more.is_empty() {
                     break;
                 }
-                p = 0;
+                result.extend(more);
             }
-            if let Some(t) = self.get(p) {
-                result.push(t);
-            } else {
-                break;
-            }
-            p += 1;
         }
         result
     }
@@ -555,17 +579,17 @@ impl<T: Track> Tracklist<T> {
         });
     }
 
-    pub fn find(&self, track: T) -> Option<usize> {
+    /// The position of the record `id` (see `push_with` and `play_record`):
+    /// the first one after the head, else the first one from the start.
+    pub fn find_record(&self, id: u64) -> Option<usize> {
         self.read_db(|c| {
             let at = self.after_head();
             let mut statement = block_on(c.prepare_cached(
-                "SELECT pos FROM sequence JOIN records ON records.id=sequence.record
-                 WHERE value=?
+                "SELECT pos FROM sequence WHERE record=?
                  ORDER BY CASE WHEN pos>=? THEN 0 ELSE 1 END, pos
                  LIMIT 1",
             ))?;
-            let mut rows =
-                block_on(statement.query(params![serde_json::to_string(&track)?, at as i64]))?;
+            let mut rows = block_on(statement.query(params![id as i64, at as i64]))?;
             block_on(rows.next())?
                 .map(|row| Ok(row.get::<i64>(0)? as usize))
                 .transpose()
@@ -576,38 +600,43 @@ impl<T: Track> Tracklist<T> {
     }
     pub fn forget_matching(&mut self, matches: impl Fn(&T) -> bool) {
         self.edit_if(|c, s| {
-            // Compact in one pass, with only one decoded record resident.
-            let mut removed = 0;
-            let mut before_head = 0;
-            let mut before_queue_end = 0;
-            for p in 0..s.len {
-                if let Some(t) = value::<T>(c, p)?
-                    && matches(&t)
-                {
+            // One scan, with only one decoded record and the removed positions resident.
+            let mut removed = Vec::new();
+            let mut statement = block_on(c.prepare_cached(
+                "SELECT pos,value FROM sequence JOIN records ON records.id=sequence.record ORDER BY pos",
+            ))?;
+            let mut rows = block_on(statement.query(()))?;
+            while let Some(row) = block_on(rows.next())? {
+                if matches(&serde_json::from_str(&row.get::<String>(1)?)?) {
+                    removed.push(row.get::<i64>(0)? as usize);
+                }
+            }
+            drop(rows);
+            if removed.is_empty() {
+                return Ok((false, ()));
+            }
+            // Compact in one ascending pass: each kept entry moves down by the
+            // number removed before it, into a position already freed (one
+            // key change per entry, where `shift` makes two).
+            let mut gone = 0;
+            for p in removed[0]..s.len {
+                if removed.get(gone) == Some(&p) {
                     execute(c, "DELETE FROM sequence WHERE pos=?", [p as i64])?;
-                    removed += 1;
-                    if p < s.queue_end {
-                        before_queue_end += 1;
-                    }
-                    if s.head.is_some_and(|h| p < h) {
-                        before_head += 1;
-                    }
-                } else if removed > 0 {
+                    gone += 1;
+                } else {
                     execute(
                         c,
                         "UPDATE sequence SET pos=? WHERE pos=?",
-                        params![(p - removed) as i64, p as i64],
+                        params![(p - gone) as i64, p as i64],
                     )?;
                 }
             }
-            if removed == 0 {
-                return Ok((false, ()));
-            }
-            s.len -= removed;
-            s.queue_end -= before_queue_end;
+            let before = |limit: usize| removed.partition_point(|&p| p < limit);
+            s.len -= removed.len();
+            s.queue_end -= before(s.queue_end);
             s.head = s
                 .head
-                .and_then(|h| (s.len > 0).then(|| (h - before_head).min(s.len - 1)));
+                .and_then(|h| (s.len > 0).then(|| (h - before(h)).min(s.len - 1)));
             s.normalize_queue_end();
             Ok((true, ()))
         })

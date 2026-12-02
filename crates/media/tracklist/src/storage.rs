@@ -14,7 +14,10 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
-use turso::{Connection, IntoParams, params};
+use turso::{Connection, IntoParams, Value, params};
+
+/// Records a `SourceBuilder` keeps before writing them in one transaction.
+const SOURCE_BATCH: usize = 4096;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -52,9 +55,13 @@ impl Storage {
         };
         block_on(tape_db::initialize(&connection, &db, schema::VERSION))?;
         block_on(connection.execute_batch("PRAGMA cache_size = -2048; PRAGMA temp_store = FILE;"))?;
-        if directory.is_some() {
-            execute(&connection, "PRAGMA synchronous = OFF", ())?;
-        }
+        // A crash may lose the last commits of a device-local tracklist, never corrupt it.
+        let synchronous = if directory.is_some() { "OFF" } else { "NORMAL" };
+        execute(
+            &connection,
+            &format!("PRAGMA synchronous = {synchronous}"),
+            (),
+        )?;
         let next = scalar(&connection, "SELECT coalesce(max(id),0)+1 FROM records", ())? as u64;
         Ok(Arc::new(Self {
             connection: Mutex::new(connection),
@@ -92,6 +99,39 @@ pub(crate) fn execute(c: &Connection, sql: &str, args: impl IntoParams) -> Resul
     block_on(statement.execute(args))?;
     Ok(())
 }
+/// Run `f` in one write transaction, rolled back if it fails.
+pub(crate) fn transaction<R>(c: &Connection, f: impl FnOnce() -> Result<R>) -> Result<R> {
+    execute(c, "BEGIN IMMEDIATE", ())?;
+    f().and_then(|r| execute(c, "COMMIT", ()).map(|()| r))
+        .inspect_err(|_| {
+            let _ = execute(c, "ROLLBACK", ());
+        })
+}
+/// Rows per multi-row `INSERT`: far below the bind parameter limit.
+pub(crate) const INSERT_ROWS: usize = 256;
+/// Insert `rows` (at most `INSERT_ROWS`) into `table` with one statement.
+pub(crate) fn insert_rows<const N: usize>(
+    c: &Connection,
+    table: &str,
+    rows: &[[Value; N]],
+) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let row = format!("({})", ["?"; N].join(","));
+    let sql = format!(
+        "INSERT INTO {table} VALUES {}",
+        vec![row; rows.len()].join(",")
+    );
+    // Only full chunks are cached: a tail has any length.
+    let mut statement = if rows.len() == INSERT_ROWS {
+        block_on(c.prepare_cached(&sql))?
+    } else {
+        block_on(c.prepare(&sql))?
+    };
+    block_on(statement.execute(rows.iter().flatten().cloned().collect::<Vec<_>>()))?;
+    Ok(())
+}
 pub(crate) fn scalar(c: &Connection, sql: &str, args: impl IntoParams) -> Result<i64> {
     let mut statement = block_on(c.prepare_cached(sql))?;
     let mut rows = block_on(statement.query(args))?;
@@ -124,7 +164,11 @@ pub(crate) fn entries<T: Track>(c: &Connection, range: std::ops::Range<usize>) -
 /// Shift positions `pos >= from` by `by` through temporary negative positions to
 /// avoid primary-key collisions.
 pub(crate) fn shift(c: &Connection, from: usize, by: i64) -> Result<()> {
-    execute(c, "UPDATE sequence SET pos=-pos-1 WHERE pos>=?", [from as i64])?;
+    execute(
+        c,
+        "UPDATE sequence SET pos=-pos-1 WHERE pos>=?",
+        [from as i64],
+    )?;
     execute(c, "UPDATE sequence SET pos=-pos-1+? WHERE pos<0", [by])
 }
 
@@ -168,36 +212,39 @@ impl<T: Track> SourceBuilder<T> {
             storage,
             id,
             len: 0,
-            batch: Vec::with_capacity(128),
+            batch: Vec::with_capacity(SOURCE_BATCH),
         }
     }
     pub fn push(&mut self, value: T) -> Result<()> {
         self.push_with(|_| value)
     }
+    /// `make` is given the id of the new record: `Tracklist::find_record` finds it.
     pub fn push_with(&mut self, make: impl FnOnce(u64) -> T) -> Result<()> {
-        if self.batch.len() >= 128 {
-            self.flush()?;
-        }
         let id = self.storage.id();
         self.batch.push((id, make(id)));
-        if self.batch.len() == 128 {
+        if self.batch.len() >= SOURCE_BATCH {
             self.flush()?;
         }
         Ok(())
     }
     fn flush(&mut self) -> Result<()> {
-        let mut insert = Record::create_many();
-        for (i, (id, value)) in self.batch.iter().enumerate() {
-            insert = insert.item(
-                Record::create()
-                    .id(*id as i64)
-                    .source(self.id as i64)
-                    .ordinal((self.len + i) as i64)
-                    .value(serde_json::to_string(value)?),
-            );
+        if self.batch.is_empty() {
+            return Ok(());
         }
-        let _connection = self.storage.connection.lock().unwrap();
-        block_on(insert.exec(&mut self.storage.db.clone()))?;
+        let mut rows = Vec::with_capacity(self.batch.len());
+        for (i, (id, value)) in self.batch.iter().enumerate() {
+            rows.push([
+                Value::from(*id as i64),
+                Value::from(self.id as i64),
+                Value::from((self.len + i) as i64),
+                Value::from(serde_json::to_string(value)?),
+            ]);
+        }
+        let c = self.storage.connection.lock().unwrap();
+        transaction(&c, || {
+            rows.chunks(INSERT_ROWS)
+                .try_for_each(|chunk| insert_rows(&c, "records", chunk))
+        })?;
         self.len += self.batch.len();
         self.batch.clear();
         Ok(())
