@@ -73,9 +73,9 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
                 Some((selection, sort))
             });
             if let Some((selection, sort)) = next {
-                state
-                    .device
-                    .edit_settings(|settings| settings.set_track_sort(selection, sort));
+                state.device.edit_settings(move |settings| {
+                    settings.set_track_sort(selection.clone(), sort)
+                });
             }
         }
         CatalogCommand::DeleteTracks(scope) => {
@@ -96,7 +96,7 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
             if let Some(sort) = next {
                 state
                     .device
-                    .edit_settings(|settings| settings.all_music_album_sort = Some(sort));
+                    .edit_settings(move |settings| settings.all_music_album_sort = Some(sort));
             }
         }
         CatalogCommand::OpenAlbum(id) => {
@@ -139,7 +139,7 @@ fn show(state: &AppState, request: RequestType) {
     {
         state
             .device
-            .edit_settings(|settings| settings.all_music_group_by = next);
+            .edit_settings(move |settings| settings.all_music_group_by = next);
     }
 }
 
@@ -215,6 +215,7 @@ pub(crate) fn same_listing(before: &CatalogState, after: &CatalogState) -> bool 
 pub(crate) struct Known {
     pub(crate) view: CatalogViewModel,
     pub(crate) files_current: bool,
+    pub(crate) rail_in_flight: bool,
 }
 
 type RailTask = tokio::task::JoinHandle<Result<ListingRail, tape_catalog::CatalogError>>;
@@ -437,12 +438,13 @@ async fn listing_metadata(
 
 fn load_rail<F>(
     metadata: &ListingMetadata,
+    rail_in_flight: bool,
     read: impl FnOnce(usize) -> F + Send + 'static,
 ) -> Option<RailTask>
 where
     F: Future<Output = Result<Vec<Option<crate::SortValue>>, tape_catalog::CatalogError>> + Send,
 {
-    if metadata.total_count == 0 || !metadata.rail.ticks.is_empty() {
+    if metadata.total_count == 0 || !metadata.rail.ticks.is_empty() || rail_in_flight {
         return None;
     }
     let step = metadata.total_count.div_ceil(RAIL_TICKS).max(1);
@@ -519,7 +521,8 @@ async fn track_list_view(
     let rail = {
         let catalog = library.catalog.clone();
         let query = query.clone();
-        load_rail(&metadata, move |step| async move {
+        let in_flight = known.as_ref().is_some_and(|known| known.rail_in_flight);
+        load_rail(&metadata, in_flight, move |step| async move {
             catalog.track_rail(&query.filter, &query.sort, step).await
         })
     };
@@ -568,7 +571,8 @@ async fn album_list_view(
         let catalog = library.catalog.clone();
         let filter = filter.clone();
         let sort = *sort;
-        load_rail(&metadata, move |step| async move {
+        let in_flight = known.as_ref().is_some_and(|known| known.rail_in_flight);
+        load_rail(&metadata, in_flight, move |step| async move {
             catalog.album_rail(&filter, &sort, step).await
         })
     };
@@ -651,7 +655,8 @@ async fn artist_list_view(
     let rail = {
         let catalog = library.catalog.clone();
         let filter = filter.clone();
-        load_rail(&metadata, move |step| async move {
+        let in_flight = known.as_ref().is_some_and(|known| known.rail_in_flight);
+        load_rail(&metadata, in_flight, move |step| async move {
             catalog.artist_rail(&filter, step).await
         })
     };

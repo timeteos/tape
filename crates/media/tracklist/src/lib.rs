@@ -111,6 +111,9 @@ impl<T: Track> Tracklist<T> {
     pub fn take_error(&self) -> Option<String> {
         self.error.lock().unwrap().take()
     }
+    pub fn has_error(&self) -> bool {
+        self.error.lock().unwrap().is_some()
+    }
     fn after_head(&self) -> usize {
         self.state.after_head()
     }
@@ -187,6 +190,7 @@ impl<T: Track> Tracklist<T> {
             }
         };
         self.edit(|c, s| {
+            cancel()?;
             if scalar(
                 c,
                 "SELECT count(*) FROM records WHERE source=?",
@@ -196,6 +200,7 @@ impl<T: Track> Tracklist<T> {
             {
                 return Err("source is no longer available".into());
             }
+            cancel()?;
             execute(c, "DELETE FROM sequence", ())?;
             if let Some(seed) = seed {
                 // The record ids in source order, then written in permuted
@@ -206,6 +211,9 @@ impl<T: Track> Tracklist<T> {
                 )?;
                 let mut rows = block_on(statement.query([source.id as i64]))?;
                 while let Some(row) = block_on(rows.next())? {
+                    if ids.len().is_multiple_of(INSERT_ROWS) {
+                        cancel()?;
+                    }
                     ids.push(row.get::<i64>(0)?);
                 }
                 drop(rows);
@@ -234,7 +242,9 @@ impl<T: Track> Tracklist<T> {
                 "DELETE FROM records WHERE source IS NOT ?",
                 [source.id as i64],
             )?;
-            value(c, s.head.unwrap())
+            let first = value(c, s.head.unwrap())?;
+            cancel()?;
+            Ok(first)
         })
     }
     /// Convenience wrapper around `create` for small in-memory lists.
@@ -300,7 +310,11 @@ impl<T: Track> Tracklist<T> {
             return self.jump(at);
         }
         self.edit(|c, s| {
-            let record = scalar(c, "SELECT record FROM sequence WHERE pos=?", [position as i64])?;
+            let record = scalar(
+                c,
+                "SELECT record FROM sequence WHERE pos=?",
+                [position as i64],
+            )?;
             execute(c, "DELETE FROM sequence WHERE pos=?", [position as i64])?;
             shift_range(c, at, position, 1)?;
             execute(
@@ -582,18 +596,28 @@ impl<T: Track> Tracklist<T> {
     /// The position of the record `id` (see `push_with` and `play_record`):
     /// the first one after the head, else the first one from the start.
     pub fn find_record(&self, id: u64) -> Option<usize> {
-        self.read_db(|c| {
-            let at = self.after_head();
-            let mut statement = block_on(c.prepare_cached(
-                "SELECT pos FROM sequence WHERE record=?
-                 ORDER BY CASE WHEN pos>=? THEN 0 ELSE 1 END, pos
-                 LIMIT 1",
-            ))?;
-            let mut rows = block_on(statement.query(params![id as i64, at as i64]))?;
-            block_on(rows.next())?
-                .map(|row| Ok(row.get::<i64>(0)? as usize))
-                .transpose()
-        })
+        match self.try_find_record(id) {
+            Ok(position) => position,
+            Err(e) => {
+                *self.error.lock().unwrap() = Some(e.to_string());
+                None
+            }
+        }
+    }
+    /// Like [`Self::find_record`], distinguishing a database error from an
+    /// absent record.
+    pub fn try_find_record(&self, id: u64) -> Result<Option<usize>> {
+        let c = self.storage.connection.lock().unwrap();
+        let at = self.after_head();
+        let mut statement = block_on(c.prepare_cached(
+            "SELECT pos FROM sequence WHERE record=?
+             ORDER BY CASE WHEN pos>=? THEN 0 ELSE 1 END, pos
+             LIMIT 1",
+        ))?;
+        let mut rows = block_on(statement.query(params![id as i64, at as i64]))?;
+        block_on(rows.next())?
+            .map(|row| Ok(row.get::<i64>(0)? as usize))
+            .transpose()
     }
     pub fn forget(&mut self, track: T) {
         self.forget_matching(|t| *t == track)

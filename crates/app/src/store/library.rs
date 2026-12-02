@@ -47,7 +47,7 @@ struct ThumbnailCache {
     paths: HashMap<BlobId, HashMap<u32, Option<PathBuf>>>,
 }
 
-fn invalidate_thumbnail(blob: BlobId) {
+pub(crate) fn invalidate_thumbnail(blob: BlobId) {
     let mut caches = THUMBNAIL_CACHES.lock().unwrap_or_else(|e| e.into_inner());
     caches.retain(|cache| {
         let Some(cache) = cache.upgrade() else {

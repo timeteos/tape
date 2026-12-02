@@ -514,6 +514,7 @@ async fn sweep(
                 }
             }
         }
+        crate::store::library::invalidate_thumbnail(blob);
         match files.remove(file.blob).await {
             Ok(()) => {
                 cleanup.deleted += 1;

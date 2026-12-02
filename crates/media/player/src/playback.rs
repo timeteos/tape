@@ -697,15 +697,15 @@ impl Inner {
         if !entry.copy {
             let occurrence = entry.occurrence;
             let tracklist = &mut core.tracklist;
-            match (tracklist.find_record(occurrence.id), tracklist.head()) {
-                (Some(position), Some(head)) if position <= head => {
+            match (tracklist.try_find_record(occurrence.id), tracklist.head()) {
+                (Ok(Some(position)), Some(head)) if position <= head => {
                     // Behind: the list went round, or it was swapped behind.
                     // (At the head, it is there already.)
                     if position != head {
                         tracklist.jump(position);
                     }
                 }
-                (Some(position), head) => {
+                (Ok(Some(position)), head) => {
                     let next_pos = head.map_or(0, |h| h + 1);
                     if position == next_pos {
                         tracklist.next();
@@ -715,7 +715,13 @@ impl Inner {
                 }
                 // The user removed it meanwhile: it is heard, so it is on
                 // the tape again, once.
-                (None, _) => tracklist.play_record(occurrence.id, occurrence),
+                (Ok(None), _) => tracklist.play_record(occurrence.id, occurrence),
+                (Err(error), _) => {
+                    log::warn!(
+                        "failed to locate tracklist occurrence {}: {error}",
+                        occurrence.id
+                    );
+                }
             }
         }
         core.playing = Some(entry.id);
@@ -800,6 +806,11 @@ impl Inner {
             if let Some(track) = missing {
                 blocking(|| core.tracklist.forget_matching(|o| o.track == track));
                 self.emit(PlaybackEvent::Missing(track));
+                if core.tracklist.has_error() {
+                    self.stop_player(core);
+                    self.set_status(core, PlayerState::Stopped);
+                    return;
+                }
                 continue;
             }
 
@@ -983,12 +994,18 @@ impl Inner {
                 start,
                 shuffle,
             } => {
+                if start >= tracks.len() || *self.closing.borrow() {
+                    return;
+                }
                 let created = blocking(|| {
                     self.source_of(core, &tracks)
-                        .and_then(|source| core.tracklist.create(source, start, shuffle))
+                        .and_then(|source| {
+                            core.tracklist
+                                .create_unless(source, start, shuffle, || *self.closing.borrow())
+                        })
                         .is_some()
                 });
-                if created {
+                if created && !*self.closing.borrow() {
                     self.start(core, true).await;
                 }
             }

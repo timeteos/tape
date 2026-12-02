@@ -18,7 +18,7 @@ use crate::catalog::{self, search, tags};
 use crate::files::downloads::DownloadMarks;
 use crate::state::app::AppState;
 use crate::state::catalog_state::CatalogState;
-use crate::{AppResult, Page, PanelViewModel};
+use crate::{AppResult, CatalogVersion, Page, PanelViewModel};
 
 struct SearchWork {
     /// A new search query to run, until the search task takes it.
@@ -43,6 +43,32 @@ enum NextSearch {
     Refresh,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RailKey {
+    version: CatalogVersion,
+    data: u64,
+    local_only_files: Option<u64>,
+}
+
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct ActiveRail {
+    key: RailKey,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ActiveRail {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Projections {
     library: Notify,
@@ -51,9 +77,13 @@ pub(crate) struct Projections {
     /// How many times the library's data changed.
     data: AtomicU64,
     files: AtomicU64,
-    /// What the tags, catalog and panel views show.
+    /// What the catalog and panel views show.
     /// Only [`compute_library`] reads and writes it, one call at a time.
     shown: Mutex<Option<Shown>>,
+    /// Data and file revisions for which the tag list succeeded.
+    tags_shown: Mutex<Option<(u64, u64)>>,
+    /// The single background rail task currently computing for a listing.
+    active_rail: Mutex<Option<ActiveRail>>,
     search: Notify,
     search_work: Mutex<SearchWork>,
 }
@@ -140,12 +170,13 @@ pub(crate) async fn library(state: AppState) {
 pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
     let projections = state.projections();
     let shown = lock(&projections.shown).clone();
+    let tags_shown = *lock(&projections.tags_shown);
     let data = projections.data.load(Ordering::Acquire);
     let files = projections.files.load(Ordering::Acquire);
     let shown = shown.filter(|shown| shown.data == data);
     let files_current = shown.as_ref().is_some_and(|shown| shown.files == files);
-    let tags = (!files_current).then(|| {
-        let full = shown.is_none();
+    let tags = (tags_shown != Some((data, files))).then(|| {
+        let full = tags_shown.map(|(d, _)| d) != Some(data);
         let state = state.clone();
         tokio::spawn(async move {
             if full {
@@ -157,7 +188,11 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
     });
     let result = compute_catalog(state, shown, data, files, files_current).await;
     if let Some(tags) = tags {
-        result.and(catalog::join_task(tags).await?)
+        let tags_result = catalog::join_task(tags).await?;
+        if tags_result.is_ok() {
+            *lock(&projections.tags_shown) = Some((data, files));
+        }
+        result.and(tags_result)
     } else {
         result
     }
@@ -207,6 +242,14 @@ async fn compute_catalog(
     } else {
         Default::default()
     };
+    let rail_key = RailKey {
+        version: wanted.version,
+        data,
+        local_only_files: wanted.library.local_only.then_some(files),
+    };
+    let rail_in_flight = lock(&projections.active_rail)
+        .as_ref()
+        .is_some_and(|active| active.key == rail_key && !active.handle.is_finished());
     let (view, rail) = if catalog_changed {
         let known = shown
             .as_ref()
@@ -217,6 +260,7 @@ async fn compute_catalog(
                     view.listing().map(|_| catalog::Known {
                         view: view.clone(),
                         files_current,
+                        rail_in_flight,
                     })
                 })
             });
@@ -236,6 +280,9 @@ async fn compute_catalog(
         || projections.files.load(Ordering::Acquire) != files
         || (wanted.shows_home() && projections.plays.load(Ordering::Acquire) != plays)
     {
+        if let Some(rail) = rail {
+            rail.abort();
+        }
         return Ok(());
     }
     // Not published if the state changed meanwhile: that change woke the
@@ -252,8 +299,14 @@ async fn compute_catalog(
         });
         if let Some(rail) = rail {
             let task = state.clone();
-            state.spawn_session_task(&tokio::runtime::Handle::current(), async move {
-                match catalog::join_task(rail).await.and_then(|rail| Ok(rail?)) {
+            let rail = AbortOnDrop(rail);
+            let handle = tokio::spawn(async move {
+                let mut rail = rail;
+                let joined = (&mut rail.0).await;
+                let outcome = joined
+                    .map_err(|error| crate::AppError::Failed(error.to_string()))
+                    .and_then(|res| Ok(res?));
+                match outcome {
                     Ok(rail) => task.publish_rail_for(&catalog, rail, || {
                         task.projections().data.load(Ordering::Acquire) == data
                             && (!catalog.library.local_only
@@ -262,7 +315,15 @@ async fn compute_catalog(
                     Err(error) => task.publish_last_error(error),
                 }
             });
+            *lock(&projections.active_rail) = Some(ActiveRail {
+                key: rail_key,
+                handle,
+            });
+        } else if !rail_in_flight && catalog_changed {
+            *lock(&projections.active_rail) = None;
         }
+    } else if let Some(rail) = rail {
+        rail.abort();
     }
     Ok(())
 }

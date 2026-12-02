@@ -176,20 +176,41 @@ impl TapeAppInner {
         };
         // A transition closes the previous library before installing the
         // next: the current one is the only one left open.
-        let device = match current {
+        match current {
             TapeState::App(state) => {
-                self.close(&state, deadline);
-                state.device
+                let device = state.device.clone();
+                let finished = state.start_shutdown(&self.runtime, deadline);
+                run_on_runtime(&self.runtime, deadline, async move {
+                    let (shutdown_ok, flush_res) = tokio::join!(
+                        wait_for_shutdown(finished),
+                        device.close_and_flush_settings()
+                    );
+                    if let Err(error) = flush_res {
+                        log::warn!("failed to flush device settings on shutdown: {error}");
+                    }
+                    shutdown_ok
+                });
+                if let Some(network) = &state.device.network {
+                    network.peers.clear();
+                    if let Some(discovery) = &network.discovery {
+                        discovery.set_library(None, vec![]);
+                    }
+                }
             }
             TapeState::Onboarding(state) => {
                 state.close();
-                state.device
+                let device = state.device;
+                run_on_runtime(&self.runtime, deadline, async move {
+                    if let Err(error) = device.close_and_flush_settings().await {
+                        log::warn!("failed to flush device settings on shutdown: {error}");
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
-            TapeState::Loading | TapeState::Error(_) => return,
-        };
-        run_on_runtime(&self.runtime, deadline, async move {
-            device.flush_settings().await.is_ok()
-        });
+            TapeState::Loading | TapeState::Error(_) => {}
+        }
     }
 
     /// End a library's session by `deadline`: playback closed, its listens
@@ -471,14 +492,13 @@ impl TapeApp {
         ));
         let state = AppState::new(library, playback, device, notifications);
         // Compute the first catalog view before publishing the session.
-        let shown = state.device.settings.read(|settings| {
-            let request = if self.inner.config.opens_on_home {
-                crate::RequestType::Home
-            } else {
-                crate::RequestType::FullLibrary(settings.all_music_group_by)
-            };
-            crate::catalog::shown(settings, request)
-        });
+        let settings = state.device.requested_settings();
+        let request = if self.inner.config.opens_on_home {
+            crate::RequestType::Home
+        } else {
+            crate::RequestType::FullLibrary(settings.all_music_group_by)
+        };
+        let shown = crate::catalog::shown(&settings, request);
         state.catalog_state.update(|catalog| {
             catalog.show(shown, false);
         });

@@ -6,13 +6,13 @@
 //! error states do not.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use tape_network::discovery::{Discovery, DiscoveryConfig};
 use tape_network::identity::Identity;
 use tape_network::lan::{LanConfig, LanNetwork, Peers};
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex, broadcast, watch};
+use tokio::sync::{Mutex, Notify, broadcast};
 
 use crate::devices::device_name::DeviceName;
 use crate::devices::sync::{AppPeers, MAX_ADDRESSES};
@@ -23,11 +23,32 @@ use crate::{
     AppError, AppResult, DeviceSettings, LibraryStorageService, TapeAppConfig, TapeAppServices,
 };
 
-#[derive(Clone, Default)]
-struct SettingsWrite {
-    saved: u64,
-    attempted: u64,
-    error: Option<AppError>,
+type CoalescedEdit = Box<dyn Fn(&mut DeviceSettings) + Send>;
+
+struct SettingsState {
+    durable: DeviceSettings,
+    coalesced: Vec<CoalescedEdit>,
+    requested: DeviceSettings,
+    closed: bool,
+}
+
+impl SettingsState {
+    fn new(durable: DeviceSettings) -> Self {
+        Self {
+            requested: durable.clone(),
+            durable,
+            coalesced: Vec::new(),
+            closed: false,
+        }
+    }
+
+    fn recompute_requested(&mut self) {
+        let mut next = self.durable.clone();
+        for edit in &self.coalesced {
+            edit(&mut next);
+        }
+        self.requested = next;
+    }
 }
 
 pub(crate) struct Device {
@@ -40,9 +61,11 @@ pub(crate) struct Device {
     /// other devices, and the device storage (`store.files`).
     pub(crate) store: ConfigStore,
     pub(crate) settings: RuntimeNode<DeviceSettings>,
-    /// The latest revision to save, and the result of the last disk write.
-    settings_pending: watch::Sender<(u64, DeviceSettings)>,
-    settings_saved: watch::Receiver<SettingsWrite>,
+    /// Serializes disk writes of `DeviceSettings` (ADR 0013).
+    settings_write: Arc<Mutex<()>>,
+    /// Durable snapshot plus coalesced navigation edits awaiting persistence.
+    settings_state: Arc<StdMutex<SettingsState>>,
+    settings_wake: Arc<Notify>,
     /// Each change of a `downloading` row of the device storage (ADR 0005):
     /// the open library's table and its file reports (ADR 0001, section 4,
     /// `AcquiredFile`) follow them.
@@ -114,25 +137,26 @@ impl Device {
             // Nothing else settles the files a stopped run was writing.
             crate::files::imports::settle_leftovers(&store.files).await;
         }
-        let (settings_pending, mut pending) = watch::channel((0, settings.current()));
-        let (saved, settings_saved) = watch::channel(SettingsWrite::default());
+        let settings_write = Arc::new(Mutex::new(()));
+        let settings_state = Arc::new(StdMutex::new(SettingsState::new(settings.current())));
+        let settings_wake = Arc::new(Notify::new());
         let write_store = store.clone();
         let write_settings = settings.clone();
+        let write_lock = settings_write.clone();
+        let write_state = settings_state.clone();
+        let wake = settings_wake.clone();
         tokio::spawn(async move {
-            while pending.changed().await.is_ok() {
-                let (revision, settings) = pending.borrow_and_update().clone();
-                let result = write_store.set_device_settings(&settings).await;
-                match &result {
-                    Ok(()) => write_settings.publish(settings),
-                    Err(error) => log::warn!("could not save device settings: {error}"),
+            loop {
+                wake.notified().await;
+                let _ =
+                    flush_coalesced(&write_store, &write_settings, &write_lock, &write_state).await;
+                let done = {
+                    let state = write_state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.closed && state.coalesced.is_empty()
+                };
+                if done {
+                    break;
                 }
-                saved.send_modify(|progress| {
-                    progress.attempted = revision;
-                    progress.error = result.err();
-                    if progress.error.is_none() {
-                        progress.saved = revision;
-                    }
-                });
             }
         });
         Ok(Self {
@@ -141,8 +165,9 @@ impl Device {
             name_refresh: Mutex::default(),
             store,
             settings,
-            settings_pending,
-            settings_saved,
+            settings_write,
+            settings_state,
+            settings_wake,
             row_changes,
             pending_downloads,
             network,
@@ -150,56 +175,122 @@ impl Device {
         })
     }
 
-    /// Schedule persistence. The writer takes the latest full snapshot so
-    /// queued edits coalesce.
-    pub(crate) fn edit_settings(&self, edit: impl FnOnce(&mut DeviceSettings)) {
-        self.queue_settings(edit);
+    /// Schedule persistence for non-blocking navigation preferences. Queued
+    /// edits coalesce into one disk write and never block callers.
+    pub(crate) fn edit_settings(&self, edit: impl Fn(&mut DeviceSettings) + Send + 'static) {
+        let mut state = self
+            .settings_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            return;
+        }
+        edit(&mut state.requested);
+        state.coalesced.push(Box::new(edit));
+        drop(state);
+        self.settings_wake.notify_one();
     }
 
-    /// Catalog navigation sees its latest preferences even during a disk write.
+    /// Catalog navigation and startup see the latest requested preferences even
+    /// while a disk write is still in flight.
     pub(crate) fn requested_settings(&self) -> DeviceSettings {
-        self.settings_pending.borrow().1.clone()
+        self.settings_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .requested
+            .clone()
     }
 
-    fn queue_settings(
-        &self,
-        edit: impl FnOnce(&mut DeviceSettings),
-    ) -> (u64, DeviceSettings, DeviceSettings) {
-        let mut queued = None;
-        self.settings_pending.send_modify(|(revision, settings)| {
-            let previous = settings.clone();
-            edit(settings);
-            *revision += 1;
-            queued = Some((*revision, previous, settings.clone()));
-        });
-        queued.expect("the settings edit ran")
-    }
-
-    /// Apply a settings edit and wait until it has reached disk.
+    /// Apply a settings edit and wait until it has reached disk. A failed write
+    /// leaves durable settings unchanged and never leaks into a later save.
     pub(crate) async fn update_settings(
         &self,
         edit: impl FnOnce(&mut DeviceSettings),
     ) -> AppResult<(DeviceSettings, DeviceSettings)> {
-        let (revision, previous, next) = self.queue_settings(edit);
-        self.wait_for_settings(revision).await?;
+        let _guard = self.settings_write.lock().await;
+        let (previous, next) = {
+            let state = self
+                .settings_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if state.closed {
+                return Err(AppError::Failed("settings writer closed".to_owned()));
+            }
+            let previous = state.durable.clone();
+            let mut next = previous.clone();
+            edit(&mut next);
+            (previous, next)
+        };
+        self.store.set_device_settings(&next).await?;
+        let has_coalesced = {
+            let mut state = self
+                .settings_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            state.durable = next.clone();
+            state.recompute_requested();
+            !state.coalesced.is_empty()
+        };
+        self.settings.publish(next.clone());
+        if has_coalesced {
+            self.settings_wake.notify_one();
+        }
         Ok((previous, next))
     }
 
-    pub(crate) async fn flush_settings(&self) -> AppResult<()> {
-        let revision = self.settings_pending.borrow().0;
-        self.wait_for_settings(revision).await
+    /// Close settings intake and flush any queued edits to disk.
+    pub(crate) async fn close_and_flush_settings(&self) -> AppResult<()> {
+        {
+            let mut state = self
+                .settings_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            state.closed = true;
+        }
+        self.settings_wake.notify_one();
+        flush_coalesced(
+            &self.store,
+            &self.settings,
+            &self.settings_write,
+            &self.settings_state,
+        )
+        .await
     }
+}
 
-    async fn wait_for_settings(&self, revision: u64) -> AppResult<()> {
-        let mut saved = self.settings_saved.clone();
-        let latest = saved
-            .wait_for(|progress| progress.attempted >= revision)
-            .await
-            .map_err(|error| AppError::Failed(format!("settings writer closed: {error}")))?;
-        if latest.saved >= revision {
+async fn flush_coalesced(
+    store: &ConfigStore,
+    settings: &RuntimeNode<DeviceSettings>,
+    write_lock: &Mutex<()>,
+    state_lock: &StdMutex<SettingsState>,
+) -> AppResult<()> {
+    let _guard = write_lock.lock().await;
+    let next = {
+        let mut state = state_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if state.coalesced.is_empty() {
+            return Ok(());
+        }
+        let batch = std::mem::take(&mut state.coalesced);
+        let mut next = state.durable.clone();
+        for edit in &batch {
+            edit(&mut next);
+        }
+        next
+    };
+    match store.set_device_settings(&next).await {
+        Ok(()) => {
+            let mut state = state_lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.durable = next.clone();
+            state.recompute_requested();
+            drop(state);
+            settings.publish(next);
             Ok(())
-        } else {
-            Err(latest.error.clone().expect("a settings write failed"))
+        }
+        Err(error) => {
+            log::warn!("could not save device settings: {error}");
+            let mut state = state_lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.recompute_requested();
+            Err(error)
         }
     }
 }

@@ -204,6 +204,7 @@ pub struct SourceBuilder<T: Track> {
     id: u64,
     len: usize,
     batch: Vec<(u64, T)>,
+    finished: bool,
 }
 impl<T: Track> SourceBuilder<T> {
     pub(crate) fn new(storage: Arc<Storage>) -> Self {
@@ -213,6 +214,7 @@ impl<T: Track> SourceBuilder<T> {
             id,
             len: 0,
             batch: Vec::with_capacity(SOURCE_BATCH),
+            finished: false,
         }
     }
     pub fn push(&mut self, value: T) -> Result<()> {
@@ -251,12 +253,23 @@ impl<T: Track> SourceBuilder<T> {
     }
     pub fn finish(mut self) -> Result<Source<T>> {
         self.flush()?;
+        self.finished = true;
         Ok(Source {
-            storage: self.storage,
+            storage: self.storage.clone(),
             id: self.id,
             len: self.len,
             marker: PhantomData,
         })
+    }
+}
+
+impl<T: Track> Drop for SourceBuilder<T> {
+    fn drop(&mut self) {
+        if !self.finished && self.len > 0 {
+            if let Ok(c) = self.storage.connection.lock() {
+                let _ = execute(&c, "DELETE FROM records WHERE source=?", [self.id as i64]);
+            }
+        }
     }
 }
 
