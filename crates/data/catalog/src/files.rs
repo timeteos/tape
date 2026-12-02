@@ -17,12 +17,28 @@ use crate::types::{
 };
 use crate::util::invalid_id;
 
+const DL_FROM: &str = "FROM downloading CROSS JOIN tracks ON tracks.blob_id = downloading.blob_id";
+const PENDING_FROM: &str =
+    "FROM pending_downloads CROSS JOIN tracks ON tracks.blob_id = pending_downloads.blob_id
+     WHERE NOT EXISTS (SELECT 1 FROM downloading WHERE downloading.blob_id = pending_downloads.blob_id)";
+
 impl Catalog {
     /// The audio files of the tracks matching `filter` (`All`: the library).
     pub async fn collection_files(
         &self,
         filter: &TrackFilter,
     ) -> Result<CollectionFiles, CatalogError> {
+        if *filter == TrackFilter::All {
+            let sql = format!(
+                "SELECT SUM(tracks), SUM(local_tracks), (SELECT COUNT(*) {DL_FROM}), (SELECT COUNT(*) {PENDING_FROM}),
+                        SUM(bytes), SUM(local_bytes) FROM albums",
+            );
+            let mut rows = self.inner.readers.query(&sql, ()).await?;
+            return match rows.next().await? {
+                Some(row) => files_from(&row, 0),
+                None => Ok(CollectionFiles::default()),
+            };
+        }
         let query = query_sql::tracks_where(
             &format!("SELECT {FILES_COLUMNS} FROM tracks {WITH_DOWNLOADING}"),
             filter,
@@ -45,7 +61,9 @@ impl Catalog {
         albums: &[AlbumId],
     ) -> Result<HashMap<AlbumId, CollectionFiles>, CatalogError> {
         let ids = albums.iter().map(|album| album.0.clone()).collect();
-        let files = self.files_by("tracks.album_id", "tracks", ids).await?;
+        let files = self
+            .materialized_files_by("albums", "album_id", ids)
+            .await?;
         Ok(files.into_iter().map(|(id, f)| (AlbumId(id), f)).collect())
     }
 
@@ -55,32 +73,16 @@ impl Catalog {
         artists: &[ArtistId],
     ) -> Result<HashMap<ArtistId, CollectionFiles>, CatalogError> {
         let ids = artists.iter().map(|artist| artist.0.clone()).collect();
-        let files = self.files_by("tracks.artist_id", "tracks", ids).await?;
+        let files = self
+            .materialized_files_by("artist_files", "artist_id", ids)
+            .await?;
         Ok(files.into_iter().map(|(id, f)| (ArtistId(id), f)).collect())
     }
 
-    /// The audio files of the tracks carrying each of these tags.
-    pub async fn tag_files(
+    async fn materialized_files_by(
         &self,
-        tags: &[TagId],
-    ) -> Result<HashMap<TagId, CollectionFiles>, CatalogError> {
-        let ids = tags.iter().map(|tag| tag.0.clone()).collect();
-        let files = self
-            .files_by(
-                "track_tags.tag_id",
-                "track_tags JOIN tracks ON tracks.id = track_tags.track_id",
-                ids,
-            )
-            .await?;
-        Ok(files.into_iter().map(|(id, f)| (TagId(id), f)).collect())
-    }
-
-    /// `CollectionFiles` of the tracks of `from` whose `key` is one of `ids`,
-    /// grouped by it: one query per few hundred ids.
-    async fn files_by(
-        &self,
-        key: &str,
-        from: &str,
+        view: &str,
+        track_key: &str,
         mut ids: Vec<String>,
     ) -> Result<HashMap<String, CollectionFiles>, CatalogError> {
         ids.sort_unstable();
@@ -89,8 +91,17 @@ impl Catalog {
         for chunk in ids.chunks(400) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let sql = format!(
-                "SELECT {key}, {FILES_COLUMNS} FROM {from} {WITH_DOWNLOADING} \
-                 WHERE {key} IN ({placeholders}) GROUP BY {key}"
+                "SELECT files.id, files.tracks, files.local_tracks, d.n, p.n, files.bytes, files.local_bytes
+                 FROM {view} AS files
+                 LEFT JOIN (
+                    SELECT tracks.{track_key} AS id, COUNT(*) AS n {DL_FROM}
+                    GROUP BY tracks.{track_key}
+                 ) AS d ON d.id = files.id
+                 LEFT JOIN (
+                    SELECT tracks.{track_key} AS id, COUNT(*) AS n {PENDING_FROM}
+                    GROUP BY tracks.{track_key}
+                 ) AS p ON p.id = files.id
+                 WHERE files.id IN ({placeholders})"
             );
             let mut rows = self
                 .inner
@@ -99,6 +110,39 @@ impl Catalog {
                 .await?;
             while let Some(row) = rows.next().await? {
                 found.insert(row.get(0)?, files_from(&row, 1)?);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The audio files of the tracks carrying each of these tags.
+    pub async fn tag_files(
+        &self,
+        tags: &[TagId],
+    ) -> Result<HashMap<TagId, CollectionFiles>, CatalogError> {
+        let mut ids: Vec<_> = tags.to_vec();
+        ids.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        ids.dedup();
+        let mut found = HashMap::new();
+        for chunk in ids.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT members.tag_id, {FILES_COLUMNS} FROM (
+                    SELECT DISTINCT tag_id, track_id FROM track_tag_associations
+                    WHERE tag_id IN ({placeholders})
+                 ) AS members
+                 CROSS JOIN tracks ON tracks.id = members.track_id
+                 {WITH_DOWNLOADING}
+                 GROUP BY members.tag_id"
+            );
+            let ids: Vec<_> = chunk.iter().map(|tag| tag.0.clone()).collect();
+            let mut rows = self
+                .inner
+                .readers
+                .query(&sql, params_from_iter(ids))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                found.insert(TagId(row.get(0)?), files_from(&row, 1)?);
             }
         }
         Ok(found)

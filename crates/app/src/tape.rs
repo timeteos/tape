@@ -176,11 +176,20 @@ impl TapeAppInner {
         };
         // A transition closes the previous library before installing the
         // next: the current one is the only one left open.
-        match current {
-            TapeState::App(state) => self.close(&state, deadline),
-            TapeState::Onboarding(state) => state.close(),
-            TapeState::Loading | TapeState::Error(_) => {}
-        }
+        let device = match current {
+            TapeState::App(state) => {
+                self.close(&state, deadline);
+                state.device
+            }
+            TapeState::Onboarding(state) => {
+                state.close();
+                state.device
+            }
+            TapeState::Loading | TapeState::Error(_) => return,
+        };
+        run_on_runtime(&self.runtime, deadline, async move {
+            device.flush_settings().await.is_ok()
+        });
     }
 
     /// End a library's session by `deadline`: playback closed, its listens
@@ -476,20 +485,6 @@ impl TapeApp {
         crate::projection::compute_library(&state)
             .await
             .map_err(|error| AppError::Failed(format!("failed to load the library: {error}")))?;
-        // Reconcile this membership before publishing the first view.
-        if let Err(error) = crate::devices::refresh_name(&state).await {
-            log::warn!("cannot refresh device name: {error}");
-            state.publish_last_error(error);
-            refresh_members(&state).await;
-        }
-        let initial_last_synced = state
-            .device
-            .store
-            .peer_last_synced(&state.library.info.library_id)
-            .await;
-        state.publish_sync(crate::devices::sync::initial_device_sync(
-            &initial_last_synced,
-        ));
         crate::files::auto_download::start(&state, &self.inner.runtime);
         let Some(session) = self.set_state(TapeState::App(state.clone()), Some(expected)) else {
             state.auto_download.stop().await;
@@ -502,12 +497,27 @@ impl TapeApp {
         state.start_command_workers(&self.inner.runtime);
         state.start_playback(&self.inner.runtime, self.inner.services.importer.clone());
         state.start_projections(&self.inner.runtime);
-        start_library_sync(
-            &state,
-            &self.inner.runtime,
-            self.command_sender(session, RuntimeCommand::App),
-            initial_last_synced,
-        );
+        let sync_state = state.clone();
+        let runtime = self.inner.runtime.clone();
+        let commands = self.command_sender(session, RuntimeCommand::App);
+        state.spawn_session_task(&self.inner.runtime, async move {
+            let (name, initial_last_synced) = tokio::join!(
+                crate::devices::refresh_name(&sync_state),
+                sync_state
+                    .device
+                    .store
+                    .peer_last_synced(&sync_state.library.info.library_id),
+            );
+            if let Err(error) = name {
+                log::warn!("cannot refresh device name: {error}");
+                sync_state.publish_last_error(error);
+                refresh_members(&sync_state).await;
+            }
+            sync_state.publish_sync(crate::devices::sync::initial_device_sync(
+                &initial_last_synced,
+            ));
+            start_library_sync(&sync_state, &runtime, commands, initial_last_synced);
+        });
         crate::files::downloads::start_marks(&state, changes, &self.inner.runtime);
         crate::files::downloads::start_downloads(&state, &self.inner.runtime);
         crate::files::reports::start_file_reports(&state, &self.inner.runtime);

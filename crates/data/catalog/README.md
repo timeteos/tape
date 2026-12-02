@@ -18,7 +18,7 @@ from it. See [ADR 0001](../../../docs/decisions/0001-operation-log-and-replicati
   included). Albums and artists are views: nothing writes them.
 - **Reads** for views: `tracks`, `track_view_rows`, `count_tracks`,
   `album_groups`, `count_album_groups`, `albums`, `artists`, `count_artists`,
-  `tags`, `tag_usage`. The listings read by `LIMIT`/`OFFSET`; `track_rail`,
+  `tags`. The listings read by `LIMIT`/`OFFSET`; `track_rail`,
   `album_rail` and `artist_rail` give the first sort key's value at every
   `step`th row of a listing, numbered by `row_number()` over the listing's own
   `ORDER BY` (ADR 0012).

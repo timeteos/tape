@@ -176,6 +176,6 @@ async fn record_gone(state: &AppState, files: Vec<StoredFile>) {
     }
     if changed {
         log::info!("files gone from the disk: views published again");
-        state.data_changed();
+        state.files_changed();
     }
 }

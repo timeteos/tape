@@ -91,7 +91,7 @@ pub(crate) fn start_file_reports(state: &AppState, runtime: &Handle) {
         let mut written = catch_up(&library).await;
         loop {
             if written > 0 {
-                shown.data_changed();
+                shown.files_changed();
             }
             written = match changes.recv().await {
                 Ok(RowChange::Finished(first)) => {

@@ -50,6 +50,7 @@ fn sync_now(state: &AppState) -> AppResult<()> {
 
 /// Publish the system name and platform when this device's description changes.
 pub(crate) async fn refresh_name(state: &AppState) -> AppResult<()> {
+    let _refresh = state.device.name_refresh.lock().await;
     let name = state.device.name.current();
     state.device.store.device_name(&name).await?;
     let device = state.library.device_id();

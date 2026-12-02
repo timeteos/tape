@@ -185,8 +185,13 @@ pub(crate) async fn remove_tracks(
 }
 
 /// The tags, and the files of each and of the library.
+#[cfg(test)]
 pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
-    let tags = tag_views(library, library.catalog.list_tags().await?).await?;
+    read_tags_view(library, library.catalog.list_tags().await?).await
+}
+
+async fn read_tags_view(library: &Library, tags: Vec<Tag>) -> AppResult<TagsViewModel> {
+    let tags = tag_views(library, tags).await?;
     let all = tape_core::TrackFilter::All;
     let library_files = library.catalog.collection_files(&all).await?;
     Ok(TagsViewModel {
@@ -207,18 +212,16 @@ pub(crate) async fn tag_views(library: &Library, tags: Vec<Tag>) -> AppResult<Ve
         .await?;
     let ids: Vec<TagId> = tags.iter().map(|tag| tag.id.clone()).collect();
     let files = library.catalog.tag_files(&ids).await?;
+    let mut artwork = library.artwork_lookup(super::TAG_ARTWORK_EDGE_PX);
     Ok(tags
         .into_iter()
         .map(|tag| TagViewModel {
             has_image: tag.image.is_some(),
             description: tag.description,
-            image_path: tag.image.as_ref().and_then(|(blob, _)| {
-                library.artwork_path_for_view(
-                    Some(blob),
-                    local.path(Some(blob)),
-                    super::TAG_ARTWORK_EDGE_PX,
-                )
-            }),
+            image_path: tag
+                .image
+                .as_ref()
+                .and_then(|(blob, _)| artwork.path(Some(blob), local.path(Some(blob)))),
             files: files.get(&tag.id).copied().unwrap_or_default(),
             id: tag.id,
             name: tag.display_name,
@@ -229,7 +232,13 @@ pub(crate) async fn tag_views(library: &Library, tags: Vec<Tag>) -> AppResult<Ve
 /// Read the tags again, and those of the track shown, after the library's
 /// data changed (`crate::projection`).
 pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
-    let fresh = tags_view(&state.library).await?;
+    let tags = state.library.catalog.list_tags().await?;
+    let images = tags
+        .iter()
+        .filter_map(|tag| Some((tag.id.clone(), tag.image?.0)))
+        .collect();
+    let fresh = read_tags_view(&state.library, tags).await?;
+    *state.tag_images.lock().unwrap_or_else(|e| e.into_inner()) = images;
     state.tags.update(|tags| {
         tags.tags = fresh.tags;
         tags.library_files = fresh.library_files;
@@ -238,20 +247,14 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
     let request = state
         .catalog_state
         .read(|catalog| catalog.library.request());
-    let group = state
-        .device
-        .settings
-        .read(|settings| settings.all_music_group_by);
+    let settings = state.device.requested_settings();
+    let group = settings.all_music_group_by;
     if let Some(resolved) = state
         .tags
         .read(|tags| super::resolve_tags(&request, &tags.tags, group))
     {
-        let shown = state
-            .device
-            .settings
-            .read(|settings| super::shown(settings, resolved));
-        // The current projection will read the updated listing directly.
-        state.catalog_state.update(|catalog| {
+        let shown = super::shown(&settings, resolved);
+        state.update_catalog_state(|catalog| {
             if catalog.library.request() == request {
                 let local_only = catalog.library.local_only;
                 catalog.show(shown, local_only);
@@ -262,6 +265,38 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
     if let Some(track_id) = state.track_tags.current().track_id {
         load_track_tags(state, track_id).await?;
     }
+    Ok(())
+}
+
+/// Update file counts and image paths using the last projected tags.
+pub(crate) async fn refresh_files(state: &AppState) -> AppResult<()> {
+    let ids = state.tags.read(|view| {
+        view.tags
+            .iter()
+            .map(|tag| tag.id.clone())
+            .collect::<Vec<_>>()
+    });
+    let images = state
+        .tag_images
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let library = &state.library;
+    let local = library.local_files(images.values()).await?;
+    let files = library.catalog.tag_files(&ids).await?;
+    let library_files = library
+        .catalog
+        .collection_files(&tape_core::TrackFilter::All)
+        .await?;
+    let mut artwork = library.artwork_lookup(super::TAG_ARTWORK_EDGE_PX);
+    state.tags.update(|view| {
+        view.library_files = library_files;
+        for tag in &mut view.tags {
+            tag.files = files.get(&tag.id).copied().unwrap_or_default();
+            let blob = images.get(&tag.id);
+            tag.image_path = artwork.path(blob, local.path(blob));
+        }
+    });
     Ok(())
 }
 

@@ -191,9 +191,8 @@ async fn tracks_and_tags_are_written_and_read_back() {
         1
     );
 
-    let usage = catalog.tag_usage(TagQuery::new()).await.unwrap();
-    assert_eq!(usage[0].track_count, 2);
-    assert_eq!(usage[0].tag.display_name, "french house");
+    let tags = catalog.tags(TagQuery::new()).await.unwrap();
+    assert_eq!(tags[0].display_name, "french house");
 
     catalog
         .remove_tag_from_tracks(&tag, std::slice::from_ref(&tracks[0]))
@@ -3424,15 +3423,15 @@ async fn previous_schema_is_rejected_without_legacy_support() {
     catalog
         .connection_for_tests()
         .execute(
-            "UPDATE schema_meta SET value = '23' WHERE key = 'catalog_schema_version'",
+            "UPDATE schema_meta SET value = '27' WHERE key = 'catalog_schema_version'",
             (),
         )
         .await
         .unwrap();
     drop(catalog);
     match Catalog::open(path).await {
-        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 27")),
-        _ => panic!("schema 23 must require recreating the library"),
+        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 28")),
+        _ => panic!("schema 27 must require recreating the library"),
     }
 }
 
@@ -3608,6 +3607,65 @@ async fn track_listing_shows_the_year_it_sorts_by() {
         let encore = rows.iter().find(|row| row.title == "Encore").unwrap();
         assert_eq!(encore.year, Some(expected));
     }
+}
+
+#[tokio::test]
+async fn album_year_tracks_membership_edits_deletes_and_rebuild() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let dated = |title, album, blob, year| {
+        let mut track = new_track(title, album, blob);
+        track.year = Some(year);
+        track
+    };
+    let ids = catalog
+        .register_tracks(vec![
+            dated("Oldest", "Source", 1, 1990),
+            dated("Remaining", "Source", 2, 2000),
+            dated("Destination", "Target", 3, 2010),
+        ])
+        .await
+        .unwrap();
+    let years = || async {
+        catalog
+            .track_view_rows(TrackQuery::new().sort([TrackSort::AlbumYear, TrackSort::Title]))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.title, row.year))
+            .collect::<Vec<_>>()
+    };
+    catalog
+        .set_track_field(&ids[0], TrackValue::Album("Target".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        years().await,
+        [
+            ("Destination".to_owned(), Some(1990)),
+            ("Oldest".to_owned(), Some(1990)),
+            ("Remaining".to_owned(), Some(2000)),
+        ]
+    );
+    catalog
+        .clear_track_field(&ids[0], TrackField::Year)
+        .await
+        .unwrap();
+    assert_eq!(
+        years().await,
+        [
+            ("Remaining".to_owned(), Some(2000)),
+            ("Destination".to_owned(), Some(2010)),
+            ("Oldest".to_owned(), Some(2010)),
+        ]
+    );
+    catalog.delete_track(&ids[2]).await.unwrap();
+    let expected = [
+        ("Oldest".to_owned(), None),
+        ("Remaining".to_owned(), Some(2000)),
+    ];
+    assert_eq!(years().await, expected);
+    catalog.rebuild().await.unwrap();
+    assert_eq!(years().await, expected);
 }
 
 #[tokio::test]

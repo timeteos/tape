@@ -63,6 +63,7 @@ pub(crate) struct AppState {
     pub(crate) imports: Arc<crate::files::imports::ImportQueue>,
     /// What tells the catalog, tags and search views to be computed again.
     projections: Arc<crate::projection::Projections>,
+    pub(crate) tag_images: Arc<Mutex<HashMap<tape_core::TagId, tape_core::BlobId>>>,
     pub(crate) auto_download: Arc<crate::files::auto_download::AutomaticDownloads>,
     /// True once leaving has forgotten the library: guards persisting
     /// `peer_last_synced` so a late sync task cannot recreate deleted rows.
@@ -133,6 +134,7 @@ impl AppState {
             device,
             imports: Arc::default(),
             projections: Arc::default(),
+            tag_images: Arc::default(),
             auto_download: Arc::default(),
             sync_forgotten: Arc::new(tokio::sync::Mutex::new(false)),
         }
@@ -385,21 +387,45 @@ impl AppState {
     }
 
     /// Change what the catalog shows; its view follows.
-    pub(crate) fn update_catalog_state(&self, f: impl FnOnce(&mut CatalogState)) {
+    pub(crate) fn update_catalog_state<T>(&self, f: impl FnOnce(&mut CatalogState) -> T) -> T {
+        let mut result = None;
         self.catalog_state.update(|catalog| {
             let had_panel = catalog.panel.is_some();
-            f(catalog);
+            result = Some(f(catalog));
             if had_panel && catalog.panel.is_none() {
                 self.panel.publish(None);
             }
         });
         self.projections.query_changed();
+        result.expect("the catalog update ran")
     }
 
-    /// The library's data changed (tracks, tags, the files on this device):
+    /// The library's tracks or tags changed:
     /// the tags and catalog views are computed again.
     pub(crate) fn data_changed(&self) {
         self.projections.data_changed();
+    }
+
+    pub(crate) fn files_changed(&self) {
+        self.projections.files_changed();
+    }
+
+    /// Fill the rail of the published window while its query is still current.
+    pub(crate) fn publish_rail_for(
+        &self,
+        wanted: &CatalogState,
+        rail: crate::ListingRail,
+        unchanged: impl FnOnce() -> bool,
+    ) {
+        self.catalog_state.read(|current| {
+            if current.version == wanted.version && unchanged() {
+                self.catalog.update(|view| {
+                    if view.version() == current.version {
+                        crate::catalog::apply_rail(view, rail);
+                    }
+                });
+            }
+        });
     }
 
     /// A play intent or a listen was recorded: only the home page shows it.

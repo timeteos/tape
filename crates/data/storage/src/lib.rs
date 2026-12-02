@@ -26,9 +26,10 @@
 //! the app's job. The one thing it does on its own is keep `Present` and
 //! `Missing` true when it looks a file up ([`Storage::locate`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tape_core::ops::BlobId;
 use tape_db::TransactionMode;
 use toasty::Db;
@@ -114,14 +115,17 @@ const CHUNK: usize = 500;
 #[derive(Clone)]
 pub struct Storage {
     db: Db,
+    /// A separate reader for the hot bulk lookup, serialized across clones.
+    reader: Arc<tokio::sync::Mutex<turso::Connection>>,
     root: PathBuf,
 }
 
 impl Storage {
     pub async fn open(path: &Path, files_root: &Path) -> StorageResult<Self> {
-        let db = schema::open(path).await?;
+        let (db, reader) = schema::open(path).await?;
         Ok(Self {
             db,
+            reader: Arc::new(tokio::sync::Mutex::new(reader)),
             root: files_root.to_owned(),
         })
     }
@@ -131,9 +135,10 @@ impl Storage {
     }
 
     pub async fn in_memory() -> StorageResult<Self> {
-        let db = schema::open(Path::new(":memory:")).await?;
+        let (db, reader) = schema::open(Path::new(":memory:")).await?;
         Ok(Self {
             db,
+            reader: Arc::new(tokio::sync::Mutex::new(reader)),
             root: PathBuf::from("/data-root"),
         })
     }
@@ -149,15 +154,36 @@ impl Storage {
 
     /// The rows of these blobs, for those that have one.
     pub async fn get_many(&self, blobs: &[BlobId]) -> StorageResult<HashMap<BlobId, StoredFile>> {
-        let mut found = HashMap::new();
-        let mut db = self.db.clone();
+        let mut seen = HashSet::with_capacity(blobs.len());
+        let blobs: Vec<_> = blobs
+            .iter()
+            .copied()
+            .filter(|blob| seen.insert(*blob))
+            .collect();
+        let mut found = HashMap::with_capacity(blobs.len());
+        if blobs.is_empty() {
+            return Ok(found);
+        }
+        let reader = self.reader.lock().await;
         for chunk in blobs.chunks(CHUNK) {
-            let ids: Vec<_> = chunk.iter().map(|blob| blob.0.to_vec()).collect();
-            for row in FileRow::filter(FileRow::fields().blob_id().in_list(ids))
-                .exec(&mut db)
-                .await?
-            {
-                let file = row.into_file(&self.root)?;
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT blob_id, path, status, size FROM storage WHERE blob_id IN ({placeholders})"
+            );
+            let mut statement = reader.prepare_cached(sql).await?;
+            let ids: Vec<_> = chunk
+                .iter()
+                .map(|blob| turso::Value::Blob(blob.0.to_vec()))
+                .collect();
+            let mut rows = statement.query(turso::params_from_iter(ids)).await?;
+            while let Some(row) = rows.next().await? {
+                let file = FileRow {
+                    blob_id: row.get(0)?,
+                    path: row.get(1)?,
+                    status: row.get(2)?,
+                    size: row.get(3)?,
+                }
+                .into_file(&self.root)?;
                 found.insert(file.blob, file);
             }
         }

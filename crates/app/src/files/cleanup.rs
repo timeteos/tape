@@ -454,7 +454,7 @@ async fn delete_audio(
         }
     }
     // The rows, and the counts of the tags and the library.
-    state.data_changed();
+    state.files_changed();
     Ok(removal)
 }
 

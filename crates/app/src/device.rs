@@ -12,7 +12,7 @@ use tape_network::discovery::{Discovery, DiscoveryConfig};
 use tape_network::identity::Identity;
 use tape_network::lan::{LanConfig, LanNetwork, Peers};
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, broadcast, watch};
 
 use crate::devices::device_name::DeviceName;
 use crate::devices::sync::{AppPeers, MAX_ADDRESSES};
@@ -23,17 +23,26 @@ use crate::{
     AppError, AppResult, DeviceSettings, LibraryStorageService, TapeAppConfig, TapeAppServices,
 };
 
+#[derive(Clone, Default)]
+struct SettingsWrite {
+    saved: u64,
+    attempted: u64,
+    error: Option<AppError>,
+}
+
 pub(crate) struct Device {
     /// This device's key pair: who it is to the other devices.
     pub(crate) identity: Identity,
     /// Its name, shown to the other devices.
     pub(crate) name: DeviceName,
+    pub(crate) name_refresh: Mutex<()>,
     /// The device database: the libraries, the settings, the addresses of
     /// other devices, and the device storage (`store.files`).
     pub(crate) store: ConfigStore,
     pub(crate) settings: RuntimeNode<DeviceSettings>,
-    /// One settings edit at a time, each applied to the last saved settings.
-    pub(crate) settings_write: Mutex<()>,
+    /// The latest revision to save, and the result of the last disk write.
+    settings_pending: watch::Sender<(u64, DeviceSettings)>,
+    settings_saved: watch::Receiver<SettingsWrite>,
     /// Each change of a `downloading` row of the device storage (ADR 0005):
     /// the open library's table and its file reports (ADR 0001, section 4,
     /// `AcquiredFile`) follow them.
@@ -105,12 +114,35 @@ impl Device {
             // Nothing else settles the files a stopped run was writing.
             crate::files::imports::settle_leftovers(&store.files).await;
         }
+        let (settings_pending, mut pending) = watch::channel((0, settings.current()));
+        let (saved, settings_saved) = watch::channel(SettingsWrite::default());
+        let write_store = store.clone();
+        let write_settings = settings.clone();
+        tokio::spawn(async move {
+            while pending.changed().await.is_ok() {
+                let (revision, settings) = pending.borrow_and_update().clone();
+                let result = write_store.set_device_settings(&settings).await;
+                match &result {
+                    Ok(()) => write_settings.publish(settings),
+                    Err(error) => log::warn!("could not save device settings: {error}"),
+                }
+                saved.send_modify(|progress| {
+                    progress.attempted = revision;
+                    progress.error = result.err();
+                    if progress.error.is_none() {
+                        progress.saved = revision;
+                    }
+                });
+            }
+        });
         Ok(Self {
             identity,
             name: DeviceName::new(name, services.device_name.clone()),
+            name_refresh: Mutex::default(),
             store,
             settings,
-            settings_write: Mutex::default(),
+            settings_pending,
+            settings_saved,
             row_changes,
             pending_downloads,
             network,
@@ -118,18 +150,57 @@ impl Device {
         })
     }
 
-    /// Each edit sees the last persisted and published settings.
+    /// Schedule persistence. The writer takes the latest full snapshot so
+    /// queued edits coalesce.
+    pub(crate) fn edit_settings(&self, edit: impl FnOnce(&mut DeviceSettings)) {
+        self.queue_settings(edit);
+    }
+
+    /// Catalog navigation sees its latest preferences even during a disk write.
+    pub(crate) fn requested_settings(&self) -> DeviceSettings {
+        self.settings_pending.borrow().1.clone()
+    }
+
+    fn queue_settings(
+        &self,
+        edit: impl FnOnce(&mut DeviceSettings),
+    ) -> (u64, DeviceSettings, DeviceSettings) {
+        let mut queued = None;
+        self.settings_pending.send_modify(|(revision, settings)| {
+            let previous = settings.clone();
+            edit(settings);
+            *revision += 1;
+            queued = Some((*revision, previous, settings.clone()));
+        });
+        queued.expect("the settings edit ran")
+    }
+
+    /// Apply a settings edit and wait until it has reached disk.
     pub(crate) async fn update_settings(
         &self,
         edit: impl FnOnce(&mut DeviceSettings),
     ) -> AppResult<(DeviceSettings, DeviceSettings)> {
-        let _write = self.settings_write.lock().await;
-        let previous = self.settings.current();
-        let mut next = previous.clone();
-        edit(&mut next);
-        self.store.set_device_settings(&next).await?;
-        self.settings.publish(next.clone());
+        let (revision, previous, next) = self.queue_settings(edit);
+        self.wait_for_settings(revision).await?;
         Ok((previous, next))
+    }
+
+    pub(crate) async fn flush_settings(&self) -> AppResult<()> {
+        let revision = self.settings_pending.borrow().0;
+        self.wait_for_settings(revision).await
+    }
+
+    async fn wait_for_settings(&self, revision: u64) -> AppResult<()> {
+        let mut saved = self.settings_saved.clone();
+        let latest = saved
+            .wait_for(|progress| progress.attempted >= revision)
+            .await
+            .map_err(|error| AppError::Failed(format!("settings writer closed: {error}")))?;
+        if latest.saved >= revision {
+            Ok(())
+        } else {
+            Err(latest.error.clone().expect("a settings write failed"))
+        }
     }
 }
 

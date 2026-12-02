@@ -59,7 +59,7 @@ pub struct PeerAddress {
 
 const VERSION: i64 = 7;
 
-pub(crate) async fn open(path: &Path) -> Result<toasty::Db, StorageError> {
+pub(crate) async fn open(path: &Path) -> Result<(toasty::Db, turso::Connection), StorageError> {
     let path = path
         .to_str()
         .ok_or_else(|| StorageError("device database path is not UTF-8".into()))?;
@@ -72,5 +72,7 @@ pub(crate) async fn open(path: &Path) -> Result<toasty::Db, StorageError> {
     )
     .await?;
     tape_db::initialize(&conn, &db, VERSION).await?;
-    Ok(db)
+    let reader = database.connect()?;
+    reader.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok((db, reader))
 }

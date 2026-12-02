@@ -17,7 +17,7 @@ use turso::{Builder, Connection, params, params_from_iter};
 use crate::readers::{BUSY_TIMEOUT, Readers};
 use crate::types::{
     CatalogConfig, CatalogTrackRow, Device, FoundAlbum, FoundArtist, FoundTrack, LibraryInfo,
-    ListingTotals, SearchItem, SearchResult, SortValue, Tag, TagUsage, Track,
+    ListingTotals, SearchItem, SearchResult, SortValue, Tag, Track,
 };
 use crate::util::{
     append_limit_offset, create_parent_dir, i64_to_u32, invalid_id, now_ms, option_blob, option_id,
@@ -241,6 +241,7 @@ impl Catalog {
         let mut author = self.inner.author.lock().await;
         let mut next = author.clone();
         let tx = self.inner.connection.unchecked_transaction().await?;
+        let mut album_years = HashSet::new();
         let mut applied = Vec::new();
         for operation in operations {
             match readiness(next.applied(), &operation) {
@@ -251,11 +252,12 @@ impl Catalog {
                 }
                 Readiness::Ready => {}
             }
-            projection::apply(&tx, &operation, self.inner.device_id).await?;
+            projection::apply(&tx, &operation, self.inner.device_id, &mut album_years).await?;
             log::insert(&tx, &operation).await?;
             next.observe(&operation);
             applied.push(operation);
         }
+        projection::refresh_album_years(&tx, album_years).await?;
         tx.commit().await?;
         *author = next;
         drop(author);
@@ -398,11 +400,13 @@ impl Catalog {
     ) -> Result<Vec<Operation>, CatalogError> {
         let mut next = author.clone();
         let tx = self.inner.connection.unchecked_transaction().await?;
+        let mut album_years = HashSet::new();
         let mut written = Vec::new();
         for kind in kinds {
-            self.write_one(&tx, &mut next, wall, kind, &mut written)
+            self.write_one(&tx, &mut next, wall, kind, &mut written, &mut album_years)
                 .await?;
         }
+        projection::refresh_album_years(&tx, album_years).await?;
         tx.commit().await?;
         *author = next;
         self.publish(written.clone());
@@ -418,13 +422,14 @@ impl Catalog {
         wall: Timestamp,
         kind: OperationKind,
         written: &mut Vec<Operation>,
+        album_years: &mut HashSet<String>,
     ) -> Result<(), CatalogError> {
         for operation in next.write(wall, kind).map_err(CatalogError::Write)? {
             operation
                 .validate()
                 .map_err(|error| CatalogError::InvalidOperation(operation.id, error))?;
             check_live_targets(tx, &operation).await?;
-            projection::apply(tx, &operation, self.inner.device_id).await?;
+            projection::apply(tx, &operation, self.inner.device_id, album_years).await?;
             log::insert(tx, &operation).await?;
             written.push(operation);
         }
@@ -476,6 +481,7 @@ impl Catalog {
         let mut author = self.inner.author.lock().await;
         let mut next = author.clone();
         let tx = self.inner.connection.unchecked_transaction().await?;
+        let mut album_years = HashSet::new();
         let mut written = Vec::new();
         let mut ids = Vec::with_capacity(tracks.len());
         for (track, cover) in tracks {
@@ -486,6 +492,7 @@ impl Catalog {
                 wall,
                 OperationKind::RegisterTrack(track),
                 &mut written,
+                &mut album_years,
             )
             .await?;
             let id = ops::TrackId(
@@ -504,10 +511,12 @@ impl Catalog {
                         value: TrackValue::Cover { blob, size },
                     },
                     &mut written,
+                    &mut album_years,
                 )
                 .await?;
             }
         }
+        projection::refresh_album_years(&tx, album_years).await?;
         tx.commit().await?;
         *author = next;
         self.publish(written);
@@ -927,15 +936,17 @@ impl Catalog {
     pub async fn rebuild(&self) -> Result<(), CatalogError> {
         let _author = self.inner.author.lock().await;
         let tx = self.inner.connection.unchecked_transaction().await?;
+        let mut album_years = HashSet::new();
         // Out while the tables are emptied and filled, built once at the end.
         schema::drop_search_index(&tx).await?;
         for table in schema::PROJECTION_TABLES {
             tx.execute(&format!("DELETE FROM {table}"), ()).await?;
         }
         for operation in log::all(&tx).await? {
-            projection::apply(&tx, &operation, self.inner.device_id).await?;
+            projection::apply(&tx, &operation, self.inner.device_id, &mut album_years).await?;
         }
         schema::create_search_index(&tx).await?;
+        projection::refresh_album_years(&tx, album_years).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1043,7 +1054,19 @@ impl Catalog {
     // ---- Reading ----------------------------------------------------------
 
     pub async fn tracks(&self, query: TrackQuery) -> Result<Vec<Track>, CatalogError> {
-        let query = query_sql::tracks_query(query)?;
+        self.read_tracks(query, false).await
+    }
+
+    pub async fn tracks_with_listens(&self, query: TrackQuery) -> Result<Vec<Track>, CatalogError> {
+        self.read_tracks(query, true).await
+    }
+
+    async fn read_tracks(
+        &self,
+        query: TrackQuery,
+        listens: bool,
+    ) -> Result<Vec<Track>, CatalogError> {
+        let query = query_sql::tracks_query(query, listens)?;
         let connection = self.inner.readers.lease()?;
         let mut rows = connection
             .query(&query.sql, params_from_iter(query.params))
@@ -1096,7 +1119,7 @@ impl Catalog {
         let query = TrackQuery::new()
             .filter(TrackFilter::id(id.clone()))
             .limit(1);
-        Ok(self.tracks(query).await?.into_iter().next())
+        Ok(self.tracks_with_listens(query).await?.into_iter().next())
     }
 
     /// Stream one consistent ordered query result without collecting its IDs.
@@ -1197,9 +1220,8 @@ impl Catalog {
     }
 
     /// The cover of each of these albums that has one: that of its first
-    /// track (disc, then number, then id) that has a cover. One query per
-    /// few hundred albums, for the albums a read returns: the albums view
-    /// does not hold it, a correlated query per album being far too slow.
+    /// track (disc, then number, then id) that has a cover. Drive the lookup
+    /// from the requested albums so the track index provides cover order.
     pub(crate) async fn album_covers(
         &self,
         mut album_ids: Vec<String>,
@@ -1208,11 +1230,15 @@ impl Catalog {
         album_ids.sort_unstable();
         album_ids.dedup();
         for chunk in album_ids.chunks(400) {
-            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let placeholders = vec!["(?)"; chunk.len()].join(", ");
             let sql = format!(
-                "SELECT album_id, cover_blob_id, cover_size FROM tracks \
-                 WHERE album_id IN ({placeholders}) AND cover_blob_id IS NOT NULL \
-                 ORDER BY album_id, disc_number, track_number, id"
+                "WITH wanted(album) AS (VALUES {placeholders})
+                 SELECT tracks.album_id, tracks.cover_blob_id, tracks.cover_size
+                 FROM wanted CROSS JOIN tracks ON tracks.id = (
+                    SELECT id FROM tracks AS covered
+                    WHERE covered.album_id = wanted.album AND covered.cover_blob_id IS NOT NULL
+                    ORDER BY covered.disc_number, covered.track_number, covered.id LIMIT 1
+                 )"
             );
             let mut rows = self
                 .inner
@@ -1774,31 +1800,43 @@ impl Catalog {
         Ok(groups)
     }
 
-    /// The cover of the artist's most recent album (the latest year, then the
-    /// first by id), as artist or album artist of its tracks. Two lookups,
-    /// one per index, rather than an `OR` that would scan the tracks.
-    pub async fn artist_cover(&self, id: &ArtistId) -> Result<Option<BlobId>, CatalogError> {
-        let mut rows = self
-            .inner
-            .readers
-            .query(
-                r#"SELECT cover_blob_id FROM (
-                       SELECT cover_blob_id, year, album_id, disc_number, track_number, id
-                       FROM tracks WHERE artist_id = ?1 AND cover_blob_id IS NOT NULL
-                       UNION ALL
-                       SELECT cover_blob_id, year, album_id, disc_number, track_number, id
-                       FROM tracks WHERE album_artist_id = ?1 AND cover_blob_id IS NOT NULL
-                   )
-                   ORDER BY year DESC, album_id, disc_number, track_number, id LIMIT 1"#,
-                [id.0.clone()],
-            )
-            .await?;
-        match rows.next().await? {
-            Some(row) => BlobId::parse_text(&row.get::<String>(0)?)
-                .map(Some)
-                .map_err(invalid_id),
-            None => Ok(None),
+    /// The most recent cover for each artist, looking up track and album credits
+    /// through their respective indexes.
+    pub async fn artist_covers_by_ids(
+        &self,
+        ids: &[ArtistId],
+    ) -> Result<HashMap<ArtistId, BlobId>, CatalogError> {
+        let mut covers = HashMap::new();
+        for chunk in ids.chunks(400) {
+            let placeholders = vec!["(?)"; chunk.len()].join(", ");
+            let sql = format!(
+                "WITH wanted(artist) AS (VALUES {placeholders})
+                 SELECT artist, (
+                    SELECT cover_blob_id FROM (
+                        SELECT cover_blob_id, year, album_id, disc_number, track_number, id
+                        FROM tracks WHERE artist_id = wanted.artist AND cover_blob_id IS NOT NULL
+                        UNION ALL
+                        SELECT cover_blob_id, year, album_id, disc_number, track_number, id
+                        FROM tracks WHERE album_artist_id = wanted.artist AND cover_blob_id IS NOT NULL
+                    )
+                    ORDER BY year DESC, album_id, disc_number, track_number, id LIMIT 1
+                 ) FROM wanted"
+            );
+            let mut rows = self
+                .inner
+                .readers
+                .query(
+                    &sql,
+                    params_from_iter(chunk.iter().map(|id| id.0.clone()).collect::<Vec<_>>()),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                if let Some(cover) = option_blob(row.get(1)?)? {
+                    covers.insert(ArtistId(row.get(0)?), cover);
+                }
+            }
         }
+        Ok(covers)
     }
 
     /// The play intents (`RecordPlayIntent`) whose album, artist or tag
@@ -1897,12 +1935,80 @@ impl Catalog {
     }
 
     pub async fn tags(&self, query: TagQuery) -> Result<Vec<Tag>, CatalogError> {
-        Ok(self
-            .tag_usage(query)
-            .await?
-            .into_iter()
-            .map(|usage| usage.tag)
-            .collect())
+        let mut sql = String::from(
+            "SELECT id, name, display_name, description, image_blob_id, image_size FROM tags
+             ORDER BY last_used DESC, display_name COLLATE NOCASE, id",
+        );
+        let mut values = Vec::new();
+        append_limit_offset(&mut sql, &mut values, query.limit, query.offset);
+        let mut rows = self
+            .inner
+            .readers
+            .query(&sql, params_from_iter(values))
+            .await?;
+        let mut tags = Vec::new();
+        while let Some(row) = rows.next().await? {
+            tags.push(tag_from_row(&row)?);
+        }
+        Ok(tags)
+    }
+
+    pub async fn tags_by_ids(&self, ids: &[TagId]) -> Result<HashMap<TagId, Tag>, CatalogError> {
+        let ids = ids.iter().map(|id| id.0.clone()).collect::<Vec<_>>();
+        self.rows_by_id(
+            "SELECT id, name, display_name, description, image_blob_id, image_size FROM tags WHERE id IN",
+            &ids,
+            |row| {
+                let tag = tag_from_row(row)?;
+                Ok((tag.id.clone(), tag))
+            },
+        ).await
+    }
+
+    pub async fn albums_by_ids(
+        &self,
+        ids: &[AlbumId],
+    ) -> Result<HashMap<AlbumId, AlbumGroup>, CatalogError> {
+        let ids = ids.iter().map(|id| id.0.clone()).collect::<Vec<_>>();
+        let mut groups = self
+            .rows_by_id(
+                &format!(
+                    "{} FROM albums WHERE albums.id IN",
+                    query_sql::ALBUM_GROUP_COLUMNS
+                ),
+                &ids,
+                |row| {
+                    let album = album_group_from_row(row)?;
+                    Ok((album.album_id.clone(), album))
+                },
+            )
+            .await?;
+        for (id, (cover, _)) in self.album_covers(ids).await? {
+            if let Some(album) = groups.get_mut(&AlbumId(id)) {
+                album.cover_art = Some(cover);
+            }
+        }
+        Ok(groups)
+    }
+
+    pub async fn artists_by_ids(
+        &self,
+        ids: &[ArtistId],
+    ) -> Result<HashMap<ArtistId, Artist>, CatalogError> {
+        let ids = ids.iter().map(|id| id.0.clone()).collect::<Vec<_>>();
+        self.rows_by_id(
+            "SELECT id, name, sort_name FROM artists WHERE id IN",
+            &ids,
+            |row| {
+                let artist = Artist {
+                    id: ArtistId(row.get(0)?),
+                    name: row.get(1)?,
+                    sort_name: row.get(2)?,
+                };
+                Ok((artist.id.clone(), artist))
+            },
+        )
+        .await
     }
 
     // ---- Members ----------------------------------------------------------
@@ -2090,43 +2196,19 @@ impl Catalog {
             image: option_blob(row.image_blob_id)?.zip(row.image_size.map(|n| n as u64)),
         }))
     }
-
-    /// Tags, most recently used first, with how many tracks carry each.
-    pub async fn tag_usage(&self, query: TagQuery) -> Result<Vec<TagUsage>, CatalogError> {
-        let mut sql = String::from(
-            r#"SELECT tags.id, tags.name, tags.display_name, tags.last_used,
-                      (SELECT COUNT(*) FROM track_tags WHERE track_tags.tag_id = tags.id),
-                      tags.description, tags.image_blob_id, tags.image_size
-               FROM tags
-               ORDER BY tags.last_used DESC, tags.display_name COLLATE NOCASE ASC, tags.id ASC"#,
-        );
-        let mut values = Vec::new();
-        append_limit_offset(&mut sql, &mut values, query.limit, query.offset);
-        let mut rows = self
-            .inner
-            .readers
-            .query(&sql, params_from_iter(values))
-            .await?;
-        let mut tags = Vec::new();
-        while let Some(row) = rows.next().await? {
-            tags.push(TagUsage {
-                tag: Tag {
-                    id: TagId(row.get(0)?),
-                    name: row.get(1)?,
-                    display_name: row.get(2)?,
-                    description: row.get(5)?,
-                    image: option_blob(row.get(6)?)?
-                        .zip(row.get::<Option<i64>>(7)?.map(|n| n as u64)),
-                },
-                last_used: row.get::<i64>(3)?.max(0) as u64,
-                track_count: i64_to_u32(row.get(4)?, "track_count")?,
-            });
-        }
-        Ok(tags)
-    }
 }
 
 /// An album group, without its cover, from `query_sql::ALBUM_GROUP_COLUMNS`.
+fn tag_from_row(row: &turso::Row) -> Result<Tag, CatalogError> {
+    Ok(Tag {
+        id: TagId(row.get(0)?),
+        name: row.get(1)?,
+        display_name: row.get(2)?,
+        description: row.get(3)?,
+        image: option_blob(row.get(4)?)?.zip(row.get::<Option<i64>>(5)?.map(|n| n as u64)),
+    })
+}
+
 fn album_group_from_row(row: &turso::Row) -> Result<AlbumGroup, CatalogError> {
     let duration: Option<i64> = row.get(6)?;
     Ok(AlbumGroup {
