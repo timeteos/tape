@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{Context, SharedString, div, px};
+use gpui::{AnyElement, AnyView, App, Context, ElementId, SharedString, Window, div, px};
 use tape_app::{
     AppCommand, DeviceViewModel, DownloadScope, FileCommand, FileStatus as TrackFile, RunningFile,
     TrackRowViewModel,
@@ -12,6 +12,7 @@ use crate::helpers::format_bytes;
 use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
+use tape_core::TrackId;
 
 /// Where a track's audio file is, and what a click on its icon does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +127,52 @@ fn tooltip_text(status: &FileStatus) -> (&'static str, Vec<String>) {
     }
 }
 
+impl FileStatus {
+    pub(crate) fn acts(&self) -> bool {
+        !matches!(self, Self::Unavailable { .. })
+    }
+
+    pub(crate) fn is_transferring(&self) -> bool {
+        matches!(self, Self::Pending | Self::Downloading { .. })
+    }
+
+    pub(crate) fn tooltip(&self, window: &mut Window, cx: &mut App) -> AnyView {
+        let (title, lines) = tooltip_text(self);
+        Tooltip::builder(
+            SharedString::new_static(title),
+            lines.into_iter().map(SharedString::from).collect(),
+        )(window, cx)
+    }
+
+    pub(crate) fn indicator(&self, id: ElementId, hovered: bool) -> (AnyElement, f32) {
+        let t = theme();
+        let symbol = match self {
+            Self::Local => (Icon::Check, t.icon_muted),
+            Self::Downloadable { .. } => (Icon::TrayDown, t.text_primary),
+            Self::Pending | Self::Downloading { .. } if hovered => (Icon::Close, t.text_primary),
+            Self::Downloading {
+                bytes: Some((received, size)),
+            } => {
+                return (
+                    progress_ring(13., Some(fraction(*received, *size)), t.accent)
+                        .into_any_element(),
+                    13.,
+                );
+            }
+            Self::Pending | Self::Downloading { .. } => {
+                return (
+                    spinner((id, "spinner"), 13., t.accent).into_any_element(),
+                    13.,
+                );
+            }
+            Self::Failed { .. } => (Icon::Warning, t.danger_text),
+            Self::Missing { .. } => (Icon::CircleAlert, t.warning),
+            Self::Unavailable { .. } => (Icon::Disconnected, t.icon_disabled),
+        };
+        (icon(symbol.0, 14., symbol.1), 14.)
+    }
+}
+
 impl TapeRoot {
     /// The status icon at the far left of a track row; see [`FileStatus`]
     /// for what a click does. A click does not reach the row. The progress
@@ -143,49 +190,37 @@ impl TapeRoot {
             &self.downloads_view.running,
         );
         let id = id.into();
-        let (title, lines) = tooltip_text(&status);
-        let lines: Vec<SharedString> = lines.into_iter().map(SharedString::from).collect();
-        let icon = match &status {
-            FileStatus::Local => icon(Icon::Check, 14., t.icon_muted),
-            FileStatus::Downloadable { .. } => icon(Icon::TrayDown, 14., t.text_primary),
-            FileStatus::Pending | FileStatus::Downloading { .. } => {
-                let indicator = match &status {
-                    FileStatus::Downloading {
-                        bytes: Some((received, size)),
-                    } => progress_ring(13., Some(fraction(*received, *size)), t.accent)
-                        .into_any_element(),
-                    _ => spinner((id.clone(), "spinner"), 13., t.accent).into_any_element(),
-                };
-                // The ring or spinner gives way to a cross on hover.
-                let group = SharedString::from(format!("{id:?}"));
-                h_flex()
-                    .size_full()
-                    .relative()
-                    .justify_center()
-                    .group(group.clone())
-                    .child(
-                        div()
-                            .group_hover(group.clone(), |style| style.opacity(0.))
-                            .child(indicator),
-                    )
-                    .child(
-                        h_flex()
-                            .absolute()
-                            .size_full()
-                            .justify_center()
-                            .opacity(0.)
-                            .group_hover(group, |style| style.opacity(1.))
-                            .child(icon(Icon::Close, 14., t.text_primary)),
-                    )
-                    .into_any_element()
-            }
-            FileStatus::Failed { .. } => icon(Icon::Warning, 14., t.danger_text),
-            FileStatus::Missing { .. } => icon(Icon::CircleAlert, 14., t.warning),
-            FileStatus::Unavailable { .. } => icon(Icon::Disconnected, 14., t.icon_disabled),
+        let (indicator, _) = status.indicator(id.clone(), false);
+        let indicator = if status.is_transferring() {
+            // The ring or spinner gives way to a cross on hover.
+            let group = SharedString::from(format!("{id:?}"));
+            h_flex()
+                .size_full()
+                .relative()
+                .justify_center()
+                .group(group.clone())
+                .child(
+                    div()
+                        .group_hover(group.clone(), |style| style.opacity(0.))
+                        .child(indicator),
+                )
+                .child(
+                    h_flex()
+                        .absolute()
+                        .size_full()
+                        .justify_center()
+                        .opacity(0.)
+                        .group_hover(group, |style| style.opacity(1.))
+                        .child(icon(Icon::Close, 14., t.text_primary)),
+                )
+                .into_any_element()
+        } else {
+            indicator
         };
         let track_id = track.id.clone();
         let track_title = track.title.clone();
-        let acts = !matches!(status, FileStatus::Unavailable { .. });
+        let acts = status.acts();
+        let tooltip_status = status.clone();
         h_flex()
             .id(id)
             .w(px(20.))
@@ -198,29 +233,36 @@ impl TapeRoot {
                     .hover(|style| style.bg(theme().ghost_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        let scope = DownloadScope::Track(track_id.clone());
-                        match &status {
-                            FileStatus::Local => {
-                                this.open_removal_modal(scope, track_title.clone(), window, cx)
-                            }
-                            FileStatus::Pending | FileStatus::Downloading { .. } => {
-                                this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
-                                    scope,
-                                )));
-                            }
-                            FileStatus::Downloadable { .. }
-                            | FileStatus::Failed { .. }
-                            | FileStatus::Missing { .. } => {
-                                this.request_download(scope, window, cx)
-                            }
-                            FileStatus::Unavailable { .. } => {}
-                        }
-                        cx.notify();
+                        this.track_file_clicked(&status, &track_id, &track_title, window, cx);
                     }))
             })
-            .child(icon)
-            .tooltip(Tooltip::builder(SharedString::new_static(title), lines))
+            .child(indicator)
+            .tooltip(move |window, cx| tooltip_status.tooltip(window, cx))
             .into_any_element()
+    }
+
+    pub(crate) fn track_file_clicked(
+        &mut self,
+        status: &FileStatus,
+        track_id: &TrackId,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = DownloadScope::Track(track_id.clone());
+        match status {
+            FileStatus::Local => self.open_removal_modal(scope, title.to_owned(), window, cx),
+            FileStatus::Pending | FileStatus::Downloading { .. } => {
+                self.dispatch(AppCommand::Files(FileCommand::CancelDownloads(scope)));
+            }
+            FileStatus::Downloadable { .. }
+            | FileStatus::Failed { .. }
+            | FileStatus::Missing { .. } => {
+                self.request_download(scope, window, cx);
+            }
+            FileStatus::Unavailable { .. } => return,
+        }
+        cx.notify();
     }
 }
 

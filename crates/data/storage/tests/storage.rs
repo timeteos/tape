@@ -32,7 +32,7 @@ async fn rows_are_recorded_replaced_and_removed() {
         .await
         .unwrap();
     assert_eq!(storage.get(a).await.unwrap(), Some(first.clone()));
-    let many = storage.get_many(&[a, b, BlobId([3; 32])]).await.unwrap();
+    let many = storage.get_many(&[a, b, a, BlobId([3; 32])]).await.unwrap();
     assert_eq!(many.len(), 2);
     assert_eq!(many[&b], second);
     assert_eq!(

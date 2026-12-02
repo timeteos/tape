@@ -128,7 +128,7 @@ impl TapeApp {
                         state
                             .library
                             .catalog
-                            .tracks(
+                            .tracks_with_listens(
                                 tape_core::TrackQuery::new()
                                     .filter(tape_core::TrackFilter::album(album_id)),
                             )
@@ -173,7 +173,7 @@ impl TapeApp {
                 let tracks = state
                     .library
                     .catalog
-                    .tracks(tape_core::TrackQuery::new())
+                    .tracks_with_listens(tape_core::TrackQuery::new())
                     .await?;
                 let details: Vec<_> = tracks
                     .into_iter()
@@ -285,7 +285,7 @@ impl TapeApp {
                 let tracks = state
                     .library
                     .catalog
-                    .tracks(tape_core::TrackQuery::new())
+                    .tracks_with_listens(tape_core::TrackQuery::new())
                     .await?;
                 Ok(crate::care::scan(&tracks))
             })

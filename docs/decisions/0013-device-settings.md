@@ -81,18 +81,25 @@ The stored text is an envelope:
 
 ### Edits
 
-Every edit goes through `Device::update_settings` as a closure that edits the
-current value. Settings commands carry a `DeviceSettingsChange` (such as
-`SetTheme` or `SetTrackColumn`), which the controller applies to
-`DeviceSettings`. Internal callers use methods on `DeviceSettings` to edit
-listings and automatic download choices. `Device::update_settings`:
+Every edit goes through `Device` as a closure that edits the current value.
+Settings commands carry a `DeviceSettingsChange` (such as `SetTheme` or
+`SetTrackColumn`), which the controller applies via `Device::update_settings`.
+Internal callers use `Device::update_settings` when they wait for durability
+(automatic downloads, leaving a library), and `Device::edit_settings` for
+high-frequency navigation preferences (All Music grouping and listing sorts) so
+view switches and sorts update `CatalogState` immediately without blocking on a
+disk fsync.
 
-1. takes `Device::settings_write`, so edits run one at a time;
-2. applies the change to the current settings;
-3. writes the whole value to the device database;
-4. publishes it on the `device.settings` runtime node;
-5. returns the settings before and after, for callers that react to a
-   difference (notifications turned off, a new margin).
+- `Device::update_settings`:
+  1. takes `Device::settings_write`, so disk writes run one at a time;
+  2. applies the edit to a clone of `device.settings` and writes the whole value
+     to the device database (a failed write leaves `device.settings` untouched);
+  3. applies the edit to `device.settings` and returns `(before, after)`.
+- `Device::edit_settings`:
+  1. optimistically updates `device.settings` in memory and spawns a background
+     write under `settings_write` (saving the latest `device.settings`);
+  2. on shutdown, any in-flight optimistic write is awaited alongside playback
+     shutdown.
 
 An edit names one field rather than carrying a whole value. Two quick clicks
 (two columns hidden in a row, a sort changed while a tag is ticked) then

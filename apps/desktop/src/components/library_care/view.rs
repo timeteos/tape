@@ -254,7 +254,7 @@ impl TapeRoot {
                 findings.len(),
                 px(56.),
                 care.scroll.clone().into(),
-                move |index, _, cx| {
+                move |index, _width, _window, cx| {
                     let (key, kind, subject, reason, exact) = &findings[index];
                     root.update(cx, |this, cx| {
                         let key = key.clone();

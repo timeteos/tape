@@ -36,7 +36,7 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
         CatalogCommand::SearchPalette(text) => state.projections().search(text),
         CatalogCommand::RecordSearchHistory(item) => search::record_history(state, item).await?,
         CatalogCommand::ClearSearchHistory => search::clear_history(state).await?,
-        CatalogCommand::Show(request) => show(state, request).await?,
+        CatalogCommand::Show(request) => show(state, request),
         CatalogCommand::SetLocalOnly(local_only) => {
             state.update_catalog_state(|catalog| {
                 let shown = catalog.library.shown.clone();
@@ -49,7 +49,7 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
         CatalogCommand::HidePanel => state.update_catalog_state(CatalogState::hide_panel),
         CatalogCommand::SortTracks { version, mut first } => {
             first.ascending |= first.sort == TrackSort::TagOrder;
-            let next = state.catalog_state.read(|catalog| {
+            let next = state.update_catalog_state(|catalog| {
                 if catalog.page.is_some() || catalog.version != version {
                     return None;
                 }
@@ -61,21 +61,20 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
                 {
                     return None;
                 }
-                Some((
-                    selection.clone(),
-                    track_sort_first(first, sort),
+                let selection = selection.clone();
+                let sort = track_sort_first(first, sort);
+                catalog.show(
+                    Shown::Tracks {
+                        selection: selection.clone(),
+                        sort,
+                    },
                     catalog.library.local_only,
-                ))
+                );
+                Some((selection, sort))
             });
-            if let Some((selection, sort, local_only)) = next {
-                state
-                    .device
-                    .update_settings(|settings| settings.set_track_sort(selection.clone(), sort))
-                    .await?;
-                state.update_catalog_state(|catalog| {
-                    if catalog.page.is_none() && catalog.version == version {
-                        catalog.show(Shown::Tracks { selection, sort }, local_only);
-                    }
+            if let Some((selection, sort)) = next {
+                state.device.edit_settings(move |settings| {
+                    settings.set_track_sort(selection.clone(), sort)
                 });
             }
         }
@@ -83,25 +82,21 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
             crate::files::cleanup::delete_tracks(state, scope).await?
         }
         CatalogCommand::SortAlbums { version, first } => {
-            let next = state.catalog_state.read(|catalog| {
+            let next = state.update_catalog_state(|catalog| {
                 if catalog.page.is_some() || catalog.version != version {
                     return None;
                 }
                 let Shown::Albums { sort } = &catalog.library.shown else {
                     return None;
                 };
-                Some((sort_first(first, sort), catalog.library.local_only))
+                let sort = sort_first(first, sort);
+                catalog.show(Shown::Albums { sort }, catalog.library.local_only);
+                Some(sort)
             });
-            if let Some((sort, local_only)) = next {
+            if let Some(sort) = next {
                 state
                     .device
-                    .update_settings(|settings| settings.all_music_album_sort = Some(sort))
-                    .await?;
-                state.update_catalog_state(|catalog| {
-                    if catalog.page.is_none() && catalog.version == version {
-                        catalog.show(Shown::Albums { sort }, local_only);
-                    }
-                });
+                    .edit_settings(move |settings| settings.all_music_album_sort = Some(sort));
             }
         }
         CatalogCommand::OpenAlbum(id) => {
@@ -127,27 +122,25 @@ fn is_one_tag(selected_tags: Option<&[TagId]>) -> bool {
     matches!(selected_tags, Some([_]))
 }
 
-async fn show(state: &AppState, request: RequestType) -> AppResult<()> {
-    let settings = &state.device.settings;
-    let group = settings.read(|settings| settings.all_music_group_by);
+fn show(state: &AppState, request: RequestType) {
+    let settings = state.device.settings.current();
+    let group = settings.all_music_group_by;
     let view = state
         .tags
         .read(|tags| resolve_tags(&request, &tags.tags, group))
         .unwrap_or(request);
+    let shown = shown(&settings, view.clone());
+    state.update_catalog_state(|catalog| {
+        let local_only = catalog.library.local_only;
+        catalog.show(shown, local_only);
+    });
     if let RequestType::FullLibrary(next) = view
         && next != group
     {
         state
             .device
-            .update_settings(|settings| settings.all_music_group_by = next)
-            .await?;
+            .edit_settings(move |settings| settings.all_music_group_by = next);
     }
-    let shown = settings.read(|settings| shown(settings, view));
-    state.update_catalog_state(|catalog| {
-        let local_only = catalog.library.local_only;
-        catalog.show(shown, local_only);
-    });
-    Ok(())
 }
 
 /// Resolve a selection whose tags have been removed.
@@ -218,18 +211,15 @@ pub(crate) fn same_listing(before: &CatalogState, after: &CatalogState) -> bool 
         && before.library.request() == after.library.request()
 }
 
-/// What a listing's view has that its other views of the same tracks reuse.
-#[derive(Debug, Clone)]
+/// A previously published view of the same listing.
 pub(crate) struct Known {
-    metadata: ListingMetadata,
-    library_is_empty: bool,
+    pub(crate) view: CatalogViewModel,
+    pub(crate) files_current: bool,
 }
 
-pub(crate) fn known_of(view: &CatalogViewModel) -> Option<Known> {
-    Some(Known {
-        metadata: view.listing()?.clone(),
-        library_is_empty: matches!(view, CatalogViewModel::Albums(view) if view.library_is_empty),
-    })
+pub(crate) async fn join_task<T>(task: tokio::task::JoinHandle<T>) -> AppResult<T> {
+    task.await
+        .map_err(|error| crate::AppError::Failed(error.to_string()))
 }
 
 /// The tracks the catalog shows for `state`, all of them, in their order.
@@ -370,57 +360,116 @@ pub(crate) async fn catalog_view(
 }
 
 /// Counts and totals depend on the filter; the rail also depends on the order.
-async fn listing_metadata<F>(
+async fn listing_metadata(
     library: &Library,
     version: CatalogVersion,
     listing: &Listing,
     filter: &TrackFilter,
     count: impl Future<Output = Result<usize, tape_catalog::CatalogError>>,
-    read_rail: impl FnOnce(usize) -> F,
-    known: Option<Known>,
-) -> AppResult<ListingMetadata>
-where
-    F: Future<Output = Result<Vec<Option<crate::SortValue>>, tape_catalog::CatalogError>>,
-{
-    let (mut metadata, reuse_rail) = match known {
-        Some(known) => {
-            let reuse = known.metadata.version == version;
-            (known.metadata, reuse)
-        }
-        None => (
-            ListingMetadata {
-                total_count: count.await?,
-                totals: library.catalog.listing_totals(filter).await?,
-                ..Default::default()
-            },
-            false,
-        ),
+    known: Option<&Known>,
+) -> AppResult<ListingMetadata> {
+    let previous = known.and_then(|known| known.view.listing());
+    let saved_totals = known
+        .filter(|known| known.files_current)
+        .and_then(|known| known.view.listing())
+        .map(|metadata| metadata.totals);
+    let totals_task = saved_totals.is_none().then(|| {
+        let catalog = library.catalog.clone();
+        let filter = filter.clone();
+        tokio::spawn(async move { catalog.listing_totals(&filter).await })
+    });
+    let total_count = match previous {
+        Some(metadata) => metadata.total_count,
+        None => count.await?,
     };
-    if !reuse_rail {
-        let step = metadata.total_count.div_ceil(RAIL_TICKS).max(1);
-        metadata.rail = ListingRail {
-            step,
-            ticks: read_rail(step).await?,
-        };
-    }
-    metadata.version = version;
-    metadata.request = listing.request();
-    metadata.local_only = listing.local_only;
+    let totals = match totals_task {
+        Some(task) => join_task(task).await??,
+        None => saved_totals.unwrap_or_default(),
+    };
+    let rail = previous
+        .filter(|metadata| metadata.version == version)
+        .map(|metadata| metadata.rail.clone())
+        .unwrap_or_default();
     let limit = range_limit(&listing.range) as usize;
-    let start = if metadata.total_count == 0 {
-        0
-    } else if listing.range.start >= metadata.total_count {
-        metadata.total_count.saturating_sub(limit)
+    let start = if listing.range.start >= total_count {
+        total_count.saturating_sub(limit)
     } else {
         listing.range.start
     };
-    metadata.visible_range = start..start;
-    Ok(metadata)
+    Ok(ListingMetadata {
+        version,
+        request: listing.request(),
+        local_only: listing.local_only,
+        total_count,
+        totals,
+        rail,
+        visible_range: start..start.saturating_add(limit).min(total_count),
+    })
 }
 
-fn listing_window<Row>(mut metadata: ListingMetadata, rows: Arc<[Row]>) -> ListingWindow<Row> {
-    metadata.visible_range.end += rows.len();
-    ListingWindow { metadata, rows }
+fn needed_rail_step(metadata: &ListingMetadata) -> Option<usize> {
+    (metadata.total_count > 0 && metadata.rail.ticks.is_empty())
+        .then(|| metadata.total_count.div_ceil(RAIL_TICKS).max(1))
+}
+
+async fn load_rail<F>(
+    step: Option<usize>,
+    read: impl FnOnce(usize) -> F,
+) -> AppResult<Option<ListingRail>>
+where
+    F: Future<Output = Result<Vec<Option<crate::SortValue>>, tape_catalog::CatalogError>>,
+{
+    let Some(step) = step else {
+        return Ok(None);
+    };
+    Ok(Some(ListingRail {
+        step,
+        ticks: read(step).await?,
+    }))
+}
+
+fn cached_view(known: &Option<Known>, version: CatalogVersion) -> Option<&CatalogViewModel> {
+    let known = known.as_ref()?;
+    (known.files_current && known.view.version() == version).then_some(&known.view)
+}
+
+/// Reuse the overlap of two windows of the same listing. An empty overlap
+/// takes the ordinary single-query path.
+async fn load_window<Row: Clone, F>(
+    mut metadata: ListingMetadata,
+    cached: Option<&ListingWindow<Row>>,
+    mut load: impl FnMut(Range<usize>) -> F,
+) -> AppResult<ListingWindow<Row>>
+where
+    F: Future<Output = AppResult<Vec<Row>>>,
+{
+    let range = &metadata.visible_range;
+    let rows = if let Some(window) = cached
+        && window.metadata.visible_range == *range
+    {
+        window.rows.clone()
+    } else if let Some(window) = cached
+        && let previous = &window.metadata.visible_range
+        && let start = range.start.max(previous.start)
+        && let end = range.end.min(previous.end)
+        && start < end
+    {
+        let mut rows = Vec::with_capacity(range.len());
+        if range.start < start {
+            rows.extend(load(range.start..start).await?);
+        }
+        rows.extend_from_slice(&window.rows[start - previous.start..end - previous.start]);
+        if end < range.end {
+            rows.extend(load(end..range.end).await?);
+        }
+        rows.into()
+    } else if range.is_empty() {
+        Arc::default()
+    } else {
+        load(range.clone()).await?.into()
+    };
+    metadata.visible_range.end = metadata.visible_range.start + rows.len();
+    Ok(ListingWindow { metadata, rows })
 }
 
 async fn track_list_view(
@@ -432,34 +481,40 @@ async fn track_list_view(
     known: Option<Known>,
 ) -> AppResult<CatalogViewModel> {
     let query = library_tracks(listing, sort);
-    let range = &listing.range;
     let metadata = listing_metadata(
         library,
         version,
         listing,
         &query.filter,
         library.catalog.count_tracks(query.filter.clone()),
-        |step| library.catalog.track_rail(&query.filter, &query.sort, step),
-        known,
+        known.as_ref(),
     )
     .await?;
-    let rows = library
-        .catalog
-        .track_view_rows(
-            query
-                .limit(range_limit(range))
-                .offset(range_offset(metadata.visible_range.start)),
-        )
-        .await?;
-    let local = local_files(library, &rows).await?;
-    let reported = reported_on(library, &rows, &local).await;
-    let rows = rows
-        .into_iter()
-        .map(|track| track_row_view(library, &local, marks, &reported, track))
-        .collect();
-
+    let rail_step = needed_rail_step(&metadata);
+    let cached = match cached_view(&known, version) {
+        Some(CatalogViewModel::Tracks(view)) => Some(&view.window),
+        _ => None,
+    };
+    let (mut window, rail) = tokio::try_join!(
+        load_window(metadata, cached, |range| {
+            let query = query
+                .clone()
+                .limit(range_limit(&range))
+                .offset(range_offset(range.start));
+            async move {
+                let rows = library.catalog.track_view_rows(query).await?;
+                track_rows(library, marks, rows).await
+            }
+        }),
+        load_rail(rail_step, |step| {
+            library.catalog.track_rail(&query.filter, &query.sort, step)
+        }),
+    )?;
+    if let Some(rail) = rail {
+        window.metadata.rail = rail;
+    }
     Ok(CatalogViewModel::Tracks(TracksViewModel {
-        window: listing_window(metadata, rows),
+        window,
         sort: *sort,
     }))
 }
@@ -471,39 +526,45 @@ async fn album_list_view(
     sort: &crate::AlbumSortSpec,
     known: Option<Known>,
 ) -> AppResult<CatalogViewModel> {
-    let album_filter = track_filter(None, listing.local_only);
-    let range = &listing.range;
-    let was_empty = known.as_ref().map(|known| known.library_is_empty);
+    let filter = track_filter(None, listing.local_only);
     let metadata = listing_metadata(
         library,
         version,
         listing,
-        &album_filter,
-        library.catalog.count_album_groups(&album_filter),
-        |step| library.catalog.album_rail(&album_filter, sort, step),
-        known,
+        &filter,
+        library.catalog.count_album_groups(&filter),
+        known.as_ref(),
     )
     .await?;
-    let library_is_empty = match was_empty {
-        Some(empty) => empty,
-        None => {
+    let rail_step = needed_rail_step(&metadata);
+    let cached = match cached_view(&known, version) {
+        Some(CatalogViewModel::Albums(view)) => Some(&view.window),
+        _ => None,
+    };
+    let library_is_empty = match known.as_ref().map(|known| &known.view) {
+        Some(CatalogViewModel::Albums(view)) => view.library_is_empty,
+        _ => {
             metadata.total_count == 0 && library.catalog.count_tracks(TrackFilter::All).await? == 0
         }
     };
-    let groups = library
-        .catalog
-        .album_groups(
-            AlbumGroupQuery::new()
-                .tracks_matching(album_filter)
+    let (mut window, rail) = tokio::try_join!(
+        load_window(metadata, cached, |range| {
+            let query = AlbumGroupQuery::new()
+                .tracks_matching(filter.clone())
                 .sort(*sort)
-                .limit(range_limit(range))
-                .offset(range_offset(metadata.visible_range.start)),
-        )
-        .await?;
-    let rows = album_rows(library, groups).await?.into();
-
+                .limit(range_limit(&range))
+                .offset(range_offset(range.start));
+            async move { album_rows(library, library.catalog.album_groups(query).await?).await }
+        }),
+        load_rail(rail_step, |step| {
+            library.catalog.album_rail(&filter, sort, step)
+        }),
+    )?;
+    if let Some(rail) = rail {
+        window.metadata.rail = rail;
+    }
     Ok(CatalogViewModel::Albums(AlbumsViewModel {
-        window: listing_window(metadata, rows),
+        window,
         library_is_empty,
         sort: *sort,
     }))
@@ -520,6 +581,7 @@ pub(crate) async fn album_rows(
         .await?;
     let ids: Vec<AlbumId> = groups.iter().map(|a| a.album_id.clone()).collect();
     let files = library.catalog.album_files(&ids).await?;
+    let mut artwork = library.artwork_lookup(ALBUM_ARTWORK_EDGE_PX);
     Ok(groups
         .into_iter()
         .map(|album| {
@@ -530,10 +592,9 @@ pub(crate) async fn album_rows(
                 title: album.title,
                 year: album_year(album.year),
                 artist: album.artist_name.unwrap_or_default(),
-                artwork_path: library.artwork_path_for_view(
+                artwork_path: artwork.path(
                     album.cover_art.as_ref(),
                     local.path(album.cover_art.as_ref()),
-                    ALBUM_ARTWORK_EDGE_PX,
                 ),
             }
         })
@@ -547,40 +608,53 @@ async fn artist_list_view(
     known: Option<Known>,
 ) -> AppResult<CatalogViewModel> {
     let filter = track_filter(None, listing.local_only);
-    let range = &listing.range;
     let metadata = listing_metadata(
         library,
         version,
         listing,
         &filter,
         library.catalog.count_artists(&filter),
-        |step| library.catalog.artist_rail(&filter, step),
-        known,
+        known.as_ref(),
     )
     .await?;
-    let artists = library
-        .catalog
-        .artists(ArtistQuery {
-            sort: vec![ArtistSort::Name],
-            filter,
-            limit: Some(range_limit(range)),
-            offset: Some(range_offset(metadata.visible_range.start)),
-        })
-        .await?;
-    let ids: Vec<ArtistId> = artists.iter().map(|artist| artist.id.clone()).collect();
-    let files = library.catalog.artist_files(&ids).await?;
-    let rows = artists
-        .into_iter()
-        .map(|artist| ArtistRowViewModel {
-            files: files.get(&artist.id).copied().unwrap_or_default(),
-            id: artist.id,
-            name: artist.name,
-        })
-        .collect();
-
-    Ok(CatalogViewModel::Artists(ArtistsViewModel {
-        window: listing_window(metadata, rows),
-    }))
+    let rail_step = needed_rail_step(&metadata);
+    let cached = match cached_view(&known, version) {
+        Some(CatalogViewModel::Artists(view)) => Some(&view.window),
+        _ => None,
+    };
+    let (mut window, rail) = tokio::try_join!(
+        load_window(metadata, cached, |range| {
+            let filter = filter.clone();
+            async move {
+                let artists = library
+                    .catalog
+                    .artists(ArtistQuery {
+                        sort: vec![ArtistSort::Name],
+                        filter,
+                        limit: Some(range_limit(&range)),
+                        offset: Some(range_offset(range.start)),
+                    })
+                    .await?;
+                let ids: Vec<ArtistId> = artists.iter().map(|artist| artist.id.clone()).collect();
+                let files = library.catalog.artist_files(&ids).await?;
+                Ok(artists
+                    .into_iter()
+                    .map(|artist| ArtistRowViewModel {
+                        files: files.get(&artist.id).copied().unwrap_or_default(),
+                        id: artist.id,
+                        name: artist.name,
+                    })
+                    .collect())
+            }
+        }),
+        load_rail(rail_step, |step| {
+            library.catalog.artist_rail(&filter, step)
+        }),
+    )?;
+    if let Some(rail) = rail {
+        window.metadata.rail = rail;
+    }
+    Ok(CatalogViewModel::Artists(ArtistsViewModel { window }))
 }
 
 pub(crate) async fn album_view(
@@ -601,23 +675,26 @@ pub(crate) async fn album_view(
         .unwrap_or_default();
     let local = local_files(library, &track_rows).await?;
     let reported = reported_on(library, &track_rows, &local).await;
-    let (cover, artwork_path) = track_rows
-        .iter()
-        .find_map(|track| {
-            library
-                .artwork_path_for_view(
-                    track.artwork_blob_id.as_ref(),
-                    local.path(track.artwork_blob_id.as_ref()),
-                    ALBUM_PAGE_ARTWORK_EDGE_PX,
-                )
-                .map(|path| (track.artwork_blob_id, path))
-        })
-        .unzip();
+    let (cover, artwork_path) = {
+        let mut artwork = library.artwork_lookup(ALBUM_PAGE_ARTWORK_EDGE_PX);
+        track_rows
+            .iter()
+            .find_map(|track| {
+                let blob = track.artwork_blob_id.as_ref();
+                artwork
+                    .path(blob, local.path(blob))
+                    .map(|path| (track.artwork_blob_id, path))
+            })
+            .unzip()
+    };
     let discs = album_discs(&track_rows);
-    let tracks = track_rows
-        .into_iter()
-        .map(|track| track_row_view(library, &local, marks, &reported, track))
-        .collect();
+    let tracks = {
+        let mut artwork = library.artwork_lookup(TRACK_ARTWORK_EDGE_PX);
+        track_rows
+            .into_iter()
+            .map(|track| track_row_view(&mut artwork, &local, marks, &reported, track))
+            .collect()
+    };
     let files = library
         .catalog
         .album_files(std::slice::from_ref(album_id))
@@ -692,28 +769,25 @@ pub(crate) async fn artist_view(
             None => groups.push(vec![track]),
         }
     }
-    let years: HashMap<AlbumId, Option<i32>> = library
-        .catalog
-        .album_groups(
-            AlbumGroupQuery::new().tracks_matching(TrackFilter::artist(artist_id.clone())),
-        )
-        .await?
-        .into_iter()
-        .map(|album| (album.album_id, album.year))
+    let mut album_artwork = library.artwork_lookup(ALBUM_ARTWORK_EDGE_PX);
+    let covers: Vec<_> = groups
+        .iter()
+        .map(|rows| {
+            let cover = rows[0].artwork_blob_id.as_ref();
+            album_artwork.path(cover, local.path(cover))
+        })
         .collect();
+    drop(album_artwork);
+    let mut artwork = library.artwork_lookup(TRACK_ARTWORK_EDGE_PX);
     let mut albums = Vec::new();
-    for rows in groups {
+    for (rows, cover_path) in groups.into_iter().zip(covers) {
         let first = &rows[0];
         albums.push(AlbumViewModel {
             id: first.album_id.clone(),
             name: first.album_title.clone(),
             artist_name: first.artist_name.clone(),
-            year: album_year(years.get(&first.album_id).copied().flatten()),
-            artwork_path: library.artwork_path_for_view(
-                first.artwork_blob_id.as_ref(),
-                local.path(first.artwork_blob_id.as_ref()),
-                ALBUM_ARTWORK_EDGE_PX,
-            ),
+            year: first.year,
+            artwork_path: cover_path,
             cover: first.artwork_blob_id,
             files: album_files
                 .get(&first.album_id)
@@ -722,7 +796,7 @@ pub(crate) async fn artist_view(
             discs: album_discs(&rows),
             tracks: rows
                 .into_iter()
-                .map(|track| track_row_view(library, &local, marks, &reported, track))
+                .map(|track| track_row_view(&mut artwork, &local, marks, &reported, track))
                 .collect(),
         });
     }
@@ -762,20 +836,40 @@ async fn local_files(library: &Library, rows: &[CatalogTrackRow]) -> AppResult<L
         .await
 }
 
-/// For each audio file of `rows` that is not on this device (`local`), the
-/// other members that reported having it, read once per page: a file here
-/// shows none, as no view uses them for it. A failure is logged and shows
-/// none: the view does not depend on it.
+async fn track_rows(
+    library: &Library,
+    marks: &DownloadMarks,
+    rows: Vec<CatalogTrackRow>,
+) -> AppResult<Vec<TrackRowViewModel>> {
+    let local = local_files(library, &rows).await?;
+    let reported = reported_on(library, &rows, &local).await;
+    let mut artwork = library.artwork_lookup(TRACK_ARTWORK_EDGE_PX);
+    Ok(rows
+        .into_iter()
+        .map(|track| track_row_view(&mut artwork, &local, marks, &reported, track))
+        .collect())
+}
+
+/// For each audio file absent from this device, the other members reporting it.
 async fn reported_on(
     library: &Library,
     rows: &[CatalogTrackRow],
     local: &LocalFiles,
 ) -> HashMap<BlobId, Vec<FileHolder>> {
-    let blobs: Vec<BlobId> = rows
+    let blobs = rows
         .iter()
         .filter_map(|row| row.blob_id)
         .filter(|blob| local.may_be_elsewhere(blob))
         .collect();
+    reported_for(library, blobs).await
+}
+
+async fn reported_for(
+    library: &Library,
+    mut blobs: Vec<BlobId>,
+) -> HashMap<BlobId, Vec<FileHolder>> {
+    blobs.sort_unstable_by_key(|blob| blob.0);
+    blobs.dedup();
     if blobs.is_empty() {
         return HashMap::new();
     }
@@ -804,7 +898,7 @@ async fn reported_on(
 }
 
 fn track_row_view(
-    library: &Library,
+    artwork: &mut crate::store::library::ArtworkLookup<'_>,
     local: &LocalFiles,
     marks: &DownloadMarks,
     reported: &HashMap<BlobId, Vec<FileHolder>>,
@@ -813,16 +907,13 @@ fn track_row_view(
     let reported_on = track
         .blob_id
         .as_ref()
+        .filter(|blob| local.may_be_elsewhere(blob))
         .and_then(|blob| reported.get(blob))
         .cloned()
         .unwrap_or_default();
     let file = local.file_status(track.blob_id.as_ref(), marks);
     let cover_path = local.path(track.artwork_blob_id.as_ref());
-    let artwork_path = library.artwork_path_for_view(
-        track.artwork_blob_id.as_ref(),
-        cover_path.clone(),
-        TRACK_ARTWORK_EDGE_PX,
-    );
+    let artwork_path = artwork.path(track.artwork_blob_id.as_ref(), cover_path.clone());
     TrackRowViewModel {
         id: track.track_id,
         title: track.title,
@@ -876,6 +967,31 @@ mod tests {
         assert_eq!(range_limit(&(0..MAX_ROWS)), MAX_ROWS as u32);
         assert_eq!(range_limit(&(500..usize::MAX)), MAX_ROWS as u32);
         assert_eq!(range_limit(&Range { start: 20, end: 10 }), 0);
+    }
+
+    #[tokio::test]
+    async fn overlapping_windows_read_only_the_uncovered_rows() {
+        let cached = ListingWindow {
+            metadata: ListingMetadata {
+                visible_range: 2..5,
+                ..Default::default()
+            },
+            rows: Arc::from([2, 3, 4]),
+        };
+        let mut requested = Vec::new();
+        let metadata = ListingMetadata {
+            visible_range: 1..7,
+            ..Default::default()
+        };
+        let window = load_window(metadata, Some(&cached), |range| {
+            requested.push(range.clone());
+            std::future::ready(Ok(range.collect()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(requested, [1..2, 5..7]);
+        assert_eq!(&*window.rows, &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(window.metadata.visible_range, 1..7);
     }
 
     #[test]

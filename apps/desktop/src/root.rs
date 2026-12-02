@@ -7,8 +7,8 @@ use std::time::Instant;
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, CursorStyle, FocusHandle, Focusable, HitboxBehavior, MouseButton, Pixels,
-    Render, ResizeEdge, Task, Tiling, UniformListScrollHandle, Window, canvas, div, point, px,
-    relative, transparent_black,
+    Render, ResizeEdge, Subscription, Task, Tiling, UniformListScrollHandle, Window, canvas, div,
+    point, px, relative, transparent_black,
 };
 use tape_app::{
     AppCommand, CatalogViewModel, CollectionFiles, CommandSender, DeviceSettings, DownloadPlan,
@@ -18,12 +18,11 @@ use tape_app::{
 };
 
 use crate::components::metadata_editor::EditorOrigin;
-use crate::components::side_panel::{DetailView, SidePanel};
+use crate::components::side_panel::SidePanel;
 use tape_core::{AlbumId, ArtistId, TrackId};
 
 use crate::components::rail::Rails;
 use crate::components::scrollbar::ScrollbarState;
-use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{WindowCorners, v_flex};
 
 use crate::theme::theme;
@@ -38,10 +37,12 @@ pub(crate) mod scroll;
 mod search;
 mod selection;
 mod subscriptions;
+pub(crate) mod surfaces;
 pub(crate) mod tags;
 
 pub(crate) use overlays::Overlay;
 pub(crate) use selection::{Collections, Selection, count_text};
+pub(crate) use surfaces::{Surface, Surfaces};
 
 /// Size of the invisible resize border around the window when using client-side
 /// decorations. The user can grab this area to resize the window. Matches the
@@ -172,12 +173,19 @@ pub(crate) struct TapeRoot {
     pub(crate) tracklist_scroll_handle: UniformListScrollHandle,
     /// Last tracklist page start requested while infinite-scrolling; cleared when a new page arrives.
     pub(crate) requested_tracklist_page: Option<Option<usize>>,
+    /// The app sends the tracklist's rows around the current track (the
+    /// last page asked for was `None`), not a page scrolled to.
+    pub(crate) tracklist_follows_head: bool,
     pub(crate) rails: Rails,
     /// The scrollbar of the playback queue.
     pub(crate) tracklist_scrollbar: ScrollbarState,
     /// Subscriptions bound to the current core session; replaced (and thereby
     /// cancelled) on every session change.
     session_tasks: Vec<Task<()>>,
+    /// The cached views of the window's regions; `root/surfaces.rs`.
+    pub(crate) surfaces: Surfaces,
+    /// Draws every surface again when the root is notified.
+    _refresh_surfaces: Subscription,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -340,9 +348,12 @@ impl TapeRoot {
             row_load_times: Default::default(),
             tracklist_scroll_handle: UniformListScrollHandle::default(),
             requested_tracklist_page: None,
+            tracklist_follows_head: true,
             rails: Rails::default(),
             tracklist_scrollbar: ScrollbarState::default(),
             session_tasks: Vec::new(),
+            surfaces: Surfaces::new(cx),
+            _refresh_surfaces: cx.observe_self(|this, cx| this.surfaces.notify_all(cx)),
         };
 
         this.apply_state_snapshot(&state);
@@ -392,16 +403,9 @@ impl Render for TapeRoot {
         let decorations = window.window_decorations();
         WindowCorners::publish(window);
         let corners = WindowCorners::current();
-        let error = self.local_error.clone().or_else(|| {
-            self.status_view
-                .last_error
-                .as_ref()
-                .map(ToString::to_string)
-        });
+        // Before the surfaces render, which read them.
         self.update_side_panel_layout(window);
-        let side_panel_width = self.side_panel_width(window);
-        let side_panel_full = self.is_side_panel_full_view();
-        if side_panel_full || self.app_mode != TapeMode::App {
+        if self.is_side_panel_full_view() || self.app_mode != TapeMode::App {
             self.tag_header_fold.set(None);
         }
 
@@ -548,12 +552,16 @@ impl Render for TapeRoot {
             .child(
                 v_flex()
                     .size_full()
-                    .child(self.render_window_header(window, cx))
-                    .when(
-                        self.app_mode == TapeMode::App && self.player_view.is_some(),
-                        |this| this.child(self.render_top_panel(cx)),
-                    )
+                    .child(self.surfaces.player_bar(
+                        t.title_bar_height + self.top_panel_height().unwrap_or_default(),
+                    ))
                     .when(self.app_mode != TapeMode::App, |this| {
+                        let error = self.local_error.clone().or_else(|| {
+                            self.status_view
+                                .last_error
+                                .as_ref()
+                                .map(ToString::to_string)
+                        });
                         this.child(
                             v_flex()
                                 .flex_1()
@@ -595,7 +603,7 @@ impl Render for TapeRoot {
                                 })
                                 // It shows the error itself.
                                 .when(self.shows_onboarding_flow(), |this| {
-                                    this.child(self.render_onboarding_flow(error.clone(), cx))
+                                    this.child(self.render_onboarding_flow(error, cx))
                                 }),
                         )
                     })
@@ -608,88 +616,12 @@ impl Render for TapeRoot {
                                 .overflow_hidden()
                                 .flex()
                                 .when(self.is_filter_panel_open, |this| {
-                                    this.child(self.render_filter_panel(cx))
+                                    this.child(self.surfaces.sidebar(self.sidebar_width()))
                                 })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .flex_basis(relative(0.))
-                                        .flex()
-                                        .overflow_hidden()
-                                        .child(
-                                            v_flex()
-                                                .id("main-content")
-                                                .capture_any_mouse_down(cx.listener(
-                                                    |this, _, _, cx| {
-                                                        // The panel's full view is the panel.
-                                                        if this.leave_selection_surface(
-                                                            !this.is_side_panel_full_view(),
-                                                        ) {
-                                                            cx.notify();
-                                                        }
-                                                    },
-                                                ))
-                                                .flex_1()
-                                                .flex_basis(relative(0.))
-                                                .relative()
-                                                .overflow_hidden()
-                                                .when(!side_panel_full, |this| {
-                                                    this.children(
-                                                        self.render_content_header(window, cx),
-                                                    )
-                                                })
-                                                .when_some(error.clone(), |this, error| {
-                                                    this.child(
-                                                        div()
-                                                            .px(px(12.))
-                                                            .py(px(8.))
-                                                            .text_sm()
-                                                            .text_color(t.text_error)
-                                                            .child(selectable_text(
-                                                                "catalog-error",
-                                                                error,
-                                                            )),
-                                                    )
-                                                })
-                                                .child(match &self.catalog_view {
-                                                    _ if self.is_library_empty() => {
-                                                        self.render_empty_library(cx)
-                                                    }
-                                                    // In place of the listing, which stays as it is.
-                                                    _ if side_panel_full => self
-                                                        .render_side_panel_item(
-                                                            DetailView::FullPanel,
-                                                            cx,
-                                                        ),
-                                                    CatalogViewModel::Album { .. } => {
-                                                        self.render_album_detail(cx)
-                                                    }
-                                                    CatalogViewModel::Artist { .. } => {
-                                                        self.render_artist_detail(cx)
-                                                    }
-                                                    CatalogViewModel::Home(_) => {
-                                                        self.render_home(cx)
-                                                    }
-                                                    CatalogViewModel::Albums(_) => {
-                                                        self.render_album_grid(cx)
-                                                    }
-                                                    CatalogViewModel::Tracks(_) => {
-                                                        self.render_track_list(cx)
-                                                    }
-                                                    CatalogViewModel::Artists(_) => {
-                                                        self.render_artist_list(cx)
-                                                    }
-                                                })
-                                                // Over the content, in its left gutter.
-                                                .child(self.render_sidebar_knob(cx)),
-                                        )
-                                        .when_some(side_panel_width, |this, width| {
-                                            this.child(self.render_side_panel(width, cx))
-                                        })
-                                        .when(self.is_tracklist_panel_open, |this| {
-                                            this.child(self.render_tracklist_panel(cx))
-                                        }),
-                                ),
+                                .child(self.surfaces.catalog())
+                                .when(self.is_tracklist_panel_open, |this| {
+                                    this.child(self.surfaces.tracklist())
+                                }),
                         )
                     }),
             )

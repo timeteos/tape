@@ -7,7 +7,7 @@ use tape_core::ops::MAX_TAG_NAME_CHARS;
 use tape_core::{TagId, TrackId};
 
 use super::overlays::{NewTag, Overlay};
-use super::{TagPicker, TagTarget, TapeRoot};
+use super::{Surface, TagPicker, TagTarget, TapeRoot};
 
 use crate::components::text_input::{Edited, TextInput};
 use crate::{CancelEdit, SaveEdit};
@@ -69,8 +69,10 @@ impl TapeRoot {
             let name_focus = name.read(cx).focus_handle(cx);
             let description_focus = description.read(cx).focus_handle(cx);
             let subscriptions = vec![
-                // The counter follows the text.
-                cx.subscribe(&description, |_, _, _: &Edited, cx| cx.notify()),
+                // The counter, in the catalog's header, follows the text.
+                cx.subscribe(&description, |this, _, _: &Edited, cx| {
+                    this.surfaces.notify(Surface::Catalog, cx);
+                }),
                 cx.on_focus_out(&name_focus, window, |this, _, _, cx| {
                     this.commit_tag_name(cx);
                 }),

@@ -31,7 +31,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 27;
+pub const CATALOG_SCHEMA_VERSION: i64 = 28;
 
 #[derive(toasty::Model)]
 #[table = "schema_meta"]
@@ -77,7 +77,6 @@ pub(crate) struct Observed {
 
 #[derive(toasty::Model)]
 #[table = "tracks"]
-#[index(album_id, name = "idx_tracks_album")]
 #[index(artist_id, name = "idx_tracks_artist")]
 #[index(album_artist_id, name = "idx_tracks_album_artist")]
 #[index(blob_id, name = "idx_tracks_blob")]
@@ -103,6 +102,7 @@ pub(crate) struct Track {
     pub(crate) disc_number: Option<i64>,
     pub(crate) disc_number_v: Vec<u8>,
     pub(crate) year: Option<i64>,
+    pub(crate) album_year: Option<i64>,
     pub(crate) year_v: Vec<u8>,
     // 'local' when this device reported having the file (not replicated).
     pub(crate) availability: String,
@@ -282,8 +282,11 @@ CREATE VIEW track_tags AS SELECT DISTINCT track_id, tag_id FROM track_tag_associ
 CREATE UNIQUE INDEX idx_devices_local ON devices(local) WHERE local = 1;
 -- Browsing indexes that require per-column collations.
 CREATE INDEX idx_tracks_title ON tracks(title COLLATE NOCASE, id);
+CREATE INDEX idx_tracks_album ON tracks(album_id, disc_number, track_number, title COLLATE NOCASE, id);
+CREATE INDEX idx_tracks_album_cover ON tracks(album_id, disc_number, track_number, id)
+    WHERE cover_blob_id IS NOT NULL;
 CREATE INDEX idx_tracks_default_sort ON tracks(
-    artist_sort, year, album COLLATE NOCASE, disc_number, track_number, id
+    artist_sort, album_year, album COLLATE NOCASE, album_id, disc_number, track_number, id
 );
 
 "#;
@@ -303,7 +306,10 @@ SELECT album_id AS id,
        MIN(year) AS year,
        MIN(created_at_ms) AS created_at_ms,
        COUNT(*) AS tracks,
-       SUM(duration_seconds) AS duration
+       SUM(duration_seconds) AS duration,
+       SUM(CASE WHEN availability = 'local' THEN 1 ELSE 0 END) AS local_tracks,
+       SUM(size) AS bytes,
+       SUM(CASE WHEN availability = 'local' THEN size ELSE 0 END) AS local_bytes
 FROM tracks
 GROUP BY album_id, COALESCE(album_artist_id, artist_id);
 "#;
@@ -317,6 +323,16 @@ UNION
 SELECT album_artist_id, CASE WHEN album_artist_id = 'unknown-artist' THEN 'Unknown artist' ELSE album_artist END, album_artist_sort, album_artist_sort_override FROM tracks
 WHERE album_artist_id IS NOT NULL
 ) GROUP BY id, name;
+"#;
+
+const ARTIST_FILES_SQL: &str = r#"
+CREATE MATERIALIZED VIEW artist_files AS
+SELECT artist_id AS id, COUNT(*) AS tracks,
+       SUM(CASE WHEN availability = 'local' THEN 1 ELSE 0 END) AS local_tracks,
+       SUM(size) AS bytes,
+       SUM(CASE WHEN availability = 'local' THEN size ELSE 0 END) AS local_bytes
+FROM tracks
+GROUP BY artist_id;
 "#;
 
 const SEARCH_INDEX_NAME: &str = "search_entries_fts";
@@ -367,6 +383,7 @@ pub async fn initialize(connection: &Connection, db: &toasty::Db) -> Result<(), 
     tx.execute_batch(NATIVE_SQL).await?;
     tx.execute_batch(ALBUMS_SQL).await?;
     tx.execute_batch(ARTISTS_SQL).await?;
+    tx.execute_batch(ARTIST_FILES_SQL).await?;
     create_search_index(&tx).await?;
     tx.execute(
         "INSERT INTO schema_meta (key, value) VALUES ('catalog_schema_version', ?1)",

@@ -40,9 +40,12 @@ pub(crate) fn format_millis(value_ms: u64) -> String {
 }
 
 pub(crate) fn format_seconds(value_seconds: u64) -> String {
-    let minutes = value_seconds / 60;
-    let seconds = value_seconds % 60;
+    let (minutes, seconds) = duration_parts(value_seconds);
     format!("{minutes:02}:{seconds:02}")
+}
+
+pub(crate) fn duration_parts(seconds: u64) -> (u64, u64) {
+    (seconds / 60, seconds % 60)
 }
 
 /// A long length, to the minute: "42 min", "3 h 12 min", "81 h".

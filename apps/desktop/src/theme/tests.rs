@@ -17,9 +17,9 @@ fn system_follows_appearance_and_explicit_choices_override_it() {
 #[test]
 fn track_row_height_scales_both_densities_with_text_size() {
     for (size, comfortable, compact) in [
-        (TextSize::Small, 32.4, 25.2),
+        (TextSize::Small, 32., 25.),
         (TextSize::Default, 36., 28.),
-        (TextSize::Large, 41.4, 32.2),
+        (TextSize::Large, 41., 32.),
     ] {
         let height = |density| track_row_height(density, size).as_f32();
         assert!((height(RowDensity::Comfortable) - comfortable).abs() < 0.001);

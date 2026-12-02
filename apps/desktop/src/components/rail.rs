@@ -11,8 +11,9 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, DispatchPhase, EntityId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Window, canvas, div, px,
+    AnyElement, App, AvailableSpace, Bounds, DispatchPhase, EntityId, Hitbox, HitboxBehavior,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, Window, canvas,
+    div, fill, point, px, size,
 };
 use tape_app::{ListingRail, RailSide, SortValue};
 
@@ -62,6 +63,8 @@ struct RailCells {
     hover: Cell<Option<Pixels>>,
     /// Whether the rail is pressed: the pointer then scrubs along it.
     scrubbing: Cell<bool>,
+    /// The tick the scrub last jumped to: it jumps again only to another.
+    last_scrub_tick: Cell<Option<usize>>,
 }
 
 /// What a rail remembers between frames. Keep one per rail on the root and
@@ -70,12 +73,28 @@ struct RailCells {
 #[derive(Clone, Default)]
 pub(crate) struct RailState(Rc<RailCells>);
 
+impl RailState {
+    pub(crate) fn clear(&self) {
+        self.0.hover.set(None);
+        self.0.scrubbing.set(false);
+        self.0.last_scrub_tick.set(None);
+    }
+}
+
 /// The rail of every listing, whose state lives on the root.
 #[derive(Default)]
 pub(crate) struct Rails {
     pub tracks: RailState,
     pub albums: RailState,
     pub artists: RailState,
+}
+
+impl Rails {
+    pub(crate) fn reset(&self) {
+        self.tracks.clear();
+        self.albums.clear();
+        self.artists.clear();
+    }
 }
 
 /// The rail over the scrolling content of `scroll`: place it as a sibling of
@@ -86,7 +105,7 @@ pub(crate) struct Rail<'a> {
     /// The anchored scroll state of the listing.
     pub scroll: &'a AnchoredScrollHandle,
     pub state: &'a RailState,
-    /// What to notify when the rail changes (typically the root).
+    /// What to notify when the rail changes: the catalog's surface.
     pub notify_id: EntityId,
     pub rail: &'a ListingRail,
     /// The rows of the listing.
@@ -104,9 +123,12 @@ struct Jump {
 
 impl Jump {
     /// Put the row of the tick nearest to `y` (from the rail's top, on a
-    /// rail `height` high) at the top.
-    fn to(&self, y: Pixels, height: Pixels) {
+    /// rail `height` high) at the top, unless the scrub of `state` is there.
+    fn to(&self, y: Pixels, height: Pixels, state: &RailState) {
         let tick = nearest_tick(y, self.step, self.total, height, self.ticks);
+        if state.0.last_scrub_tick.replace(Some(tick)) == Some(tick) {
+            return;
+        }
         let anchor = if tick == 0 {
             ScrollAnchor::Top(px(0.))
         } else {
@@ -119,110 +141,177 @@ impl Jump {
     }
 }
 
+struct RailFrame {
+    rail_bounds: Bounds<Pixels>,
+    hitbox: Hitbox,
+    current: usize,
+    pointer: Option<Pixels>,
+    spacing: Pixels,
+}
+
 impl Rail<'_> {
     pub(crate) fn render(self) -> AnyElement {
         let t = theme();
-        let handle = self.scroll.base_handle();
-        let area = handle.bounds();
-        let max_offset = handle.max_offset().y;
         let ticks = &self.rail.ticks;
-        // Nothing to scroll: no rail.
-        if max_offset <= px(0.) || area.size.height <= px(0.) || ticks.is_empty() || self.total == 0
-        {
-            self.state.0.hover.set(None);
-            self.state.0.scrubbing.set(false);
+        if ticks.is_empty() || self.total == 0 {
+            self.state.clear();
             return div().into_any_element();
         }
         let step = self.rail.step.max(1);
-        let height = area.size.height * HEIGHT_SHARE;
-        let top = (area.size.height - height) / 2.;
-
-        let first = self.scroll.first_visible();
-        let current = current_tick(first, step, ticks.len());
-        // The pointer's height from the rail's top.
-        let pointer = self.state.0.hover.get().map(|y| y - area.origin.y - top);
-        let spacing = height * (step as f32 / self.total as f32);
-
-        let tick_divs = ticks.iter().enumerate().map(|(i, _)| {
-            let y = tick_y(i, step, self.total, height);
-            let base = if i == current {
-                CURRENT_TICK_WIDTH
-            } else {
-                TICK_WIDTH
-            };
-            let growth = pointer.map_or(0., |pointer| magnification((y - pointer) / spacing));
-            div()
-                .absolute()
-                .top(y - TICK_HEIGHT / 2.)
-                .map(|tick| on_side(tick, self.side, px(2.)))
-                .w(base + MAX_GROWTH * growth)
-                .h(TICK_HEIGHT)
-                .bg(if i == current {
-                    t.text_secondary
-                } else {
-                    t.scrollbar_thumb_active
-                })
-        });
-
-        let card = pointer.and_then(|pointer| {
-            let tick = nearest_tick(pointer, step, self.total, height, ticks.len());
-            let label = tick_label(ticks[tick].as_ref()?);
-            let y = tick_y(tick, step, self.total, height);
-            // The card is as wide as its label, up to the box it is in: an
-            // absolute element is laid out within its parent, the rail,
-            // whose width would leave it none.
-            let card = div()
-                .absolute()
-                .top(y - CARD_HEIGHT / 2.)
-                .w(CARD_MAX_WIDTH)
-                .flex();
-            let offset = HIT_WIDTH + px(4.);
-            let card = match self.side {
-                RailSide::Left => card.left(offset),
-                RailSide::Right => card.right(offset).justify_end(),
-            };
-            Some(
-                card.child(
-                    div()
-                        .min_w(px(0.))
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded_md()
-                        .bg(t.bg_panel)
-                        .border_1()
-                        .border_color(t.border_modal)
-                        .shadow_md()
-                        .truncate()
-                        .text_sm()
-                        .text_color(t.text_primary)
-                        .child(label),
-                ),
-            )
-        });
-
+        let side = self.side;
+        let total = self.total;
+        let count = ticks.len();
+        let tick_values = ticks.clone();
+        let scroll = self.scroll.clone();
+        let state = self.state.clone();
+        let notify_id = self.notify_id;
         let jump = Jump {
-            scroll: self.scroll.clone(),
+            scroll: scroll.clone(),
             step,
-            total: self.total,
-            ticks: ticks.len(),
+            total,
+            ticks: count,
         };
-        let (state, notify_id) = (self.state.clone(), self.notify_id);
+        let prepaint_state = state.clone();
+        let (current_color, color) = (t.text_secondary, t.scrollbar_thumb_active);
 
         div()
             .id("rail")
             .absolute()
-            .map(|rail| on_side(rail, self.side, px(0.)))
-            .top(top)
+            .top_0()
+            .bottom_0()
+            .map(|rail| on_side(rail, side, px(0.)))
             .w(HIT_WIDTH)
-            .h(height)
-            .cursor(gpui::CursorStyle::Arrow)
-            .children(tick_divs)
-            .children(card)
             .child(
                 canvas(
-                    |bounds: Bounds<Pixels>, _, _| bounds,
-                    move |_, bounds: Bounds<Pixels>, window, _| {
-                        listeners(window, &state, &jump, bounds, notify_id);
+                    move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+                        // Read scroll geometry after the sibling list/grid has run prepaint
+                        // in this frame so the rail appears on the very first visit and
+                        // follows resizes immediately.
+                        let handle = scroll.base_handle();
+                        let area = handle.bounds();
+                        let max_offset = handle.max_offset().y;
+                        if max_offset <= px(0.) || area.size.height <= px(0.) {
+                            prepaint_state.clear();
+                            return None;
+                        }
+                        let height = area.size.height * HEIGHT_SHARE;
+                        let top = (area.size.height - height) / 2.;
+                        let rail_bounds = Bounds::new(
+                            point(bounds.left(), area.origin.y + top),
+                            size(HIT_WIDTH, height),
+                        );
+                        let hit = hit_bounds(rail_bounds);
+                        let hitbox = window.insert_hitbox(hit, HitboxBehavior::Normal);
+                        let first = scroll.first_visible();
+                        let current = current_tick(first, step, count);
+                        let hover = reconcile_hover(
+                            prepaint_state.0.scrubbing.get(),
+                            prepaint_state.0.hover.get(),
+                            window.mouse_position(),
+                            hit,
+                        );
+                        prepaint_state.0.hover.set(hover);
+                        let pointer = hover.map(|y| y - rail_bounds.top());
+                        let spacing = height * (step as f32 / total as f32);
+
+                        if let Some(pointer_y) = pointer {
+                            let tick = nearest_tick(pointer_y, step, total, height, count);
+                            if let Some(value) = tick_values[tick].as_ref() {
+                                let label = tick_label(value);
+                                let y = tick_y(tick, step, total, height);
+                                let card_row = div().w(CARD_MAX_WIDTH).flex();
+                                let card_row = match side {
+                                    RailSide::Left => card_row,
+                                    RailSide::Right => card_row.justify_end(),
+                                };
+                                let mut card = card_row
+                                    .child(
+                                        div()
+                                            .min_w(px(0.))
+                                            .px(px(10.))
+                                            .py(px(4.))
+                                            .rounded_md()
+                                            .bg(t.bg_panel)
+                                            .border_1()
+                                            .border_color(t.border_modal)
+                                            .shadow_md()
+                                            .truncate()
+                                            .text_sm()
+                                            .text_color(t.text_primary)
+                                            .child(label),
+                                    )
+                                    .into_any_element();
+                                card.layout_as_root(
+                                    Size::new(
+                                        AvailableSpace::Definite(CARD_MAX_WIDTH),
+                                        AvailableSpace::MaxContent,
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                                let offset = HIT_WIDTH + px(4.);
+                                let card_x = match side {
+                                    RailSide::Left => rail_bounds.left() + offset,
+                                    RailSide::Right => {
+                                        rail_bounds.right() - offset - CARD_MAX_WIDTH
+                                    }
+                                };
+                                let card_origin =
+                                    point(card_x, rail_bounds.top() + y - CARD_HEIGHT / 2.);
+                                window.defer_draw(card, card_origin, 0, None);
+                            }
+                        }
+
+                        Some(RailFrame {
+                            rail_bounds,
+                            hitbox,
+                            current,
+                            pointer,
+                            spacing,
+                        })
+                    },
+                    move |_, frame: Option<RailFrame>, window, _| {
+                        let Some(frame) = frame else {
+                            return;
+                        };
+                        window.set_cursor_style(gpui::CursorStyle::Arrow, &frame.hitbox);
+                        let height = frame.rail_bounds.size.height;
+                        for i in 0..count {
+                            let y = tick_y(i, step, total, height);
+                            let base = if i == frame.current {
+                                CURRENT_TICK_WIDTH
+                            } else {
+                                TICK_WIDTH
+                            };
+                            let growth = frame
+                                .pointer
+                                .map_or(0., |pointer| magnification((y - pointer) / frame.spacing));
+                            let width = base + MAX_GROWTH * growth;
+                            let x = match side {
+                                RailSide::Left => frame.rail_bounds.left() + px(2.),
+                                RailSide::Right => frame.rail_bounds.right() - px(2.) - width,
+                            };
+                            let tick = Bounds::new(
+                                point(x, frame.rail_bounds.top() + y - TICK_HEIGHT / 2.),
+                                size(width, TICK_HEIGHT),
+                            );
+                            window.paint_quad(fill(
+                                tick,
+                                if i == frame.current {
+                                    current_color
+                                } else {
+                                    color
+                                },
+                            ));
+                        }
+                        listeners(
+                            window,
+                            &state,
+                            &jump,
+                            frame.rail_bounds,
+                            frame.hitbox,
+                            notify_id,
+                        );
                     },
                 )
                 .absolute()
@@ -232,25 +321,63 @@ impl Rail<'_> {
     }
 }
 
-/// The mouse handlers of the rail, whose bounds are `bounds`.
+/// Extra vertical hit margin above the first tick and below the last tick so
+/// clicking directly on the top or bottom tick always registers.
+const HIT_PAD_Y: Pixels = px(4.);
+
+fn hit_bounds(rail_bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(
+        point(rail_bounds.left(), rail_bounds.top() - HIT_PAD_Y),
+        size(
+            rail_bounds.size.width,
+            rail_bounds.size.height + HIT_PAD_Y * 2.,
+        ),
+    )
+}
+
+/// Drop stale hover when the rail moves or resizes away from the pointer,
+/// while keeping off-rail movement intact during an active scrub.
+fn reconcile_hover(
+    scrubbing: bool,
+    hover: Option<Pixels>,
+    mouse: Point<Pixels>,
+    hit: Bounds<Pixels>,
+) -> Option<Pixels> {
+    if scrubbing {
+        hover
+    } else if hover.is_some() {
+        hit.contains(&mouse).then_some(mouse.y)
+    } else {
+        None
+    }
+}
+
+/// The mouse handlers of the rail, whose tick bounds are `bounds`.
 fn listeners(
     window: &mut Window,
     state: &RailState,
     jump: &Jump,
     bounds: Bounds<Pixels>,
+    hitbox: Hitbox,
     notify_id: EntityId,
 ) {
     // Press on the rail: jump, and start scrubbing.
     let (state_down, jump_down) = (state.clone(), jump.clone());
+    let hitbox_down = hitbox.clone();
     window.on_mouse_event(
-        move |event: &MouseDownEvent, phase: DispatchPhase, _: &mut Window, cx: &mut App| {
+        move |event: &MouseDownEvent, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
             if phase == DispatchPhase::Bubble
                 && event.button == MouseButton::Left
-                && bounds.contains(&event.position)
+                && hitbox_down.is_hovered(window)
             {
                 state_down.0.scrubbing.set(true);
                 state_down.0.hover.set(Some(event.position.y));
-                jump_down.to(event.position.y - bounds.origin.y, bounds.size.height);
+                state_down.0.last_scrub_tick.set(None);
+                jump_down.to(
+                    event.position.y - bounds.origin.y,
+                    bounds.size.height,
+                    &state_down,
+                );
                 cx.stop_propagation();
                 cx.notify(notify_id);
             }
@@ -258,16 +385,21 @@ fn listeners(
     );
     // Move: hover, and while scrubbing jump, even off the rail.
     let (state_move, jump_move) = (state.clone(), jump.clone());
+    let hitbox_move = hitbox.clone();
     window.on_mouse_event(
-        move |event: &MouseMoveEvent, phase: DispatchPhase, _: &mut Window, cx: &mut App| {
+        move |event: &MouseMoveEvent, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
             if phase != DispatchPhase::Bubble {
                 return;
             }
             let scrubbing = state_move.0.scrubbing.get();
             if scrubbing && event.dragging() {
-                jump_move.to(event.position.y - bounds.origin.y, bounds.size.height);
+                jump_move.to(
+                    event.position.y - bounds.origin.y,
+                    bounds.size.height,
+                    &state_move,
+                );
             }
-            let hover = (scrubbing || bounds.contains(&event.position)).then_some(event.position.y);
+            let hover = (scrubbing || hitbox_move.is_hovered(window)).then_some(event.position.y);
             if hover.is_some() || state_move.0.hover.get().is_some() {
                 state_move.0.hover.set(hover);
                 cx.notify(notify_id);
@@ -277,12 +409,13 @@ fn listeners(
     // Release: end the scrub.
     let state_up = state.clone();
     window.on_mouse_event(
-        move |event: &MouseUpEvent, phase: DispatchPhase, _: &mut Window, cx: &mut App| {
+        move |event: &MouseUpEvent, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
             if phase == DispatchPhase::Bubble
                 && event.button == MouseButton::Left
                 && state_up.0.scrubbing.take()
             {
-                if !bounds.contains(&event.position) {
+                state_up.0.last_scrub_tick.set(None);
+                if !hitbox.is_hovered(window) {
                     state_up.0.hover.set(None);
                 }
                 cx.notify(notify_id);

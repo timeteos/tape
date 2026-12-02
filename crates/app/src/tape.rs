@@ -177,8 +177,29 @@ impl TapeAppInner {
         // A transition closes the previous library before installing the
         // next: the current one is the only one left open.
         match current {
-            TapeState::App(state) => self.close(&state, deadline),
-            TapeState::Onboarding(state) => state.close(),
+            TapeState::App(state) => {
+                let device = state.device.clone();
+                let finished = state.start_shutdown(&self.runtime, deadline);
+                run_on_runtime(&self.runtime, deadline, async move {
+                    let (shutdown_ok, ()) =
+                        tokio::join!(wait_for_shutdown(finished), device.flush_settings());
+                    shutdown_ok
+                });
+                if let Some(network) = &state.device.network {
+                    network.peers.clear();
+                    if let Some(discovery) = &network.discovery {
+                        discovery.set_library(None, vec![]);
+                    }
+                }
+            }
+            TapeState::Onboarding(state) => {
+                state.close();
+                let device = state.device;
+                run_on_runtime(&self.runtime, deadline, async move {
+                    device.flush_settings().await;
+                    true
+                });
+            }
             TapeState::Loading | TapeState::Error(_) => {}
         }
     }
@@ -462,31 +483,31 @@ impl TapeApp {
         ));
         let state = AppState::new(library, playback, device, notifications);
         // Compute the first catalog view before publishing the session.
-        let shown = state.device.settings.read(|settings| {
-            let request = if self.inner.config.opens_on_home {
-                crate::RequestType::Home
-            } else {
-                crate::RequestType::FullLibrary(settings.all_music_group_by)
-            };
-            crate::catalog::shown(settings, request)
-        });
+        let settings = state.device.settings.current();
+        let request = if self.inner.config.opens_on_home {
+            crate::RequestType::Home
+        } else {
+            crate::RequestType::FullLibrary(settings.all_music_group_by)
+        };
+        let shown = crate::catalog::shown(&settings, request);
         state.catalog_state.update(|catalog| {
             catalog.show(shown, false);
         });
-        crate::projection::compute_library(&state)
-            .await
+        let (computed, name, initial_last_synced) = tokio::join!(
+            crate::projection::compute_library(&state),
+            crate::devices::refresh_name(&state),
+            state
+                .device
+                .store
+                .peer_last_synced(&state.library.info.library_id),
+        );
+        computed
             .map_err(|error| AppError::Failed(format!("failed to load the library: {error}")))?;
-        // Reconcile this membership before publishing the first view.
-        if let Err(error) = crate::devices::refresh_name(&state).await {
+        if let Err(error) = name {
             log::warn!("cannot refresh device name: {error}");
             state.publish_last_error(error);
             refresh_members(&state).await;
         }
-        let initial_last_synced = state
-            .device
-            .store
-            .peer_last_synced(&state.library.info.library_id)
-            .await;
         state.publish_sync(crate::devices::sync::initial_device_sync(
             &initial_last_synced,
         ));

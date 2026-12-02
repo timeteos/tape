@@ -22,7 +22,10 @@ fn format_track_duration_formats_minutes_and_seconds() {
 
 #[test]
 fn detail_joins_only_present_non_empty_parts() {
-    assert_eq!(join_detail(&[Some("Björk"), Some("1995")]), " · Björk · 1995");
+    assert_eq!(
+        join_detail(&[Some("Björk"), Some("1995")]),
+        " · Björk · 1995"
+    );
     assert_eq!(join_detail(&[Some("Björk"), None]), " · Björk");
     assert_eq!(join_detail(&[Some(""), None]), "");
 }

@@ -6,13 +6,14 @@
 //! error states do not.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use tape_network::discovery::{Discovery, DiscoveryConfig};
 use tape_network::identity::Identity;
 use tape_network::lan::{LanConfig, LanNetwork, Peers};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, broadcast};
+use tokio::task::JoinHandle;
 
 use crate::devices::device_name::DeviceName;
 use crate::devices::sync::{AppPeers, MAX_ADDRESSES};
@@ -28,12 +29,15 @@ pub(crate) struct Device {
     pub(crate) identity: Identity,
     /// Its name, shown to the other devices.
     pub(crate) name: DeviceName,
+    pub(crate) name_refresh: Mutex<()>,
     /// The device database: the libraries, the settings, the addresses of
     /// other devices, and the device storage (`store.files`).
     pub(crate) store: ConfigStore,
     pub(crate) settings: RuntimeNode<DeviceSettings>,
-    /// One settings edit at a time, each applied to the last saved settings.
-    pub(crate) settings_write: Mutex<()>,
+    /// Serializes disk writes of `DeviceSettings` (ADR 0013).
+    settings_write: Arc<Mutex<()>>,
+    /// Latest optimistic background write, awaited on shutdown.
+    settings_task: StdMutex<Option<JoinHandle<()>>>,
     /// Each change of a `downloading` row of the device storage (ADR 0005):
     /// the open library's table and its file reports (ADR 0001, section 4,
     /// `AcquiredFile`) follow them.
@@ -108,9 +112,11 @@ impl Device {
         Ok(Self {
             identity,
             name: DeviceName::new(name, services.device_name.clone()),
+            name_refresh: Mutex::default(),
             store,
             settings,
-            settings_write: Mutex::default(),
+            settings_write: Arc::new(Mutex::new(())),
+            settings_task: StdMutex::new(None),
             row_changes,
             pending_downloads,
             network,
@@ -118,18 +124,48 @@ impl Device {
         })
     }
 
-    /// Each edit sees the last persisted and published settings.
+    /// Optimistically update navigation preferences in memory and persist them
+    /// in the background so view and sort clicks never block on disk fsync.
+    pub(crate) fn edit_settings(&self, edit: impl FnOnce(&mut DeviceSettings)) {
+        self.settings.update(edit);
+        let store = self.store.clone();
+        let settings = self.settings.clone();
+        let lock = self.settings_write.clone();
+        let handle = tokio::spawn(async move {
+            let _guard = lock.lock().await;
+            let latest = settings.current();
+            if let Err(error) = store.set_device_settings(&latest).await {
+                log::warn!("could not save device settings: {error}");
+            }
+        });
+        *self.settings_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    }
+
+    /// Apply a settings edit and wait until it has reached disk. A failed write
+    /// leaves `self.settings` unchanged so it never leaks into a later save.
     pub(crate) async fn update_settings(
         &self,
-        edit: impl FnOnce(&mut DeviceSettings),
+        edit: impl Fn(&mut DeviceSettings),
     ) -> AppResult<(DeviceSettings, DeviceSettings)> {
-        let _write = self.settings_write.lock().await;
+        let _guard = self.settings_write.lock().await;
         let previous = self.settings.current();
         let mut next = previous.clone();
         edit(&mut next);
         self.store.set_device_settings(&next).await?;
-        self.settings.publish(next.clone());
+        self.settings.update(&edit);
         Ok((previous, next))
+    }
+
+    /// Wait for the latest optimistic settings write to finish before exit.
+    pub(crate) async fn flush_settings(&self) {
+        let handle = self
+            .settings_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(handle) = handle {
+            let _ = handle.await;
+        }
     }
 }
 

@@ -94,18 +94,18 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
         );
     }
     let tags = catalog
-        .tag_usage(TagQuery::new())
+        .tags(TagQuery::new())
         .await
         .unwrap()
         .into_iter()
-        .map(|usage| {
+        .map(|tag| {
             (
-                ops::TagId::try_from(&usage.tag.id).unwrap(),
+                ops::TagId::try_from(&tag.id).unwrap(),
                 TagView {
-                    description: usage.tag.description,
-                    image: usage.tag.image,
-                    name: usage.tag.name,
-                    display_name: usage.tag.display_name,
+                    description: tag.description,
+                    image: tag.image,
+                    name: tag.name,
+                    display_name: tag.display_name,
                 },
             )
         })

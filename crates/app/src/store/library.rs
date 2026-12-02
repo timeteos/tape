@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::SystemTime;
 
 use std::collections::HashMap;
@@ -34,13 +34,64 @@ pub struct Library {
     pub(crate) storage: Arc<dyn LibraryStorageService>,
     /// Which files this device has, for all its libraries (ADR 0003).
     pub(crate) files: Storage,
-    /// The cover thumbnails found on the disk, by cover and size asked:
-    /// views ask for the same ones on every page. Only the closest size to
-    /// the one asked: a stand-in found while the cover's thumbnails are
-    /// being written (a smaller one, or the original) is looked up again
-    /// next time. A cover's thumbnails are deleted only with
-    /// the cover, once no track uses it, so no view asks for them again.
-    thumbnails: Arc<std::sync::Mutex<HashMap<(BlobId, u32), PathBuf>>>,
+    thumbnails: Arc<Mutex<ThumbnailCache>>,
+}
+
+// Downloads can write thumbnails without an open library. Keep weak
+// references so they can invalidate that blob wherever it is cached.
+static THUMBNAIL_CACHES: Mutex<Vec<Weak<Mutex<ThumbnailCache>>>> = Mutex::new(Vec::new());
+
+#[derive(Default)]
+struct ThumbnailCache {
+    specs: HashMap<u32, Vec<ArtworkThumbnailSpec>>,
+    paths: HashMap<BlobId, HashMap<u32, Option<PathBuf>>>,
+}
+
+pub(crate) fn invalidate_thumbnail(blob: BlobId) {
+    let mut caches = THUMBNAIL_CACHES.lock().unwrap_or_else(|e| e.into_inner());
+    caches.retain(|cache| {
+        let Some(cache) = cache.upgrade() else {
+            return false;
+        };
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .paths
+            .remove(&blob);
+        true
+    });
+}
+
+/// One lookup guard for a batch of rows and a target thumbnail size.
+pub(crate) struct ArtworkLookup<'a> {
+    storage: &'a dyn LibraryStorageService,
+    edge_px: u32,
+    cache: MutexGuard<'a, ThumbnailCache>,
+}
+
+impl ArtworkLookup<'_> {
+    pub(crate) fn path(
+        &mut self,
+        blob: Option<&BlobId>,
+        original: Option<PathBuf>,
+    ) -> Option<PathBuf> {
+        let Some(blob) = blob else {
+            return original;
+        };
+        let ThumbnailCache { paths, specs, .. } = &mut *self.cache;
+        paths
+            .entry(*blob)
+            .or_default()
+            .entry(self.edge_px)
+            .or_insert_with(|| {
+                specs[&self.edge_px]
+                    .iter()
+                    .map(|&spec| self.storage.artwork_thumbnail_path(blob, spec))
+                    .find(|path| path.exists())
+            })
+            .clone()
+            .or(original)
+    }
 }
 
 impl Library {
@@ -50,12 +101,18 @@ impl Library {
         storage: Arc<dyn LibraryStorageService>,
         files: Storage,
     ) -> Self {
+        let thumbnails = Arc::default();
+        {
+            let mut caches = THUMBNAIL_CACHES.lock().unwrap_or_else(|e| e.into_inner());
+            caches.retain(|cache| cache.strong_count() > 0);
+            caches.push(Arc::downgrade(&thumbnails));
+        }
         Self {
             files,
             info,
             catalog,
             storage,
-            thumbnails: Arc::default(),
+            thumbnails,
         }
     }
 
@@ -124,30 +181,20 @@ impl Library {
         original_path: Option<PathBuf>,
         edge_px: u32,
     ) -> Option<PathBuf> {
-        let Some(blob_id) = blob_id else {
-            return original_path;
-        };
-        let thumbnails = || self.thumbnails.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(path) = thumbnails().get(&(*blob_id, edge_px)) {
-            return Some(path.clone());
-        }
+        self.artwork_lookup(edge_px).path(blob_id, original_path)
+    }
 
-        let mut specs = self.storage.artwork_thumbnail_specs();
-        specs.sort_by_key(|spec| spec.edge_px.abs_diff(edge_px));
-
-        let found = specs
-            .into_iter()
-            .enumerate()
-            .map(|(rank, spec)| (rank, self.storage.artwork_thumbnail_path(blob_id, spec)))
-            .find(|(_, path)| path.exists());
-        match found {
-            Some((rank, path)) => {
-                if rank == 0 {
-                    thumbnails().insert((*blob_id, edge_px), path.clone());
-                }
-                Some(path)
-            }
-            None => original_path,
+    pub(crate) fn artwork_lookup(&self, edge_px: u32) -> ArtworkLookup<'_> {
+        let mut cache = self.thumbnails.lock().unwrap_or_else(|e| e.into_inner());
+        cache.specs.entry(edge_px).or_insert_with(|| {
+            let mut specs = self.storage.artwork_thumbnail_specs();
+            specs.sort_by_key(|spec| spec.edge_px.abs_diff(edge_px));
+            specs
+        });
+        ArtworkLookup {
+            storage: &*self.storage,
+            edge_px,
+            cache,
         }
     }
 }
@@ -206,6 +253,7 @@ pub(crate) async fn write_artwork_thumbnails(
                     let _ = std::fs::remove_file(&partial);
                     failed(&error)
                 })?;
+            invalidate_thumbnail(blob_id);
         }
         Ok(())
     })

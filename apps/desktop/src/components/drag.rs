@@ -5,7 +5,10 @@
 //! drag is not delivered, so a row or a card stays clickable.
 
 use gpui::prelude::*;
-use gpui::{App, Context, Div, Entity, SharedString, Stateful, StyleRefinement, div, px};
+use gpui::{
+    App, AvailableSpace, Context, Div, Entity, Pixels, Point, SharedString, Stateful,
+    StyleRefinement, canvas, div, px,
+};
 use tape_app::Page;
 use tape_app::{AppCommand, TagCommand};
 use tape_core::{TagId, TrackId};
@@ -13,11 +16,32 @@ use tape_core::{TagId, TrackId};
 use crate::root::{Selection, TapeRoot, count_text};
 use crate::theme::theme;
 
-/// What is carried while track rows are dragged: the tracks that move, in
-/// list order, and the row the drag started on (for reordering a tag's
-/// listing).
-#[derive(Clone)]
-pub(crate) struct DraggedTracks {
+/// GPUI needs a value when the source is painted. Resolve its tracks only
+/// when GPUI starts the drag, then keep the same selection until the drop.
+#[derive(Default)]
+pub(crate) struct DraggedTracks(std::cell::OnceCell<TrackDrag>);
+
+impl DraggedTracks {
+    pub(crate) fn start(&self, drag: TrackDrag, cx: &mut App) -> Entity<DragPreview> {
+        self.start_at(drag, Point::default(), cx)
+    }
+
+    pub(crate) fn start_at(
+        &self,
+        drag: TrackDrag,
+        offset: Point<Pixels>,
+        cx: &mut App,
+    ) -> Entity<DragPreview> {
+        let drag = self.0.get_or_init(|| drag);
+        DragPreview::at_offset(&drag.label, offset, cx)
+    }
+
+    pub(crate) fn get(&self) -> Option<&TrackDrag> {
+        self.0.get()
+    }
+}
+
+pub(crate) struct TrackDrag {
     pub(crate) from: Option<usize>,
     pub(crate) tracks: Vec<TrackId>,
     pub(crate) label: SharedString,
@@ -54,19 +78,24 @@ impl DraggedCollections {
 /// The small card that follows the pointer during a drag.
 pub(crate) struct DragPreview {
     label: SharedString,
+    offset: Point<Pixels>,
 }
 
 impl DragPreview {
     pub(crate) fn new(label: &SharedString, cx: &mut App) -> Entity<Self> {
+        Self::at_offset(label, Point::default(), cx)
+    }
+
+    fn at_offset(label: &SharedString, offset: Point<Pixels>, cx: &mut App) -> Entity<Self> {
         let label = label.clone();
-        cx.new(|_| Self { label })
+        cx.new(|_| Self { label, offset })
     }
 }
 
 impl Render for DragPreview {
     fn render(&mut self, _window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
-        div()
+        let mut card = div()
             // A drag is laid out outside the window's root element.
             .font_family(crate::assets::FONT_FAMILY)
             .max_w(px(240.))
@@ -81,6 +110,26 @@ impl Render for DragPreview {
             .text_sm()
             .text_color(t.text_primary)
             .child(self.label.clone())
+            .into_any_element();
+        let offset = self.offset;
+        if offset == Point::default() {
+            return card;
+        }
+        // The catalog's GPUI drag source spans the list. Place the card at
+        // the pressed row's original offset within that source.
+        canvas(
+            move |bounds, window, cx| {
+                card.prepaint_as_root(
+                    bounds.origin + offset,
+                    AvailableSpace::min_size(),
+                    window,
+                    cx,
+                );
+                card
+            },
+            |_, mut card, window, cx| card.paint(window, cx),
+        )
+        .into_any_element()
     }
 }
 
@@ -99,10 +148,12 @@ pub(crate) fn tag_drop_target(
     row.drag_over::<DraggedTracks>(move |style, _, _, _| lit(style))
         .drag_over::<DraggedCollections>(move |style, _, _, _| lit(style))
         .on_drop(cx.listener(move |this, dragged: &DraggedTracks, _, _| {
-            this.dispatch(AppCommand::Tags(TagCommand::AddTracksToTag {
-                tag_id: tracks_tag.clone(),
-                track_ids: dragged.tracks.clone(),
-            }));
+            if let Some(dragged) = dragged.get() {
+                this.dispatch(AppCommand::Tags(TagCommand::AddTracksToTag {
+                    tag_id: tracks_tag.clone(),
+                    track_ids: dragged.tracks.clone(),
+                }));
+            }
         }))
         .on_drop(
             cx.listener(move |this, dragged: &DraggedCollections, _, _| {

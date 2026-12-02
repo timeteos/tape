@@ -1,13 +1,14 @@
 //! The home page: what was played, imported and tagged lately, over the whole
 //! library.
 
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tape_core::ops::PlaySource;
-use tape_core::{AlbumGroup, AlbumGroupQuery, TagId, TagQuery, TrackFilter};
+use tape_core::{AlbumGroup, ArtistId, TagId, TagQuery};
 
 use crate::catalog::tags::tag_views;
-use crate::catalog::{ALBUM_ARTWORK_EDGE_PX, album_rows};
+use crate::catalog::{ALBUM_ARTWORK_EDGE_PX, album_rows, join_task};
 use crate::store::Library;
 use crate::{
     AppResult, CatalogVersion, DatedAlbumViewModel, HOME_ITEMS, HomeViewModel,
@@ -28,30 +29,46 @@ pub(crate) async fn home_view(
     library: &Library,
     version: CatalogVersion,
 ) -> AppResult<HomeViewModel> {
-    let added = dated_albums(library, library.catalog.recent_albums(HOME_ITEMS).await?).await?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64);
-    let forgotten = library
-        .catalog
-        .forgotten_albums(now_ms - FORGOTTEN_AFTER_MS, FORGOTTEN_MIN_PLAYS, HOME_ITEMS)
-        .await?;
-    let forgotten = dated_albums(library, forgotten).await?;
-    let tags = library
-        .catalog
-        .tags(TagQuery {
-            limit: Some(HOME_ITEMS),
-            offset: None,
-        })
-        .await?;
+    let read = library.clone();
+    let added = tokio::spawn(async move {
+        dated_albums(&read, read.catalog.recent_albums(HOME_ITEMS).await?).await
+    });
+    let read = library.clone();
+    let forgotten = tokio::spawn(async move {
+        dated_albums(
+            &read,
+            read.catalog
+                .forgotten_albums(now_ms - FORGOTTEN_AFTER_MS, FORGOTTEN_MIN_PLAYS, HOME_ITEMS)
+                .await?,
+        )
+        .await
+    });
+    let read = library.clone();
+    let tags = tokio::spawn(async move {
+        let tags = read
+            .catalog
+            .tags(TagQuery {
+                limit: Some(HOME_ITEMS),
+                offset: None,
+            })
+            .await?;
+        tag_views(&read, tags).await
+    });
+    let played = played(library).await?;
+    let (added, forgotten, tags) =
+        tokio::try_join!(join_task(added), join_task(forgotten), join_task(tags),)?;
+    let added = added?;
     Ok(HomeViewModel {
         version,
-        played: played(library).await?,
+        played,
         // Every album has a track: no album, no track.
         library_is_empty: added.is_empty(),
         added,
-        forgotten,
-        tags: tag_views(library, tags).await?,
+        forgotten: forgotten?,
+        tags: tags?,
     })
 }
 
@@ -72,46 +89,68 @@ async fn dated_albums(
 /// The latest play intents, each read as what it names. One that vanished
 /// since the list was read is left out.
 async fn played(library: &Library) -> AppResult<Vec<PlayedViewModel>> {
-    let catalog = &library.catalog;
-    let mut played = Vec::new();
-    for (source, at_ms) in catalog.recent_play_intents(HOME_ITEMS).await? {
-        let item = match source {
-            PlaySource::Album(id) => {
-                let groups = catalog
-                    .album_groups(AlbumGroupQuery::new().tracks_matching(TrackFilter::album(id)))
-                    .await?;
-                album_rows(library, groups.into_iter().take(1).collect())
-                    .await?
-                    .pop()
-                    .map(PlayedItem::Album)
-            }
-            PlaySource::Artist(id) => match catalog.artist(&id).await? {
-                Some(artist) => {
-                    let cover = catalog.artist_cover(&id).await?;
-                    let local = library.local_files(cover.iter()).await?;
-                    let files = catalog.artist_files(std::slice::from_ref(&id)).await?;
-                    Some(PlayedItem::Artist(PlayedArtistViewModel {
-                        files: files.get(&id).copied().unwrap_or_default(),
-                        artwork_path: library.artwork_path_for_view(
-                            cover.as_ref(),
-                            local.path(cover.as_ref()),
-                            ALBUM_ARTWORK_EDGE_PX,
-                        ),
-                        id,
-                        name: artist.name,
-                    }))
-                }
-                None => None,
-            },
-            PlaySource::Tag(id) => match catalog.tag(&TagId::from(id)).await? {
-                Some(tag) => tag_views(library, vec![tag])
-                    .await?
-                    .pop()
-                    .map(PlayedItem::Tag),
-                None => None,
-            },
-        };
-        played.extend(item.map(|item| PlayedViewModel { at_ms, item }));
+    let intents = library.catalog.recent_play_intents(HOME_ITEMS).await?;
+    let mut albums = Vec::new();
+    let mut artists = Vec::new();
+    let mut tags = Vec::new();
+    for (source, _) in &intents {
+        match source {
+            PlaySource::Album(id) => albums.push(id.clone()),
+            PlaySource::Artist(id) => artists.push(id.clone()),
+            PlaySource::Tag(id) => tags.push(TagId::from(*id)),
+        }
     }
-    Ok(played)
+
+    let read = library.clone();
+    let albums = tokio::spawn(async move {
+        let groups = read.catalog.albums_by_ids(&albums).await?;
+        album_rows(&read, groups.into_values().collect()).await
+    });
+    let read = library.clone();
+    let artists = tokio::spawn(async move { played_artists(&read, &artists).await });
+    let tags = library.catalog.tags_by_ids(&tags).await?;
+    let tags = tag_views(library, tags.into_values().collect()).await?;
+    let mut albums: HashMap<_, _> = join_task(albums)
+        .await??
+        .into_iter()
+        .map(|album| (album.id.clone(), album))
+        .collect();
+    let mut artists = join_task(artists).await??;
+    let mut tags: HashMap<_, _> = tags.into_iter().map(|tag| (tag.id.clone(), tag)).collect();
+
+    Ok(intents
+        .into_iter()
+        .filter_map(|(source, at_ms)| {
+            let item = match source {
+                PlaySource::Album(id) => PlayedItem::Album(albums.remove(&id)?),
+                PlaySource::Artist(id) => PlayedItem::Artist(artists.remove(&id)?),
+                PlaySource::Tag(id) => PlayedItem::Tag(tags.remove(&TagId::from(id))?),
+            };
+            Some(PlayedViewModel { at_ms, item })
+        })
+        .collect())
+}
+
+async fn played_artists(
+    library: &Library,
+    ids: &[ArtistId],
+) -> AppResult<HashMap<ArtistId, PlayedArtistViewModel>> {
+    let artists = library.catalog.artists_by_ids(ids).await?;
+    let covers = library.catalog.artist_covers_by_ids(ids).await?;
+    let local = library.local_files(covers.values()).await?;
+    let files = library.catalog.artist_files(ids).await?;
+    let mut artwork = library.artwork_lookup(ALBUM_ARTWORK_EDGE_PX);
+    Ok(artists
+        .into_iter()
+        .map(|(id, artist)| {
+            let cover = covers.get(&id);
+            let view = PlayedArtistViewModel {
+                files: files.get(&id).copied().unwrap_or_default(),
+                artwork_path: artwork.path(cover, local.path(cover)),
+                id: id.clone(),
+                name: artist.name,
+            };
+            (id, view)
+        })
+        .collect())
 }

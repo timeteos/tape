@@ -50,9 +50,12 @@ pub(crate) struct Projections {
     plays: AtomicU64,
     /// How many times the library's data changed.
     data: AtomicU64,
-    /// What the tags, catalog and panel views show.
+    files: AtomicU64,
+    /// What the catalog and panel views show.
     /// Only [`compute_library`] reads and writes it, one call at a time.
     shown: Mutex<Option<Shown>>,
+    /// Data and file revisions for which the tag list succeeded.
+    tags_shown: Mutex<Option<(u64, u64)>>,
     search: Notify,
     search_work: Mutex<SearchWork>,
 }
@@ -63,9 +66,15 @@ impl Projections {
         self.library.notify_one();
     }
 
-    /// The library's data changed: tracks, tags, or the files on this device.
+    /// The library's tracks or tags changed.
     pub(crate) fn data_changed(&self) {
         self.data.fetch_add(1, Ordering::Release);
+        self.library.notify_one();
+        self.refresh_search();
+    }
+
+    pub(crate) fn files_changed(&self) {
+        self.files.fetch_add(1, Ordering::Release);
         self.library.notify_one();
         self.refresh_search();
     }
@@ -112,6 +121,7 @@ impl Projections {
 #[derive(Clone)]
 struct Shown {
     data: u64,
+    files: u64,
     plays: u64,
     catalog: CatalogState,
 }
@@ -132,13 +142,43 @@ pub(crate) async fn library(state: AppState) {
 pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
     let projections = state.projections();
     let shown = lock(&projections.shown).clone();
+    let tags_shown = *lock(&projections.tags_shown);
     let data = projections.data.load(Ordering::Acquire);
-    // The views shown, if computed for the same data.
+    let files = projections.files.load(Ordering::Acquire);
     let shown = shown.filter(|shown| shown.data == data);
-    if shown.is_none() {
-        // First: it drops from the catalog state the tags and the page
-        // that are gone.
-        tags::refresh(state).await?;
+    let files_current = shown.as_ref().is_some_and(|shown| shown.files == files);
+    let tags = (tags_shown != Some((data, files))).then(|| {
+        let full = tags_shown.map(|(d, _)| d) != Some(data);
+        let state = state.clone();
+        tokio::spawn(async move {
+            if full {
+                tags::refresh(&state).await
+            } else {
+                tags::refresh_files(&state).await
+            }
+        })
+    });
+    let result = compute_catalog(state, shown, data, files, files_current).await;
+    if let Some(tags) = tags {
+        let tags_result = catalog::join_task(tags).await?;
+        if tags_result.is_ok() {
+            *lock(&projections.tags_shown) = Some((data, files));
+        }
+        result.and(tags_result)
+    } else {
+        result
+    }
+}
+
+async fn compute_catalog(
+    state: &AppState,
+    shown: Option<Shown>,
+    data: u64,
+    files: u64,
+    files_current: bool,
+) -> AppResult<()> {
+    let projections = state.projections();
+    if shown.is_none() && state.catalog_state.read(|catalog| catalog.page.is_some()) {
         catalog::close_gone_page(state).await?;
     }
     let wanted = state.catalog_state.current();
@@ -150,17 +190,20 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
             .as_ref()
             .and_then(|shown| shown.catalog.panel.as_ref())
             != Some(*page)
+            || !files_current
             // An explicit close can clear the view before the projection
             // sees the command, followed by a request for the same panel.
             || state.panel.read(Option::is_none)
     });
-    if !home_changed
+    if files_current
+        && !home_changed
         && panel_request.is_none()
         && shown.as_ref().is_some_and(|shown| shown.catalog == wanted)
     {
         return Ok(());
     }
-    let catalog_changed = home_changed
+    let catalog_changed = !files_current
+        || home_changed
         || shown.as_ref().is_none_or(|shown| {
             shown.catalog.version != wanted.version
                 || shown.catalog.page != wanted.page
@@ -172,12 +215,18 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
         Default::default()
     };
     let view = if catalog_changed {
-        // Paging or sorting the same listing keeps its totals, and
-        // paging keeps its rail.
         let known = shown
             .as_ref()
             .filter(|shown| catalog::same_listing(&shown.catalog, &wanted))
-            .and_then(|_| state.catalog.read(catalog::known_of));
+            .filter(|_| files_current || !wanted.library.local_only)
+            .and_then(|_| {
+                state.catalog.read(|view| {
+                    view.listing().map(|_| catalog::Known {
+                        view: view.clone(),
+                        files_current,
+                    })
+                })
+            });
         Some(catalog::catalog_view(&state.library, &wanted, &marks, known).await?)
     } else {
         None
@@ -190,6 +239,7 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
         None => (None, None),
     };
     if projections.data.load(Ordering::Acquire) != data
+        || projections.files.load(Ordering::Acquire) != files
         || (wanted.shows_home() && projections.plays.load(Ordering::Acquire) != plays)
     {
         return Ok(());
@@ -202,6 +252,7 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
         }
         *lock(&projections.shown) = Some(Shown {
             data,
+            files,
             plays,
             catalog,
         });

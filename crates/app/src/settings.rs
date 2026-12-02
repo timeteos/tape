@@ -153,7 +153,7 @@ fn deserialize_tag_sorts<'de, D: Deserializer<'de>>(
 }
 
 /// An edit applied to the latest device settings.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum DeviceSettingsChange {
     SetTheme(ThemeChoice),
     SetRowDensity(RowDensity),

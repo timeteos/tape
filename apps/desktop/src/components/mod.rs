@@ -1,7 +1,8 @@
 //! Desktop UI surfaces and shared components, including editable and selectable text.
 
+mod album_card;
 mod album_detail;
-mod album_grid;
+pub(crate) mod album_grid;
 mod artist_detail;
 mod artist_list;
 pub(crate) mod confirmation;
@@ -27,7 +28,6 @@ mod player_panel;
 mod progress_ring;
 pub(crate) mod rail;
 pub(crate) mod removal_modal;
-pub(crate) mod reveal_text;
 pub(crate) mod scrollbar;
 mod search_modal;
 pub(crate) mod selectable_text;
@@ -38,6 +38,7 @@ pub(crate) mod text_input;
 mod tooltip;
 pub(crate) mod track_list;
 pub(crate) mod track_order;
+pub(crate) mod track_row;
 mod tracklist_panel;
 pub(crate) mod ui;
 pub(crate) mod uniform_grid;

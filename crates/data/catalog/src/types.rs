@@ -203,13 +203,6 @@ pub struct Tag {
     pub display_name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TagUsage {
-    pub tag: Tag,
-    pub last_used: u64,
-    pub track_count: u32,
-}
-
 /// What a file is to a track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FileRole {

@@ -11,26 +11,25 @@ pub struct SqlQuery {
     pub params: Vec<Value>,
 }
 
-pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
+pub fn tracks_query(query: TrackQuery, listens: bool) -> Result<SqlQuery, CatalogError> {
     let mut builder = SqlBuilder::new();
-    let from = tracks_from(&query, &mut builder.params)?;
-    let where_sql = builder.track_filter(&query.filter, "tracks")?;
+    let from = tracks_from(&query.filter, &query.sort, &mut builder)?;
+    let listen_count = if listens {
+        "(SELECT COALESCE(SUM(listens), 0) FROM plays WHERE plays.track_id = tracks.id)"
+    } else {
+        "0"
+    };
     let mut sql = format!(
         r#"
         SELECT tracks.id, tracks.blob_id, tracks.size, tracks.duration_seconds, tracks.title,
                tracks.artist_id, tracks.artist, tracks.album_id, tracks.album, tracks.album_artist,
                tracks.track_number, tracks.disc_number, tracks.year,
                tracks.cover_blob_id, tracks.cover_size,
-               (SELECT COALESCE(SUM(listens), 0) FROM plays WHERE plays.track_id = tracks.id),
+               {listen_count},
                tracks.artist_sort_name, tracks.album_artist_sort_name
         FROM {from}
         "#,
     );
-    if let Some(where_sql) = where_sql {
-        sql.push_str(" WHERE ");
-        sql.push_str(&where_sql);
-    }
-
     sql.push_str(&format!(" ORDER BY {}", track_order_fields(&query.sort)));
     append_pagination(&mut sql, &mut builder.params, query.limit, query.offset);
 
@@ -43,13 +42,8 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
 /// Only the ids of the tracks a query matches, in its order.
 pub fn track_ids_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
     let mut builder = SqlBuilder::new();
-    let from = tracks_from(&query, &mut builder.params)?;
-    let where_sql = builder.track_filter(&query.filter, "tracks")?;
+    let from = tracks_from(&query.filter, &query.sort, &mut builder)?;
     let mut sql = format!("SELECT tracks.id FROM {from}");
-    if let Some(where_sql) = where_sql {
-        sql.push_str(" WHERE ");
-        sql.push_str(&where_sql);
-    }
     sql.push_str(&format!(" ORDER BY {}", track_order_fields(&query.sort)));
     append_pagination(&mut sql, &mut builder.params, query.limit, query.offset);
     Ok(SqlQuery {
@@ -63,8 +57,7 @@ pub fn track_ids_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
 /// (`Catalog::album_covers`).
 pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
     let mut builder = SqlBuilder::new();
-    let from = tracks_from(&query, &mut builder.params)?;
-    let where_sql = builder.track_filter(&query.filter, "tracks")?;
+    let from = tracks_from(&query.filter, &query.sort, &mut builder)?;
     let mut sql = format!(
         r#"
         SELECT
@@ -87,15 +80,10 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
         artist_label = crate::grouping::artist_label("tracks.artist"),
         album_label = crate::grouping::album_label("tracks.album"),
         year_column = match TrackSort::year_column(&query.sort) {
-            TrackSort::AlbumYear => "sort_album.year",
+            TrackSort::AlbumYear => "tracks.album_year",
             _ => "tracks.year",
         },
     );
-    if let Some(where_sql) = where_sql {
-        sql.push_str(" WHERE ");
-        sql.push_str(&where_sql);
-    }
-
     sql.push_str(&format!(" ORDER BY {}", track_order_fields(&query.sort)));
     append_pagination(&mut sql, &mut builder.params, query.limit, query.offset);
 
@@ -106,60 +94,73 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
 }
 
 pub fn listing_totals_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogError> {
-    let mut builder = SqlBuilder::new();
-    let where_sql = builder.track_filter(filter, "tracks")?;
-    let mut sql = String::from(
-        "SELECT COALESCE(SUM(duration_seconds), 0), \
-         COALESCE(SUM(CASE WHEN availability = 'local' THEN MAX(size, 0) END), 0) FROM tracks",
-    );
-    if let Some(where_sql) = where_sql {
-        sql.push_str(" WHERE ");
-        sql.push_str(&where_sql);
+    if *filter == TrackFilter::All {
+        return Ok(SqlQuery {
+            sql: "SELECT COALESCE(SUM(duration), 0), COALESCE(SUM(local_bytes), 0) FROM albums"
+                .into(),
+            params: Vec::new(),
+        });
     }
+    track_aggregate(
+        "COALESCE(SUM(duration_seconds), 0), COALESCE(SUM(CASE WHEN availability = 'local' THEN size END), 0)",
+        filter,
+    )
+}
+
+pub fn track_count_query(filter: TrackFilter) -> Result<SqlQuery, CatalogError> {
+    match filter {
+        TrackFilter::All => Ok(SqlQuery {
+            sql: "SELECT COALESCE(SUM(tracks), 0) FROM albums".into(),
+            params: Vec::new(),
+        }),
+        TrackFilter::HasTag(tag) => Ok(SqlQuery {
+            sql: "SELECT COUNT(DISTINCT track_id) FROM track_tag_associations WHERE tag_id = ?"
+                .into(),
+            params: vec![Value::Text(tag.0)],
+        }),
+        filter => track_aggregate("COUNT(*)", &filter),
+    }
+}
+
+fn track_aggregate(columns: &str, filter: &TrackFilter) -> Result<SqlQuery, CatalogError> {
+    let mut builder = SqlBuilder::new();
+    let from = tracks_from(filter, &[], &mut builder)?;
     Ok(SqlQuery {
-        sql,
+        sql: format!("SELECT {columns} FROM {from}"),
         params: builder.params,
     })
 }
 
-pub fn track_count_query(filter: TrackFilter) -> Result<SqlQuery, CatalogError> {
-    let mut builder = SqlBuilder::new();
-    let where_sql = builder.track_filter(&filter, "tracks")?;
-    let mut sql = String::from("SELECT COUNT(*) FROM tracks");
-
-    if let Some(where_sql) = where_sql {
-        sql.push_str(" WHERE ");
-        sql.push_str(&where_sql);
+/// Associations refer to live tracks, with one row per adding device.
+fn tag_membership(filter: &TrackFilter, builder: &mut SqlBuilder) -> Option<String> {
+    let (tags, all) = match filter {
+        TrackFilter::HasTag(tag) => (std::slice::from_ref(tag), false),
+        TrackFilter::HasAnyTag(tags) if !tags.is_empty() => (tags.as_slice(), false),
+        TrackFilter::HasAllTags(tags) if !tags.is_empty() => (tags.as_slice(), true),
+        _ => return None,
+    };
+    let placeholders = builder.push_texts(tags.iter().map(|tag| tag.0.clone()));
+    let source = format!("FROM track_tag_associations WHERE tag_id IN ({placeholders})");
+    if all {
+        builder.params.push(Value::Integer(tags.len() as i64));
+        Some(format!(
+            "SELECT track_id {source} GROUP BY track_id HAVING COUNT(DISTINCT tag_id) = ?"
+        ))
+    } else {
+        Some(format!("SELECT DISTINCT track_id {source}"))
     }
-
-    Ok(SqlQuery {
-        sql,
-        params: builder.params,
-    })
 }
 
 /// The number of rows `album_groups_query` returns without pagination: the
 /// albums with at least one track matching `filter`.
 pub fn album_group_count_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogError> {
-    let mut builder = SqlBuilder::new();
-    let where_sql = builder.track_filter(filter, "tracks")?;
-    let Some(where_sql) = where_sql else {
-        // Every track counts: every album does.
+    if *filter == TrackFilter::All {
         return Ok(SqlQuery {
             sql: "SELECT COUNT(*) FROM albums".to_owned(),
             params: Vec::new(),
         });
-    };
-    let mut sql = String::from(
-        "SELECT COUNT(DISTINCT albums.id) FROM albums JOIN tracks ON tracks.album_id = albums.id",
-    );
-    sql.push_str(" WHERE ");
-    sql.push_str(&where_sql);
-
-    Ok(SqlQuery {
-        sql,
-        params: builder.params,
-    })
+    }
+    track_aggregate("COUNT(DISTINCT tracks.album_id)", filter)
 }
 
 /// The columns `Catalog::album_group_from_row` reads, of the `albums` view
@@ -261,18 +262,8 @@ pub fn track_rail_query(
     sort: &[TrackSortOrder],
     step: usize,
 ) -> Result<(SqlQuery, TickNumber), CatalogError> {
-    let query = TrackQuery {
-        filter: filter.clone(),
-        sort: sort.to_vec(),
-        ..TrackQuery::default()
-    };
     let mut builder = SqlBuilder::new();
-    let from = tracks_from(&query, &mut builder.params)?;
-    let mut from_where = from;
-    if let Some(where_sql) = builder.track_filter(filter, "tracks")? {
-        from_where.push_str(" WHERE ");
-        from_where.push_str(&where_sql);
-    }
+    let from = tracks_from(filter, sort, &mut builder)?;
     let artist_label = crate::grouping::artist_label("tracks.artist");
     let album_label = crate::grouping::album_label("tracks.album");
     let (value, number): (&str, TickNumber) =
@@ -281,15 +272,39 @@ pub fn track_rail_query(
             TrackSort::Album => (&album_label, text),
             TrackSort::Artist => (&artist_label, text),
             TrackSort::Year => ("tracks.year", year),
-            TrackSort::AlbumYear => ("sort_album.year", year),
+            TrackSort::AlbumYear => ("tracks.album_year", year),
             TrackSort::Duration => ("tracks.duration_seconds", seconds),
             TrackSort::TrackNumber | TrackSort::TagOrder => ("NULL", text),
         };
     let order = track_order_fields(sort);
-    Ok((
-        rail_query(value, &from_where, &order, builder.params, step),
-        number,
-    ))
+    // The All Tracks default index covers ID and order, but the rail shows
+    // the artist's display name. Fetch it only for the sampled rows.
+    let default_sort = [
+        TrackSort::Artist,
+        TrackSort::AlbumYear,
+        TrackSort::Album,
+        TrackSort::TrackNumber,
+    ];
+    let late_lookup = *filter == TrackFilter::All
+        && step > 1
+        && sort
+            .iter()
+            .copied()
+            .eq(default_sort.map(|sort| TrackSortOrder::new(sort, true)));
+    let sql = if late_lookup {
+        builder.params.push(Value::Integer(step as i64));
+        SqlQuery {
+            sql: format!(
+                "SELECT {value} FROM
+                   (SELECT id, row_number() OVER (ORDER BY {order}) AS n FROM {from}) AS r
+                 CROSS JOIN tracks ON r.id = tracks.id WHERE (r.n - 1) % ? = 0 ORDER BY r.n"
+            ),
+            params: builder.params,
+        }
+    } else {
+        rail_query(value, &from, &order, builder.params, step)
+    };
+    Ok((sql, number))
 }
 
 /// The rail of the albums listing: the first sort key's value.
@@ -416,40 +431,21 @@ impl SqlBuilder {
                 let placeholders = self.push_texts(blobs.iter().map(|blob| blob.to_text()));
                 Ok(Some(format!("{track_alias}.blob_id IN ({placeholders})")))
             }
-            TrackFilter::HasTag(tag_id) => {
-                self.params.push(Value::Text(tag_id.0.clone()));
-                Ok(Some(format!(
-                    "{track_alias}.id IN (SELECT track_id FROM track_tag_associations WHERE tag_id = ?)"
-                )))
-            }
-            TrackFilter::HasAnyTag(tag_ids) => {
-                if tag_ids.is_empty() {
-                    return Ok(Some("0 = 1".to_owned()));
-                }
-                let placeholders = self.push_texts(tag_ids.iter().map(|tag_id| tag_id.0.clone()));
-                Ok(Some(format!(
-                    "{track_alias}.id IN (SELECT track_id FROM track_tag_associations WHERE tag_id IN ({placeholders}))"
-                )))
-            }
-            TrackFilter::HasAllTags(tag_ids) => {
-                if tag_ids.is_empty() {
-                    return Ok(None);
-                }
-                let placeholders = self.push_texts(tag_ids.iter().map(|tag_id| tag_id.0.clone()));
-                self.params.push(Value::Integer(tag_ids.len() as i64));
-                Ok(Some(format!(
-                    "{track_alias}.id IN (
-                        SELECT track_id
-                        FROM track_tag_associations
-                        WHERE tag_id IN ({placeholders})
-                        GROUP BY track_id
-                        HAVING COUNT(DISTINCT tag_id) = ?
-                    )"
-                )))
+            TrackFilter::HasTag(_) | TrackFilter::HasAnyTag(_) | TrackFilter::HasAllTags(_) => {
+                let members = tag_membership(filter, self);
+                Ok(match members {
+                    Some(members) => Some(format!("{track_alias}.id IN ({members})")),
+                    None if matches!(filter, TrackFilter::HasAnyTag(_)) => Some("0 = 1".to_owned()),
+                    None => None,
+                })
             }
             TrackFilter::HasNoTags => Ok(Some(format!(
-                "{track_alias}.id NOT IN (SELECT track_id FROM track_tags)"
+                "NOT EXISTS (SELECT 1 FROM track_tag_associations WHERE track_id = {track_alias}.id)"
             ))),
+            TrackFilter::Albums(ids) if let [id] = ids.as_slice() => {
+                self.params.push(Value::Text(id.0.clone()));
+                Ok(Some(format!("{track_alias}.album_id = ?")))
+            }
             TrackFilter::Albums(ids) => {
                 if ids.is_empty() {
                     return Ok(Some("0 = 1".to_owned()));
@@ -476,12 +472,16 @@ impl SqlBuilder {
         op: &str,
         track_alias: &str,
     ) -> Result<Option<String>, CatalogError> {
+        let start = self.params.len();
         let mut parts = Vec::new();
         for filter in filters {
             match self.track_filter(filter, track_alias)? {
                 Some(sql) => parts.push(format!("({sql})")),
                 // An unrestricted alternative matches every track.
-                None if op == "OR" => return Ok(None),
+                None if op == "OR" => {
+                    self.params.truncate(start);
+                    return Ok(None);
+                }
                 None => {}
             }
         }
@@ -524,7 +524,7 @@ fn track_order_fields(sort: &[TrackSortOrder]) -> String {
                 fields.push(format!("tracks.album COLLATE NOCASE {direction}"));
             }
             TrackSort::Year => fields.push(format!("tracks.year {direction}")),
-            TrackSort::AlbumYear => fields.push(format!("sort_album.year {direction}")),
+            TrackSort::AlbumYear => fields.push(format!("tracks.album_year {direction}")),
             TrackSort::Artist => fields.push(format!("tracks.artist_sort {direction}")),
             TrackSort::Duration => fields.push(format!("tracks.duration_seconds {direction}")),
             TrackSort::TrackNumber => {
@@ -592,19 +592,47 @@ fn append_pagination(
         params.push(Value::Integer(i64::from(offset)));
     }
 }
-/// What a track query reads: `tracks`, joined to the positions of the
-/// filter's tag for `TagOrder` (ADR 0001) and to albums for `AlbumYear`.
-/// Called before the filter, as the tag parameter comes first.
-fn tracks_from(query: &TrackQuery, params: &mut Vec<Value>) -> Result<String, CatalogError> {
-    let mut from = if query.sort.iter().any(|s| s.sort == TrackSort::TagOrder) {
-        tracks_with_tag_positions(&query.filter, params)?.to_owned()
+/// A track query's source and filter. When a tag is required, scan its
+/// associations and look up each matching track only once.
+fn tracks_from(
+    filter: &TrackFilter,
+    sort: &[TrackSortOrder],
+    builder: &mut SqlBuilder,
+) -> Result<String, CatalogError> {
+    let filters = match filter {
+        TrackFilter::And(filters) => filters.as_slice(),
+        _ => std::slice::from_ref(filter),
+    };
+    let mut conditions = Vec::new();
+    let mut source = if sort.iter().any(|s| s.sort == TrackSort::TagOrder) {
+        tracks_with_tag_positions(filter, &mut builder.params)?.to_owned()
     } else {
         "tracks".to_owned()
     };
-    if query.sort.iter().any(|s| s.sort == TrackSort::AlbumYear) {
-        from.push_str(" LEFT JOIN albums AS sort_album ON sort_album.id = tracks.album_id");
+    let driving_tag = if source == "tracks" {
+        filters.iter().enumerate().find_map(|(index, filter)| {
+            tag_membership(filter, builder).map(|membership| (index, membership))
+        })
+    } else {
+        None
+    };
+    if let Some((_, members)) = &driving_tag {
+        source =
+            format!("({members}) AS members CROSS JOIN tracks ON tracks.id = members.track_id");
     }
-    Ok(from)
+    for (index, filter) in filters.iter().enumerate() {
+        if driving_tag.as_ref().is_some_and(|(tag, _)| *tag == index) {
+            continue;
+        }
+        if let Some(sql) = builder.track_filter(filter, "tracks")? {
+            conditions.push(format!("({sql})"));
+        }
+    }
+    if !conditions.is_empty() {
+        source.push_str(" WHERE ");
+        source.push_str(&conditions.join(" AND "));
+    }
+    Ok(source)
 }
 
 fn tracks_with_tag_positions(

@@ -1,23 +1,31 @@
 use std::ops::Range;
 
 use gpui::prelude::*;
-use gpui::{Context, Div, SharedString, div, px, rems};
+use gpui::{
+    App, Context, DispatchPhase, Div, MouseMoveEvent, ObjectFit, Pixels, Point, ScrollHandle,
+    SharedString, Window, canvas, div, px, rems,
+};
 use tape_app::{AppCommand, PlaybackCommand, PlaybackState, TrackRowViewModel, TracklistVersion};
 
 use crate::components::drag::DragPreview;
 use crate::components::scrollbar::Scrollbar;
-use crate::components::track_list::track_artwork;
+use crate::components::track_list::artwork;
 use crate::components::ui::{
     Key, StripForm, WindowCorners, ghost_icon_button, h_flex, icon, key_strip, mono, v_flex,
 };
 use crate::components::uniform_list::uniform_list;
 use crate::icons::Icon;
-use crate::root::TapeRoot;
+use crate::root::{Surface, TapeRoot};
 use crate::theme::theme;
 
 /// Height of a tracklist row; the list is virtualized with a fixed height.
 const ROW_HEIGHT: f32 = 48.;
 const ARTWORK_SIZE: f32 = 36.;
+const ROW_GAP: f32 = 10.;
+/// The widths of a row's buttons (`track_tag_button`, `ghost_icon_button`),
+/// whose room a row keeps without them.
+const TAG_BUTTON_WIDTH: f32 = 28.;
+const REMOVE_BUTTON_WIDTH: f32 = 22.;
 /// Left inset of the separator under a row: past the artwork.
 const SEPARATOR_INSET: f32 = 58.;
 /// Half-window fetched around the head when following it (matches `crates/app`).
@@ -110,8 +118,20 @@ enum TracklistItem {
     NextHeader,
 }
 
+/// The item of the list under `position`, given its scroll handle.
+fn item_at(handle: &ScrollHandle, position: Point<Pixels>) -> Option<usize> {
+    let bounds = handle.bounds();
+    bounds.contains(&position).then(|| {
+        ((position.y - bounds.top() - handle.offset().y) / px(ROW_HEIGHT)).floor() as usize
+    })
+}
+
 impl TapeRoot {
-    pub(crate) fn render_tracklist_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(crate) fn render_tracklist_panel(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let t = theme();
         let total = self.tracklist_view.total_count;
         let count_label = if total == 1 {
@@ -158,8 +178,28 @@ impl TapeRoot {
         } else {
             let entity = cx.entity().clone();
             let range_entity = entity.clone();
-            let notify_id = entity.entity_id();
+            let notify_id = self.surfaces.id(Surface::Tracklist);
             let base_handle = self.tracklist_scroll_handle.0.borrow().base_handle.clone();
+            // The row under the pointer shows its buttons; none under a
+            // modal or a menu, which take the pointer, or during a drag.
+            let covered = !self.overlays.is_empty() || self.tracklist_view.replacement.is_some();
+            let hovered_cell = std::rc::Rc::new(std::cell::Cell::new(None));
+            let hovered_for_items = hovered_cell.clone();
+            let handle_for_items = base_handle.clone();
+            // Draw the tracklist again when the pointer moves to another row.
+            let hover_handle = base_handle.clone();
+            let hovered_for_move = hovered_cell.clone();
+            let track_hover = move |_, _, window: &mut Window, _: &mut App| {
+                let painted = hovered_for_move.get();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && !cx.has_active_drag()
+                        && item_at(&hover_handle, event.position) != painted
+                    {
+                        cx.notify(notify_id);
+                    }
+                });
+            };
             div()
                 .flex_1()
                 .relative()
@@ -170,22 +210,25 @@ impl TapeRoot {
                         item_count,
                         px(ROW_HEIGHT),
                         self.tracklist_scroll_handle.clone(),
-                        move |index, _window, cx| {
+                        move |index, _width, window, cx| {
                             let Some(item) = layout.item_at(index) else {
                                 return div().into_any_element();
                             };
+                            let hovered = (!covered && !cx.has_active_drag())
+                                .then(|| item_at(&handle_for_items, window.mouse_position()))
+                                .flatten();
+                            hovered_for_items.set(hovered);
                             entity.update(cx, |this, cx| match item {
                                 TracklistItem::Row(position) => {
+                                    let this = &*this;
                                     let loaded = &this.tracklist_view.visible_range;
                                     if position >= loaded.start
                                         && position < loaded.end
-                                        && let Some(row) = this
-                                            .tracklist_view
-                                            .rows
-                                            .get(position - loaded.start)
-                                            .cloned()
+                                        && let Some(row) =
+                                            this.tracklist_view.rows.get(position - loaded.start)
                                     {
-                                        this.render_tracklist_row(index, position, &row, cx)
+                                        let hovered = hovered == Some(index);
+                                        this.render_tracklist_row(index, position, row, hovered, cx)
                                     } else {
                                         Self::render_tracklist_placeholder(index)
                                     }
@@ -201,6 +244,11 @@ impl TapeRoot {
                         });
                     }),
                 )
+                // Under a modal or a menu, the list is drawn again when it
+                // closes.
+                .when(!covered, |this| {
+                    this.child(canvas(|_, _, _| {}, track_hover).absolute().size_full())
+                })
                 .child(
                     Scrollbar {
                         handle: &base_handle,
@@ -250,6 +298,7 @@ impl TapeRoot {
             return;
         }
         self.requested_tracklist_page = Some(target);
+        self.tracklist_follows_head = target.is_none();
         self.dispatch(AppCommand::Playback(PlaybackCommand::ReadTracklistPage {
             start: target,
         }));
@@ -350,12 +399,15 @@ impl TapeRoot {
     }
 
     /// `index` is the item index in the virtualized list (for element ids);
-    /// `position` is the absolute position on the tracklist tape.
+    /// `position` is the absolute position on the tracklist tape. Only the
+    /// row under the pointer (`hovered`) has its buttons; another keeps
+    /// their room, and its tag button while the tag menu is its.
     fn render_tracklist_row(
         &self,
         index: usize,
         position: usize,
         entry: &TrackRowViewModel,
+        hovered: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
@@ -363,31 +415,33 @@ impl TapeRoot {
         let head = self.tracklist_view.head;
         let is_current = head == Some(position);
         let is_history = head.is_some_and(|head| position < head);
-        let paused = self
-            .player_view
-            .as_ref()
-            .is_some_and(|player| player.state != PlaybackState::Playing);
-
-        let tag_button_active = self.tag_picker_on(&entry.id);
-        let group: SharedString = format!("tracklist-row-{index}").into();
         let title: SharedString = entry.title.clone().into();
 
-        let artwork = div()
-            .relative()
-            .flex_none()
-            .w(px(ARTWORK_SIZE))
-            .h(px(ARTWORK_SIZE))
-            .rounded_sm()
-            .overflow_hidden()
-            .when(is_history, |this| this.opacity(0.6))
-            .child(track_artwork(entry.artwork_path.clone(), ARTWORK_SIZE))
-            .when(is_current, |this| {
-                this.child(
+        let frame = move || {
+            div()
+                .flex_none()
+                .size(px(ARTWORK_SIZE))
+                .rounded_sm()
+                .text_xs()
+                .when(is_history, |this| this.opacity(0.6))
+        };
+        let artwork = artwork(entry.artwork_path.clone(), ObjectFit::Cover, frame);
+        let artwork = if is_current {
+            let paused = self
+                .player_view
+                .as_ref()
+                .is_some_and(|player| player.state != PlaybackState::Playing);
+            div()
+                .relative()
+                .flex_none()
+                .child(artwork)
+                .child(
                     h_flex()
                         .absolute()
                         .top_0()
                         .left_0()
                         .size_full()
+                        .rounded_sm()
                         .justify_center()
                         .bg(t.bg_overlay)
                         .child(icon(
@@ -400,25 +454,51 @@ impl TapeRoot {
                             t.accent,
                         )),
                 )
-            });
+                .into_any_element()
+        } else {
+            artwork
+        };
 
-        let tag_button = div()
-            .flex_none()
-            .when(!tag_button_active, |this| {
-                this.invisible()
-                    .group_hover(group.clone(), |style| style.visible())
-            })
-            .child(self.track_tags_button(("tracklist-entry-tags", index), entry, cx));
+        // The tag button, then the remove button (not on the current row).
+        let buttons_width = if is_current {
+            TAG_BUTTON_WIDTH
+        } else {
+            TAG_BUTTON_WIDTH + ROW_GAP + REMOVE_BUTTON_WIDTH
+        };
+        let buttons = if hovered {
+            h_flex()
+                .flex_none()
+                .gap(px(ROW_GAP))
+                .child(self.track_tags_button(("tracklist-entry-tags", index), entry, cx))
+                .when(!is_current, |this| {
+                    this.child(ghost_icon_button(
+                        ("tracklist-entry-remove", index),
+                        Icon::Close,
+                        cx.listener(move |this, _, _, cx| {
+                            this.dispatch(AppCommand::Playback(
+                                PlaybackCommand::RemoveTracklistEntry { version, position },
+                            ));
+                            cx.notify();
+                        }),
+                    ))
+                })
+        } else if self.tag_picker_on(&entry.id) {
+            h_flex()
+                .flex_none()
+                .w(px(buttons_width))
+                .child(self.track_tags_button(("tracklist-entry-tags", index), entry, cx))
+        } else {
+            h_flex().flex_none().w(px(buttons_width))
+        };
 
         h_flex()
             .id(("tracklist-entry", index))
-            .group(group.clone())
             .relative()
             .w_full()
             .h(px(ROW_HEIGHT))
             .flex_none()
             .px(px(10.))
-            .gap(px(10.))
+            .gap(px(ROW_GAP))
             .border_1()
             .border_color(gpui::transparent_black())
             .cursor_pointer()
@@ -453,25 +533,7 @@ impl TapeRoot {
                             .child(entry.artist.clone()),
                     ),
             )
-            .child(tag_button)
-            .when(!is_current, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .invisible()
-                        .group_hover(group.clone(), |style| style.visible())
-                        .child(ghost_icon_button(
-                            ("tracklist-entry-remove", index),
-                            Icon::Close,
-                            cx.listener(move |this, _, _, cx| {
-                                this.dispatch(AppCommand::Playback(
-                                    PlaybackCommand::RemoveTracklistEntry { version, position },
-                                ));
-                                cx.notify();
-                            }),
-                        )),
-                )
-            })
+            .child(buttons)
             .when(!is_current, |this| {
                 this.child(
                     div()

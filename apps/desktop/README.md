@@ -51,10 +51,18 @@ compiler cannot.
 Where things are:
 - `src/main.rs`: arguments, `TapeApp` assembled with its services;
   `src/lib.rs`: window, actions, key bindings.
-- `src/root.rs`, `src/root/*.rs`: `TapeRoot`, the only GPUI view. It holds
-  the view models of `tape-app` (one field each, replaced whole by
+- `src/root.rs`, `src/root/*.rs`: `TapeRoot`, the view that holds the state.
+  It holds the view models of `tape-app` (one field each, replaced whole by
   `root/subscriptions.rs`) and the state that is the UI's alone: selection,
-  scroll positions, overlays.
+  scroll positions, overlays. It draws the overlays and lays out the
+  window's regions, each drawn by a thin cached view (`root/surfaces.rs`:
+  sidebar, header and player bar, catalog with the side panel, tracklist)
+  that renders `TapeRoot`'s `render_*` of its region. GPUI draws a cached
+  view again only when it is notified or its bounds change: `cx.notify()`
+  on the root draws every region again, so a state change is never missed;
+  what changes often (scroll, hover, rail, resize drags, the player's
+  clock) notifies only its region, with `self.surfaces.notify(Surface::…)`
+  or `self.surfaces.id(…)` as a `notify_id`.
 - `src/components/<surface>.rs`: one surface per file, as
   `impl TapeRoot { fn render_<surface>(&self, cx) -> AnyElement }` and its
   handlers.

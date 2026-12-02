@@ -19,7 +19,7 @@ pub(crate) fn track_row_height(density: RowDensity, size: TextSize) -> Pixels {
         RowDensity::Comfortable => 36.,
         RowDensity::Compact => 28.,
     };
-    px(base * text_scale(size))
+    px((base * text_scale(size)).round())
 }
 
 /// Semantic design tokens for the Tape UI.

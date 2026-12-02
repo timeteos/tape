@@ -10,6 +10,8 @@
 //! track, tag or device they target was added before; a missing track or
 //! tag row means it was deleted, and the operation changes nothing.
 
+use std::collections::HashSet;
+
 use tape_core::ops::{
     BlobId, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, PlaySource, TagField, TagId,
     TagValue, TrackField, TrackId, TrackValue, Version,
@@ -47,6 +49,7 @@ pub(crate) async fn apply(
     connection: &Connection,
     operation: &Operation,
     local: DeviceId,
+    album_years: &mut HashSet<String>,
 ) -> Result<(), CatalogError> {
     let version = version_bytes(operation.version());
     match &operation.kind {
@@ -54,15 +57,20 @@ pub(crate) async fn apply(
             record_observed(connection, operation.author(), clock).await
         }
         OperationKind::RegisterTrack(track) => {
-            register_track(connection, operation, track, &version, local).await
+            if let Some(album) =
+                register_track(connection, operation, track, &version, local).await?
+            {
+                album_years.insert(album);
+            }
+            Ok(())
         }
         OperationKind::SetTrackField { track, value } => {
-            set_field(connection, *track, value, &version).await
+            set_field(connection, *track, value, &version, album_years).await
         }
         OperationKind::ClearTrackField { track, field } => {
-            clear_field(connection, *track, *field, &version).await
+            clear_field(connection, *track, *field, &version, album_years).await
         }
-        OperationKind::DeleteTrack { track } => delete_track(connection, *track).await,
+        OperationKind::DeleteTrack { track } => delete_track(connection, *track, album_years).await,
         OperationKind::RecordListen { track, count } => {
             record_play(connection, operation, *track, i64::from(*count), 0).await
         }
@@ -230,6 +238,33 @@ pub(crate) async fn apply(
     }
 }
 
+/// Refresh each affected album once, after all operations in the transaction.
+pub(crate) async fn refresh_album_years(
+    connection: &Connection,
+    albums: HashSet<String>,
+) -> Result<(), CatalogError> {
+    if albums.is_empty() {
+        return Ok(());
+    }
+    let mut read = connection
+        .prepare_cached("SELECT MIN(year) FROM tracks WHERE album_id = ?1")
+        .await?;
+    let mut update = connection
+        .prepare_cached(
+            "UPDATE tracks SET album_year = ?2 WHERE album_id = ?1 AND album_year IS NOT ?2",
+        )
+        .await?;
+    for album in albums {
+        let year = {
+            let mut rows = read.query([album.as_str()]).await?;
+            let row = rows.next().await?.expect("MIN returns a row");
+            row.get::<Option<i64>>(0)?
+        };
+        update.execute(params![album, year]).await?;
+    }
+    Ok(())
+}
+
 /// `availability` is `local` or `remote`.
 async fn set_availability(
     connection: &Connection,
@@ -251,7 +286,7 @@ async fn register_track(
     track: &NewTrack,
     version: &[u8],
     local: DeviceId,
-) -> Result<(), CatalogError> {
+) -> Result<Option<String>, CatalogError> {
     let id = TrackId(operation.id);
     let key = track_key(id);
     // "Added at" is the registration's timestamp, so a rebuild gives the
@@ -402,6 +437,7 @@ async fn set_field(
     track: TrackId,
     value: &TrackValue,
     version: &[u8],
+    album_years: &mut HashSet<String>,
 ) -> Result<(), CatalogError> {
     let text = |text: &str| Value::Text(text.to_owned());
     let values = match value {
@@ -420,7 +456,15 @@ async fn set_field(
             vec![Value::Text(blob_key(*blob)), Value::Integer(*size as i64)]
         }
     };
-    write_field(connection, track, value.field(), values, version).await
+    write_field(
+        connection,
+        track,
+        value.field(),
+        values,
+        version,
+        album_years,
+    )
+    .await
 }
 
 async fn clear_field(
@@ -428,12 +472,13 @@ async fn clear_field(
     track: TrackId,
     field: TrackField,
     version: &[u8],
+    album_years: &mut HashSet<String>,
 ) -> Result<(), CatalogError> {
     if !field.is_clearable() {
         return Ok(());
     }
     let nulls = vec![Value::Null; field_assignments(field).1];
-    write_field(connection, track, field, nulls, version).await
+    write_field(connection, track, field, nulls, version, album_years).await
 }
 
 /// Last writer wins: the new values are written only if `version` is
@@ -444,6 +489,7 @@ async fn write_field(
     field: TrackField,
     values: Vec<Value>,
     version: &[u8],
+    album_years: &mut HashSet<String>,
 ) -> Result<(), CatalogError> {
     let key = track_key(track);
     let affects_grouping = matches!(
@@ -468,16 +514,28 @@ async fn write_field(
     if changed == 0 {
         return Ok(());
     }
-    if affects_grouping || field == TrackField::Title {
-        index_track(connection, &key, affects_grouping).await?;
+    if (affects_grouping || field == TrackField::Title)
+        && let Some(album) = index_track(connection, &key, affects_grouping).await?
+    {
+        album_years.insert(album);
     }
     if let Some(old) = old {
+        album_years.insert(old.1.clone());
         prune_identities(connection, old).await?;
+    }
+    if field == TrackField::Year
+        && let Some((_, album, _)) = read_track_identities(connection, &key).await?
+    {
+        album_years.insert(album);
     }
     Ok(())
 }
 
-async fn delete_track(connection: &Connection, track: TrackId) -> Result<(), CatalogError> {
+async fn delete_track(
+    connection: &Connection,
+    track: TrackId,
+    album_years: &mut HashSet<String>,
+) -> Result<(), CatalogError> {
     let key = track_key(track);
     let old = read_track_identities(connection, &key).await?;
     connection
@@ -505,6 +563,7 @@ async fn delete_track(connection: &Connection, track: TrackId) -> Result<(), Cat
         )
         .await?;
     if let Some(old) = old {
+        album_years.insert(old.1.clone());
         prune_identities(connection, old).await?;
     }
     Ok(())
@@ -544,7 +603,7 @@ async fn index_track(
     connection: &Connection,
     track_id: &str,
     include_groups: bool,
-) -> Result<(), CatalogError> {
+) -> Result<Option<String>, CatalogError> {
     let mut rows = connection
         .query(
             "SELECT title, artist, album, album_artist, artist_id, album_id, album_artist_id \
@@ -553,7 +612,7 @@ async fn index_track(
         )
         .await?;
     let Some(row) = rows.next().await? else {
-        return Ok(());
+        return Ok(None);
     };
     let title: String = row.get(0)?;
     let artist: String = row.get(1)?;
@@ -585,7 +644,7 @@ async fn index_track(
         .await?;
 
     if !include_groups {
-        return Ok(());
+        return Ok(None);
     }
 
     if let Some(album) = album.as_deref()
@@ -609,7 +668,7 @@ async fn index_track(
     if let (Some(aa_id), Some(aa_name)) = (album_artist_id.as_deref(), album_artist.as_deref()) {
         ensure_artist_search(connection, aa_id, aa_name).await?;
     }
-    Ok(())
+    Ok(Some(album_id))
 }
 
 async fn ensure_artist_search(

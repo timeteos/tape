@@ -381,6 +381,11 @@ fn system_rename_updates_library_info_and_membership_once() {
     let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
         panic!("expected library");
     };
+    wait_for(view.views.library_info.updates.clone(), |info| {
+        info.devices
+            .iter()
+            .any(|device| device.this_device && device.platform == crate::DevicePlatform::current())
+    });
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let before = runtime
         .block_on(state.library.catalog.operations())
@@ -5028,20 +5033,37 @@ fn a_view_finds_the_right_thumbnail_once_it_is_written() {
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());
     let _view = app_with_library(&app);
-    let mut library = open_library(&app);
+    let active = open_library(&app);
     let storage = TwoThumbnails(dir.path().join("thumbs"));
     std::fs::create_dir_all(&storage.0).unwrap();
     let small = storage.0.join("64");
     let large = storage.0.join("256");
-    library.storage = Arc::new(storage);
+    let library = crate::Library::new(active.info, active.catalog, Arc::new(storage), active.files);
     let blob = blob_text(1);
 
+    assert_eq!(library.artwork_path_for_view(Some(&blob), None, 512), None);
     std::fs::write(&small, b"t").unwrap();
     assert_eq!(
         library.artwork_path_for_view(Some(&blob), None, 256),
         Some(small)
     );
-    std::fs::write(&large, b"t").unwrap();
+    let mut image = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 2)
+        .write_to(&mut image, image::ImageFormat::Png)
+        .unwrap();
+    app.inner
+        .runtime
+        .block_on(crate::store::library::write_artwork_thumbnails(
+            &*library.storage,
+            &blob,
+            image.get_ref(),
+        ))
+        .unwrap();
+    assert!(large.is_file());
+    assert_eq!(
+        library.artwork_path_for_view(Some(&blob), None, 512),
+        Some(large.clone())
+    );
     assert_eq!(
         library.artwork_path_for_view(Some(&blob), None, 256),
         Some(large.clone())
@@ -5684,7 +5706,7 @@ fn an_artist_and_album_share_the_panel_beside_the_listing() {
     send(full_library(GroupBy::Artist, false));
     let listing = wait_for(
         view.views.catalog.updates.clone(),
-        |view| matches!(view, CatalogViewModel::Artists(artists) if !artists.window.rows.is_empty()),
+        |view| matches!(view, CatalogViewModel::Artists(artists) if !artists.window.rows.is_empty() && !artists.window.metadata.rail.ticks.is_empty()),
     );
     let CatalogViewModel::Artists(artists) = &listing else {
         unreachable!()
@@ -7099,7 +7121,9 @@ fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
         _ => None,
     };
     let all = wait_for(catalog.clone(), |shown| {
-        albums(shown).is_some_and(|albums| albums.window.rows.len() == 3)
+        albums(shown).is_some_and(|albums| {
+            albums.window.rows.len() == 3 && !albums.window.metadata.rail.ticks.is_empty()
+        })
     });
     let all = albums(&all).unwrap().window;
     assert_eq!((all.metadata.total_count, all.metadata.rail.step), (3, 1));
@@ -7150,7 +7174,9 @@ fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
         },
     );
     let sorted = wait_for(catalog.clone(), |shown| {
-        albums(shown).is_some_and(|albums| albums.sort[0] == by_title)
+        albums(shown).is_some_and(|albums| {
+            albums.sort[0] == by_title && !albums.window.metadata.rail.ticks.is_empty()
+        })
     });
     let sorted = albums(&sorted).unwrap().window;
     assert_ne!(sorted.metadata.version, albums_version);
@@ -7177,7 +7203,7 @@ fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
     );
     let artists = wait_for(catalog.clone(), |shown| {
         matches!(shown, CatalogViewModel::Artists(artists)
-            if artists.window.metadata.visible_range == (1..2))
+            if artists.window.metadata.visible_range == (1..2) && !artists.window.metadata.rail.ticks.is_empty())
     });
     let CatalogViewModel::Artists(artists) = artists else {
         unreachable!()

@@ -495,7 +495,7 @@ pub(crate) fn start_marks(
                 }
                 Err(RecvError::Closed) => return,
             }
-            shown.data_changed();
+            shown.files_changed();
         }
     });
 }
@@ -576,7 +576,7 @@ pub(crate) fn start_downloads(state: &AppState, runtime: &Handle) {
             // Files changed: what the screen shows of them is read again.
             if current.generation != generation {
                 generation = current.generation;
-                shown.data_changed();
+                shown.files_changed();
             }
             tokio::time::sleep(PUBLISH_EVERY).await;
             if current.is_idle() {
@@ -804,7 +804,7 @@ async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()>
         .collect();
     // The files this device has are reported first, network or not.
     if crate::files::reports::report_present(&state.library, audio.clone()).await > 0 {
-        state.data_changed();
+        state.files_changed();
     }
     let network = (state.device.network)
         .as_ref()
@@ -831,7 +831,7 @@ async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()>
     state.publish_downloads(|view| view.message = message);
     if queued == 0 {
         // No file will change: show the files just found missing now.
-        state.data_changed();
+        state.files_changed();
     }
     Ok(())
 }
