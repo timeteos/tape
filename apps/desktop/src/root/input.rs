@@ -4,7 +4,7 @@ use gpui::{Context, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Win
 use tape_app::{DeviceSettingsChange, TapeMode};
 
 use super::overlays::{LibraryOnboarding, Overlay};
-use super::{ProgressInteractionState, TapeRoot};
+use super::{ProgressInteractionState, Surface, TapeRoot};
 use crate::{OpenSearch, ToggleFilters, TogglePlayback, ToggleTracklist};
 
 impl TapeRoot {
@@ -94,18 +94,20 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A drag draws its surface again, and the root, which lays the
+        // surfaces out: a surface whose bounds change is drawn again too.
         if let Some((start_x, start_width)) = self.sidebar_resize
             && event.dragging()
         {
             self.sidebar_width = Some(start_width + event.position.x - start_x);
-            cx.notify();
+            self.surfaces.notify(Surface::Sidebar, cx);
             return;
         }
         if let Some((start_x, start_width)) = self.side_panel.resize
             && event.dragging()
         {
             self.side_panel.width = Some(start_width + start_x - event.position.x);
-            cx.notify();
+            self.surfaces.notify(Surface::Catalog, cx);
             return;
         }
         if event.dragging()
@@ -126,7 +128,7 @@ impl TapeRoot {
         }
 
         self.update_progress_drag(event.position);
-        cx.notify();
+        self.surfaces.notify(Surface::PlayerBar, cx);
     }
 
     pub(crate) fn handle_global_mouse_up(

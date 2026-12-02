@@ -24,7 +24,7 @@ use crate::components::ui::{anchored_menu, h_flex, icon, mono, v_flex};
 use crate::components::uniform_list::uniform_list;
 use crate::helpers::format_millis;
 use crate::icons::Icon;
-use crate::root::{TagPicker, TagTarget, TapeRoot};
+use crate::root::{Surface, TagPicker, TagTarget, TapeRoot};
 use crate::theme::{theme, track_row_height};
 
 const ROW_PADDING_Y: Pixels = px(4.);
@@ -375,7 +375,7 @@ impl TapeRoot {
                 .into_any_element();
         }
 
-        let notify_id = cx.entity().entity_id();
+        let notify_id = self.surfaces.id(Surface::Catalog);
         let rows = window.rows.clone();
         let loaded_from = window.metadata.visible_range.start;
         let row_count = window.metadata.total_count;

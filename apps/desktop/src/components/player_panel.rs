@@ -11,7 +11,7 @@ use crate::components::track_list::artwork;
 use crate::components::ui::{FLUSH_KEY_SIZE, Key, StripForm, h_flex, key_strip, mono, v_flex};
 use crate::helpers::{format_audio_info, format_millis};
 use crate::icons::Icon;
-use crate::root::{Overlay, ProgressInteractionState, TagTarget, TapeRoot};
+use crate::root::{Overlay, ProgressInteractionState, Surface, TagTarget, TapeRoot};
 use crate::theme::theme;
 
 /// The progress bar's thickness at rest, and under the pointer.
@@ -19,6 +19,12 @@ const PROGRESS_THIN: f32 = 2.;
 const PROGRESS_THICK: f32 = 6.;
 
 impl TapeRoot {
+    /// The player bar's height, if it is shown: in a library, with a track.
+    pub(crate) fn top_panel_height(&self) -> Option<gpui::Pixels> {
+        (self.app_mode == tape_app::TapeMode::App && self.current_track_title().is_some())
+            .then_some(px(FLUSH_KEY_SIZE + 1.))
+    }
+
     pub(crate) fn render_top_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let Some(player) = self.player_view.as_ref() else {
@@ -279,7 +285,7 @@ impl TapeRoot {
             .child(bar)
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.progress_hovered = *hovered;
-                cx.notify();
+                this.surfaces.notify(Surface::PlayerBar, cx);
             }))
             .child(
                 canvas(
@@ -303,7 +309,7 @@ impl TapeRoot {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     this.start_progress_drag(event.position);
-                    cx.notify();
+                    this.surfaces.notify(Surface::PlayerBar, cx);
                 }),
             )
             .into_any_element()

@@ -11,7 +11,7 @@ use crate::components::rail::{HIT_WIDTH, Rail};
 use crate::components::selectable_text::selectable_text;
 use crate::components::ui::h_flex;
 use crate::components::uniform_list::uniform_list;
-use crate::root::TapeRoot;
+use crate::root::{Surface, TapeRoot};
 use crate::theme::theme;
 
 const ARTIST_ROW_HEIGHT: f32 = 40.;
@@ -118,7 +118,7 @@ impl TapeRoot {
                     side,
                     scroll: &self.scroll.artists,
                     state: &self.rails.artists,
-                    notify_id: cx.entity().entity_id(),
+                    notify_id: self.surfaces.id(Surface::Catalog),
                     rail: &window.metadata.rail,
                     total: window.metadata.total_count,
                 }

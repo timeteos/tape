@@ -17,7 +17,7 @@ use crate::components::track_list::artwork;
 use crate::components::ui::{card_caption, h_flex, icon, mono, picture_card, v_flex};
 use crate::helpers::{time_ago, tracks_text};
 use crate::icons::Icon;
-use crate::root::TapeRoot;
+use crate::root::{Surface, TapeRoot};
 use crate::theme::theme;
 
 const CARD_GAP: f32 = 12.;
@@ -70,7 +70,7 @@ impl TapeRoot {
         let scroll_width = f32::from(self.scroll.home.bounds().size.width);
         let width = (scroll_width - 2. * f32::from(HIT_WIDTH)).max(MIN_CARD_SIZE);
         let card_grid = |lines| Grid::new(width, MIN_CARD_SIZE, lines);
-        let root_id = cx.entity_id();
+        let catalog = self.surfaces.id(Surface::Catalog);
         // A section without an item is not drawn.
         let sections = [
             self.home_played(home, card_grid(PLAYED_LINES), now, cx),
@@ -115,12 +115,12 @@ impl TapeRoot {
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
-                        // The render used another width: render again with
-                        // this one, which is then the last frame's. A notify
-                        // while drawing is dropped, so it waits for the
-                        // next frame.
+                        // The render used another width (the catalog was
+                        // resized): render the catalog again with this one,
+                        // which is then the last frame's. A notify while
+                        // drawing is dropped, so it waits for the next frame.
                         if (f32::from(bounds.size.width) - scroll_width).abs() > 0.5 {
-                            window.on_next_frame(move |_, cx| cx.notify(root_id));
+                            window.on_next_frame(move |_, cx| cx.notify(catalog));
                         }
                     },
                 )

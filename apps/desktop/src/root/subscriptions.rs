@@ -7,7 +7,7 @@ use tape_app::{AppError, AppView, JoiningViewModel, OnboardingView, Session, Sta
 use tokio::sync::watch;
 
 use super::scroll::ListingScroll;
-use super::{Overlay, TapeRoot};
+use super::{Overlay, Surface, TapeRoot};
 
 impl TapeRoot {
     /// Rebuild the view whenever the app core transitions to a new session
@@ -126,7 +126,8 @@ impl TapeRoot {
             cx,
         );
 
-        // The position moves between publishes; repaint while playing.
+        // The position moves between publishes; repaint the player bar, only,
+        // while playing.
         self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -140,7 +141,9 @@ impl TapeRoot {
                     })
                     .unwrap_or(false);
                 if playing {
-                    let _ = this.update(cx, |_, cx| cx.notify());
+                    let _ = this.update(cx, |this, cx| {
+                        this.surfaces.notify(Surface::PlayerBar, cx);
+                    });
                 }
             }
         }));
@@ -353,6 +356,7 @@ impl TapeRoot {
         self.row_motion = Default::default();
         self.is_filter_panel_open = true;
         self.is_tracklist_panel_open = false;
+        self.tracklist_follows_head = true;
         self.clear_selection();
     }
 }

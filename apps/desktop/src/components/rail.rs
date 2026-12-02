@@ -12,7 +12,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, EntityId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Window, canvas, div, px,
+    MouseUpEvent, Pixels, Window, canvas, div, fill, point, px, size,
 };
 use tape_app::{ListingRail, RailSide, SortValue};
 
@@ -62,6 +62,8 @@ struct RailCells {
     hover: Cell<Option<Pixels>>,
     /// Whether the rail is pressed: the pointer then scrubs along it.
     scrubbing: Cell<bool>,
+    /// The tick the scrub last jumped to: it jumps again only to another.
+    last_scrub_tick: Cell<Option<usize>>,
 }
 
 /// What a rail remembers between frames. Keep one per rail on the root and
@@ -69,6 +71,13 @@ struct RailCells {
 /// mouse handlers act while its state says so.
 #[derive(Clone, Default)]
 pub(crate) struct RailState(Rc<RailCells>);
+
+impl RailState {
+    /// The rail is pressed, and the listing jumps along with the pointer.
+    pub(crate) fn is_scrubbing(&self) -> bool {
+        self.0.scrubbing.get()
+    }
+}
 
 /// The rail of every listing, whose state lives on the root.
 #[derive(Default)]
@@ -86,7 +95,7 @@ pub(crate) struct Rail<'a> {
     /// The anchored scroll state of the listing.
     pub scroll: &'a AnchoredScrollHandle,
     pub state: &'a RailState,
-    /// What to notify when the rail changes (typically the root).
+    /// What to notify when the rail changes: the catalog's surface.
     pub notify_id: EntityId,
     pub rail: &'a ListingRail,
     /// The rows of the listing.
@@ -104,9 +113,12 @@ struct Jump {
 
 impl Jump {
     /// Put the row of the tick nearest to `y` (from the rail's top, on a
-    /// rail `height` high) at the top.
-    fn to(&self, y: Pixels, height: Pixels) {
+    /// rail `height` high) at the top, unless the scrub of `state` is there.
+    fn to(&self, y: Pixels, height: Pixels, state: &RailState) {
         let tick = nearest_tick(y, self.step, self.total, height, self.ticks);
+        if state.0.last_scrub_tick.replace(Some(tick)) == Some(tick) {
+            return;
+        }
         let anchor = if tick == 0 {
             ScrollAnchor::Top(px(0.))
         } else {
@@ -131,6 +143,7 @@ impl Rail<'_> {
         {
             self.state.0.hover.set(None);
             self.state.0.scrubbing.set(false);
+            self.state.0.last_scrub_tick.set(None);
             return div().into_any_element();
         }
         let step = self.rail.step.max(1);
@@ -143,26 +156,30 @@ impl Rail<'_> {
         let pointer = self.state.0.hover.get().map(|y| y - area.origin.y - top);
         let spacing = height * (step as f32 / self.total as f32);
 
-        let tick_divs = ticks.iter().enumerate().map(|(i, _)| {
-            let y = tick_y(i, step, self.total, height);
-            let base = if i == current {
-                CURRENT_TICK_WIDTH
-            } else {
-                TICK_WIDTH
-            };
-            let growth = pointer.map_or(0., |pointer| magnification((y - pointer) / spacing));
-            div()
-                .absolute()
-                .top(y - TICK_HEIGHT / 2.)
-                .map(|tick| on_side(tick, self.side, px(2.)))
-                .w(base + MAX_GROWTH * growth)
-                .h(TICK_HEIGHT)
-                .bg(if i == current {
-                    t.text_secondary
+        // The ticks are painted, not laid out: up to 64 quads.
+        let (side, total, count) = (self.side, self.total, ticks.len());
+        let (current_color, color) = (t.text_secondary, t.scrollbar_thumb_active);
+        let paint_ticks = move |bounds: Bounds<Pixels>, window: &mut Window| {
+            for i in 0..count {
+                let y = tick_y(i, step, total, height);
+                let base = if i == current {
+                    CURRENT_TICK_WIDTH
                 } else {
-                    t.scrollbar_thumb_active
-                })
-        });
+                    TICK_WIDTH
+                };
+                let growth = pointer.map_or(0., |pointer| magnification((y - pointer) / spacing));
+                let width = base + MAX_GROWTH * growth;
+                let x = match side {
+                    RailSide::Left => bounds.left() + px(2.),
+                    RailSide::Right => bounds.right() - px(2.) - width,
+                };
+                let tick = Bounds::new(
+                    point(x, bounds.top() + y - TICK_HEIGHT / 2.),
+                    size(width, TICK_HEIGHT),
+                );
+                window.paint_quad(fill(tick, if i == current { current_color } else { color }));
+            }
+        };
 
         let card = pointer.and_then(|pointer| {
             let tick = nearest_tick(pointer, step, self.total, height, ticks.len());
@@ -216,18 +233,18 @@ impl Rail<'_> {
             .w(HIT_WIDTH)
             .h(height)
             .cursor(gpui::CursorStyle::Arrow)
-            .children(tick_divs)
-            .children(card)
             .child(
                 canvas(
                     |bounds: Bounds<Pixels>, _, _| bounds,
                     move |_, bounds: Bounds<Pixels>, window, _| {
+                        paint_ticks(bounds, window);
                         listeners(window, &state, &jump, bounds, notify_id);
                     },
                 )
                 .absolute()
                 .size_full(),
             )
+            .children(card)
             .into_any_element()
     }
 }
@@ -250,7 +267,12 @@ fn listeners(
             {
                 state_down.0.scrubbing.set(true);
                 state_down.0.hover.set(Some(event.position.y));
-                jump_down.to(event.position.y - bounds.origin.y, bounds.size.height);
+                state_down.0.last_scrub_tick.set(None);
+                jump_down.to(
+                    event.position.y - bounds.origin.y,
+                    bounds.size.height,
+                    &state_down,
+                );
                 cx.stop_propagation();
                 cx.notify(notify_id);
             }
@@ -265,7 +287,11 @@ fn listeners(
             }
             let scrubbing = state_move.0.scrubbing.get();
             if scrubbing && event.dragging() {
-                jump_move.to(event.position.y - bounds.origin.y, bounds.size.height);
+                jump_move.to(
+                    event.position.y - bounds.origin.y,
+                    bounds.size.height,
+                    &state_move,
+                );
             }
             let hover = (scrubbing || bounds.contains(&event.position)).then_some(event.position.y);
             if hover.is_some() || state_move.0.hover.get().is_some() {
@@ -282,6 +308,7 @@ fn listeners(
                 && event.button == MouseButton::Left
                 && state_up.0.scrubbing.take()
             {
+                state_up.0.last_scrub_tick.set(None);
                 if !bounds.contains(&event.position) {
                     state_up.0.hover.set(None);
                 }

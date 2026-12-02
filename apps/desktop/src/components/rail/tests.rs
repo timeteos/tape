@@ -59,7 +59,9 @@ fn rail_jumps_set_top_for_first_tick_and_item_anchor_for_others() {
         ticks: 20,
     };
 
-    jump.to(px(100.), px(200.));
+    let state = RailState::default();
+
+    jump.to(px(100.), px(200.), &state);
     assert_eq!(
         scroll.current_anchor(),
         ScrollAnchor::Item {
@@ -69,7 +71,28 @@ fn rail_jumps_set_top_for_first_tick_and_item_anchor_for_others() {
     );
     assert_eq!(scroll.first_visible(), 50);
 
-    jump.to(px(0.), px(200.));
+    jump.to(px(0.), px(200.), &state);
     assert_eq!(scroll.current_anchor(), ScrollAnchor::Top(px(0.)));
     assert_eq!(scroll.first_visible(), 0);
+}
+
+#[test]
+fn a_scrub_jumps_again_only_to_another_tick() {
+    let scroll = AnchoredScrollHandle::default();
+    let jump = Jump {
+        scroll: scroll.clone(),
+        step: 5,
+        total: 100,
+        ticks: 20,
+    };
+    let state = RailState::default();
+
+    jump.to(px(100.), px(200.), &state);
+    // The listing scrolls on its own; the pointer stays on the same tick.
+    scroll.jump_to(ScrollAnchor::Top(px(0.)));
+    jump.to(px(101.), px(200.), &state);
+    assert_eq!(scroll.current_anchor(), ScrollAnchor::Top(px(0.)));
+
+    jump.to(px(110.), px(200.), &state);
+    assert_eq!(scroll.first_visible(), 55);
 }
