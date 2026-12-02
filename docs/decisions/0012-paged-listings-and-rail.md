@@ -45,9 +45,7 @@ sequenceDiagram
     U->>A: Show(RequestType) / SortAlbums
     A->>C: count rows ∥ totals (reuses totals on sort)
     A->>C: window query (LIMIT 1024 OFFSET 0) ∥ rail query
-    A-->>U: view: total, totals, empty rail (if still running), rows 0..1024
-    C-->>A: rail ticks
-    A-->>U: same CatalogVersion + populated rail
+    A-->>U: view: total, totals, rail, rows 0..1024
     U->>U: scrolls to row 5,000
     U->>A: SetRange(4,488..5,512)
     A->>C: window query for uncovered slice only (reuses overlap)

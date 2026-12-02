@@ -18,7 +18,7 @@ use crate::catalog::{self, search, tags};
 use crate::files::downloads::DownloadMarks;
 use crate::state::app::AppState;
 use crate::state::catalog_state::CatalogState;
-use crate::{AppResult, CatalogVersion, Page, PanelViewModel};
+use crate::{AppResult, Page, PanelViewModel};
 
 struct SearchWork {
     /// A new search query to run, until the search task takes it.
@@ -43,24 +43,6 @@ enum NextSearch {
     Refresh,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct RailKey {
-    version: CatalogVersion,
-    data: u64,
-    local_only_files: Option<u64>,
-}
-
-struct ActiveRail {
-    key: RailKey,
-    handle: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for ActiveRail {
-    fn drop(&mut self) {
-        self.handle.abort();
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct Projections {
     library: Notify,
@@ -74,8 +56,6 @@ pub(crate) struct Projections {
     shown: Mutex<Option<Shown>>,
     /// Data and file revisions for which the tag list succeeded.
     tags_shown: Mutex<Option<(u64, u64)>>,
-    /// The single background rail task currently computing for a listing.
-    active_rail: Mutex<Option<ActiveRail>>,
     search: Notify,
     search_work: Mutex<SearchWork>,
 }
@@ -234,15 +214,7 @@ async fn compute_catalog(
     } else {
         Default::default()
     };
-    let rail_key = RailKey {
-        version: wanted.version,
-        data,
-        local_only_files: wanted.library.local_only.then_some(files),
-    };
-    let rail_in_flight = lock(&projections.active_rail)
-        .as_ref()
-        .is_some_and(|active| active.key == rail_key && !active.handle.is_finished());
-    let (view, rail, same_rail_snapshot) = if catalog_changed {
+    let view = if catalog_changed {
         let known = shown
             .as_ref()
             .filter(|shown| catalog::same_listing(&shown.catalog, &wanted))
@@ -252,15 +224,12 @@ async fn compute_catalog(
                     view.listing().map(|_| catalog::Known {
                         view: view.clone(),
                         files_current,
-                        rail_in_flight,
                     })
                 })
             });
-        let same_rail_snapshot = known.is_some();
-        let (view, rail) = catalog::catalog_view(&state.library, &wanted, &marks, known).await?;
-        (Some(view), rail, same_rail_snapshot)
+        Some(catalog::catalog_view(&state.library, &wanted, &marks, known).await?)
     } else {
-        (None, None, false)
+        None
     };
     let (panel, panel_error) = match panel_request {
         Some(page) => match panel_view(state, &marks, page).await {
@@ -275,11 +244,9 @@ async fn compute_catalog(
     {
         return Ok(());
     }
-    // Preserve any rail published while this same-listing window was loading.
-    let preserve_rail = same_rail_snapshot && rail.is_none();
     // Not published if the state changed meanwhile: that change woke the
     // projection, which computes for it next.
-    if let Some(catalog) = state.publish_catalog_for(wanted, view, panel, preserve_rail) {
+    if let Some(catalog) = state.publish_catalog_for(wanted, view, panel) {
         if let Some(error) = panel_error {
             state.publish_last_error(error);
         }
@@ -287,27 +254,8 @@ async fn compute_catalog(
             data,
             files,
             plays,
-            catalog: catalog.clone(),
+            catalog,
         });
-        if let Some(rail) = rail {
-            let task = state.clone();
-            let handle = tokio::spawn(async move {
-                match rail.finish().await {
-                    Ok(rail) => task.publish_rail_for(&catalog, rail, || {
-                        task.projections().data.load(Ordering::Acquire) == data
-                            && (!catalog.library.local_only
-                                || task.projections().files.load(Ordering::Acquire) == files)
-                    }),
-                    Err(error) => task.publish_last_error(error),
-                }
-            });
-            *lock(&projections.active_rail) = Some(ActiveRail {
-                key: rail_key,
-                handle,
-            });
-        } else if !rail_in_flight && catalog_changed {
-            *lock(&projections.active_rail) = None;
-        }
     }
     Ok(())
 }
