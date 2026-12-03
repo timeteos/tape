@@ -1,6 +1,7 @@
-import { useRef } from "react";
-import { FlatList, View, type GestureResponderEvent } from "react-native";
+import { useCallback, useRef } from "react";
+import { View, type GestureResponderEvent } from "react-native";
 import { Text } from "./Text";
+import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import Animated, { type SharedValue } from "react-native-reanimated";
 import { TopInset } from "./CollapsingCatalog";
 import { useCatalogListScroll, type ScrollMemory } from "./scrollMemory";
@@ -10,16 +11,24 @@ import {
   CAPTION_HEIGHT,
   COVER_RADIUS,
   GRID_COLUMNS,
-  GRID_GAP,
   GRID_GUTTER,
   GRID_ROW_GAP,
   useCoverWidth,
 } from "./albumGrid";
 import AlbumTile from "./AlbumTile";
 import type { AlbumDataDto, AlbumRowDto } from "@/src/tape/types";
-import { isPlaceholder, useViewableRange, useWindowedRows } from "./useWindowedRows";
+import {
+  isPlaceholder,
+  useViewableRange,
+  useWindowedRows,
+  type PlaceholderItem,
+} from "./useWindowedRows";
 import { makeStyles } from "./theme";
 import type { PickItem } from "./pick";
+
+type AlbumListItem = AlbumRowDto | PlaceholderItem;
+
+const AnimatedFlashList = Animated.createAnimatedComponent(FlashList<AlbumListItem>);
 
 /** An album as the Add music sheet marks it. */
 export function albumPick(album: AlbumRowDto, artistId: string | null = null): PickItem {
@@ -73,7 +82,7 @@ export default function AlbumsList({
   // A line is as high whatever its albums: the rail knows where a row is.
   const cell = { width, height: width + CAPTION_HEIGHT };
   const rowHeight = cell.height + GRID_ROW_GAP;
-  const list = useRef<FlatList>(null);
+  const list = useRef<FlashListRef<AlbumListItem>>(null);
   const { onLayout, scrollProps, railProps } = useCatalogListScroll({
     list,
     scrollKey,
@@ -88,29 +97,26 @@ export default function AlbumsList({
   });
   const data = useWindowedRows(albums);
   const onViewableItemsChanged = useViewableRange(onVisibleRangeChange);
-  // Every line is as high: the list knows where any line is, to scroll there at once.
-  const getItemLayout = (_: unknown, index: number) => ({
-    length: rowHeight,
-    offset: topInset + LIST_PADDING_TOP + rowHeight * index,
-    index,
-  });
+  const keyExtractor = useCallback((a: AlbumListItem) => (isPlaceholder(a) ? a.id : a.albumId), []);
+  const getItemType = useCallback((a: AlbumListItem) => (isPlaceholder(a) ? "placeholder" : "album"), []);
   return (
     <View style={styles.page} onLayout={onLayout}>
-    <Animated.FlatList
+    <AnimatedFlashList
       ref={list}
       {...scrollProps}
-      getItemLayout={getItemLayout}
       data={data}
+      drawDistance={rowHeight * 3}
       ListHeaderComponent={<TopInset height={topInset} />}
       numColumns={GRID_COLUMNS}
-      keyExtractor={(a) => (isPlaceholder(a) ? a.id : a.albumId)}
+      keyExtractor={keyExtractor}
+      getItemType={getItemType}
       onViewableItemsChanged={onViewableItemsChanged}
       viewabilityConfig={VIEWABILITY}
       contentContainerStyle={[styles.list, railPadding[railSide]]}
-      columnWrapperStyle={styles.columns}
-      renderItem={({ item: album }) =>
-        isPlaceholder(album) ? (
-          <View style={[styles.album, cell]}>
+      renderItem={({ item: album, index }) => {
+        const align = index % GRID_COLUMNS === 0 ? styles.colLeft : styles.colRight;
+        return isPlaceholder(album) ? (
+          <View style={[styles.album, cell, align]}>
             <View style={styles.art} />
             <View style={[styles.skeleton, { width: "70%", marginTop: 12 }]} />
             <View style={[styles.skeleton, { width: "40%", marginTop: 8 }]} />
@@ -121,13 +127,13 @@ export default function AlbumsList({
           subtitle={album.artistName}
           artworkPath={album.artworkPath}
           files={album.files}
-          style={[styles.album, cell]}
+          style={[styles.album, cell, align]}
           pick={albumPick(album)}
           onPress={() => onOpen(album)}
           onLongPress={(event) => onLongPress(album, event)}
         />
-        )
-      }
+        );
+      }}
       ListEmptyComponent={<Text style={styles.empty}>{localOnly ? "Nothing on this phone yet." : "No albums match this selection."}</Text>}
     />
     <Rail rail={albums.rail} side={railSide} {...railProps} />
@@ -139,7 +145,8 @@ const useStyles = makeStyles((colors) => ({
   page: { flex: 1 },
   // The rail has the room on the right.
   list: { paddingHorizontal: GRID_GUTTER, paddingTop: LIST_PADDING_TOP, paddingBottom: LIST_PADDING_BOTTOM },
-  columns: { gap: GRID_GAP },
+  colLeft: { alignSelf: "flex-start" },
+  colRight: { alignSelf: "flex-end" },
   album: { marginBottom: GRID_ROW_GAP },
   art: {
     width: "100%",

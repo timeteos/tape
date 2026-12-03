@@ -1,3 +1,4 @@
+import React from "react";
 import { Image } from "expo-image";
 import { Pressable, View, type GestureResponderEvent, type StyleProp, type ViewStyle } from "react-native";
 
@@ -17,7 +18,7 @@ import { imageUri } from "@/src/tape/useAppSnapshot";
  * it, a long press its menu. Its grid gives it its size. In the Add music
  * sheet, a ⊕ on its cover marks it, and a long press does nothing.
  */
-export default function AlbumTile({
+const AlbumTile = React.memo(function AlbumTile({
   title,
   subtitle,
   artworkPath,
@@ -71,7 +72,9 @@ export default function AlbumTile({
       </View>
     </Pressable>
   );
-}
+});
+
+export default AlbumTile;
 
 const useStyles = makeStyles((colors) => ({
   cover: {

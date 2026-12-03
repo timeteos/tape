@@ -286,7 +286,9 @@ function Actions({
     ? subject.artistId : null;
   const queueKind = subject.kind === "artist" ? null : subject.kind;
   const queue = (next: boolean) => () => {
-    if (queueKind != null) act(() => tapeMobileClient.queueSource(queueKind, subject.id, next));
+    if (queueKind == null) return;
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    act(() => tapeMobileClient.queueSource(queueKind, subject.id, next));
   };
   const detail =
     subject.kind === "tag" ? plural(subject.trackCount, "track")

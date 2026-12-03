@@ -38,8 +38,12 @@ const FULL_RATIO = 0.55;
 /** Past this share of the row, or this fast (px/s) to the left, a swipe to the left removes it. */
 const REMOVE_RATIO = 0.4;
 const SWIPE_VELOCITY = 1000;
-/** Clamped: the row lands without passing its place and coming back. */
-const SETTLE = { stiffness: 320, damping: 36, overshootClamping: true };
+/** Light flick velocity (px/s), projection horizon (s), and minimum drag (px) to reveal buttons. */
+const OPEN_VELOCITY = 300;
+const PROJECTION_S = 0.16;
+const OPEN_MIN_DRAG = 12;
+/** Critically damped & clamped: crisp inertia without passing its place and coming back. */
+const SETTLE = { stiffness: 360, damping: 38, mass: 1, overshootClamping: true };
 const OUT_MS = 180;
 const STRETCH_MS = 120;
 /** A removal the core has not answered: the row comes back. */
@@ -102,26 +106,37 @@ export default function SwipeRow({
   const current = useRef(shape);
   const removeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [open, setOpen] = useState(false);
+  // Mount uncovered action buttons only once the user starts swiping this row.
+  const [swiping, setSwiping] = useState(false);
   // What tells this row from the others, for `openRow`.
   const [owner] = useState(() => ({}));
 
+  const settledClosed = useCallback(() => {
+    setSwiping(false);
+  }, []);
   const closed = useCallback(() => {
     setOpen(false);
     if (openRow?.owner === owner) openRow = null;
   }, [owner]);
   const close = useCallback(() => {
-    x.set(withSpring(0, SETTLE));
     closed();
-  }, [x, closed]);
+    x.set(
+      withSpring(0, SETTLE, (done) => {
+        "worklet";
+        if (done) scheduleOnRN(settledClosed);
+      }),
+    );
+  }, [x, closed, settledClosed]);
   const opened = useCallback(() => {
     setOpen(true);
     openRow = { owner, list, close };
   }, [owner, list, close]);
   const claim = useCallback(() => {
+    setSwiping(true);
     if (openRow != null && openRow.owner !== owner) openRow.close();
   }, [owner]);
   const tick = useCallback(() => {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
   }, []);
 
   const remove = useCallback(
@@ -130,9 +145,18 @@ export default function SwipeRow({
       closed();
       onRemove?.();
       if (removeTimer.current != null) clearTimeout(removeTimer.current);
-      removeTimer.current = setTimeout(() => x.set(withSpring(0, SETTLE)), REMOVE_WAIT_MS);
+      removeTimer.current = setTimeout(
+        () =>
+          x.set(
+            withSpring(0, SETTLE, (done) => {
+              "worklet";
+              if (done) scheduleOnRN(settledClosed);
+            }),
+          ),
+        REMOVE_WAIT_MS,
+      );
     },
-    [closed, onRemove, x],
+    [closed, onRemove, settledClosed, x],
   );
   // The row slides out, then goes.
   const slideOut = useCallback(
@@ -176,6 +200,7 @@ export default function SwipeRow({
     stretch.set(0);
     // eslint-disable-next-line react-hooks/set-state-in-effect
     closed();
+    setSwiping(false);
     return () => {
       if (removeTimer.current != null) clearTimeout(removeTimer.current);
     };
@@ -194,8 +219,8 @@ export default function SwipeRow({
 
   const gesture = usePanGesture({
     hitSlop: { left: -BACK_EDGE },
-    activeOffsetX: [-14, 14],
-    failOffsetY: [-10, 10],
+    activeOffsetX: [-10, 10],
+    failOffsetY: [-12, 12],
     onActivate: () => {
       "worklet";
       cancelAnimation(x);
@@ -219,18 +244,41 @@ export default function SwipeRow({
       const w = width.get();
       const value = x.get();
       const flung = event.velocityX;
+      const actionsWidth = count * ACTION_WIDTH;
+      const projected = value + flung * PROJECTION_S;
       past.set(0);
       stretch.set(withTiming(0, { duration: STRETCH_MS }));
       let how = CLOSE;
       if (event.canceled) how = CLOSE;
       else if (canRemove && (value < -w * REMOVE_RATIO || (value < -ACTION_WIDTH && flung < -SWIPE_VELOCITY))) how = REMOVE;
       else if (count > 0 && value > w * FULL_RATIO) how = RUN_OUTER;
-      else if (count > 0 && value > (count * ACTION_WIDTH) / 2 && flung > -SWIPE_VELOCITY) how = OPEN_ACTIONS;
-      else if (canRemove && value < -ACTION_WIDTH / 2 && flung < SWIPE_VELOCITY) how = OPEN_REMOVE;
-      // The row moves at once; what follows waits for the JavaScript thread.
-      if (how === OPEN_ACTIONS) x.set(withSpring(count * ACTION_WIDTH, SETTLE));
-      else if (how === OPEN_REMOVE) x.set(withSpring(-ACTION_WIDTH, SETTLE));
-      else if (how !== REMOVE) x.set(withSpring(0, SETTLE));
+      else if (
+        count > 0 &&
+        value > 0 &&
+        flung > -SWIPE_VELOCITY &&
+        (projected > actionsWidth / 2 || (value > OPEN_MIN_DRAG && flung > OPEN_VELOCITY))
+      ) {
+        how = OPEN_ACTIONS;
+      } else if (
+        canRemove &&
+        value < 0 &&
+        flung < SWIPE_VELOCITY &&
+        (projected < -ACTION_WIDTH / 2 || (value < -OPEN_MIN_DRAG && flung < -OPEN_VELOCITY))
+      ) {
+        how = OPEN_REMOVE;
+      }
+      // The row moves at once with the finger's momentum; what follows waits for the JavaScript thread.
+      const spring = { ...SETTLE, velocity: flung };
+      if (how === OPEN_ACTIONS) x.set(withSpring(actionsWidth, spring));
+      else if (how === OPEN_REMOVE) x.set(withSpring(-ACTION_WIDTH, spring));
+      else if (how !== REMOVE) {
+        x.set(
+          withSpring(0, spring, (done) => {
+            "worklet";
+            if (done) scheduleOnRN(settledClosed);
+          }),
+        );
+      }
       scheduleOnRN(ended, how, shown.get());
     },
   });
@@ -243,17 +291,18 @@ export default function SwipeRow({
   const innerStyle = useAnimatedStyle(() => ({ left: Math.max(0, x.get()) - inner.get(), width: inner.get() }));
   const removeStyle = useAnimatedStyle(() => ({ right: 0, width: Math.max(0, -x.get()) }));
 
+  const showActions = swiping || open;
   const outer = count > 0 ? actions[count - 1] : null;
   const first = count > 1 ? actions[0] : null;
   return (
     <View onLayout={(event) => width.set(event.nativeEvent.layout.width)} style={styles.frame}>
-      {outer != null ? (
+      {showActions && outer != null ? (
         <ActionButton action={outer} hidden={!open} style={outerStyle} onPress={() => { close(); outer.onPress(); }} />
       ) : null}
-      {first != null ? (
+      {showActions && first != null ? (
         <ActionButton action={first} hidden={!open} style={innerStyle} onPress={() => { close(); first.onPress(); }} />
       ) : null}
-      {canRemove ? (
+      {showActions && canRemove ? (
         <ActionButton
           action={{ label: "Remove from tracklist", icon: "close", color: colors.error }}
           hidden={!open}
@@ -333,21 +382,28 @@ export function TrackSwipe({
   const queue = useQueueState();
   const actions = useMemo((): SwipeActions => {
     if (!enabled || queue === "none") return NONE;
+    const queueTrack = (next: boolean) => {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      act(() => tapeMobileClient.queueSource("track", trackId, next));
+    };
     const playNext: SwipeAction = {
       label: "Play next",
       icon: "queue",
       color: PLAY_NEXT,
-      onPress: () => act(() => tapeMobileClient.queueSource("track", trackId, true)),
+      onPress: () => queueTrack(true),
     };
     if (queue === "tracklist") return [playNext];
     const addToQueue: SwipeAction = {
       label: "Add to queue",
       icon: "queueLast",
       color: ADD_TO_QUEUE,
-      onPress: () => act(() => tapeMobileClient.queueSource("track", trackId, false)),
+      onPress: () => queueTrack(false),
     };
     return [playNext, addToQueue];
   }, [enabled, queue, trackId]);
+  if (!enabled || queue === "none") {
+    return <>{children}</>;
+  }
   return (
     <SwipeRow actions={actions} resetKey={trackId}>
       {children}

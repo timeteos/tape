@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useRef } from "react";
 import {
   cancelAnimation,
   useSharedValue,
@@ -22,23 +23,24 @@ const RUBBER_BAND = 0.3;
 const SLIDE_MS = 180;
 /**
  * The spring that takes the covers or the page back where they were,
- * clamped: it lands without passing its place and coming back.
+ * critically damped and clamped: it lands without passing its place and coming back.
  */
-const SETTLE = { stiffness: 220, damping: 30, overshootClamping: true };
+const SETTLE = { stiffness: 280, damping: 34, mass: 1, overshootClamping: true };
 const AXIS_NONE = 0;
 const AXIS_X = 1;
 const AXIS_Y = 2;
 
 /**
- * The pan of the player's top: horizontally it drags the covers (`dragX`, in
- * px, 0 when settled), vertically it drags the whole page down (`dragY`, the
- * page's).
+ * The pan of the player's top: horizontally it drags the covers (`scrollX`, in
+ * px, cumulative around `restX = -pageIndex * pageWidth`), vertically it drags
+ * the whole page down (`dragY`, the page's).
  * One axis wins per drag. A swipe that turns the page calls `onSwipe` once
  * the covers have slid in; a downward one calls `onClose` as the finger
  * lets go, from where the page is: closing takes it from there.
  */
 export function usePlayerSwipes({
   pageWidth,
+  pageIndex,
   dragY,
   hasPrevious,
   hasNext,
@@ -47,15 +49,38 @@ export function usePlayerSwipes({
   onClose,
 }: {
   pageWidth: number;
+  pageIndex: number;
   dragY: SharedValue<number>;
   hasPrevious: boolean;
   hasNext: boolean;
   enabled: boolean;
   onSwipe: (direction: SwipeDirection) => void;
   onClose: () => void;
-}): { gesture: ReturnType<typeof usePanGesture>; dragX: SharedValue<number> } {
-  const dragX = useSharedValue(0);
+}): {
+  gesture: ReturnType<typeof usePanGesture>;
+  scrollX: SharedValue<number>;
+  restX: SharedValue<number>;
+  snapBack: () => void;
+} {
+  const scrollX = useSharedValue(0);
+  const restX = useSharedValue(0);
+  const startX = useSharedValue(0);
+  const startY = useSharedValue(0);
   const axis = useSharedValue(AXIS_NONE);
+
+  // Keep cumulative scroll aligned when the window width changes (rotation/resize).
+  const prevWidth = useRef(pageWidth);
+  useEffect(() => {
+    if (prevWidth.current === pageWidth) return;
+    prevWidth.current = pageWidth;
+    const target = -pageIndex * pageWidth;
+    restX.set(target);
+    scrollX.set(target);
+  }, [pageWidth, pageIndex, restX, scrollX]);
+
+  const snapBack = useCallback(() => {
+    scrollX.set(withSpring(restX.get(), SETTLE));
+  }, [scrollX, restX]);
 
   const gesture = usePanGesture({
     enabled,
@@ -66,8 +91,10 @@ export function usePlayerSwipes({
     onActivate: () => {
       "worklet";
       axis.set(AXIS_NONE);
-      cancelAnimation(dragX);
+      cancelAnimation(scrollX);
       cancelAnimation(dragY);
+      startX.set(scrollX.get());
+      startY.set(dragY.get());
     },
     onUpdate: (event) => {
       "worklet";
@@ -77,50 +104,50 @@ export function usePlayerSwipes({
         );
       }
       if (axis.get() === AXIS_X) {
-        const x = event.translationX;
-        const blocked = x > 0 ? !hasPrevious : !hasNext;
-        dragX.set(blocked ? x * RUBBER_BAND : x);
+        const base = restX.get();
+        const raw = startX.get() - base + event.translationX;
+        const blocked = raw > 0 ? !hasPrevious : !hasNext;
+        scrollX.set(base + (blocked ? raw * RUBBER_BAND : raw));
       } else {
-        dragY.set(Math.max(0, event.translationY));
+        dragY.set(Math.max(0, startY.get() + event.translationY));
       }
     },
     onDeactivate: (event) => {
       "worklet";
+      const base = restX.get();
       // A drag the system took away (a call, an edge gesture) changes nothing.
       if (event.canceled) {
-        dragX.set(withSpring(0, SETTLE));
-        dragY.set(withSpring(0, SETTLE));
+        scrollX.set(withSpring(base, { ...SETTLE, velocity: event.velocityX }));
+        dragY.set(withSpring(0, { ...SETTLE, velocity: event.velocityY }));
         return;
       }
       if (axis.get() === AXIS_X) {
-        const x = event.translationX;
+        const x = scrollX.get() - base;
         const vx = event.velocityX;
         const toNext =
           hasNext && (x < -pageWidth * PAGE_RATIO || (x < 0 && vx < -PAGE_VELOCITY));
         const toPrevious =
           hasPrevious && (x > pageWidth * PAGE_RATIO || (x > 0 && vx > PAGE_VELOCITY));
         if (toNext || toPrevious) {
-          dragX.set(
-            withTiming(toNext ? -pageWidth : pageWidth, { duration: SLIDE_MS }, (done) => {
+          scrollX.set(
+            withTiming(base + (toNext ? -pageWidth : pageWidth), { duration: SLIDE_MS }, (done) => {
               "worklet";
               if (done) scheduleOnRN(onSwipe, toNext ? "next" : "previous");
             }),
           );
         } else {
-          dragX.set(withSpring(0, SETTLE));
+          scrollX.set(withSpring(base, { ...SETTLE, velocity: vx }));
         }
       } else if (axis.get() === AXIS_Y) {
-        if (
-          event.translationY > CLOSE_DISTANCE ||
-          (event.translationY > 0 && event.velocityY > CLOSE_VELOCITY)
-        ) {
+        const y = dragY.get();
+        if (y > CLOSE_DISTANCE || (y > 0 && event.velocityY > CLOSE_VELOCITY)) {
           scheduleOnRN(onClose);
         } else {
-          dragY.set(withSpring(0, SETTLE));
+          dragY.set(withSpring(0, { ...SETTLE, velocity: event.velocityY }));
         }
       }
     },
   });
 
-  return { gesture, dragX };
+  return { gesture, scrollX, restX, snapBack };
 }

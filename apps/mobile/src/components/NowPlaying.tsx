@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { Image as NativeImage, Platform, useWindowDimensions, View } from "react-native";
 import { Text } from "./Text";
 import { Image } from "expo-image";
@@ -18,7 +18,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 
-import type { RepeatDto } from "tape-mobile-bridge";
+import type { RepeatDto, TracklistVersion } from "tape-mobile-bridge";
 import { act } from "@/src/components/Downloads";
 import type { CatalogPageTarget } from "./CatalogPage";
 import { tapeMobileClient } from "@/src/tape/client";
@@ -69,11 +69,17 @@ const TOP_FADE = 80;
 const BAR_ARTWORK_RADIUS = 4;
 
 /**
- * The track a swipe went to, until the core says it plays: its cover stays.
- * `from` is where the tracklist was (head, queue, track), so that a swipe to
- * another occurrence of the same track is seen to land too.
+ * The track a swipe went to, until the core says both the tracklist head and
+ * player track have landed on it: its cover stays untouched until then.
  */
-type Held = { from: string; slot: Slot };
+type Held = {
+  fromHead: number | null;
+  fromTrackId: string | null;
+  fromVersion: TracklistVersion;
+  targetPosition: number;
+  targetTrackId: string | null;
+  slot: Slot;
+};
 
 /**
  * The Now playing page: the cover across the screen, the track's title, its
@@ -118,6 +124,9 @@ export default function NowPlaying({
   const edges = Platform.OS === "ios" ? insets : { ...insets, top: 0, left: 0, right: 0 };
   const [pageHeight, setPageHeight] = useState<number | null>(null);
   const [held, setHeld] = useState<Held | null>(null);
+  // Cumulative virtual page index for the 3-slot cover ring: incremented or
+  // decremented on each swipe so the swiped-in cover never shifts or resets.
+  const [pageIndex, setPageIndex] = useState(0);
   const hasTrack = player != null && player.trackId != null;
   const trackId = player?.trackId ?? null;
   // The Tracklist sets it; the swipe to the next cover follows it.
@@ -130,9 +139,16 @@ export default function NowPlaying({
   }, []);
 
   const head = tracklist?.head ?? null;
-  const at = `${head}:${tracklist?.totalCount ?? 0}:${trackId}`;
-  // The core's update arrived: the held cover is the playing one now.
-  if (held != null && held.from !== at) setHeld(null);
+  // Wait for both `tracklist.head` and `player.trackId` to reach the swiped
+  // target before clearing `held`, so split updates never remount or revert the cover.
+  const heldLanded =
+    held != null &&
+    head === held.targetPosition &&
+    (held.targetPosition !== held.fromHead || tracklistVersion !== held.fromVersion) &&
+    (held.targetTrackId != null
+      ? trackId === held.targetTrackId
+      : held.fromTrackId == null || trackId !== held.fromTrackId);
+  if (heldLanded) setHeld(null);
   useEffect(() => {
     if (held == null) return;
     const timer = setTimeout(() => setHeld(null), HOLD_MS);
@@ -154,35 +170,47 @@ export default function NowPlaying({
             : null;
   // The neighbours show their full covers, as the current one does: the one
   // swiped in is already decoded when it becomes the current one.
-  const neighbour = (position: number | null, side: string): Slot | null => {
+  const neighbour = (position: number | null): Slot | null => {
     if (tracklist == null || position == null) return null;
     const entry = entryAt(tracklist, position);
     return {
-      key: `${side}${position}`,
+      key: `t${position}`,
       artwork: entry?.coverPath ?? entry?.artworkPath ?? null,
       placeholder: entry?.artworkPath ?? null,
     };
   };
-  // An entry on both sides (two entries, Repeat All) or beside itself (one
-  // entry, Repeat All) needs another key there: the next one keeps its own,
-  // swiped to most.
-  const previousSlot = neighbour(previousPosition, previousPosition === nextPosition ? "p" : "t");
-  const nextSlot = neighbour(nextPosition, nextPosition === head ? "n" : "t");
+  const previousSlot = neighbour(previousPosition);
+  const nextSlot = neighbour(nextPosition);
 
   const onSwipe = (direction: SwipeDirection) => {
     const target = direction === "next" ? nextPosition : previousPosition;
     if (target == null || tracklistVersion == null) {
       // The tracklist changed under the finger: the covers go back.
-      dragX.set(0);
+      snapBack();
       return;
     }
+    const nextPage = pageIndex + (direction === "next" ? 1 : -1);
+    setPageIndex(nextPage);
+    restX.set(-nextPage * width);
     const slot = direction === "next" ? nextSlot : previousSlot;
-    if (slot != null) setHeld({ from: at, slot: { ...slot, key: `t${target}` } });
+    const entry = tracklist != null ? entryAt(tracklist, target) : null;
+    if (slot != null) {
+      setHeld({
+        fromHead: head,
+        fromTrackId: trackId,
+        fromVersion: tracklistVersion,
+        targetPosition: target,
+        targetTrackId: entry?.id ?? null,
+        slot,
+      });
+    }
+    const sameEntry = target === head;
     // A swipe picks the track beside, as a tap on it in the tracklist does, and
     // plays it: never a restart, as the Previous button does past the first seconds.
     act(async () => {
       try {
         await tapeMobileClient.activateTracklistEntry(tracklistVersion, target);
+        if (sameEntry) setHeld(null);
       } catch (error) {
         setHeld(null);
         throw error;
@@ -302,8 +330,9 @@ export default function NowPlaying({
     closeRef.current = shrinkAndClose;
   });
 
-  const { gesture, dragX } = usePlayerSwipes({
+  const { gesture, scrollX, restX, snapBack } = usePlayerSwipes({
     pageWidth: width,
+    pageIndex,
     dragY,
     hasPrevious: previousPosition != null && held == null,
     hasNext: nextPosition != null && held == null,
@@ -311,10 +340,6 @@ export default function NowPlaying({
     onSwipe,
     onClose: shrinkAndClose,
   });
-  // The covers settle back to the middle once the swiped-in one is the held one.
-  useLayoutEffect(() => {
-    if (held != null) dragX.set(0);
-  }, [held, dragX]);
 
   // The cover spans the screen, edge to edge, always, and is square where
   // the screen is high enough (the phones of today are); on a lower one the
@@ -426,7 +451,8 @@ export default function NowPlaying({
             {hasTrack && landed ? (
               <Animated.View style={pagerStyle}>
               <CoverPager
-                dragX={dragX}
+                scrollX={scrollX}
+                pageIndex={pageIndex}
                 width={width}
                 height={coverHeight}
                 previous={held == null ? previousSlot : null}
@@ -561,13 +587,15 @@ function PageLink({
 type Slot = { key: string; artwork: string | null; placeholder: string | null };
 
 /**
- * The previous, current and next covers side by side, the current one in the
- * middle of the page; `dragX` slides them with the finger. A missing
- * neighbour (`null`) leaves its page empty. A cover that changes place keeps
- * its image: its key goes with it.
+ * The previous, current and next covers in a 3-slot virtual ring around
+ * `pageIndex`; `scrollX` slides them cumulatively with the finger. When
+ * `pageIndex` increments or decrements on a swipe, the swiped-in cover keeps
+ * its exact ring slot, React key, and GPU translateX (0) with zero native view
+ * mutations or non-atomic drag resets.
  */
 function CoverPager({
-  dragX,
+  scrollX,
+  pageIndex,
   width,
   height,
   previous,
@@ -575,7 +603,8 @@ function CoverPager({
   next,
   onCurrentDisplay,
 }: {
-  dragX: SharedValue<number>;
+  scrollX: SharedValue<number>;
+  pageIndex: number;
   width: number;
   height: number;
   previous: Slot | null;
@@ -584,30 +613,70 @@ function CoverPager({
   /** The current cover is on screen, or could not be. */
   onCurrentDisplay: () => void;
 }) {
-  const style = useAnimatedStyle(() => ({ transform: [{ translateX: dragX.get() }] }));
+  const ring: { index: number; slot: Slot | null; isCurrent: boolean }[] = new Array(3);
+  const entries: [number, Slot | null, boolean][] = [
+    [pageIndex - 1, previous, false],
+    [pageIndex, current, true],
+    [pageIndex + 1, next, false],
+  ];
+  for (const [index, slot, isCurrent] of entries) {
+    ring[((index % 3) + 3) % 3] = { index, slot, isCurrent };
+  }
   return (
     <View style={{ width, height, overflow: "hidden" }}>
-      <Animated.View style={[{ width: width * 3, height, left: -width, flexDirection: "row" }, style]}>
-        {[previous, current, next].map((slot, i) => (
-          <View key={slot?.key ?? `empty${i}`} style={{ width, height }}>
-            {slot ? (
-              <Cover
-                artwork={slot.artwork}
-                placeholder={slot.placeholder}
-                width={width}
-                height={height}
-                onDisplay={i === 1 ? onCurrentDisplay : undefined}
-              />
-            ) : null}
-          </View>
-        ))}
-      </Animated.View>
+      {ring.map((item, ringId) => (
+        <CoverSlot
+          key={ringId}
+          index={item.index}
+          scrollX={scrollX}
+          width={width}
+          height={height}
+          slot={item.slot}
+          onDisplay={item.isCurrent ? onCurrentDisplay : undefined}
+        />
+      ))}
     </View>
   );
 }
 
+function CoverSlot({
+  index,
+  scrollX,
+  width,
+  height,
+  slot,
+  onDisplay,
+}: {
+  index: number;
+  scrollX: SharedValue<number>;
+  width: number;
+  height: number;
+  slot: Slot | null;
+  onDisplay?: () => void;
+}) {
+  const styles = useStyles();
+  const style = useAnimatedStyle(
+    () => ({ transform: [{ translateX: index * width + scrollX.get() }] }),
+    [index, width],
+  );
+  return (
+    <Animated.View style={[styles.coverSlot, { width, height }, style]}>
+      {slot ? (
+        <Cover
+          key={slot.key}
+          artwork={slot.artwork}
+          placeholder={slot.placeholder}
+          width={width}
+          height={height}
+          onDisplay={onDisplay}
+        />
+      ) : null}
+    </Animated.View>
+  );
+}
+
 /** A cover across its page: its top shows, its bottom is cut where the page is not as high. */
-function Cover({
+const Cover = React.memo(function Cover({
   artwork,
   placeholder,
   width,
@@ -622,14 +691,31 @@ function Cover({
 }) {
   const colors = useColors();
   const styles = useStyles();
-  return artwork ? (
+  // Latch `placeholder` per `artwork` URI so transitioning from a tracklist
+  // neighbour (64px thumb) to the active player (256px thumb) does not change
+  // `placeholder` on an already-decoded cover and trigger an expo-image reload.
+  const [latched, setLatched] = useState({ artwork, placeholder });
+  if (latched.artwork !== artwork) {
+    setLatched({ artwork, placeholder });
+  }
+  const stablePlaceholder = latched.artwork === artwork ? latched.placeholder : placeholder;
+  const source = useMemo(() => (artwork ? { uri: imageUri(artwork) } : undefined), [artwork]);
+  const placeholderSource = useMemo(
+    () =>
+      stablePlaceholder && stablePlaceholder !== artwork
+        ? { uri: imageUri(stablePlaceholder) }
+        : undefined,
+    [stablePlaceholder, artwork],
+  );
+  return source ? (
     <Image
       accessibilityIgnoresInvertColors
-      source={{ uri: imageUri(artwork) }}
-      placeholder={placeholder && placeholder !== artwork ? { uri: imageUri(placeholder) } : undefined}
+      source={source}
+      placeholder={placeholderSource}
       placeholderContentFit="cover"
       contentFit="cover"
       contentPosition="top"
+      cachePolicy="memory-disk"
       onDisplay={onDisplay}
       // A cover that cannot load leaves its square: what flew in goes all the same.
       onError={onDisplay}
@@ -640,7 +726,7 @@ function Cover({
       <SharedIcon name="waveform" size={height / 3} color={colors.faint} />
     </View>
   );
-}
+});
 
 const useStyles = makeStyles((colors) => ({
   screen: { flex: 1 },
@@ -663,6 +749,11 @@ const useStyles = makeStyles((colors) => ({
   // The seek bar's touch area is empty over its thumb: the room above the
   // text matches what is seen under it.
   lower: { flex: 1, paddingHorizontal: 24, paddingTop: TEXT_ROOM + SEEK_INSET, gap: TEXT_ROOM },
+  coverSlot: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+  },
   cover: {
     backgroundColor: colors.raised,
     alignItems: "center",

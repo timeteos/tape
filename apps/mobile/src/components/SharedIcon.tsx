@@ -1,5 +1,6 @@
+import React from "react";
 import type { ColorValue } from "react-native";
-import { SvgXml } from "react-native-svg";
+import { parse, SvgAst } from "react-native-svg";
 import { useColors } from "./theme";
 
 // Both platforms render these files. Do not copy paths into JSX.
@@ -43,7 +44,18 @@ const icons = {
 
 export type SharedIconName = keyof typeof icons;
 
-export default function SharedIcon({
+const parsedIcons = new Map<SharedIconName, ReturnType<typeof parse>>();
+
+function getIconAst(name: SharedIconName) {
+  let ast = parsedIcons.get(name);
+  if (ast === undefined) {
+    ast = parse(icons[name]);
+    parsedIcons.set(name, ast);
+  }
+  return ast;
+}
+
+const SharedIcon = React.memo(function SharedIcon({
   name,
   size = 20,
   color,
@@ -53,5 +65,8 @@ export default function SharedIcon({
   color?: ColorValue;
 }) {
   const colors = useColors();
-  return <SvgXml xml={icons[name]} width={size} height={size} color={color ?? colors.text} />;
-}
+  const ast = getIconAst(name);
+  return <SvgAst ast={ast} override={{ width: size, height: size, color: color ?? colors.text }} />;
+});
+
+export default SharedIcon;

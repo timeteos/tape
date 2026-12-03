@@ -3,10 +3,12 @@ import { ActivityIndicator, BackHandler, StyleSheet, View } from "react-native";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 
+import { act } from "@/src/components/Downloads";
 import type { CatalogPageTarget } from "@/src/components/CatalogPage";
 import NowPlaying from "@/src/components/NowPlaying";
 import type { PlayerBarFrame } from "@/src/components/PlayerBar";
 import Tracklist from "@/src/components/Tracklist";
+import { tapeMobileClient } from "@/src/tape/client";
 import { useApp } from "@/src/tape/useAppSnapshot";
 import { makeStyles, useColors } from "@/src/components/theme";
 
@@ -48,6 +50,10 @@ export default function NowPlayingScreen() {
   const showTracklist = useCallback(
     (shown: boolean) => {
       setTracklist(shown);
+      if (!shown) {
+        // Re-center the tracklist page on the current track after scrolling Tracklist.
+        act(() => tapeMobileClient.readTracklistPage(null));
+      }
       if (shown && !laidOut.current) {
         setTracklistMounted(true);
         fadeOnLayout.current = true;

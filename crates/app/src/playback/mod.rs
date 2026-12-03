@@ -480,15 +480,28 @@ pub(crate) async fn publish_loop(
             page = next_page;
             tracklist_dirty = true;
         }
-        match player_view_model(&state, &snapshot, &mut cached, importer.as_ref()).await {
+        let needs_tracklist = tracklist_dirty || version != snapshot.version;
+        let (player_res, tracklist_res) = if needs_tracklist {
+            let (player, tracklist) = tokio::join!(
+                player_view_model(&state, &snapshot, &mut cached, importer.as_ref()),
+                tracklist_view_model(&state, page),
+            );
+            (player, Some(tracklist))
+        } else {
+            (
+                player_view_model(&state, &snapshot, &mut cached, importer.as_ref()).await,
+                None,
+            )
+        };
+        match player_res {
             Ok(player) => state.publish_player(player),
             Err(error) => {
                 state.publish_last_error(error);
                 cached = None;
             }
         }
-        if tracklist_dirty || version != snapshot.version {
-            match tracklist_view_model(&state, page).await {
+        if let Some(res) = tracklist_res {
+            match res {
                 Ok(Some((raw, tracklist))) => {
                     state.tracklist.update(|view| {
                         let replacement = view.replacement;
