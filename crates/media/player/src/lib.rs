@@ -135,7 +135,7 @@ pub enum Command {
     PlayTrack(TrackId),
     PlayNext(Vec<TrackId>),
     AddToQueue(Vec<TrackId>),
-    Jump(usize),
+    Jump { position: usize, play: bool },
     Swap(usize, usize),
     Remove(usize),
     /// Clear upcoming manually queued entries without changing playback.

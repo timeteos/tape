@@ -130,10 +130,14 @@ impl PlaybackRequest {
                     position_ms,
                 });
             }
-            PlaybackCommand::ActivateTracklistEntry { version, position } => {
+            PlaybackCommand::ActivateTracklistEntry {
+                version,
+                position,
+                play,
+            } => {
                 return Some(Self::TracklistCommand {
                     version,
-                    command: Command::Jump(position),
+                    command: Command::Jump { position, play },
                 });
             }
             PlaybackCommand::SwapTracklistEntries {

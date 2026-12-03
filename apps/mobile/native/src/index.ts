@@ -187,8 +187,9 @@ export async function readTracklistPage(start: number | null): Promise<void> {
 export async function activateTracklistEntry(
   version: TracklistVersion,
   position: number,
+  play = true,
 ): Promise<void> {
-  await dispatchPlayback({ kind: "activateTracklistEntry", version, position });
+  await dispatchPlayback({ kind: "activateTracklistEntry", version, position, play });
 }
 
 /** Exchange two non-current entries at `version`. */

@@ -47,8 +47,10 @@ const TITLES_HEIGHT = TITLE_LINE + TITLES_GAP + BYLINE_LINE;
  * album and the seek bar's thumb: the text in the middle.
  */
 const TEXT_ROOM = 24;
-/** What the titles, seek bar and transport need under the cover. */
-const LOWER_MIN = TEXT_ROOM + SEEK_INSET + TITLES_HEIGHT + TEXT_ROOM + SEEK_HEIGHT + TRANSPORT_HEIGHT;
+const MIN_PAD_TOP = 12;
+const MIN_GAP = 4;
+/** The fixed heights under the cover, excluding the adaptive padding around titles. */
+const LOWER_CONTENT = TITLES_HEIGHT + SEEK_HEIGHT + TRANSPORT_HEIGHT;
 /** How long the swiped-in cover stays when the core's update does not come. */
 const HOLD_MS = 2000;
 /** How long the page takes to grow out of the player above the tab bar, or back into it. */
@@ -205,11 +207,11 @@ export default function NowPlaying({
       });
     }
     const sameEntry = target === head;
-    // A swipe picks the track beside, as a tap on it in the tracklist does, and
-    // plays it: never a restart, as the Previous button does past the first seconds.
+    // A swipe picks the track beside without restarting (unlike Previous past
+    // the first seconds) and preserves paused state when music is paused.
     act(async () => {
       try {
-        await tapeMobileClient.activateTracklistEntry(tracklistVersion, target);
+        await tapeMobileClient.activateTracklistEntry(tracklistVersion, target, false);
         if (sameEntry) setHeld(null);
       } catch (error) {
         setHeld(null);
@@ -341,12 +343,21 @@ export default function NowPlaying({
     onClose: shrinkAndClose,
   });
 
-  // The cover spans the screen, edge to edge, always, and is square where
-  // the screen is high enough (the phones of today are); on a lower one the
-  // rest would not fit under it, and it is cut at its bottom.
-  const coverHeight = Math.round(
-    Math.max(160, Math.min(width, (pageHeight ?? Infinity) - edges.top - edges.bottom - PLAYER_TOP_HEIGHT - LOWER_MIN)),
+  // The cover is always square so square artwork is never cropped. It spans
+  // edge-to-edge whenever the screen fits the lower controls (tightening the
+  // vertical room around the titles first on compact phones); on very short
+  // screens the square shrinks and centers horizontally.
+  const available = (pageHeight ?? Infinity) - edges.top - edges.bottom - PLAYER_TOP_HEIGHT;
+  const extraForTitles = available - width - LOWER_CONTENT;
+  const lowerGap = Math.max(MIN_GAP, Math.min(TEXT_ROOM, Math.floor((extraForTitles - SEEK_INSET) / 2)));
+  const lowerPaddingTop = Math.max(
+    MIN_PAD_TOP,
+    Math.min(TEXT_ROOM + SEEK_INSET, extraForTitles - lowerGap),
   );
+  const coverSize = Math.round(
+    Math.max(160, Math.min(width, available - LOWER_CONTENT - MIN_PAD_TOP - MIN_GAP)),
+  );
+  const coverHeight = coverSize;
 
   // Where the page starts: its top on the bar's, or under the screen.
   const from = frame != null && origin != null ? frame.bar.y - origin.y : (pageHeight ?? windowHeight);
@@ -384,16 +395,15 @@ export default function NowPlaying({
     opacity: interpolate(grow.get(), [0, 0.3], [1, 0], "clamp"),
   }));
   // While the page grows, a copy of the cover flies from the bar's artwork;
-  // the real one shows once it has landed. Square in the bar, it is cut at
-  // its bottom as it lands, as the cover is.
+  // the real one shows once it has landed.
   const flight =
     frame != null && origin != null
       ? {
           fromX: frame.artwork.x - origin.x,
           fromY: frame.artwork.y - frame.bar.y,
-          toX: edges.left,
+          toX: edges.left + (width - coverSize) / 2,
           toY: edges.top + PLAYER_TOP_HEIGHT,
-          fromScale: frame.artwork.width / width,
+          fromScale: frame.artwork.width / coverSize,
         }
       : null;
   const pagerStyle = useAnimatedStyle(() => ({
@@ -405,7 +415,7 @@ export default function NowPlaying({
     const scale = flight.fromScale + (1 - flight.fromScale) * g;
     return {
       opacity: g < 1 || covered.get() === 0 ? 1 : 0,
-      height: width + (coverHeight - width) * g,
+      height: coverSize,
       borderRadius: (BAR_ARTWORK_RADIUS / flight.fromScale) * (1 - g),
       transform: [
         { translateX: flight.fromX + (flight.toX - flight.fromX) * g },
@@ -478,7 +488,7 @@ export default function NowPlaying({
         </GestureDetector>
 
         {hasTrack ? (
-          <Animated.View style={[styles.lower, contentStyle]}>
+          <Animated.View style={[styles.lower, { paddingTop: lowerPaddingTop, gap: lowerGap }, contentStyle]}>
             <View style={styles.titles}>
               {/* Cut where it is too long; a tap makes it go by. */}
               <MarqueeText text={player.title} lineHeight={TITLE_LINE} style={styles.title} />
@@ -541,11 +551,11 @@ export default function NowPlaying({
         {flight != null && hasTrack ? (
           <Animated.View
             pointerEvents="none"
-            style={[styles.flight, { width }, flightStyle]}
+            style={[styles.flight, { width: coverSize }, flightStyle]}
           >
             {player.artworkPath ? (
               // React Native's image, as the bar's: its decoded artwork is there.
-              <NativeImage source={{ uri: imageUri(player.artworkPath) }} style={{ width, height: width }} />
+              <NativeImage source={{ uri: imageUri(player.artworkPath) }} style={{ width: coverSize, height: coverSize }} />
             ) : null}
           </Animated.View>
         ) : null}
@@ -655,10 +665,9 @@ function CoverSlot({
   onDisplay?: () => void;
 }) {
   const styles = useStyles();
-  const style = useAnimatedStyle(
-    () => ({ transform: [{ translateX: index * width + scrollX.get() }] }),
-    [index, width],
-  );
+  const style = useAnimatedStyle(() => ({
+    transform: [{ translateX: index * width + scrollX.get() }],
+  }));
   return (
     <Animated.View style={[styles.coverSlot, { width, height }, style]}>
       {slot ? (
@@ -666,8 +675,7 @@ function CoverSlot({
           key={slot.key}
           artwork={slot.artwork}
           placeholder={slot.placeholder}
-          width={width}
-          height={height}
+          size={height}
           onDisplay={onDisplay}
         />
       ) : null}
@@ -675,18 +683,16 @@ function CoverSlot({
   );
 }
 
-/** A cover across its page: its top shows, its bottom is cut where the page is not as high. */
+/** A square cover across its page: never crops square artwork. */
 const Cover = React.memo(function Cover({
   artwork,
   placeholder,
-  width,
-  height,
+  size,
   onDisplay,
 }: {
   artwork: string | null;
   placeholder: string | null;
-  width: number;
-  height: number;
+  size: number;
   onDisplay?: () => void;
 }) {
   const colors = useColors();
@@ -714,16 +720,16 @@ const Cover = React.memo(function Cover({
       placeholder={placeholderSource}
       placeholderContentFit="cover"
       contentFit="cover"
-      contentPosition="top"
+      contentPosition="center"
       cachePolicy="memory-disk"
       onDisplay={onDisplay}
       // A cover that cannot load leaves its square: what flew in goes all the same.
       onError={onDisplay}
-      style={[styles.cover, { width, height }]}
+      style={[styles.cover, { width: size, height: size }]}
     />
   ) : (
-    <View accessible={false} style={[styles.cover, { width, height }]}>
-      <SharedIcon name="waveform" size={height / 3} color={colors.faint} />
+    <View accessible={false} style={[styles.cover, { width: size, height: size }]}>
+      <SharedIcon name="waveform" size={size / 3} color={colors.faint} />
     </View>
   );
 });
@@ -748,11 +754,12 @@ const useStyles = makeStyles((colors) => ({
   // At a fixed place under the cover; what room is left goes above the transport.
   // The seek bar's touch area is empty over its thumb: the room above the
   // text matches what is seen under it.
-  lower: { flex: 1, paddingHorizontal: 24, paddingTop: TEXT_ROOM + SEEK_INSET, gap: TEXT_ROOM },
+  lower: { flex: 1, paddingHorizontal: 24 },
   coverSlot: {
     position: "absolute",
     top: 0,
     left: 0,
+    alignItems: "center",
   },
   cover: {
     backgroundColor: colors.raised,

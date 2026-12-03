@@ -64,6 +64,8 @@ export function usePlayerSwipes({
 } {
   const scrollX = useSharedValue(0);
   const restX = useSharedValue(0);
+  const beginX = useSharedValue(0);
+  const beginY = useSharedValue(0);
   const startX = useSharedValue(0);
   const startY = useSharedValue(0);
   const axis = useSharedValue(AXIS_NONE);
@@ -86,11 +88,20 @@ export function usePlayerSwipes({
     enabled,
     activeOffsetX: [-12, 12],
     activeOffsetY: [-12, 12],
+    onBegin: (event) => {
+      "worklet";
+      beginX.set(event.absoluteX);
+      beginY.set(event.absoluteY);
+    },
     // Only a drag takes the covers from a running animation: a tap neither
     // activates the pan nor ends it, and would leave them where it stopped them.
-    onActivate: () => {
+    onActivate: (event) => {
       "worklet";
-      axis.set(AXIS_NONE);
+      // Android PanGestureHandler resets translationX/Y to (0, 0) on activate;
+      // use the travel since onBegin so horizontal swipes lock to AXIS_X immediately.
+      const dx = Math.abs(event.absoluteX - beginX.get());
+      const dy = Math.abs(event.absoluteY - beginY.get());
+      axis.set(dx === 0 && dy === 0 ? AXIS_NONE : dx > dy ? AXIS_X : AXIS_Y);
       cancelAnimation(scrollX);
       cancelAnimation(dragY);
       startX.set(scrollX.get());
@@ -99,9 +110,10 @@ export function usePlayerSwipes({
     onUpdate: (event) => {
       "worklet";
       if (axis.get() === AXIS_NONE) {
-        axis.set(
-          Math.abs(event.translationX) > Math.abs(event.translationY) ? AXIS_X : AXIS_Y,
-        );
+        const dx = Math.abs(event.translationX);
+        const dy = Math.abs(event.translationY);
+        if (dx === 0 && dy === 0) return;
+        axis.set(dx > dy ? AXIS_X : AXIS_Y);
       }
       if (axis.get() === AXIS_X) {
         const base = restX.get();

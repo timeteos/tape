@@ -3336,6 +3336,7 @@ fn next_previous_and_seek_go_through() {
             crate::PlaybackCommand::ActivateTracklistEntry {
                 version: back_list.version,
                 position: 1,
+                play: true,
             },
         ))
         .unwrap();
@@ -3481,6 +3482,7 @@ fn activating_a_queued_entry_moves_head_without_reordering() {
         crate::AppCommand::Playback(crate::PlaybackCommand::ActivateTracklistEntry {
             version: tracklist_version(&view),
             position: 2,
+            play: true,
         }),
     );
     until("the queued track", || {
@@ -3499,6 +3501,7 @@ fn activating_a_queued_entry_moves_head_without_reordering() {
         crate::AppCommand::Playback(crate::PlaybackCommand::ActivateTracklistEntry {
             version: after.version,
             position: 99,
+            play: true,
         }),
     );
     std::thread::sleep(Duration::from_millis(300));
@@ -6553,6 +6556,7 @@ fn cancelling_replacement_keeps_the_list_and_internal_clicks_need_no_prompt() {
         crate::AppCommand::Playback(crate::PlaybackCommand::ActivateTracklistEntry {
             version: cancelled.version,
             position: 2,
+            play: true,
         }),
     );
     let last = wait_for(view.views.tracklist.updates.clone(), |t| t.head == Some(2));
@@ -6665,6 +6669,7 @@ fn restarting_restores_the_tracklist_and_waits_for_user_play() {
         crate::AppCommand::Playback(crate::PlaybackCommand::ActivateTracklistEntry {
             version: tracklist_version(&view),
             position: 1,
+            play: true,
         }),
     );
     let saved = wait_for(view.views.tracklist.updates.clone(), |t| t.head == Some(1));

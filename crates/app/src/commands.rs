@@ -229,6 +229,7 @@ pub enum PlaybackCommand {
     ActivateTracklistEntry {
         version: crate::TracklistVersion,
         position: usize,
+        play: bool,
     },
     /// Swap two non-current entries on the tracklist.
     SwapTracklistEntries {

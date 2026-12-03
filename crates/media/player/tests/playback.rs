@@ -660,13 +660,36 @@ async fn an_explicit_play_of_the_playing_track_starts_it_over() {
 
     rig.advance(400).await;
     let head = rig.playback.tracklist(|l| l.head().unwrap()).await;
-    rig.command(Command::Jump(head)).await;
+    rig.command(Command::Jump { position: head, play: true }).await;
     assert_eq!(rig.sim.position_ms(), 0);
 
     // Next does not restart: it moves.
     rig.advance(400).await;
     rig.command(Command::Next).await;
     assert_ne!(rig.current().await, Some(t(2)));
+}
+
+#[tokio::test]
+async fn jump_without_play_preserves_paused_state() {
+    let rig = started(3).await;
+    rig.command(Command::Pause).await;
+    assert_eq!(rig.sim.state(), PlayerState::Paused);
+
+    rig.command(Command::Jump {
+        position: 1,
+        play: false,
+    })
+    .await;
+    assert_eq!(rig.current().await, Some(t(2)));
+    assert_eq!(rig.sim.state(), PlayerState::Paused);
+
+    rig.command(Command::Jump {
+        position: 0,
+        play: false,
+    })
+    .await;
+    assert_eq!(rig.current().await, Some(t(1)));
+    assert_eq!(rig.sim.state(), PlayerState::Paused);
 }
 
 /// Starts a list of tracks 1 to `n`, to play through.
@@ -1298,7 +1321,7 @@ async fn starting_the_playing_track_over_says_started_again() {
 
     // A jump to the head (a click on the entry playing).
     let head = rig.playback.tracklist(|l| l.head().unwrap()).await;
-    rig.command(Command::Jump(head)).await;
+    rig.command(Command::Jump { position: head, play: true }).await;
     assert_eq!(
         rig.track_events(),
         vec![PlaybackEvent::Started {

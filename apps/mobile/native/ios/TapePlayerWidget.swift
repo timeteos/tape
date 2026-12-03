@@ -78,7 +78,7 @@ private struct SmallPlayerView: View {
         if let state { ToggleButton(isPlaying: state.isPlaying) }
       }
       Spacer(minLength: 0)
-      TrackText(state: state, titleLines: 2)
+      TrackText(state: state, titleLines: 1)
     }
     .padding(16)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -94,8 +94,8 @@ private struct MediumPlayerView: View {
     HStack(alignment: .center, spacing: 14) {
       ArtworkView(data: state?.artworkData, size: 126)
       VStack(alignment: .leading, spacing: 0) {
-        TrackText(state: state, titleLines: 2)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        TrackText(state: state, titleLines: 1)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         // Nothing to play: no buttons, a tap opens the app.
         if let state {
           HStack(spacing: 0) {

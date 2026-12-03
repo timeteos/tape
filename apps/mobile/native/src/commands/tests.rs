@@ -574,6 +574,7 @@ fn the_bridge_pages_and_edits_playback_by_absolute_tracklist_position() {
         PlaybackBridgeCommand::ActivateTracklistEntry {
             version: removed.version,
             position: 250,
+            play: true,
         },
     );
     let activated_queue = wait_for_tracklist("activate queued entry", &|list| {

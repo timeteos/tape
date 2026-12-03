@@ -130,6 +130,7 @@ pub enum PlaybackBridgeCommand {
         #[cfg_attr(test, ts(type = "TracklistVersion"))]
         version: TracklistVersion,
         position: u32,
+        play: bool,
     },
     SwapTracklistEntries {
         #[cfg_attr(test, ts(type = "TracklistVersion"))]
@@ -316,12 +317,15 @@ impl MobileBridge {
             ReadTracklistPage { start } => PlaybackCommand::ReadTracklistPage {
                 start: start.map(|index| index as usize),
             },
-            ActivateTracklistEntry { version, position } => {
-                PlaybackCommand::ActivateTracklistEntry {
-                    version,
-                    position: position as usize,
-                }
-            }
+            ActivateTracklistEntry {
+                version,
+                position,
+                play,
+            } => PlaybackCommand::ActivateTracklistEntry {
+                version,
+                position: position as usize,
+                play,
+            },
             SwapTracklistEntries {
                 version,
                 first,

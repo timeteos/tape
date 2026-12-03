@@ -587,7 +587,11 @@ impl TapeRoot {
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.dispatch(AppCommand::Playback(
-                    PlaybackCommand::ActivateTracklistEntry { version, position },
+                    PlaybackCommand::ActivateTracklistEntry {
+                        version,
+                        position,
+                        play: true,
+                    },
                 ));
                 cx.notify();
             }))

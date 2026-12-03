@@ -356,7 +356,7 @@ impl Playback {
                         command,
                         Command::Play
                             | Command::Toggle
-                            | Command::Jump(_)
+                            | Command::Jump { .. }
                             | Command::Next
                             | Command::Previous
                     )))
@@ -914,16 +914,20 @@ impl Inner {
         }
         let before = core.playing;
         self.window(core, false).await;
-        if play && core.playing.is_some() {
+        if core.playing.is_some() {
             if core.playing == before {
                 // The same entry (a jump to the head): start it over.
                 Self::seek(core, 0);
-                self.emit_restart(core);
+                if play {
+                    self.emit_restart(core);
+                }
             }
-            if let Some(player) = core.player.as_mut() {
-                player.play();
+            if play {
+                if let Some(player) = core.player.as_mut() {
+                    player.play();
+                }
+                self.set_status(core, PlayerState::Playing);
             }
-            self.set_status(core, PlayerState::Playing);
         }
     }
 
@@ -1027,9 +1031,9 @@ impl Inner {
                 core.tracklist.play_record(id, Occurrence { track, id });
                 self.start(core, true).await;
             }
-            Command::Jump(position) => {
+            Command::Jump { position, play } => {
                 if core.tracklist.jump(position).is_some() {
-                    self.start(core, true).await;
+                    self.start(core, play).await;
                 }
             }
             Command::Next => {
