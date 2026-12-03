@@ -2,7 +2,7 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
   android:description="@string/tape_player_widget_description"
   android:initialLayout="@layout/tape_player_widget"
-  android:minHeight="72dp"
+  android:minHeight="80dp"
   android:minWidth="250dp"
   android:previewLayout="@layout/tape_player_widget"
   android:resizeMode="horizontal|vertical"

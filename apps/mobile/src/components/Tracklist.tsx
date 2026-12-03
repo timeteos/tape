@@ -388,7 +388,7 @@ export default function Tracklist({
 
   const onPlay = useCallback(
     (version: TracklistVersion, position: number) =>
-      act(() => tapeMobileClient.activateTracklistEntry(version, position)),
+      act(() => tapeMobileClient.activateTracklistEntry(version, position, true)),
     [],
   );
   const onSwap = useCallback(

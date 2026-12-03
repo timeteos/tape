@@ -914,20 +914,16 @@ impl Inner {
         }
         let before = core.playing;
         self.window(core, false).await;
-        if core.playing.is_some() {
+        if play && core.playing.is_some() {
             if core.playing == before {
                 // The same entry (a jump to the head): start it over.
                 Self::seek(core, 0);
-                if play {
-                    self.emit_restart(core);
-                }
+                self.emit_restart(core);
             }
-            if play {
-                if let Some(player) = core.player.as_mut() {
-                    player.play();
-                }
-                self.set_status(core, PlayerState::Playing);
+            if let Some(player) = core.player.as_mut() {
+                player.play();
             }
+            self.set_status(core, PlayerState::Playing);
         }
     }
 

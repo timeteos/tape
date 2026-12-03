@@ -97,7 +97,7 @@ state currently shown on screen:
   - `PlaybackCommand::Play { version, order }` (dropped on Home, checked when the controller
     captures the view's query before queueing to the playback worker)
 - **Requires `TracklistVersion`:**
-  - `PlaybackCommand::ActivateTracklistEntry { version, position }`
+  - `PlaybackCommand::ActivateTracklistEntry { version, position, play }`
   - `PlaybackCommand::SwapTracklistEntries { version, first, second }`
   - `PlaybackCommand::RemoveTracklistEntry { version, position }`
 - **Requires `PlayerVersion`:**

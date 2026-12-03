@@ -692,6 +692,25 @@ async fn jump_without_play_preserves_paused_state() {
     assert_eq!(rig.sim.state(), PlayerState::Paused);
 }
 
+#[tokio::test]
+async fn non_playing_jump_and_next_on_same_entry_do_not_restart() {
+    let rig = started(1).await;
+    rig.command(Command::SetRepeat(Repeat::All)).await;
+    rig.advance(400).await;
+
+    // Non-playing jump to the current head does not seek to 0 (ADR 0007).
+    rig.command(Command::Jump {
+        position: 0,
+        play: false,
+    })
+    .await;
+    assert_eq!(rig.sim.position_ms(), 400);
+
+    // Next wrapping onto the sole entry does not restart it either.
+    rig.command(Command::Next).await;
+    assert_eq!(rig.sim.position_ms(), 400);
+}
+
 /// Starts a list of tracks 1 to `n`, to play through.
 async fn started(n: u32) -> Rig {
     let rig = rig();
