@@ -57,6 +57,7 @@ fn track(title: &str, blob: u8) -> NewTrack {
         track_number: None,
         disc_number: None,
         year: None,
+        cover: None,
     }
 }
 

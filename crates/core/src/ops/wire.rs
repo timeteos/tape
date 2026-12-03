@@ -18,7 +18,11 @@ use std::fmt;
 
 use super::clock::{Clock, Timestamp};
 use super::ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
-use super::operation::{NewTrack, Operation, OperationKind, PlaySource, TrackField, TrackValue};
+use super::operation::{
+    Cover, MAX_DEVICES, MAX_OP_BYTES, NewTrack, Operation, OperationKind, PlaySource, TrackField,
+    TrackValue,
+};
+use super::position::MAX_POSITION_BYTES;
 use crate::{AlbumId, ArtistId};
 
 /// Size of the fields every operation starts with.
@@ -28,13 +32,17 @@ pub const HEADER_SIZE: usize = 21;
 pub enum EncodeError {
     TextTooLong(usize),
     TooManyDevices(usize),
+    OperationTooLarge(usize),
 }
 
 impl fmt::Display for EncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TextTooLong(len) => write!(f, "text of {len} bytes exceeds {}", u16::MAX),
-            Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {}", u16::MAX),
+            Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {MAX_DEVICES}"),
+            Self::OperationTooLarge(len) => {
+                write!(f, "operation of {len} bytes exceeds {MAX_OP_BYTES}")
+            }
         }
     }
 }
@@ -54,6 +62,8 @@ pub enum DecodeError {
     /// A clock whose devices are not strictly increasing or that has a zero
     /// sequence: a value `encode` never produces.
     NonCanonicalClock,
+    TooManyDevices(usize),
+    OperationTooLarge(usize),
 }
 
 impl fmt::Display for DecodeError {
@@ -67,25 +77,53 @@ impl fmt::Display for DecodeError {
             Self::NonCanonicalClock => {
                 f.write_str("clock entries are not in increasing order or have a zero sequence")
             }
+            Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {MAX_DEVICES}"),
+            Self::OperationTooLarge(len) => {
+                write!(f, "operation of {len} bytes exceeds {MAX_OP_BYTES}")
+            }
         }
     }
 }
 
 impl std::error::Error for DecodeError {}
 
-/// Encode one operation.
+/// Encode one operation (header + payload).
 pub fn encode(operation: &Operation) -> Result<Vec<u8>, EncodeError> {
     let mut encoder = Encoder::default();
     encoder.operation(operation)?;
     Ok(encoder.finish())
 }
 
-/// Decode one operation, which must span all of `bytes`.
+/// Decode one operation (header + payload), which must span all of `bytes`.
 pub fn decode(bytes: &[u8]) -> Result<Operation, DecodeError> {
     let mut decoder = Decoder::new(bytes);
     let operation = decoder.operation()?;
     decoder.finish()?;
     Ok(operation)
+}
+
+/// Encode only the kind-specific payload of an operation (without the 21-byte
+/// header, for storage alongside indexed `(device, sequence, timestamp, kind)`
+/// columns).
+pub fn encode_payload(kind: &OperationKind) -> Result<Vec<u8>, EncodeError> {
+    let mut encoder = Encoder::default();
+    encoder.payload(kind)?;
+    let bytes = encoder.finish();
+    if HEADER_SIZE + bytes.len() > MAX_OP_BYTES {
+        return Err(EncodeError::OperationTooLarge(HEADER_SIZE + bytes.len()));
+    }
+    Ok(bytes)
+}
+
+/// Decode only the kind-specific payload stored alongside its `kind_code`.
+pub fn decode_payload(code: u8, bytes: &[u8]) -> Result<OperationKind, DecodeError> {
+    if HEADER_SIZE + bytes.len() > MAX_OP_BYTES {
+        return Err(DecodeError::OperationTooLarge(HEADER_SIZE + bytes.len()));
+    }
+    let mut decoder = Decoder::new(bytes);
+    let kind = decoder.payload(code)?;
+    decoder.finish()?;
+    Ok(kind)
 }
 
 mod kind {
@@ -94,23 +132,22 @@ mod kind {
     pub const SET_TRACK_FIELD: u8 = 2;
     pub const CLEAR_TRACK_FIELD: u8 = 3;
     pub const DELETE_TRACK: u8 = 4;
-    pub const RECORD_LISTEN: u8 = 5;
-    pub const RECORD_LISTENING_TIME: u8 = 6;
-    pub const REGISTER_TAG: u8 = 7;
-    pub const RENAME_TAG: u8 = 8;
-    pub const DELETE_TAG: u8 = 9;
-    pub const ADD_TAG_TO_TRACK: u8 = 10;
-    pub const REMOVE_TAG_FROM_TRACK: u8 = 11;
-    pub const ADD_DEVICE: u8 = 12;
-    pub const DESCRIBE_DEVICE: u8 = 13;
-    pub const REMOVE_DEVICE: u8 = 14;
-    pub const INITIALIZE_DISCOVERY_SECRET: u8 = 15;
-    pub const ACQUIRED_FILE: u8 = 16;
-    pub const RELEASED_FILE: u8 = 17;
-    pub const MOVE_TRACK_IN_TAG: u8 = 18;
-    pub const SET_TAG_FIELD: u8 = 19;
-    pub const CLEAR_TAG_FIELD: u8 = 20;
-    pub const RECORD_PLAY_INTENT: u8 = 21;
+    pub const RECORD_PLAY: u8 = 5;
+    pub const REGISTER_TAG: u8 = 6;
+    pub const RENAME_TAG: u8 = 7;
+    pub const DELETE_TAG: u8 = 8;
+    pub const ADD_TAG_TO_TRACK: u8 = 9;
+    pub const REMOVE_TAG_FROM_TRACK: u8 = 10;
+    pub const ADD_DEVICE: u8 = 11;
+    pub const DESCRIBE_DEVICE: u8 = 12;
+    pub const REMOVE_DEVICE: u8 = 13;
+    pub const INITIALIZE_DISCOVERY_SECRET: u8 = 14;
+    pub const ACQUIRED_FILE: u8 = 15;
+    pub const RELEASED_FILE: u8 = 16;
+    pub const MOVE_TRACK_IN_TAG: u8 = 17;
+    pub const SET_TAG_FIELD: u8 = 18;
+    pub const CLEAR_TAG_FIELD: u8 = 19;
+    pub const RECORD_PLAY_INTENT: u8 = 20;
 }
 
 /// The byte that identifies an operation's kind in its encoding (the last
@@ -122,8 +159,7 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
         OperationKind::SetTrackField { .. } => kind::SET_TRACK_FIELD,
         OperationKind::ClearTrackField { .. } => kind::CLEAR_TRACK_FIELD,
         OperationKind::DeleteTrack { .. } => kind::DELETE_TRACK,
-        OperationKind::RecordListen { .. } => kind::RECORD_LISTEN,
-        OperationKind::RecordListeningTime { .. } => kind::RECORD_LISTENING_TIME,
+        OperationKind::RecordPlay { .. } => kind::RECORD_PLAY,
         OperationKind::RecordPlayIntent { .. } => kind::RECORD_PLAY_INTENT,
         OperationKind::RegisterTag { .. } => kind::REGISTER_TAG,
         OperationKind::RenameTag { .. } => kind::RENAME_TAG,
@@ -233,8 +269,10 @@ impl Encoder {
     }
 
     pub fn clock(&mut self, clock: &Clock) -> Result<(), EncodeError> {
-        let len =
-            u16::try_from(clock.len()).map_err(|_| EncodeError::TooManyDevices(clock.len()))?;
+        if clock.len() > MAX_DEVICES {
+            return Err(EncodeError::TooManyDevices(clock.len()));
+        }
+        let len = clock.len() as u16;
         self.bytes.extend_from_slice(&len.to_le_bytes());
         for (device, sequence) in clock.iter() {
             self.op_id(OpId::new(device, sequence));
@@ -263,6 +301,17 @@ impl Encoder {
         Ok(())
     }
 
+    fn option_cover(&mut self, cover: Option<Cover>) {
+        match cover {
+            None => self.u8(0),
+            Some(cover) => {
+                self.u8(1);
+                self.bytes.extend_from_slice(&cover.blob.0);
+                self.u64(cover.size);
+            }
+        }
+    }
+
     pub fn position(&mut self, position: &Position) {
         self.bytes
             .extend_from_slice(&(position.as_bytes().len() as u16).to_le_bytes());
@@ -270,15 +319,24 @@ impl Encoder {
     }
 
     pub fn operation(&mut self, operation: &Operation) -> Result<(), EncodeError> {
+        let start = self.bytes.len();
         self.op_id(operation.id);
         self.u64(operation.timestamp.0);
-        match &operation.kind {
+        self.u8(kind_code(&operation.kind));
+        self.payload(&operation.kind)?;
+        let len = self.bytes.len() - start;
+        if len > MAX_OP_BYTES {
+            return Err(EncodeError::OperationTooLarge(len));
+        }
+        Ok(())
+    }
+
+    fn payload(&mut self, kind: &OperationKind) -> Result<(), EncodeError> {
+        match kind {
             OperationKind::Observed { clock } => {
-                self.u8(kind::OBSERVED);
                 self.clock(clock)?;
             }
             OperationKind::RegisterTrack(track) => {
-                self.u8(kind::REGISTER_TRACK);
                 self.bytes.extend_from_slice(&track.blob.0);
                 self.u64(track.size);
                 self.u32(track.duration_seconds);
@@ -291,9 +349,9 @@ impl Encoder {
                 self.option_text(track.album_artist.as_deref())?;
                 self.option_text(track.artist_sort_name.as_deref())?;
                 self.option_text(track.album_artist_sort_name.as_deref())?;
+                self.option_cover(track.cover);
             }
             OperationKind::SetTrackField { track, value } => {
-                self.u8(kind::SET_TRACK_FIELD);
                 self.op_id(track.0);
                 self.u8(field_tag(value.field()));
                 match value {
@@ -313,39 +371,32 @@ impl Encoder {
                 }
             }
             OperationKind::ClearTrackField { track, field } => {
-                self.u8(kind::CLEAR_TRACK_FIELD);
                 self.op_id(track.0);
                 self.u8(field_tag(*field));
             }
             OperationKind::DeleteTrack { track } => {
-                self.u8(kind::DELETE_TRACK);
                 self.op_id(track.0);
             }
-            OperationKind::RecordListen { track, count } => {
-                self.u8(kind::RECORD_LISTEN);
+            OperationKind::RecordPlay {
+                track,
+                listens,
+                seconds,
+            } => {
                 self.op_id(track.0);
-                self.u32(*count);
-            }
-            OperationKind::RecordListeningTime { track, seconds } => {
-                self.u8(kind::RECORD_LISTENING_TIME);
-                self.op_id(track.0);
+                self.u32(*listens);
                 self.u32(*seconds);
             }
             OperationKind::RegisterTag { name } => {
-                self.u8(kind::REGISTER_TAG);
                 self.text(name)?;
             }
             OperationKind::RenameTag { tag, name } => {
-                self.u8(kind::RENAME_TAG);
                 self.op_id(tag.0);
                 self.text(name)?;
             }
             OperationKind::DeleteTag { tag } => {
-                self.u8(kind::DELETE_TAG);
                 self.op_id(tag.0);
             }
             OperationKind::SetTagField { tag, value } => {
-                self.u8(kind::SET_TAG_FIELD);
                 self.op_id(tag.0);
                 self.u8(tag_field_code(value.field()));
                 match value {
@@ -356,25 +407,21 @@ impl Encoder {
                     }
                 }
             }
-            OperationKind::RecordPlayIntent { source } => {
-                self.u8(kind::RECORD_PLAY_INTENT);
-                match source {
-                    PlaySource::Album(AlbumId(id)) => {
-                        self.u8(0);
-                        self.text(id)?;
-                    }
-                    PlaySource::Artist(ArtistId(id)) => {
-                        self.u8(1);
-                        self.text(id)?;
-                    }
-                    PlaySource::Tag(tag) => {
-                        self.u8(2);
-                        self.op_id(tag.0);
-                    }
+            OperationKind::RecordPlayIntent { source } => match source {
+                PlaySource::Album(AlbumId(id)) => {
+                    self.u8(0);
+                    self.text(id)?;
                 }
-            }
+                PlaySource::Artist(ArtistId(id)) => {
+                    self.u8(1);
+                    self.text(id)?;
+                }
+                PlaySource::Tag(tag) => {
+                    self.u8(2);
+                    self.op_id(tag.0);
+                }
+            },
             OperationKind::ClearTagField { tag, field } => {
-                self.u8(kind::CLEAR_TAG_FIELD);
                 self.op_id(tag.0);
                 self.u8(tag_field_code(*field));
             }
@@ -388,18 +435,15 @@ impl Encoder {
                 tag,
                 position,
             } => {
-                self.u8(kind_code(&operation.kind));
                 self.op_id(track.0);
                 self.op_id(tag.0);
                 self.position(position);
             }
             OperationKind::RemoveTagFromTrack { track, tag } => {
-                self.u8(kind::REMOVE_TAG_FROM_TRACK);
                 self.op_id(track.0);
                 self.op_id(tag.0);
             }
             OperationKind::AddDevice { device, key, name } => {
-                self.u8(kind::ADD_DEVICE);
                 self.u64(device.0);
                 self.bytes.extend_from_slice(&key.0);
                 self.text(name)?;
@@ -409,25 +453,17 @@ impl Encoder {
                 name,
                 platform,
             } => {
-                self.u8(kind::DESCRIBE_DEVICE);
                 self.u64(device.0);
                 self.text(name)?;
                 self.u8(*platform as u8);
             }
             OperationKind::RemoveDevice { device } => {
-                self.u8(kind::REMOVE_DEVICE);
                 self.u64(device.0);
             }
             OperationKind::InitializeDiscoverySecret { secret } => {
-                self.u8(kind::INITIALIZE_DISCOVERY_SECRET);
                 self.bytes.extend_from_slice(&secret.0);
             }
-            OperationKind::AcquiredFile { blob } => {
-                self.u8(kind::ACQUIRED_FILE);
-                self.bytes.extend_from_slice(&blob.0);
-            }
-            OperationKind::ReleasedFile { blob } => {
-                self.u8(kind::RELEASED_FILE);
+            OperationKind::AcquiredFile { blob } | OperationKind::ReleasedFile { blob } => {
                 self.bytes.extend_from_slice(&blob.0);
             }
         }
@@ -513,7 +549,10 @@ impl<'a> Decoder<'a> {
     }
 
     pub fn clock(&mut self) -> Result<Clock, DecodeError> {
-        let len = u16::from_le_bytes(self.take()?);
+        let len = usize::from(u16::from_le_bytes(self.take()?));
+        if len > MAX_DEVICES {
+            return Err(DecodeError::TooManyDevices(len));
+        }
         let mut clock = Clock::new();
         let mut previous: Option<DeviceId> = None;
         for _ in 0..len {
@@ -555,14 +594,39 @@ impl<'a> Decoder<'a> {
 
     pub fn position(&mut self) -> Result<Position, DecodeError> {
         let len = u16::from_le_bytes(self.take()?) as usize;
+        if len > MAX_POSITION_BYTES {
+            return Err(DecodeError::InvalidPosition);
+        }
         Position::from_bytes(self.take_slice(len)?.to_vec())
             .map_err(|_| DecodeError::InvalidPosition)
     }
 
+    fn cover(&mut self) -> Result<Cover, DecodeError> {
+        Ok(Cover {
+            blob: self.blob()?,
+            size: self.u64()?,
+        })
+    }
+
     pub fn operation(&mut self) -> Result<Operation, DecodeError> {
+        let start = self.bytes.len();
         let id = self.op_id()?;
         let timestamp = Timestamp(self.u64()?);
-        let kind = match self.u8()? {
+        let code = self.u8()?;
+        let kind = self.payload(code)?;
+        let len = start - self.bytes.len();
+        if len > MAX_OP_BYTES {
+            return Err(DecodeError::OperationTooLarge(len));
+        }
+        Ok(Operation {
+            id,
+            timestamp,
+            kind,
+        })
+    }
+
+    fn payload(&mut self, code: u8) -> Result<OperationKind, DecodeError> {
+        let kind = match code {
             kind::OBSERVED => OperationKind::Observed {
                 clock: self.clock()?,
             },
@@ -586,6 +650,7 @@ impl<'a> Decoder<'a> {
                     track_number,
                     disc_number,
                     year,
+                    cover: self.option(Self::cover)?,
                 })
             }
             kind::SET_TRACK_FIELD => {
@@ -616,12 +681,9 @@ impl<'a> Decoder<'a> {
             kind::DELETE_TRACK => OperationKind::DeleteTrack {
                 track: self.track()?,
             },
-            kind::RECORD_LISTEN => OperationKind::RecordListen {
+            kind::RECORD_PLAY => OperationKind::RecordPlay {
                 track: self.track()?,
-                count: self.u32()?,
-            },
-            kind::RECORD_LISTENING_TIME => OperationKind::RecordListeningTime {
-                track: self.track()?,
+                listens: self.u32()?,
                 seconds: self.u32()?,
             },
             kind::REGISTER_TAG => OperationKind::RegisterTag { name: self.text()? },
@@ -703,11 +765,7 @@ impl<'a> Decoder<'a> {
                 });
             }
         };
-        Ok(Operation {
-            id,
-            timestamp,
-            kind,
-        })
+        Ok(kind)
     }
 }
 

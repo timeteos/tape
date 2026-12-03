@@ -59,7 +59,7 @@ fn phrase(random: &mut Lcg, words: u64) -> String {
 }
 
 /// The tracks of one artist: every album's, with its cover on the first.
-fn artist_tracks(artist: usize, random: &mut Lcg) -> Vec<(NewTrack, Option<(BlobId, u64)>)> {
+fn artist_tracks(artist: usize, random: &mut Lcg) -> Vec<NewTrack> {
     let name = format!("{} {artist}", phrase(random, 2));
     let mut tracks = Vec::new();
     for album in 0..ALBUMS_PER_ARTIST {
@@ -72,25 +72,26 @@ fn artist_tracks(artist: usize, random: &mut Lcg) -> Vec<(NewTrack, Option<(Blob
             let cover = (number == 0).then(|| {
                 let mut cover = blob;
                 cover[31] = 1;
-                (ops::BlobId(cover), 40_000)
+                ops::Cover {
+                    blob: ops::BlobId(cover),
+                    size: 40_000,
+                }
             });
-            tracks.push((
-                NewTrack {
-                    blob: ops::BlobId(blob),
-                    size: 4_000_000,
-                    duration_seconds: 120 + (random.next() % 300) as u32,
-                    title: phrase(random, 4),
-                    artist: name.clone(),
-                    album: Some(format!("{title} {album}")),
-                    album_artist: None,
-                    artist_sort_name: None,
-                    album_artist_sort_name: None,
-                    track_number: Some(number as u32 + 1),
-                    disc_number: Some(1),
-                    year: Some(1980 + (random.next() % 40) as u32),
-                },
+            tracks.push(NewTrack {
+                blob: ops::BlobId(blob),
+                size: 4_000_000,
+                duration_seconds: 120 + (random.next() % 300) as u32,
+                title: phrase(random, 4),
+                artist: name.clone(),
+                album: Some(format!("{title} {album}")),
+                album_artist: None,
+                artist_sort_name: None,
+                album_artist_sort_name: None,
+                track_number: Some(number as u32 + 1),
+                disc_number: Some(1),
+                year: Some(1980 + (random.next() % 40) as u32),
                 cover,
-            ));
+            });
         }
     }
     tracks
@@ -123,7 +124,7 @@ async fn measure(size: usize) {
         if batch.len() >= 10 * per_artist || artist + 1 == artists {
             loaded += batch.len();
             catalog
-                .register_tracks_with_covers(std::mem::take(&mut batch))
+                .register_tracks(std::mem::take(&mut batch))
                 .await
                 .unwrap();
         }
@@ -232,8 +233,7 @@ async fn measure(size: usize) {
     let mut one_album = artist_tracks(artists + 1, &mut random);
     one_album.truncate(TRACKS_PER_ALBUM);
     timed("write: one album of 12 tracks", async {
-        let tracks = one_album.into_iter().map(|(track, _)| track).collect();
-        catalog.register_tracks(tracks).await.unwrap()
+        catalog.register_tracks(one_album).await.unwrap()
     })
     .await;
     timed("write: a new tag on 12 tracks", async {
@@ -263,8 +263,8 @@ async fn measure(size: usize) {
     })
     .await;
     let one = catalog.tracks(TrackQuery::new().limit(1)).await.unwrap();
-    timed("write: record_listen, one track", async {
-        catalog.record_listen(&one[0].id, 1).await.unwrap()
+    timed("write: record_play, one track", async {
+        catalog.record_play(&one[0].id, 1, 180).await.unwrap()
     })
     .await;
 
@@ -313,11 +313,7 @@ async fn timings_of_registering_and_replaying() {
     let mut thousand = Vec::new();
     let mut artist = 0;
     while thousand.len() < 1_000 {
-        thousand.extend(
-            artist_tracks(artist, &mut random)
-                .into_iter()
-                .map(|(t, _)| t),
-        );
+        thousand.extend(artist_tracks(artist, &mut random));
         artist += 1;
     }
     thousand.truncate(1_000);
@@ -336,7 +332,7 @@ async fn timings_of_registering_and_replaying() {
         batch.extend(artist_tracks(1_000 + artist, &mut random));
     }
     batch.truncate(10_000);
-    peer.register_tracks_with_covers(batch).await.unwrap();
+    peer.register_tracks(batch).await.unwrap();
     let (operations, more) = peer
         .missing_from(&ops::Clock::new(), 100_000)
         .await

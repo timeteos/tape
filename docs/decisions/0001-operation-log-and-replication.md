@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/8`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/9`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -147,9 +147,10 @@ Operation {
   e.g. `laptop/42`. Devices number their own operations, so ids never collide
   even when devices are offline, where a single incremental integer would (both
   would create track 57).
-- **Size:** every field is fixed-size except text (names, titles), which is a
-  plain `String`. Operations are encoded in binary, not JSON (section 5,
-  "Encoding"); pages of operations are not compressed.
+- **Size:** every field is fixed-size except text (names, titles), positions
+  and `Observed` clocks, each bounded so that any valid operation encodes in at
+  most `MAX_OP_BYTES` (16,384 bytes). Operations are encoded in binary, not
+  JSON (section 5, "Encoding"); pages of operations are not compressed.
 
 #### What an operation's author had seen (its basis)
 
@@ -268,8 +269,8 @@ tracks          id, blob_id, size, duration_seconds,  set once, by the import
                 disc_number,   disc_number_v,
                 year,          year_v,
                 cover_blob_id, cover_size, cover_v
-plays           id, track_id, device, at_ms,          one row per RecordListen or
-                listens, seconds                      RecordListeningTime
+plays           id, track_id, device, at_ms,          one row per RecordPlay
+                listens, seconds
 tags            id, name, name_v,
                 display_name,                         name, or "name - 1" if taken
                 description,   description_v,        optional, one version per
@@ -357,10 +358,11 @@ can conflict.
 
 Emitted once per imported audio file. Fields: blob id and size, duration,
 title, artist, album, album artist, optional artist and album-artist sort names,
-track and disc number, year.
+track and disc number, year, and optional cover (`blob` and `size`).
 
-- Inserts a `tracks` row whose id is this operation's id. Every editable field
-  starts with this operation's version, so any later edit wins over it.
+- Inserts a `tracks` row whose id is this operation's id, including its cover
+  when present. Every editable field (including `cover_v`) starts with this
+  operation's version, so any later edit or clear wins over it.
 - `availability` is computed from `remote_storage` at that moment: this device's
   `AcquiredFile` for the blob may have arrived first (`AcquiredFile`).
 - The same file imported twice (on two devices offline, or after deleting its
@@ -380,8 +382,9 @@ clear them to restore automatic sorting.
 - `UPDATE tracks SET field = ?, field_v = ? WHERE id = ? AND ? > field_v`
   (`NULL` for a clear). The cover is stored in two columns (`cover_blob_id`,
   `cover_size`) under one version, `cover_v`.
-- The user edits fields; the import sets the cover when it finds artwork in
-  the file. The image itself is a blob, stored and fetched like audio files.
+- The user edits fields; imported covers arrive inline on `RegisterTrack`, and
+  later edits use `SetTrackField` / `ClearTrackField`. The image itself is a
+  blob, stored and fetched like audio files.
 - Editing an album (renaming it, setting "Various Artists" as album artist to
   group a compilation) is one operation per track of the album. A track imported
   concurrently with such an edit keeps the old values; that is visible and the
@@ -399,10 +402,11 @@ Fields: track id.
 - Deletes no file: whether the blob can go is the app's decision
   ([0003](0003-device-storage.md)).
 
-#### `RecordListen` / `RecordListeningTime`: a track was played
+#### `RecordPlay`: a track was played
 
-Emitted by the app from what the player reports. Fields: track id, a count
-or a number of seconds.
+Emitted by the app from what the player reports. Fields: track id, `listens`
+(count), and `seconds` (whole seconds heard). At least one of `listens` or
+`seconds` must be non-zero.
 
 **What counts as a listen.** The unit is a *play*: one occurrence of a
 track that started playing (the player's `Started`) until another track
@@ -422,10 +426,10 @@ within the play.
   play counts at most one listen.
 - **Listening time** is the heard time of every play, listens or not.
 
-**When they are written.** Not while playing: each one is an operation sent
-to every device. When a play ends, the app writes one `RecordListen`
-(count 1) if it was a listen and one `RecordListeningTime` with its heard
-time in whole seconds, if any. It writes them early when playback pauses,
+**When it is written.** Not while playing: each one is an operation sent
+to every device. When a play ends, the app writes one `RecordPlay` carrying
+its listen count (0 or 1) and its heard time in whole seconds, if either is
+non-zero. It writes it early when playback pauses,
 so a listen is not lost if the app is killed while paused; the play then
 goes on counting from there, and still counts at most one listen. What is
 heard when the app is killed while playing is lost. A normal library close
@@ -437,12 +441,11 @@ three-second deadline (a library being replaced when the app quits shares it
 too); what is stuck past it is logged and shutdown continues, so writes still
 pending then may be lost.
 
-**What they do to the tables.**
+**What it does to the tables.**
 
 - Inserts one `plays` row, keyed by the operation's id: its track, its
   author device, its timestamp as `at_ms` (when the play ended or paused),
-  and `listens` = the count (`RecordListen`) or `seconds`
-  (`RecordListeningTime`), the other column 0. An insert keyed by the
+  `listens`, and `seconds`. An insert keyed by the
   operation does not depend on order, and a rebuild gives the same rows.
 - Ignored if the track was deleted; `DeleteTrack` deletes the track's rows.
   Either order gives no row.
@@ -456,7 +459,7 @@ more when it was paused.
 
 #### `RecordPlayIntent`: the user chose to play an album, an artist or a tag
 
-Records a choice, not what was heard: listens are `RecordListen`. Fields:
+Records a choice, not what was heard: listens are `RecordPlay`. Fields:
 the source, one of
 
 - `Album(id)`, `Artist(id)`: the browsing id as a text
@@ -483,8 +486,8 @@ view has no track on this device. A player that then fails to start (no
 audio device) does not take it back. It is written by a task of its own,
 so later playback commands do not wait for it; a failed write is logged,
 and one still running when the library closes may be lost. A browsing id
-longer than a `text` (65,535 bytes, an album artist and album name of
-more than 32 KB together) cannot be written: the write fails and is logged.
+longer than `MAX_BROWSING_ID_BYTES` (4,224 bytes) cannot be written: the write
+fails and is logged.
 
 **What it does to the tables.**
 
@@ -593,9 +596,9 @@ one (within the limits below). The author picks positions as follows
   same way, so the positions grow by log₂(n) bits, not n.
 
 A position only grows when tracks keep being moved into the same gap: about
-one bit per move there, so a byte for 8 moves. Its encoding bounds it
-(65,535 bytes, a whole part within i64): about half a million moves into
-one gap, or 2^63 appends. Past that the app refuses the change with an
+one bit per move there, so a byte for 8 moves. It is bounded to
+`MAX_POSITION_BYTES` (1,024 bytes, a whole part within i64): about 8,000 moves
+into one gap, or 2^63 appends. Past that the app refuses the change with an
 error; it does not renumber.
 
 Two devices that add tracks to the same tag while offline both append after
@@ -840,7 +843,7 @@ never includes its own author (an `Observed` that does is invalid, section
 operations of others since its previous `Observed`, never by the user. This
 is the only operation whose size grows with the number of devices: it lists
 every other device that ever wrote in the library, as far as its author
-knows (up to 65,535; the count is encoded on 16 bits).
+knows (up to `MAX_DEVICES`, 1,024).
 
 - Replaces the author's row set in `observed`. Changes nothing visible.
 
@@ -1041,21 +1044,27 @@ and answers with `stopped_at`.
 The validity checks, which depend on no other operation:
 
 - the sequence is not 0;
-- every text holds at most 65,535 bytes of UTF-8;
+- every ordinary text field holds at most `MAX_TEXT_BYTES` (2,048 bytes of UTF-8);
+  browsing ids in `RecordPlayIntent` hold at most `MAX_BROWSING_ID_BYTES` (4,224 bytes);
 - titles and artists (`RegisterTrack`, `SetTrackField`), tag names and
   device names are not empty;
 - `ClearTrackField` does not clear the title or the artist;
-- an `Observed` does not list its own author, and lists at most 65,535
-  devices;
+- `RecordPlay` has at least one of `listens` or `seconds` non-zero;
+- every position is valid and holds at most `MAX_POSITION_BYTES` (1,024 bytes);
+- an `Observed` does not list its own author, and lists at most `MAX_DEVICES`
+  (1,024) devices;
 - an `AddDevice` key starts with `0x02` or `0x03` (a compressed P-256
-  point).
+  point);
+- every encoded operation fits within `MAX_OP_BYTES` (16,384 bytes), so a full
+  `MAX_PAGE` (1,024) page fits comfortably inside `tape-network`'s 32 MiB
+  message limit.
 
 A payload that cannot be decoded at all ("Encoding" below) is a different
 failure: the whole request is answered with `BadRequest`.
 
 #### Messages
 
-Protocol identifier: **`tape.replication/8`**. The version changes with any
+Protocol identifier: **`tape.replication/9`**. The version changes with any
 incompatible change to the messages; a device that does not serve this
 identifier answers `NoHandler` (section 7).
 
@@ -1075,7 +1084,8 @@ One request, one response:
   held back count as delivered for the rest of the sync (the pull asks for
   `known` plus what it held back; the push moves its idea of the peer's clock
   past them), and are offered again at the next sync.
-- Pages hold 256 operations by default (`ReplicatorConfig::page_size`).
+- Pages hold 1,024 operations by default (`ReplicatorConfig::page_size`,
+  clamped to `1..=MAX_PAGE`).
 
 #### Encoding
 
@@ -1112,27 +1122,26 @@ the kind's fields:
 | Kind | Byte | Fields |
 |------|------|--------|
 | `Observed` | 0 | `clock` |
-| `RegisterTrack` | 1 | `blob`, `size: u64`, `duration_seconds: u32`, `track_number: option<u32>`, `disc_number: option<u32>`, `year: option<u32>`, `title: text`, `artist: text`, `album: option<text>`, `album_artist: option<text>`, `artist_sort_name: option<text>`, `album_artist_sort_name: option<text>` |
+| `RegisterTrack` | 1 | `blob`, `size: u64`, `duration_seconds: u32`, `track_number: option<u32>`, `disc_number: option<u32>`, `year: option<u32>`, `title: text`, `artist: text`, `album: option<text>`, `album_artist: option<text>`, `artist_sort_name: option<text>`, `album_artist_sort_name: option<text>`, `cover: option<(blob, u64)>` |
 | `SetTrackField` | 2 | `track: op_id`, `field: u8`, then the value: `text` for fields 0 to 3 and 8 to 9, `u32` for 4 to 6, `blob` and `size: u64` for 7 |
 | `ClearTrackField` | 3 | `track: op_id`, `field: u8` |
 | `DeleteTrack` | 4 | `track: op_id` |
-| `RecordListen` | 5 | `track: op_id`, `count: u32` |
-| `RecordListeningTime` | 6 | `track: op_id`, `seconds: u32` |
-| `RegisterTag` | 7 | `name: text` |
-| `RenameTag` | 8 | `tag: op_id`, `name: text` |
-| `DeleteTag` | 9 | `tag: op_id` |
-| `AddTagToTrack` | 10 | `track: op_id`, `tag: op_id`, `position` |
-| `RemoveTagFromTrack` | 11 | `track: op_id`, `tag: op_id` |
-| `AddDevice` | 12 | `device: u64`, `key`: 33 bytes, `name: text` |
-| `DescribeDevice` | 13 | `device: u64`, `name: text`, `platform: u8` |
-| `RemoveDevice` | 14 | `device: u64` |
-| `InitializeDiscoverySecret` | 15 | `secret`: 32 bytes |
-| `AcquiredFile` | 16 | `blob` |
-| `ReleasedFile` | 17 | `blob` |
-| `MoveTrackInTag` | 18 | `track: op_id`, `tag: op_id`, `position` |
-| `SetTagField` | 19 | `tag: op_id`, `field: u8`, then the value: `text` for field 0, `blob` and `size: u64` for 1 |
-| `ClearTagField` | 20 | `tag: op_id`, `field: u8` |
-| `RecordPlayIntent` | 21 | `source: u8`, then `id: text` for sources 0 and 1, `tag: op_id` for 2 |
+| `RecordPlay` | 5 | `track: op_id`, `listens: u32`, `seconds: u32` |
+| `RegisterTag` | 6 | `name: text` |
+| `RenameTag` | 7 | `tag: op_id`, `name: text` |
+| `DeleteTag` | 8 | `tag: op_id` |
+| `AddTagToTrack` | 9 | `track: op_id`, `tag: op_id`, `position` |
+| `RemoveTagFromTrack` | 10 | `track: op_id`, `tag: op_id` |
+| `AddDevice` | 11 | `device: u64`, `key`: 33 bytes, `name: text` |
+| `DescribeDevice` | 12 | `device: u64`, `name: text`, `platform: u8` |
+| `RemoveDevice` | 13 | `device: u64` |
+| `InitializeDiscoverySecret` | 14 | `secret`: 32 bytes |
+| `AcquiredFile` | 15 | `blob` |
+| `ReleasedFile` | 16 | `blob` |
+| `MoveTrackInTag` | 17 | `track: op_id`, `tag: op_id`, `position` |
+| `SetTagField` | 18 | `tag: op_id`, `field: u8`, then the value: `text` for field 0, `blob` and `size: u64` for 1 |
+| `ClearTagField` | 19 | `tag: op_id`, `field: u8` |
+| `RecordPlayIntent` | 20 | `source: u8`, then `id: text` for sources 0 and 1, `tag: op_id` for 2 |
 
 Track fields: 0 title, 1 artist, 2 album, 3 album artist, 4 track number,
 5 disc number, 6 year, 7 cover, 8 artist sort name, 9 album-artist sort name. Tag fields: 0 description, 1 image. Play
@@ -1140,7 +1149,9 @@ intent sources: 0 album, 1 artist, 2 tag. A
 track or a tag is the `op_id` of the
 operation that created it. An unknown tag, kind, field or source byte is
 an error.
-The same encoding is what the log stores.
+The local `operations` table stores the header columns (`device`, `sequence`,
+`timestamp`, `kind`) directly and stores only the kind's encoded payload in
+`body`, using the same field encoding (`wire::encode_payload` / `decode_payload`).
 
 #### When the requester gives up
 

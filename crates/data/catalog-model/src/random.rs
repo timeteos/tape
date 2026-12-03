@@ -77,8 +77,7 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::SetTrackField { .. } => "SetTrackField",
         OperationKind::ClearTrackField { .. } => "ClearTrackField",
         OperationKind::DeleteTrack { .. } => "DeleteTrack",
-        OperationKind::RecordListen { .. } => "RecordListen",
-        OperationKind::RecordListeningTime { .. } => "RecordListeningTime",
+        OperationKind::RecordPlay { .. } => "RecordPlay",
         OperationKind::RecordPlayIntent { .. } => "RecordPlayIntent",
         OperationKind::RegisterTag { .. } => "RegisterTag",
         OperationKind::RenameTag { .. } => "RenameTag",
@@ -129,7 +128,18 @@ impl Sim {
             .collect();
         let rng = &mut self.rng;
         let kind = match rng.below(100) {
-            0..=11 => new_track(rng.below(BLOBS) as u8),
+            0..=11 => {
+                let mut kind = new_track(rng.below(BLOBS) as u8);
+                if let OperationKind::RegisterTrack(track) = &mut kind
+                    && rng.chance(0.5)
+                {
+                    track.cover = Some(tape_core::ops::Cover {
+                        blob: BlobId([100 + rng.below(3) as u8; 32]),
+                        size: 500,
+                    });
+                }
+                kind
+            }
             12..=19 => OperationKind::RegisterTag {
                 name: rng.pick(&TAG_NAMES)?.to_string(),
             },
@@ -169,14 +179,19 @@ impl Sim {
             40..=42 => OperationKind::DeleteTrack {
                 track: *rng.pick(&tracks)?,
             },
-            43..=50 => OperationKind::RecordListen {
-                track: *rng.pick(&tracks)?,
-                count: 1 + rng.below(2) as u32,
-            },
-            51..=54 => OperationKind::RecordListeningTime {
-                track: *rng.pick(&tracks)?,
-                seconds: rng.below(300) as u32,
-            },
+            43..=54 => {
+                let track = *rng.pick(&tracks)?;
+                let (listens, seconds) = match rng.below(3) {
+                    0 => (1 + rng.below(2) as u32, 0),
+                    1 => (0, 1 + rng.below(300) as u32),
+                    _ => (1, 1 + rng.below(300) as u32),
+                };
+                OperationKind::RecordPlay {
+                    track,
+                    listens,
+                    seconds,
+                }
+            }
             // Ids that sometimes name a grouping of the generated tracks
             // and sometimes none. A tag is live here, and may be deleted
             // concurrently elsewhere.
@@ -384,5 +399,6 @@ pub fn new_track(blob: u8) -> OperationKind {
         track_number: None,
         disc_number: None,
         year: Some(2000),
+        cover: None,
     })
 }

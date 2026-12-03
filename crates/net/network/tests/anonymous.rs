@@ -145,3 +145,117 @@ async fn only_a_few_anonymous_connections_are_served_at_once() {
             .starts_with("HTTP/1.1 404")
     );
 }
+
+#[tokio::test]
+async fn third_downloader_makes_progress_when_keep_alive_slots_are_saturated() {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tape_core::ops::BlobId;
+    use tape_network::files::{FilesFuture, Tickets, ticket_path};
+
+    struct OneFile {
+        blob: BlobId,
+        path: PathBuf,
+    }
+
+    impl Tickets for OneFile {
+        fn redeem(&self, token: &str, blob: BlobId) -> FilesFuture<'_, Option<PathBuf>> {
+            let found = (token == "ok" && blob == self.blob).then(|| self.path.clone());
+            Box::pin(async move { found })
+        }
+    }
+
+    let (network, address) = server().await;
+    let body = b"cover-bytes-for-fairness-check";
+    let file_path =
+        std::env::temp_dir().join(format!("tape-anon-fairness-{}.bin", std::process::id()));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(file_path.clone());
+    std::fs::write(&file_path, body).unwrap();
+    let blob = BlobId(*blake3::hash(body).as_bytes());
+    let path = ticket_path("ok", blob);
+    network.serve_tickets(Some(Arc::new(OneFile {
+        blob,
+        path: file_path,
+    })));
+
+    async fn ask_full(
+        stream: &mut tokio_rustls::client::TlsStream<TcpStream>,
+        path: &str,
+        body_len: usize,
+    ) -> String {
+        let request = format!("GET {path} HTTP/1.1\r\nhost: tape\r\n\r\n");
+        if stream.write_all(request.as_bytes()).await.is_err() {
+            return String::new();
+        }
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(split) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                && buf.len() >= split + 4 + body_len
+            {
+                break;
+            }
+            match tokio::time::timeout_at(deadline, stream.read(&mut chunk)).await {
+                Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
+                Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    // 16 persistent keep-alive workers (equivalent to two busy desktop
+    // downloaders at 8 connections each) saturate every anonymous slot.
+    let stop = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(tokio::sync::Barrier::new(17));
+    let mut busy = Vec::new();
+    for _ in 0..16 {
+        let stop = Arc::clone(&stop);
+        let ready = Arc::clone(&ready);
+        let path = path.clone();
+        busy.push(tokio::spawn(async move {
+            let mut stream = connect(address, b"http/1.1").await.unwrap();
+            let first = ask_full(&mut stream, &path, body.len()).await;
+            assert!(
+                first.starts_with("HTTP/1.1 200")
+                    && first.ends_with("cover-bytes-for-fairness-check"),
+                "warmup failed: {first:?}"
+            );
+            ready.wait().await;
+            while !stop.load(Ordering::Relaxed) {
+                let reply = ask_full(&mut stream, &path, body.len()).await;
+                if reply.is_empty() || reply.to_ascii_lowercase().contains("connection: close") {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if let Ok(next) = connect(address, b"http/1.1").await {
+                        stream = next;
+                    }
+                }
+            }
+        }));
+    }
+    ready.wait().await;
+
+    // A third downloader opening fresh connections must be rotated in and make
+    // progress without starving while the 16 busy connections stay active.
+    for attempt in 0..5 {
+        let mut third = connect(address, b"http/1.1").await.unwrap();
+        let reply = ask_full(&mut third, &path, body.len()).await;
+        assert!(
+            reply.starts_with("HTTP/1.1 200") && reply.ends_with("cover-bytes-for-fairness-check"),
+            "third downloader starved on attempt {attempt}: {reply:?}"
+        );
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    for task in busy {
+        let _ = task.await;
+    }
+}

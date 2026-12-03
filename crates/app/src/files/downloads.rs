@@ -18,6 +18,7 @@
 //!   the UI reads before asking ([`plan_download`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Read;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -41,7 +42,10 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::device::Network;
 use crate::devices::sync::AppPeers;
 use crate::state::app::AppState;
-use crate::store::library::write_artwork_thumbnails;
+use crate::store::library::{
+    discard_staged_artwork_thumbnails_blocking, partial_thumbnail_path,
+    publish_staged_artwork_thumbnails_blocking, stage_artwork_thumbnails_blocking,
+};
 use crate::{
     AppError, AppResult, DownloadPlan, DownloadScope, DownloadsViewModel, FailedFile, Library,
     LibraryStorageService, RunningFile, StorageViewModel,
@@ -148,6 +152,9 @@ pub(crate) struct AppStore {
     pub(crate) changes: RowChanges,
     /// Blobs queued and waiting for a ticket.
     pub(crate) pending: PendingDownloads,
+    /// Thumbnail `.part` files generated during `verify` and waiting for
+    /// settlement (`finish_many` publishes them; `abandon` discards them).
+    staged_thumbnails: Arc<Mutex<HashMap<BlobId, Vec<(PathBuf, PathBuf)>>>>,
 }
 
 impl AppStore {
@@ -158,14 +165,8 @@ impl AppStore {
         }
     }
 
-    fn is_artwork_path(&self, blob: &BlobId, path: &Path) -> bool {
-        path.parent().is_some_and(|parent| {
-            self.paths.artwork_original_path(blob, None).parent() == Some(parent)
-        })
-    }
-
     fn in_progress_entry(&self, file: StoredFile) -> InProgress {
-        let kind = if self.is_artwork_path(&file.blob, &file.path) {
+        let kind = if is_artwork_path(&*self.paths, &file.blob, &file.path) {
             FileKind::Artwork
         } else {
             FileKind::Audio
@@ -177,25 +178,11 @@ impl AppStore {
             size: file.size,
         }
     }
+}
 
-    /// Thumbnails make covers quick to show; the original is enough without
-    /// them.
-    async fn make_thumbnails(&self, blob: BlobId, path: &Path) {
-        if !self.is_artwork_path(&blob, path) {
-            return;
-        }
-        let Ok(metadata) = tokio::fs::metadata(path).await else {
-            return;
-        };
-        if metadata.len() > MAX_THUMBNAIL_SOURCE {
-            return;
-        }
-        if let Ok(bytes) = tokio::fs::read(path).await
-            && let Err(error) = write_artwork_thumbnails(&*self.paths, &blob, &bytes).await
-        {
-            log::warn!("no thumbnails for a downloaded cover: {error}");
-        }
-    }
+fn is_artwork_path(paths: &dyn LibraryStorageService, blob: &BlobId, path: &Path) -> bool {
+    path.parent()
+        .is_some_and(|parent| paths.artwork_original_path(blob, None).parent() == Some(parent))
 }
 
 impl Store for AppStore {
@@ -229,61 +216,163 @@ impl Store for AppStore {
         self.path(wanted.blob, wanted.kind, extension)
     }
 
-    fn begin<'a>(
+    fn begin_many<'a>(
         &'a self,
-        wanted: &'a Wanted,
-        path: &'a Path,
-    ) -> TransferFuture<'a, Result<bool, String>> {
+        destinations: &'a [(Wanted, PathBuf)],
+    ) -> TransferFuture<'a, Result<Vec<bool>, String>> {
         Box::pin(async move {
-            let file = StoredFile {
-                blob: wanted.blob,
-                path: path.to_owned(),
-                status: Status::Downloading,
-                size: wanted.size,
-            };
-            let claimed = self
-                .files
-                .claim(&file)
+            let files: Vec<_> = destinations
+                .iter()
+                .map(|(wanted, path)| StoredFile {
+                    blob: wanted.blob,
+                    path: path.clone(),
+                    status: Status::Downloading,
+                    size: wanted.size,
+                })
+                .collect();
+            self.files
+                .claim_many(&files)
                 .await
-                .map_err(|error| error.to_string())?;
-            Ok(claimed)
+                .map_err(|error| error.to_string())
         })
     }
 
-    fn finish<'a>(
+    fn verify<'a>(&'a self, row: &'a InProgress) -> TransferFuture<'a, bool> {
+        Box::pin(async move {
+            let InProgress {
+                blob,
+                kind,
+                path,
+                size,
+            } = row.clone();
+            let paths = Arc::clone(&self.paths);
+            let staged_thumbnails = Arc::clone(&self.staged_thumbnails);
+            tokio::task::spawn_blocking(move || {
+                if kind != FileKind::Artwork || size > MAX_THUMBNAIL_SOURCE {
+                    return blob.is_content_of(&path, size);
+                }
+                let Ok(file) = std::fs::File::open(path) else {
+                    return false;
+                };
+                let mut bytes = Vec::with_capacity(size as usize);
+                if file.take(size + 1).read_to_end(&mut bytes).is_err()
+                    || bytes.len() as u64 != size
+                    || blake3::hash(&bytes).as_bytes() != &blob.0
+                {
+                    return false;
+                }
+                match stage_artwork_thumbnails_blocking(&*paths, &blob, &bytes) {
+                    Ok(staged) if !staged.is_empty() => {
+                        staged_thumbnails
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(blob, staged);
+                    }
+                    Ok(_) => {}
+                    Err(error) => log::warn!("no thumbnails for a downloaded cover: {error}"),
+                }
+                true
+            })
+            .await
+            .unwrap_or(false)
+        })
+    }
+
+    fn finish_many<'a>(
         &'a self,
-        blob: BlobId,
-        path: &'a Path,
+        files: &'a [InProgress],
     ) -> TransferFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            self.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&blob);
+            let downloads: Vec<_> = files
+                .iter()
+                .map(|row| (row.blob, row.path.as_path()))
+                .collect();
             let finished = self
                 .files
-                .finish_download(blob, path)
+                .finish_downloads(&downloads)
                 .await
                 .map_err(|error| error.to_string())?;
-            if finished {
-                self.make_thumbnails(blob, path).await;
-                let _ = self.changes.send(RowChange::Finished(blob));
-            } else {
-                // Its row went elsewhere meanwhile (the file was imported):
-                // this copy is nobody's.
-                let _ = self.changes.send(RowChange::Abandoned(blob));
-                let _ = tokio::fs::remove_file(path).await;
+            {
+                let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                for row in files {
+                    pending.remove(&row.blob);
+                }
+            }
+            let mut to_publish = Vec::new();
+            let mut to_discard = Vec::new();
+            {
+                let mut staged_map = self
+                    .staged_thumbnails
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                for (row, &accepted) in files.iter().zip(&finished) {
+                    if let Some(staged) = staged_map.remove(&row.blob) {
+                        if accepted {
+                            to_publish.push((row.blob, staged));
+                        } else {
+                            to_discard.push(staged);
+                        }
+                    }
+                }
+            }
+            if !to_publish.is_empty() || !to_discard.is_empty() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    for (blob, staged) in to_publish {
+                        publish_staged_artwork_thumbnails_blocking(blob, &staged);
+                    }
+                    for staged in to_discard {
+                        discard_staged_artwork_thumbnails_blocking(&staged);
+                    }
+                })
+                .await;
+            }
+            for (row, finished) in files.iter().zip(finished) {
+                if row.kind == FileKind::Audio {
+                    let change = if finished {
+                        RowChange::Finished(row.blob)
+                    } else {
+                        RowChange::Abandoned(row.blob)
+                    };
+                    let _ = self.changes.send(change);
+                }
+                if !finished {
+                    // Its row went elsewhere meanwhile. Remove our copy
+                    // only if the new row does not use this path.
+                    if let Ok(current) = self.files.get(row.blob).await
+                        && current.is_none_or(|current| current.path != row.path)
+                    {
+                        let _ = tokio::fs::remove_file(&row.path).await;
+                    }
+                }
             }
             Ok(())
         })
     }
 
-    fn abandon(&self, blob: BlobId) -> TransferFuture<'_, ()> {
+    fn abandon(&self, blob: BlobId, kind: FileKind) -> TransferFuture<'_, ()> {
         Box::pin(async move {
             self.pending
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&blob);
+            let staged = self
+                .staged_thumbnails
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&blob);
+            if kind == FileKind::Artwork {
+                let paths = Arc::clone(&self.paths);
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(staged) = staged {
+                        discard_staged_artwork_thumbnails_blocking(&staged);
+                    }
+                    for spec in paths.artwork_thumbnail_specs() {
+                        let path = paths.artwork_thumbnail_path(&blob, spec);
+                        let _ = std::fs::remove_file(partial_thumbnail_path(&path));
+                    }
+                })
+                .await;
+            }
             match self.files.abandon_download(blob).await {
                 Ok(Some(path)) => {
                     let _ = tokio::fs::remove_file(path).await;
@@ -291,7 +380,9 @@ impl Store for AppStore {
                 Ok(None) => {}
                 Err(error) => log::warn!("cannot abandon a download: {error}"),
             }
-            let _ = self.changes.send(RowChange::Abandoned(blob));
+            if kind == FileKind::Audio {
+                let _ = self.changes.send(RowChange::Abandoned(blob));
+            }
         })
     }
 
@@ -411,6 +502,7 @@ pub(crate) fn start_device_downloads(
             paths,
             changes,
             pending,
+            staged_thumbnails: Arc::new(Mutex::new(HashMap::new())),
         }),
     )
 }
@@ -438,6 +530,7 @@ async fn reconcile_downloading(library: &Library, pending: &PendingDownloads) {
     let downloading: Vec<BlobId> = match library.files.with_status(Status::Downloading).await {
         Ok(rows) => rows
             .into_iter()
+            .filter(|row| !is_artwork_path(&*library.storage, &row.blob, &row.path))
             .map(|row| row.blob)
             .filter(|blob| !queued_set.contains(blob))
             .collect(),
@@ -1066,5 +1159,132 @@ mod tests {
             rate.observe(&active_state(4, 60_000_000), t0 + Duration::from_secs(4))
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn verified_artwork_thumbnails_are_staged_until_finish_and_cleaned_on_abandon() {
+        use crate::store::library_storage::{ArtworkImageFormat, ArtworkThumbnailSpec};
+
+        struct TestPaths(PathBuf);
+        impl LibraryStorageService for TestPaths {
+            fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
+                vec![
+                    ArtworkThumbnailSpec {
+                        edge_px: 16,
+                        format: ArtworkImageFormat::Jpeg,
+                    },
+                    ArtworkThumbnailSpec {
+                        edge_px: 8,
+                        format: ArtworkImageFormat::Png,
+                    },
+                ]
+            }
+            fn audio_path(&self, blob_id: &BlobId, ext: Option<&str>) -> PathBuf {
+                self.0
+                    .join("audio")
+                    .join(format!("{blob_id}.{}", ext.unwrap_or("bin")))
+            }
+            fn artwork_original_path(&self, blob_id: &BlobId, ext: Option<&str>) -> PathBuf {
+                self.0
+                    .join("artwork/original")
+                    .join(format!("{blob_id}.{}", ext.unwrap_or("bin")))
+            }
+            fn artwork_thumbnail_path(
+                &self,
+                blob_id: &BlobId,
+                spec: ArtworkThumbnailSpec,
+            ) -> PathBuf {
+                self.0
+                    .join(format!("artwork/thumb/{}", spec.edge_px))
+                    .join(format!("{blob_id}.{}", spec.format.extension()))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let files_root = dir.path().join("files");
+        let files = Storage::open(&dir.path().join("storage.db"), &files_root)
+            .await
+            .unwrap();
+        let paths: Arc<dyn LibraryStorageService> = Arc::new(TestPaths(files_root));
+        let (changes, _) = broadcast::channel(8);
+        let store = AppStore {
+            files: files.clone(),
+            paths: Arc::clone(&paths),
+            changes,
+            pending: Arc::new(Mutex::new(HashSet::new())),
+            staged_thumbnails: Arc::new(Mutex::new(HashMap::new())),
+        };
+
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            32,
+            32,
+            image::Rgb([10, 20, 30]),
+        ))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+        let bytes = png.into_inner();
+        let blob = BlobId(*blake3::hash(&bytes).as_bytes());
+        let orig = paths.artwork_original_path(&blob, Some("png"));
+        std::fs::create_dir_all(orig.parent().unwrap()).unwrap();
+        std::fs::write(&orig, &bytes).unwrap();
+        files
+            .claim_many(&[StoredFile {
+                blob,
+                path: orig.clone(),
+                status: Status::Downloading,
+                size: bytes.len() as u64,
+            }])
+            .await
+            .unwrap();
+        let row = InProgress {
+            blob,
+            kind: FileKind::Artwork,
+            path: orig.clone(),
+            size: bytes.len() as u64,
+        };
+
+        // Verify stages `.part` files without publishing final thumbnails.
+        assert!(store.verify(&row).await);
+        let specs = paths.artwork_thumbnail_specs();
+        assert!(!specs.is_empty());
+        for spec in &specs {
+            let thumb = paths.artwork_thumbnail_path(&blob, *spec);
+            assert!(!thumb.exists(), "thumbnail published before settlement");
+            assert!(
+                partial_thumbnail_path(&thumb).exists(),
+                "staged thumbnail missing after verify"
+            );
+        }
+
+        // Abandoning (as `cancel_all` / `pause` does via `abandon_stopped`)
+        // removes the original, the row, and every staged `.part` file.
+        store.abandon(blob, FileKind::Artwork).await;
+        assert!(!orig.exists());
+        assert!(files.get(blob).await.unwrap().is_none());
+        for spec in &specs {
+            let thumb = paths.artwork_thumbnail_path(&blob, *spec);
+            assert!(!thumb.exists());
+            assert!(!partial_thumbnail_path(&thumb).exists());
+        }
+
+        // Re-downloading and finishing publishes the thumbnails cleanly.
+        std::fs::write(&orig, &bytes).unwrap();
+        files
+            .claim_many(&[StoredFile {
+                blob,
+                path: orig.clone(),
+                status: Status::Downloading,
+                size: bytes.len() as u64,
+            }])
+            .await
+            .unwrap();
+        assert!(store.verify(&row).await);
+        store.finish_many(&[row]).await.unwrap();
+        for spec in &specs {
+            let thumb = paths.artwork_thumbnail_path(&blob, *spec);
+            assert!(thumb.exists(), "thumbnail not published on finish_many");
+            assert!(!partial_thumbnail_path(&thumb).exists());
+        }
     }
 }

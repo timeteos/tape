@@ -22,11 +22,12 @@ async fn tops_group_current_metadata_and_keep_five_by_listens() {
                 track_number: None,
                 disc_number: None,
                 year: None,
+                cover: None,
             }])
             .await
             .unwrap();
         catalog
-            .record_listen(&ids[0], u32::from(7 - i))
+            .record_play(&ids[0], u32::from(7 - i), 0)
             .await
             .unwrap();
     }
@@ -45,10 +46,11 @@ async fn tops_group_current_metadata_and_keep_five_by_listens() {
             track_number: None,
             disc_number: None,
             year: None,
+            cover: None,
         }])
         .await
         .unwrap();
-    catalog.record_listening_time(&ids[0], 50).await.unwrap();
+    catalog.record_play(&ids[0], 0, 50).await.unwrap();
     let stats = catalog
         .listening_stats(0, i64::MAX, 0, StatsBucket::Month)
         .await
@@ -96,6 +98,7 @@ async fn local_boundaries_tops_devices_and_deletion() {
             track_number: None,
             disc_number: None,
             year: None,
+            cover: None,
         }])
         .await
         .unwrap();

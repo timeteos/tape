@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::{Request, StatusCode, Uri};
+use http::{Request, StatusCode, Uri, uri::Authority};
 use http_body_util::{BodyExt, Empty};
+use hyper::client::conn::http1::SendRequest;
 use hyper_util::rt::TokioIo;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls13_signature};
@@ -28,7 +29,8 @@ use tokio_rustls::TlsConnector;
 use crate::{Downloader, Event, EventSender, Failure, Job, Progress};
 
 /// Files downloaded at once.
-pub const PARALLEL: usize = 3;
+pub const PARALLEL: usize = 8;
+const POOL_IDLE: Duration = Duration::from_secs(3);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// A download that receives nothing for this long fails.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -49,6 +51,13 @@ struct Shared {
     turns: Semaphore,
     progress: watch::Sender<Progress>,
     tls: Arc<ClientConfig>,
+    idle: Mutex<Vec<IdleConnection>>,
+}
+
+struct IdleConnection {
+    authority: Authority,
+    sender: SendRequest<Empty<Bytes>>,
+    since: Instant,
 }
 
 struct Running {
@@ -67,6 +76,7 @@ impl DesktopDownloader {
                 turns: Semaphore::new(PARALLEL),
                 progress: watch::Sender::new(Progress::new()),
                 tls: Arc::new(client_config()),
+                idle: Mutex::new(Vec::new()),
             }),
             runtime: Handle::current(),
         }
@@ -170,44 +180,30 @@ async fn fetch(
         .map(|path| path.as_str().to_owned())
         .unwrap_or_else(|| "/".to_owned());
 
-    let tcp = or_stop(
-        stopped,
-        tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(authority.as_str())),
-    )
-    .await?
-    .map_err(|_| peer(format!("{authority} did not answer")))?
-    .map_err(|error| peer(format!("cannot reach {authority}: {error}")))?;
-    let _ = tcp.set_nodelay(true);
-    let name = server_name(authority.host()).map_err(peer)?;
-    let tls = or_stop(
-        stopped,
-        tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            TlsConnector::from(Arc::clone(&shared.tls)).connect(name, tcp),
-        ),
-    )
-    .await?
-    .map_err(|_| peer(format!("{authority} did not finish the handshake")))?
-    .map_err(|error| peer(format!("TLS with {authority}: {error}")))?;
-    let (mut sender, connection) = or_stop(
-        stopped,
-        hyper::client::conn::http1::handshake(TokioIo::new(tls)),
-    )
-    .await?
-    .map_err(|error| peer(format!("HTTP with {authority}: {error}")))?;
-    tokio::spawn(connection);
-
-    let request = Request::get(path)
-        .header(http::header::HOST, authority.as_str())
-        .body(Empty::<Bytes>::new())
-        .map_err(|error| peer(error.to_string()))?;
-    let response = or_stop(
-        stopped,
-        tokio::time::timeout(IDLE_TIMEOUT, sender.send_request(request)),
-    )
-    .await?
-    .map_err(|_| peer(format!("{authority} did not answer")))?
-    .map_err(|error| peer(format!("{authority}: {error}")))?;
+    let cached = {
+        let mut idle = lock(&shared.idle);
+        idle.retain(|entry| entry.since.elapsed() < POOL_IDLE && !entry.sender.is_closed());
+        idle.iter()
+            .rposition(|entry| entry.authority == authority)
+            .map(|index| idle.swap_remove(index).sender)
+    };
+    let (sender, response) = if let Some(mut sender) = cached {
+        match get(&mut sender, &authority, &path, stopped).await {
+            Ok(response) => (sender, response),
+            Err(Failure::Peer(_)) => {
+                // A server can close an idle connection just as we reuse it.
+                // No file has been opened yet, so retry this GET once.
+                let mut sender = connect(shared, &authority, stopped).await?;
+                let response = get(&mut sender, &authority, &path, stopped).await?;
+                (sender, response)
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        let mut sender = connect(shared, &authority, stopped).await?;
+        let response = get(&mut sender, &authority, &path, stopped).await?;
+        (sender, response)
+    };
     match response.status() {
         StatusCode::OK => {}
         StatusCode::NOT_FOUND => {
@@ -260,7 +256,76 @@ async fn fetch(
             job.size
         )));
     }
+    if !sender.is_closed() {
+        let mut idle = lock(&shared.idle);
+        if idle.len() == PARALLEL {
+            idle.remove(0);
+        }
+        idle.push(IdleConnection {
+            authority,
+            sender,
+            since: Instant::now(),
+        });
+    }
     Ok(())
+}
+
+async fn connect(
+    shared: &Shared,
+    authority: &Authority,
+    stopped: &mut watch::Receiver<bool>,
+) -> Result<SendRequest<Empty<Bytes>>, Failure> {
+    let peer = Failure::Peer;
+    let tcp = or_stop(
+        stopped,
+        tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(authority.as_str())),
+    )
+    .await?
+    .map_err(|_| peer(format!("{authority} did not answer")))?
+    .map_err(|error| peer(format!("cannot reach {authority}: {error}")))?;
+    let _ = tcp.set_nodelay(true);
+    let name = server_name(authority.host()).map_err(peer)?;
+    let tls = or_stop(
+        stopped,
+        tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            TlsConnector::from(Arc::clone(&shared.tls)).connect(name, tcp),
+        ),
+    )
+    .await?
+    .map_err(|_| peer(format!("{authority} did not finish the handshake")))?
+    .map_err(|error| peer(format!("TLS with {authority}: {error}")))?;
+    let (sender, connection) = or_stop(
+        stopped,
+        hyper::client::conn::http1::handshake(TokioIo::new(tls)),
+    )
+    .await?
+    .map_err(|error| peer(format!("HTTP with {authority}: {error}")))?;
+    tokio::spawn(connection);
+
+    Ok(sender)
+}
+
+async fn get(
+    sender: &mut SendRequest<Empty<Bytes>>,
+    authority: &Authority,
+    path: &str,
+    stopped: &mut watch::Receiver<bool>,
+) -> Result<hyper::Response<hyper::body::Incoming>, Failure> {
+    let request = Request::get(path)
+        .header(http::header::HOST, authority.as_str())
+        .body(Empty::<Bytes>::new())
+        .map_err(|error| Failure::Peer(error.to_string()))?;
+    or_stop(
+        stopped,
+        tokio::time::timeout(IDLE_TIMEOUT, async {
+            sender.ready().await?;
+            sender.send_request(request).await
+        }),
+    )
+    .await?
+    .map_err(|_| Failure::Peer(format!("{authority} did not answer")))?
+    .map_err(|error| Failure::Peer(format!("{authority}: {error}")))
 }
 
 /// The TLS server name of a URL's host: an IPv6 address comes in brackets

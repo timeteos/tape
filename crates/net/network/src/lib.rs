@@ -35,6 +35,9 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
 
+/// Largest request or response payload the network transport carries.
+pub const MAX_MESSAGE_BYTES: usize = 32 << 20;
+
 /// Every request tells the peer the port its sender listens on.
 #[cfg(feature = "lan")]
 pub(crate) const PORT_HEADER_NAME: &str = "x-tape-port";

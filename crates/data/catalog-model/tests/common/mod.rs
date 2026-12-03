@@ -23,6 +23,7 @@ pub fn new_track(title: &str, blob: u8) -> OperationKind {
         track_number: None,
         disc_number: None,
         year: Some(2000),
+        cover: None,
     })
 }
 

@@ -67,21 +67,24 @@ pub trait Store: Send + Sync + 'static {
     fn absent(&self, wanted: Vec<Wanted>) -> TransferFuture<'_, Vec<Wanted>>;
     /// Where to write the file, in the app's folders.
     fn destination(&self, wanted: &Wanted, extension: Option<&str>) -> PathBuf;
-    /// Record that the file is being downloaded at `path`, unless the
-    /// device has a row for it now (it was imported, asked for again, or
-    /// reported missing meanwhile). Returns whether the download may start.
-    fn begin<'a>(
+    /// Claim these destinations before handing the jobs to the downloader.
+    /// Results are in input order, false if the blob already has a row.
+    fn begin_many<'a>(
         &'a self,
-        wanted: &'a Wanted,
-        path: &'a Path,
-    ) -> TransferFuture<'a, Result<bool, String>>;
-    /// The file at `path` was downloaded and checked: it is present. Only if
-    /// its row still says `downloading` there.
-    fn finish<'a>(&'a self, blob: BlobId, path: &'a Path)
+        files: &'a [(Wanted, PathBuf)],
+    ) -> TransferFuture<'a, Result<Vec<bool>, String>>;
+    /// Check the completed file and optionally prepare derived files.
+    /// Called by a bounded settlement worker before the row becomes present.
+    fn verify<'a>(&'a self, row: &'a InProgress) -> TransferFuture<'a, bool> {
+        Box::pin(is_file_of(&row.path, row.blob, row.size))
+    }
+    /// Make the verified files present wherever the row still describes
+    /// the download. The store cleans up any displaced download.
+    fn finish_many<'a>(&'a self, files: &'a [InProgress])
     -> TransferFuture<'a, Result<(), String>>;
     /// The download will not end well: delete its file and its row. Only if
     /// its row still says `downloading`.
-    fn abandon(&self, blob: BlobId) -> TransferFuture<'_, ()>;
+    fn abandon(&self, blob: BlobId, kind: FileKind) -> TransferFuture<'_, ()>;
     /// Every row that says `downloading`.
     fn in_progress(&self) -> TransferFuture<'_, Vec<InProgress>>;
     /// This file's row, if it says `downloading`.

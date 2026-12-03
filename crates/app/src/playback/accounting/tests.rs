@@ -10,6 +10,14 @@ fn track(n: u32) -> ops::TrackId {
     ops::TrackId(OpId::new(DeviceId(1), n))
 }
 
+fn play(track: ops::TrackId, listens: u32, seconds: u32) -> Write {
+    Write {
+        track,
+        listens,
+        seconds,
+    }
+}
+
 async fn blocked_writer(start_during_interruption: bool) {
     let (events, receiver) = broadcast::channel(32);
     let (writes, writer_input) = mpsc::unbounded_channel();
@@ -102,8 +110,8 @@ async fn blocked_writer(start_during_interruption: bool) {
     assert_eq!(
         actual,
         vec![
-            Write::ListeningTime(track(1), 5),
-            Write::ListeningTime(track(if start_during_interruption { 2 } else { 1 }), 3),
+            play(track(1), 0, 5),
+            play(track(if start_during_interruption { 2 } else { 1 }), 0, 3),
         ]
     );
 }
@@ -162,7 +170,7 @@ fn lost_start_cannot_charge_another_tracks_time_to_the_old_play() {
     assert!(
         account
             .event(Ok(PlaybackEvent::Missing(track(99))), &states, at(5))
-            .is_empty()
+            .is_none()
     );
     // Started(B) was lost. Only the time before the last read event
     // can belong to A; Pause/Play after the gap must not revive A.
@@ -172,7 +180,7 @@ fn lost_start_cannot_charge_another_tracks_time_to_the_old_play() {
             &states,
             at(100),
         ),
-        vec![Write::ListeningTime(track(1), 5)]
+        Some(play(track(1), 0, 5))
     );
     for (n, status) in [
         (110, PlayerState::Paused),
@@ -182,7 +190,7 @@ fn lost_start_cannot_charge_another_tracks_time_to_the_old_play() {
         assert!(
             account
                 .event(Ok(PlaybackEvent::Status(status)), &states, at(n))
-                .is_empty()
+                .is_none()
         );
     }
     // Stopped after the gap writes nothing: the play already ended.
@@ -217,12 +225,12 @@ fn next_start_repairs_lost_interruption_and_intent_from_watch() {
                     &states,
                     at(10)
                 )
-                .is_empty()
+                .is_none()
         );
         assert!(
             account
                 .event(Ok(PlaybackEvent::Interrupted(false)), &states, at(100))
-                .is_empty()
+                .is_none()
         );
         let actual = account.event(
             Ok(PlaybackEvent::Status(PlayerState::Paused)),
@@ -230,9 +238,9 @@ fn next_start_repairs_lost_interruption_and_intent_from_watch() {
             at(103),
         );
         let expected = if status == PlayerState::Playing {
-            vec![Write::ListeningTime(track(2), 3)]
+            Some(play(track(2), 0, 3))
         } else {
-            vec![]
+            None
         };
         assert_eq!(actual, expected);
     }
@@ -266,7 +274,7 @@ fn outside_lag_a_start_never_overrides_the_last_status() {
                 &states,
                 origin + Duration::from_secs(100)
             )
-            .is_empty()
+            .is_none()
     );
 }
 
@@ -283,7 +291,7 @@ fn problems_do_not_write_listens() {
         },
         PlaybackEvent::Error("no player".to_owned()),
     ] {
-        assert!(account.event(Ok(event), &states, origin).is_empty());
+        assert!(account.event(Ok(event), &states, origin).is_none());
     }
 }
 
@@ -371,10 +379,7 @@ async fn close_accounting(paused: bool, stuck: bool) {
         while let Some(item) = output.recv().await {
             actual.push(item);
         }
-        assert_eq!(
-            actual,
-            vec![Write::Listen(track(1)), Write::ListeningTime(track(1), 5)]
-        );
+        assert_eq!(actual, vec![play(track(1), 1, 5)]);
     }
 }
 
@@ -414,9 +419,9 @@ async fn concurrent_shutdowns_share_the_whole_drain_then_abort() {
         .await;
         let _ = finished.send(());
     });
-    let expected = vec![Write::Listen(track(1)), Write::ListeningTime(track(1), 5)];
-    writes.send(Write::Listen(track(1))).unwrap();
-    writes.send(Write::ListeningTime(track(1), 5)).unwrap();
+    let expected = vec![play(track(1), 1, 0), play(track(1), 0, 5)];
+    writes.send(play(track(1), 1, 0)).unwrap();
+    writes.send(play(track(1), 0, 5)).unwrap();
     drop(writes);
     let returned = Arc::new(AtomicU64::new(0));
     let drains = Arc::new(AtomicU64::new(0));

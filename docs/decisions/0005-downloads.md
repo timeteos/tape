@@ -631,7 +631,8 @@ and what the desktop tests is what mobile uses.
   TLS certificates are fresh per connection and expose no permanent key.
   Since anyone may open such a
   connection, they are kept cheap: HTTP/1.1 (every platform downloader
-  speaks it), one request each, headers within seconds, a file dropped when
+  speaks it), reusable connections with a deadline for each request's headers,
+  a file dropped when
   the downloader stops reading, and a few at once.
 - The URL holds the peer's address at the time of the ticket. If it
   changes, or the ticket expires before a mobile system runs the job, the

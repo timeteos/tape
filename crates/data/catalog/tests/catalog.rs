@@ -117,6 +117,7 @@ fn new_track(title: &str, album: &str, blob: u8) -> NewTrack {
         track_number: Some(u32::from(blob)),
         disc_number: None,
         year: Some(2001),
+        cover: None,
     }
 }
 
@@ -383,6 +384,113 @@ async fn missing_operations_come_in_pages_in_causal_order() {
     let (page, more) = laptop.missing_from(&known, 10).await.unwrap();
     assert_eq!(page.len(), 3);
     assert!(!more);
+}
+
+#[tokio::test]
+async fn reopen_finishes_a_bulk_fill_interrupted_after_an_append() {
+    let source = memory_catalog(LAPTOP).await;
+    source
+        .register_tracks(vec![named("Karma Police", "Radiohead", "OK Computer", 9)])
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let client = Catalog::create_empty(tape_catalog::CatalogConfig {
+        db_path: path.clone(),
+        device_id: LAPTOP,
+        device_key: source.devices().await.unwrap()[0].key,
+        device_name: "Laptop".to_owned(),
+        library_id: "music".to_owned(),
+        library_name: "Music".to_owned(),
+    })
+    .await
+    .unwrap();
+
+    let (page_committed, committed) = tokio::sync::oneshot::channel();
+    tokio::select! {
+        result = client.fill_bulk(async {
+            client.append(source.operations().await.unwrap()).await.unwrap();
+            page_committed.send(()).unwrap();
+            std::future::pending::<()>().await;
+        }) => panic!("bulk fill finished unexpectedly: {result:?}"),
+        result = committed => result.unwrap(),
+    }
+    drop(client);
+
+    let reopened = Catalog::open(path).await.unwrap();
+    assert_eq!(
+        reopened.clock().await.unwrap(),
+        source.clock().await.unwrap()
+    );
+    assert_eq!(found_titles(&reopened, "karma").await, vec!["Karma Police"]);
+    let albums = reopened.albums(Default::default()).await.unwrap();
+    assert_eq!(albums.len(), 1);
+    assert_eq!(albums[0].title, "OK Computer");
+}
+
+#[tokio::test]
+async fn cancelling_a_bulk_fill_restores_durability_views_and_search_on_the_open_handle() {
+    let source = memory_catalog(LAPTOP).await;
+    source
+        .register_tracks(vec![named("Karma Police", "Radiohead", "OK Computer", 9)])
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let client = Catalog::create_empty(tape_catalog::CatalogConfig {
+        db_path: path,
+        device_id: LAPTOP,
+        device_key: source.devices().await.unwrap()[0].key,
+        device_name: "Laptop".to_owned(),
+        library_id: "music".to_owned(),
+        library_name: "Music".to_owned(),
+    })
+    .await
+    .unwrap();
+    let surviving = client.clone();
+
+    let (page_committed, committed) = tokio::sync::oneshot::channel();
+    tokio::select! {
+        result = client.fill_bulk(async {
+            client.append(source.operations().await.unwrap()).await.unwrap();
+            page_committed.send(()).unwrap();
+            std::future::pending::<()>().await;
+        }) => panic!("bulk fill finished unexpectedly: {result:?}"),
+        result = committed => result.unwrap(),
+    }
+
+    // Without reopening, the surviving Catalog clone must wait for finalization
+    // and expose browsing views, search, and FULL synchronous durability.
+    let albums = surviving.albums(Default::default()).await.unwrap();
+    assert_eq!(albums.len(), 1);
+    assert_eq!(albums[0].title, "OK Computer");
+    assert_eq!(
+        found_titles(&surviving, "karma").await,
+        vec!["Karma Police"]
+    );
+
+    let mut rows = surviving
+        .connection_for_tests()
+        .query("PRAGMA synchronous", ())
+        .await
+        .unwrap();
+    let sync_mode: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+    assert_eq!(sync_mode, 2, "expected PRAGMA synchronous = FULL (2)");
+
+    // Subsequent writes on the same handle must immediately update views and FTS.
+    surviving
+        .register_tracks(vec![named(
+            "Paranoid Android",
+            "Radiohead",
+            "OK Computer",
+            10,
+        )])
+        .await
+        .unwrap();
+    assert_eq!(
+        found_titles(&surviving, "paranoid").await,
+        vec!["Paranoid Android"]
+    );
 }
 
 #[tokio::test]
@@ -945,7 +1053,7 @@ async fn a_member_renamed_while_removed_ends_the_same_everywhere() {
     assert!(laptop.devices().await.unwrap().is_empty());
 }
 
-/// ADR 0001: a listen and a listening time are one `plays` row each, none
+/// ADR 0001: each `RecordPlay` is one `plays` row, none
 /// is kept for a deleted track whatever the order, a play intent keeps the
 /// latest time per source, and a deleted tag keeps no intent.
 #[tokio::test]
@@ -954,21 +1062,21 @@ async fn plays_and_play_intents_follow_the_log() {
     let a = memory_catalog(LAPTOP).await;
     let b = empty_catalog(PHONE).await;
     let track = a
-        .register_tracks_with_covers(vec![(new_track("Da Funk", "Homework", 3), None)])
+        .register_tracks(vec![new_track("Da Funk", "Homework", 3)])
         .await
         .unwrap()
         .remove(0);
     let gone = a
-        .register_tracks_with_covers(vec![(new_track("Aerodynamic", "Discovery", 4), None)])
+        .register_tracks(vec![new_track("Aerodynamic", "Discovery", 4)])
         .await
         .unwrap()
         .remove(0);
     let tag = a.create_tag("Evening").await.unwrap();
     sync(&a, &b).await;
     assert!(snapshot(&a).await.plays.is_empty());
-    a.record_listening_time(&track, 5).await.unwrap();
-    a.record_listen(&track, 2).await.unwrap();
-    a.record_listen(&gone, 1).await.unwrap();
+    a.record_play(&track, 0, 5).await.unwrap();
+    a.record_play(&track, 2, 0).await.unwrap();
+    a.record_play(&gone, 1, 0).await.unwrap();
     let plays = snapshot(&a).await.plays;
     assert_eq!(plays.len(), 3);
     let key = ops::TrackId::try_from(&track).unwrap();
@@ -981,7 +1089,7 @@ async fn plays_and_play_intents_follow_the_log() {
     // Deleted on one device while the other listens to it, then each applies
     // the other's operation in the opposite order.
     sync(&a, &b).await;
-    b.record_listen(&gone, 1).await.unwrap();
+    b.record_play(&gone, 1, 0).await.unwrap();
     a.delete_track(&gone).await.unwrap();
     assert_eq!(snapshot(&a).await.plays.len(), 2);
 
@@ -1111,7 +1219,11 @@ async fn forgotten_albums_are_the_much_listened_and_not_lately_ones() {
         .unwrap();
     for (id, (_, count, time)) in ids.iter().zip(plays) {
         let track = ops::TrackId::try_from(id).unwrap();
-        let listen = OperationKind::RecordListen { track, count };
+        let listen = OperationKind::RecordPlay {
+            track,
+            listens: count,
+            seconds: 0,
+        };
         catalog
             .write_at(Timestamp(time), vec![listen])
             .await
@@ -1129,19 +1241,21 @@ async fn forgotten_albums_are_the_much_listened_and_not_lately_ones() {
     assert_eq!(limited.len(), 1);
 }
 
-/// ADR 0006: an imported track and its cover are written together, the
-/// cover pointing at the track written just before it.
+/// ADR 0006: an imported track carries its cover inline on `RegisterTrack`.
 #[tokio::test]
 async fn imported_tracks_are_written_with_their_covers() {
     let catalog = memory_catalog(LAPTOP).await;
     let cover = BlobId([9; 32]);
     let tracks = catalog
-        .register_tracks_with_covers(vec![
-            (
-                new_track("One More Time", "Discovery", 1),
-                Some((cover, 300)),
-            ),
-            (new_track("Da Funk", "Homework", 3), None),
+        .register_tracks(vec![
+            NewTrack {
+                cover: Some(ops::Cover {
+                    blob: cover,
+                    size: 300,
+                }),
+                ..new_track("One More Time", "Discovery", 1)
+            },
+            new_track("Da Funk", "Homework", 3),
         ])
         .await
         .unwrap();
@@ -1162,8 +1276,8 @@ async fn imported_tracks_are_written_with_their_covers() {
 }
 
 /// Astra's re-check: a batch written after learning operations from
-/// another device starts with an `Observed`, which is not a track; the
-/// covers still point at their tracks. A batch failing on its last track
+/// another device starts with an `Observed`, followed by one `RegisterTrack`
+/// (with its inline cover) per track. A batch failing on its last track
 /// writes nothing, publishes nothing, and the next write goes on from the
 /// same sequence.
 #[tokio::test]
@@ -1176,9 +1290,21 @@ async fn imported_tracks_and_covers_after_an_observed_or_a_failure() {
     let cover = BlobId([9; 32]);
     let mut events = laptop.subscribe_operations();
     let tracks = laptop
-        .register_tracks_with_covers(vec![
-            (new_track("One", "Album", 1), Some((cover, 300))),
-            (new_track("Two", "Album", 2), Some((cover, 300))),
+        .register_tracks(vec![
+            NewTrack {
+                cover: Some(ops::Cover {
+                    blob: cover,
+                    size: 300,
+                }),
+                ..new_track("One", "Album", 1)
+            },
+            NewTrack {
+                cover: Some(ops::Cover {
+                    blob: cover,
+                    size: 300,
+                }),
+                ..new_track("Two", "Album", 2)
+            },
         ])
         .await
         .unwrap();
@@ -1187,7 +1313,7 @@ async fn imported_tracks_and_covers_after_an_observed_or_a_failure() {
         kinds.push(event.operation.kind);
     }
     assert!(matches!(kinds[0], OperationKind::Observed { .. }));
-    assert_eq!(kinds.len(), 5);
+    assert_eq!(kinds.len(), 3);
     for (track, title) in tracks.iter().zip(["One", "Two"]) {
         let track = laptop.track(track).await.unwrap().unwrap();
         assert_eq!(track.title, title);
@@ -1199,9 +1325,15 @@ async fn imported_tracks_and_covers_after_an_observed_or_a_failure() {
     let mut empty_title = new_track("", "Album", 4);
     empty_title.title.clear();
     let failed = laptop
-        .register_tracks_with_covers(vec![
-            (new_track("Three", "Album", 3), Some((cover, 300))),
-            (empty_title, None),
+        .register_tracks(vec![
+            NewTrack {
+                cover: Some(ops::Cover {
+                    blob: cover,
+                    size: 300,
+                }),
+                ..new_track("Three", "Album", 3)
+            },
+            empty_title,
         ])
         .await;
     assert!(failed.is_err());
@@ -3423,15 +3555,15 @@ async fn previous_schema_is_rejected_without_legacy_support() {
     catalog
         .connection_for_tests()
         .execute(
-            "UPDATE schema_meta SET value = '27' WHERE key = 'catalog_schema_version'",
+            "UPDATE schema_meta SET value = '28' WHERE key = 'catalog_schema_version'",
             (),
         )
         .await
         .unwrap();
     drop(catalog);
     match Catalog::open(path).await {
-        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 28")),
-        _ => panic!("schema 27 must require recreating the library"),
+        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 29")),
+        _ => panic!("schema 28 must require recreating the library"),
     }
 }
 

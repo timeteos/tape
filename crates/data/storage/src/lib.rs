@@ -252,6 +252,25 @@ impl Storage {
             .await
     }
 
+    /// Mark these completed downloads present together. Results are in
+    /// input order, with false if a row no longer describes the download.
+    pub async fn finish_downloads(
+        &self,
+        downloads: &[(BlobId, &Path)],
+    ) -> StorageResult<Vec<bool>> {
+        let mut db = self.db.clone();
+        let mut tx = db.transaction().await?;
+        let mut finished = Vec::with_capacity(downloads.len());
+        for &(blob, path) in downloads {
+            finished.push(
+                self.update_status(&mut tx, blob, path, Status::Downloading, Status::Present)
+                    .await?,
+            );
+        }
+        tx.commit().await?;
+        Ok(finished)
+    }
+
     /// Remove an active download and return its file path for cleanup.
     pub async fn abandon_download(&self, blob: BlobId) -> StorageResult<Option<PathBuf>> {
         let mut db = self.db.clone();
@@ -353,6 +372,18 @@ impl Storage {
         before: Status,
         after: Status,
     ) -> StorageResult<bool> {
+        self.update_status(&mut self.db.clone(), blob, path, before, after)
+            .await
+    }
+
+    async fn update_status(
+        &self,
+        db: &mut dyn toasty::Executor,
+        blob: BlobId,
+        path: &Path,
+        before: Status,
+        after: Status,
+    ) -> StorageResult<bool> {
         Ok(toasty::sql::statement(
             "UPDATE storage SET status = ?1 WHERE blob_id = ?2 AND status = ?3 AND path = ?4",
         )
@@ -360,14 +391,22 @@ impl Storage {
         .bind(blob.0.to_vec())
         .bind(before.as_str())
         .bind(stored_text(&self.root, path)?)
-        .exec(&mut self.db.clone())
+        .exec(db)
         .await?
             > 0)
     }
 
-    /// Start a download only if there is no row for this blob.
-    pub async fn claim(&self, file: &StoredFile) -> StorageResult<bool> {
-        self.write_file(file, &mut self.db.clone(), true).await
+    /// Start downloads, each only if there is no row for its blob, in one
+    /// transaction. Results are in input order.
+    pub async fn claim_many(&self, files: &[StoredFile]) -> StorageResult<Vec<bool>> {
+        let mut db = self.db.clone();
+        let mut tx = db.transaction().await?;
+        let mut claimed = Vec::with_capacity(files.len());
+        for file in files {
+            claimed.push(self.write_file(file, &mut tx, true).await?);
+        }
+        tx.commit().await?;
+        Ok(claimed)
     }
 
     /// Claim an imported file if the row is absent or missing.

@@ -17,6 +17,12 @@ use crate::oplog::{LogError, OpLog};
 /// Upper bound on a page served to a peer, whatever it asks for.
 pub const MAX_PAGE: u32 = 1024;
 
+// Even a worst-case full page of maximally sized operations plus message
+// framing and clocks must fit comfortably inside the LAN transport limit.
+const _: () = assert!(
+    MAX_PAGE as usize * tape_core::ops::MAX_OP_BYTES + 64 * 1024 <= tape_network::MAX_MESSAGE_BYTES
+);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplicatorConfig {
     /// Operations per Pull or Push message.
@@ -25,7 +31,9 @@ pub struct ReplicatorConfig {
 
 impl Default for ReplicatorConfig {
     fn default() -> Self {
-        Self { page_size: 256 }
+        Self {
+            page_size: MAX_PAGE,
+        }
     }
 }
 
@@ -270,7 +278,7 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
     ) -> Result<SyncReport, ReplicationError> {
         let mut report = SyncReport::default();
         let library = self.library.clone();
-        let limit = self.config.page_size.max(1);
+        let limit = self.config.page_size.clamp(1, MAX_PAGE);
 
         let Response::Hello {
             clock: mut peer_clock,
@@ -288,18 +296,20 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
         let ours = self.log.clock().await?;
         running.update(|progress| progress.to_receive = missing(&ours, &peer_clock));
 
+        let pull = |known| {
+            self.call(
+                peer,
+                Request::Pull {
+                    library: library.clone(),
+                    known,
+                    limit,
+                },
+            )
+        };
+        let mut response = pull(ours).await?;
         loop {
             let applied = self.log.clock().await?;
-            // Operations held back are treated as received for the rest of
-            // this sync, so that the peer does not send them again.
-            let mut known = applied.clone();
-            known.merge(&report.held);
-            let request = Request::Pull {
-                library: library.clone(),
-                known,
-                limit,
-            };
-            let Response::Operations { operations, more } = self.call(peer, request).await? else {
+            let Response::Operations { operations, more } = response else {
                 return Err(unexpected("Operations"));
             };
             let received = operations.len();
@@ -316,9 +326,9 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
                 )));
             }
             report.pulled += selection.ready.len();
-            self.log.append(selection.ready).await?;
-            running.update(|progress| progress.received = report.pulled as u64);
             if !more {
+                self.log.append(selection.ready).await?;
+                running.update(|progress| progress.received = report.pulled as u64);
                 break;
             }
             if received == 0 {
@@ -326,6 +336,21 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
                     "peer announced more operations but sent none".to_owned(),
                 ));
             }
+            // Ask for the next page using the clock this append will
+            // produce. A failed pull must still let the append settle.
+            let mut known = applied;
+            known.merge(&report.held);
+            for operation in &selection.ready {
+                known.observe(operation.id);
+            }
+            let (pulled, appended) = tokio::join!(
+                biased;
+                pull(known),
+                self.log.append(selection.ready),
+            );
+            appended?;
+            running.update(|progress| progress.received = report.pulled as u64);
+            response = pulled?;
         }
 
         let ours = self.log.clock().await?;

@@ -31,7 +31,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 28;
+pub const CATALOG_SCHEMA_VERSION: i64 = 29;
 
 #[derive(toasty::Model)]
 #[table = "schema_meta"]
@@ -77,12 +77,7 @@ pub(crate) struct Observed {
 
 #[derive(toasty::Model)]
 #[table = "tracks"]
-#[index(artist_id, name = "idx_tracks_artist")]
-#[index(album_artist_id, name = "idx_tracks_album_artist")]
 #[index(blob_id, name = "idx_tracks_blob")]
-#[index(cover_blob_id, name = "idx_tracks_cover")]
-#[index(availability, name = "idx_tracks_availability")]
-#[index(artist_sort, id, name = "idx_tracks_artist_sort")]
 pub(crate) struct Track {
     #[key]
     pub(crate) id: String,
@@ -225,7 +220,7 @@ pub(crate) struct PlayIntent {
     pub(crate) last_played_ms: i64,
 }
 
-/// One row per listen or listening-time operation. The other counter is zero.
+/// One row per `RecordPlay` operation (listens, seconds, or both).
 #[derive(toasty::Model)]
 #[table = "plays"]
 #[index(track_id, name = "idx_plays_track")]
@@ -280,7 +275,16 @@ const NATIVE_SQL: &str = r#"
 CREATE VIEW track_tags AS SELECT DISTINCT track_id, tag_id FROM track_tag_associations;
 
 CREATE UNIQUE INDEX idx_devices_local ON devices(local) WHERE local = 1;
--- Browsing indexes that require per-column collations.
+"#;
+
+// Browsing indexes built after a bulk fill. The blob index stays in place
+// for availability updates during the fill.
+const TRACK_INDEXES_SQL: &str = r#"
+CREATE INDEX idx_tracks_artist ON tracks(artist_id);
+CREATE INDEX idx_tracks_album_artist ON tracks(album_artist_id);
+CREATE INDEX idx_tracks_cover ON tracks(cover_blob_id);
+CREATE INDEX idx_tracks_availability ON tracks(availability);
+CREATE INDEX idx_tracks_artist_sort ON tracks(artist_sort, id);
 CREATE INDEX idx_tracks_title ON tracks(title COLLATE NOCASE, id);
 CREATE INDEX idx_tracks_album ON tracks(album_id, disc_number, track_number, title COLLATE NOCASE, id);
 CREATE INDEX idx_tracks_album_cover ON tracks(album_id, disc_number, track_number, id)
@@ -381,9 +385,8 @@ pub async fn initialize(connection: &Connection, db: &toasty::Db) -> Result<(), 
     tape_db::create_tables(&tx, db, table_check).await?;
     create_local_tables(&tx).await?;
     tx.execute_batch(NATIVE_SQL).await?;
-    tx.execute_batch(ALBUMS_SQL).await?;
-    tx.execute_batch(ARTISTS_SQL).await?;
-    tx.execute_batch(ARTIST_FILES_SQL).await?;
+    create_track_indexes(&tx).await?;
+    create_views(&tx).await?;
     create_search_index(&tx).await?;
     tx.execute(
         "INSERT INTO schema_meta (key, value) VALUES ('catalog_schema_version', ?1)",
@@ -406,10 +409,53 @@ pub(crate) async fn create_search_index(connection: &Connection) -> Result<(), C
     Ok(())
 }
 
-pub(crate) async fn drop_search_index(connection: &Connection) -> Result<(), CatalogError> {
+pub(crate) async fn begin_bulk(connection: &Connection) -> Result<(), CatalogError> {
+    connection
+        .execute(
+            "INSERT INTO schema_meta (key, value) VALUES ('bulk_fill', '1')",
+            (),
+        )
+        .await?;
     connection
         .execute(&format!("DROP INDEX {SEARCH_INDEX_NAME}"), ())
         .await?;
+    connection
+        .execute_batch(
+            "DROP VIEW albums;
+         DROP VIEW artists;
+         DROP VIEW artist_files;
+         DROP INDEX idx_tracks_artist;
+         DROP INDEX idx_tracks_album_artist;
+         DROP INDEX idx_tracks_cover;
+         DROP INDEX idx_tracks_availability;
+         DROP INDEX idx_tracks_artist_sort;
+         DROP INDEX idx_tracks_title;
+         DROP INDEX idx_tracks_album;
+         DROP INDEX idx_tracks_album_cover;
+         DROP INDEX idx_tracks_default_sort;",
+        )
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn is_bulk(connection: &Connection) -> Result<bool, CatalogError> {
+    let mut rows = connection
+        .prepare_cached("SELECT 1 FROM schema_meta WHERE key = 'bulk_fill'")
+        .await?
+        .query(())
+        .await?;
+    Ok(rows.next().await?.is_some())
+}
+
+pub(crate) async fn create_track_indexes(connection: &Connection) -> Result<(), CatalogError> {
+    connection.execute_batch(TRACK_INDEXES_SQL).await?;
+    Ok(())
+}
+
+pub(crate) async fn create_views(connection: &Connection) -> Result<(), CatalogError> {
+    connection.execute_batch(ALBUMS_SQL).await?;
+    connection.execute_batch(ARTISTS_SQL).await?;
+    connection.execute_batch(ARTIST_FILES_SQL).await?;
     Ok(())
 }
 

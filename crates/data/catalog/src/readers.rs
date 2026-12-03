@@ -11,9 +11,30 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use tokio::sync::watch;
 use turso::{Connection, Database, IntoParams, Row, Rows};
 
 use crate::CatalogError;
+
+/// Shared gate held while an interrupted `fill_bulk` is finalizing
+/// (`synchronous = FULL`, indexes, views, search). Callers wait on it so
+/// neither reads nor writes observe a half-restored catalog.
+pub(crate) type BulkRecovery = Arc<Mutex<Option<watch::Receiver<bool>>>>;
+
+pub(crate) async fn wait_for_bulk_recovery(gate: &BulkRecovery) {
+    loop {
+        let rx = gate.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let Some(mut rx) = rx else {
+            return;
+        };
+        if *rx.borrow() {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
 
 /// How long a statement waits for a lock another connection holds.
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -25,6 +46,7 @@ const IDLE_KEPT: usize = 8;
 struct Pool {
     database: Database,
     idle: Mutex<Vec<Connection>>,
+    bulk_recovery: BulkRecovery,
 }
 
 #[derive(Clone)]
@@ -33,17 +55,19 @@ pub(crate) struct Readers {
 }
 
 impl Readers {
-    pub(crate) fn new(database: Database) -> Self {
+    pub(crate) fn new(database: Database, bulk_recovery: BulkRecovery) -> Self {
         Self {
             pool: Arc::new(Pool {
                 database,
                 idle: Mutex::new(Vec::new()),
+                bulk_recovery,
             }),
         }
     }
 
     /// A connection for reads, back in the pool when dropped.
-    pub(crate) fn lease(&self) -> Result<Reader, CatalogError> {
+    pub(crate) async fn lease(&self) -> Result<Reader, CatalogError> {
+        wait_for_bulk_recovery(&self.pool.bulk_recovery).await;
         let idle = self
             .pool
             .idle
@@ -71,7 +95,7 @@ impl Readers {
         sql: impl AsRef<str>,
         params: impl IntoParams,
     ) -> Result<ReadRows, CatalogError> {
-        let reader = self.lease()?;
+        let reader = self.lease().await?;
         let rows = reader.query(sql, params).await?;
         Ok(ReadRows {
             rows,

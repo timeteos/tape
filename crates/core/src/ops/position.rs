@@ -1,6 +1,10 @@
 //! Ordered byte keys for tracks in a tag (ADR 0001).
 use std::fmt;
 
+/// Maximum byte length of an encoded tag position (8-byte whole part plus
+/// up to 1,016 fractional bytes, ~8,000 consecutive insertions in one gap).
+pub const MAX_POSITION_BYTES: usize = 1_024;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Position(Vec<u8>);
 
@@ -29,7 +33,7 @@ impl Position {
     }
     pub fn validate(&self) -> Result<(), PositionError> {
         if self.0.len() < 8
-            || self.0.len() > usize::from(u16::MAX)
+            || self.0.len() > MAX_POSITION_BYTES
             || (self.0.len() > 8 && self.0.last() == Some(&0))
         {
             return Err(PositionError::InvalidEncoding);
@@ -69,7 +73,7 @@ impl Position {
         }
         let mut bytes = a.0[..8].to_vec();
         let mut upper_open = a.whole() != b.whole();
-        for i in 8..usize::from(u16::MAX) {
+        for i in 8..MAX_POSITION_BYTES {
             let low = u16::from(*a.0.get(i).unwrap_or(&0));
             let high = if upper_open {
                 256
@@ -158,7 +162,7 @@ mod tests {
             Err(PositionError::Overflow)
         );
         assert!(Position::from_bytes(vec![1; 7]).is_err());
-        assert!(Position::from_bytes(vec![1; 65536]).is_err());
+        assert!(Position::from_bytes(vec![1; MAX_POSITION_BYTES + 1]).is_err());
         assert!(Position::from_bytes(vec![0; 9]).is_err());
     }
     #[test]

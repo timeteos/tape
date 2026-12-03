@@ -115,7 +115,11 @@ fn concurrent_renames_are_won_by_the_latest_timestamp() {
         write(
             &mut laptop,
             1_100 + i,
-            OperationKind::RecordListen { track, count: 1 },
+            OperationKind::RecordPlay {
+                track,
+                listens: 1,
+                seconds: 0,
+            },
         );
     }
     write(
@@ -290,7 +294,11 @@ fn deleting_a_track_wins_over_its_concurrent_uses() {
     write(
         &mut phone,
         3_001,
-        OperationKind::RecordListen { track, count: 1 },
+        OperationKind::RecordPlay {
+            track,
+            listens: 1,
+            seconds: 0,
+        },
     );
     write(
         &mut phone,
@@ -324,9 +332,10 @@ fn importing_a_deleted_file_again_creates_a_new_untagged_track() {
     write(
         &mut laptop,
         1_003,
-        OperationKind::RecordListen {
+        OperationKind::RecordPlay {
             track: old,
-            count: 3,
+            listens: 3,
+            seconds: 0,
         },
     );
     write(
@@ -433,17 +442,29 @@ fn listens_add_up_across_devices() {
     write(
         &mut laptop,
         2_000,
-        OperationKind::RecordListen { track, count: 2 },
+        OperationKind::RecordPlay {
+            track,
+            listens: 2,
+            seconds: 0,
+        },
     );
     write(
         &mut phone,
         2_000,
-        OperationKind::RecordListen { track, count: 3 },
+        OperationKind::RecordPlay {
+            track,
+            listens: 3,
+            seconds: 0,
+        },
     );
     write(
         &mut phone,
         2_001,
-        OperationKind::RecordListeningTime { track, seconds: 60 },
+        OperationKind::RecordPlay {
+            track,
+            listens: 0,
+            seconds: 60,
+        },
     );
     sync_both(&mut laptop, &mut phone);
     let plays = laptop.snapshot().plays;
@@ -458,7 +479,11 @@ fn listens_add_up_across_devices() {
     write(
         &mut phone,
         3_000,
-        OperationKind::RecordListen { track, count: 1 },
+        OperationKind::RecordPlay {
+            track,
+            listens: 1,
+            seconds: 0,
+        },
     );
     sync_both(&mut laptop, &mut phone);
     assert!(laptop.snapshot().plays.is_empty());

@@ -46,7 +46,7 @@ pub(crate) struct TrackState {
     pub(crate) cover: Lww<Option<(BlobId, u64)>>,
 }
 
-/// One `RecordListen` or `RecordListeningTime`; the other count is 0.
+/// One `RecordPlay` operation: listens and/or whole seconds heard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Play {
     pub track: TrackId,
@@ -246,8 +246,7 @@ impl Library {
             OperationKind::SetTrackField { track, .. }
             | OperationKind::ClearTrackField { track, .. }
             | OperationKind::DeleteTrack { track }
-            | OperationKind::RecordListen { track, .. }
-            | OperationKind::RecordListeningTime { track, .. } => {
+            | OperationKind::RecordPlay { track, .. } => {
                 self.track(id, *track)?;
             }
             OperationKind::SetTagField { tag, .. }
@@ -312,7 +311,7 @@ impl Library {
                     track_number: Lww::new(new.track_number, version),
                     disc_number: Lww::new(new.disc_number, version),
                     year: Lww::new(new.year, version),
-                    cover: Lww::new(None, version),
+                    cover: Lww::new(new.cover.map(|cover| (cover.blob, cover.size)), version),
                 };
                 self.tracks.insert(TrackId(operation.id), track);
             }
@@ -333,11 +332,12 @@ impl Library {
                 self.tag_adds.retain(|(tagged, _), _| tagged != track);
                 self.plays.retain(|_, play| play.track != *track);
             }
-            OperationKind::RecordListen { track, count } => {
-                self.record_play(operation, *track, *count, 0);
-            }
-            OperationKind::RecordListeningTime { track, seconds } => {
-                self.record_play(operation, *track, 0, *seconds);
+            OperationKind::RecordPlay {
+                track,
+                listens,
+                seconds,
+            } => {
+                self.record_play(operation, *track, *listens, *seconds);
             }
             OperationKind::RecordPlayIntent { source } => {
                 let key = match source {

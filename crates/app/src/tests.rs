@@ -17,8 +17,7 @@ fn recorded_listen_is_published_in_requested_statistics() {
     let catalog = library_catalog(&app);
     app.inner.runtime.block_on(async {
         let ids = catalog.register_tracks(vec![plain_track(1)]).await.unwrap();
-        catalog.record_listen(&ids[0], 2).await.unwrap();
-        catalog.record_listening_time(&ids[0], 125).await.unwrap();
+        catalog.record_play(&ids[0], 2, 125).await.unwrap();
     });
     view.commands
         .dispatch(crate::AppCommand::Catalog(
@@ -2273,16 +2272,16 @@ fn track_with_cover(app: &TapeApp) -> (tape_core::ops::BlobId, tape_core::ops::B
     let track = tape_core::ops::NewTrack {
         blob: audio,
         size: song.len() as u64,
+        cover: Some(tape_core::ops::Cover {
+            blob: cover,
+            size: picture.len() as u64,
+        }),
         ..plain_track(0)
     };
     let library = open_library(app);
     app.inner
         .runtime
-        .block_on(
-            library
-                .catalog
-                .register_tracks_with_covers(vec![(track, Some((cover, picture.len() as u64)))]),
-        )
+        .block_on(library.catalog.register_tracks(vec![track]))
         .unwrap();
     (audio, cover)
 }
@@ -2677,7 +2676,12 @@ fn files_left_being_written_are_settled_at_start_without_network() {
                 .await
                 .unwrap();
         }
-        assert!(files.claim(&ghost).await.unwrap());
+        assert!(
+            files
+                .claim_many(std::slice::from_ref(&ghost))
+                .await
+                .unwrap()[0]
+        );
     });
 
     let _reopened = open_with_storage(&app_dir);
@@ -3778,6 +3782,7 @@ fn plain_track(blob: u8) -> tape_core::ops::NewTrack {
         track_number: None,
         disc_number: None,
         year: None,
+        cover: None,
     }
 }
 
@@ -4405,15 +4410,19 @@ fn an_album_page_lists_its_discs() {
         track.track_number = Some(1);
         track
     };
+    let with_cover = |mut track: tape_core::ops::NewTrack, blob| {
+        track.cover = Some(tape_core::ops::Cover { blob, size: 7 });
+        track
+    };
     let library = open_library(&app);
     app.inner
         .runtime
-        .block_on(library.catalog.register_tracks_with_covers(vec![
-            (track(1, "Two", Some(1)), Some((cover_a, 7))),
-            (track(2, "Two", Some(1)), Some((cover_a, 7))),
-            (track(3, "Two", Some(2)), Some((cover_b, 7))),
-            (track(4, "One", Some(1)), Some((cover_a, 7))),
-            (track(5, "One", Some(1)), Some((cover_a, 7))),
+        .block_on(library.catalog.register_tracks(vec![
+            with_cover(track(1, "Two", Some(1)), cover_a),
+            with_cover(track(2, "Two", Some(1)), cover_a),
+            with_cover(track(3, "Two", Some(2)), cover_b),
+            with_cover(track(4, "One", Some(1)), cover_a),
+            with_cover(track(5, "One", Some(1)), cover_a),
         ]))
         .unwrap();
     let catalog = view.views.catalog.updates.clone();
@@ -4473,16 +4482,16 @@ fn an_artist_page_sorts_albums_by_album_year() {
     let library = open_library(&app);
     app.inner
         .runtime
-        .block_on(library.catalog.register_tracks_with_covers(vec![
-            (track(1, "Alpha", "Artist", Some(2020), 1), None),
-            (track(2, "Gamma", "Artist", Some(2005), 1), None),
-            (track(3, "Zeta", "Artist", Some(1998), 1), None),
+        .block_on(library.catalog.register_tracks(vec![
+            track(1, "Alpha", "Artist", Some(2020), 1),
+            track(2, "Gamma", "Artist", Some(2005), 1),
+            track(3, "Zeta", "Artist", Some(1998), 1),
             // Two distinct albums with the same year and title (different album artists)
             // must stay grouped contiguously in both display and playback order.
-            (track(4, "Beta", "Comp A", Some(2005), 1), None),
-            (track(5, "Beta", "Comp B", Some(2005), 1), None),
-            (track(6, "Beta", "Comp A", Some(2005), 2), None),
-            (track(7, "Beta", "Comp B", Some(2005), 2), None),
+            track(4, "Beta", "Comp A", Some(2005), 1),
+            track(5, "Beta", "Comp B", Some(2005), 1),
+            track(6, "Beta", "Comp A", Some(2005), 2),
+            track(7, "Beta", "Comp B", Some(2005), 2),
         ]))
         .unwrap();
     let artist_id = app
@@ -4871,7 +4880,13 @@ fn leaving_deletes_the_files_only_this_library_used_and_its_database() {
         .block_on(
             library
                 .catalog
-                .register_tracks_with_covers(vec![(plain_track(1), Some((blob_text(2), 1)))]),
+                .register_tracks(vec![tape_core::ops::NewTrack {
+                    cover: Some(tape_core::ops::Cover {
+                        blob: blob_text(2),
+                        size: 1,
+                    }),
+                    ..plain_track(1)
+                }]),
         )
         .unwrap();
     drop(library);
@@ -5124,10 +5139,13 @@ fn local_track(app: &TapeApp, view: &AppCommandView, blob: u8, cover: Option<u8>
     app.inner.runtime.block_on(async {
         library
             .catalog
-            .register_tracks_with_covers(vec![(
-                plain_track(blob),
-                cover.map(|cover| (blob_text(cover), 1)),
-            )])
+            .register_tracks(vec![tape_core::ops::NewTrack {
+                cover: cover.map(|cover| tape_core::ops::Cover {
+                    blob: blob_text(cover),
+                    size: 1,
+                }),
+                ..plain_track(blob)
+            }])
             .await
             .unwrap();
         library

@@ -175,26 +175,86 @@ async fn a_status_changes_only_if_the_row_is_still_the_one_looked_at() {
 }
 
 #[tokio::test]
+async fn batched_download_claims_and_finishes_keep_each_rows_condition() {
+    let storage = Storage::in_memory().await.unwrap();
+    let first = row(
+        BlobId([4; 32]),
+        Path::new("/app/one"),
+        Status::Downloading,
+        5,
+    );
+    let second = row(
+        BlobId([5; 32]),
+        Path::new("/app/two"),
+        Status::Downloading,
+        5,
+    );
+    assert_eq!(
+        storage
+            .claim_many(&[first.clone(), first.clone(), second.clone()])
+            .await
+            .unwrap(),
+        vec![true, false, true],
+    );
+    assert_eq!(
+        storage
+            .finish_downloads(&[
+                (first.blob, &second.path),
+                (second.blob, &second.path),
+                (second.blob, &second.path),
+            ])
+            .await
+            .unwrap(),
+        vec![false, true, false],
+    );
+    assert_eq!(storage.get(first.blob).await.unwrap(), Some(first));
+    assert_eq!(
+        storage.get(second.blob).await.unwrap().unwrap().status,
+        Status::Present
+    );
+}
+
+#[tokio::test]
 async fn a_download_is_claimed_only_for_a_file_never_seen() {
     let storage = Storage::in_memory().await.unwrap();
     let blob = BlobId([6; 32]);
     let download = row(blob, Path::new("/app/audio/x.flac"), Status::Downloading, 5);
     // Never seen: claimed.
-    assert!(storage.claim(&download).await.unwrap());
+    assert!(
+        storage
+            .claim_many(std::slice::from_ref(&download))
+            .await
+            .unwrap()[0]
+    );
     // Downloading already: not again.
-    assert!(!storage.claim(&download).await.unwrap());
+    assert!(
+        !storage
+            .claim_many(std::slice::from_ref(&download))
+            .await
+            .unwrap()[0]
+    );
     // Imported meanwhile: the imported file stays.
     let imported = row(blob, Path::new("/music/x.flac"), Status::Present, 5);
     storage
         .record(std::slice::from_ref(&imported))
         .await
         .unwrap();
-    assert!(!storage.claim(&download).await.unwrap());
+    assert!(
+        !storage
+            .claim_many(std::slice::from_ref(&download))
+            .await
+            .unwrap()[0]
+    );
     assert_eq!(storage.get(blob).await.unwrap(), Some(imported.clone()));
     // Gone from the disk (missing): not claimed either. The user is told,
     // nothing replaces it by itself.
     storage.set_status(blob, Status::Missing).await.unwrap();
-    assert!(!storage.claim(&download).await.unwrap());
+    assert!(
+        !storage
+            .claim_many(std::slice::from_ref(&download))
+            .await
+            .unwrap()[0]
+    );
     assert_eq!(
         storage.get(blob).await.unwrap(),
         Some(StoredFile {
