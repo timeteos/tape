@@ -252,6 +252,7 @@ fn the_entries_count_and_weigh_the_tracks() {
     let plan = DownloadPlan {
         tracks: 2,
         bytes: 9_100_000,
+        sources: Vec::new(),
         free_bytes: None,
     };
     assert_eq!(

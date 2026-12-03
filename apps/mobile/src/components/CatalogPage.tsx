@@ -1,7 +1,6 @@
-import React, { useEffect, useEffectEvent, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Image } from "expo-image";
 import {
-  ActivityIndicator,
   PixelRatio,
   Pressable,
   StyleSheet,
@@ -12,13 +11,13 @@ import { FlashList } from "@shopify/flash-list";
 import { Text } from "./Text";
 import { GRID_COLUMNS, GRID_GAP, GRID_GUTTER, GRID_ROW_GAP } from "./albumGrid";
 import { COVER_SHARE } from "./CatalogHeading";
+import { CatalogLoading } from "./LibraryListing";
 import AlbumTile from "./AlbumTile";
 import { albumSubject, CatalogMenu, menuAt, MoreButton, trackSubject, type MenuTarget } from "./CatalogMenu";
 import PlayBar from "./PlayBar";
 import { albumPick } from "./AlbumsList";
 import { PickBar, PickDoneButton, pickRowAccessibility, PickSlot, usePicking, type PickItem } from "./pick";
 import { trackPick } from "./VirtualizedTrackList";
-import { PageLayers, usePageReady } from "./PageLayer";
 import ScreenHeader, { GUTTER } from "./ScreenHeader";
 import { TrackSwipe } from "./SwipeRow";
 import SharedIcon from "./SharedIcon";
@@ -32,123 +31,27 @@ import {
   TrackFileIcon,
 } from "@/src/components/Downloads";
 import { tapeMobileClient } from "@/src/tape/client";
+import { sameTarget } from "@/src/navigation/catalog";
+import { usePageCovered, usePageReady } from "@/src/navigation/PageStack";
+import { useCatalogView } from "@/src/navigation/store";
+import type { CatalogPageTarget } from "@/src/navigation/routes";
 import { pressFile } from "@/src/tape/downloads";
 import { plural } from "@/src/tape/format";
-import type { TabFocus } from "@/src/tape/useTabFocus";
-import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
+import { errorMessage, imageUri, useApp } from "@/src/tape/useAppSnapshot";
 import type {
   ArtistAlbumDto,
   LibraryDataDto,
-  LibraryViewDto,
   RailSideDto,
   TrackRowDto,
 } from "@/src/tape/types";
 import { fonts, makeStyles, useColors } from "./theme";
 import { railPadding, RAIL_WIDTH } from "./Rail";
 
-/** An album or artist page. */
-export type CatalogPageTarget = {
-  kind: "album" | "artist";
-  id: string;
-  title: string;
-  /** The track the search result pointed at, shown highlighted. */
-  highlightTrackId?: string;
-};
-
 /** A line of a page: a track, or on an artist's page a line of its albums' grid, or the title of its other tracks. */
 type Item =
   | { kind: "track"; track: TrackRowDto }
   | { kind: "albums"; albums: ArtistAlbumDto[] }
   | { kind: "loose" };
-
-type Props = {
-  target: CatalogPageTarget;
-  /** The catalog's view; the page shows when it is this target's. */
-  data: LibraryDataDto | undefined;
-  currentTrackId: string | null;
-  isPlaying: boolean;
-  error: string | null;
-  /** Where the back button goes: "Search", "Library". */
-  backLabel: string;
-  onBack: () => void;
-  /** Opens another page in place of this one: a track's "Go to album" or "Go to artist". */
-  onOpen: (target: CatalogPageTarget) => void;
-  /** The page is not shown (another tab, or a screen over the tabs): it neither goes back nor retargets meanwhile. */
-  covered: boolean;
-  onPlay: (track: TrackRowDto) => void;
-  onPlayAll: (shuffled: boolean) => void;
-  /** On an artist's page, the album open over it; its tab keeps it, and the catalog shows it. */
-  album?: CatalogPageTarget | null;
-  onAlbum?: (album: CatalogPageTarget | null) => void;
-};
-
-// Tabs share the catalog. A new tab's commands follow any already sent by the old one.
-let catalogNavigation = Promise.resolve();
-
-/**
- * Runs `step` once the catalog commands sent before it are done: a screen
- * that takes the catalog back (the Library, as the Add music sheet closes)
- * shows its view after the sheet's last one.
- */
-export function afterCatalogNavigation(step: () => Promise<void>): Promise<void> {
-  const next = catalogNavigation.then(step);
-  catalogNavigation = next.catch(() => {});
-  return next;
-}
-
-/** Restores a tab's base view before its page, and returns whether to suspend automatic back navigation. */
-export function useShownPage(
-  ready: boolean,
-  focus: TabFocus,
-  wanted: CatalogPageTarget | null,
-  library: LibraryViewDto | undefined,
-  onError: (error: unknown) => void,
-  showBase?: () => Promise<void>,
-) {
-  // A screen over the tabs leaves this tab in charge of the catalog.
-  const active = ready && focus !== "away";
-  const kind = wanted?.kind ?? null;
-  const id = wanted?.id ?? null;
-  const shownBase = useRef<typeof showBase>(undefined);
-  const [beforeBase, setBeforeBase] = useState<LibraryViewDto["version"] | null>(null);
-  const readVersion = useEffectEvent(() => library?.version ?? null);
-  const failed = useEffectEvent(onError);
-  // A returning tab can briefly see its own page from the previous tab. Wait
-  // for the restored page before treating a change to the base view as a dismissal.
-  const restoring = beforeBase != null && wanted != null &&
-    (library?.version === beforeBase || pageData(wanted, library?.data) == null);
-  if (!restoring && beforeBase != null) setBeforeBase(null);
-
-  // The tab's navigation drives commands. Snapshots confirm what was shown.
-  useEffect(() => {
-    if (!active) {
-      shownBase.current = undefined;
-      return;
-    }
-    let cancelled = false;
-    catalogNavigation = catalogNavigation.then(async () => {
-      if (cancelled) return;
-      const restoreBase = showBase != null && showBase !== shownBase.current;
-      shownBase.current = showBase;
-      if (restoreBase) {
-        if (id != null) setBeforeBase(readVersion());
-        await showBase();
-      }
-      if (cancelled) return;
-      if (kind === "album" && id != null) await tapeMobileClient.showAlbum(id);
-      else if (kind === "artist" && id != null) await tapeMobileClient.showArtist(id);
-      else if (!restoreBase) await tapeMobileClient.closePage();
-    }).catch((error) => {
-      if (!cancelled) {
-        setBeforeBase(null);
-        failed(error);
-      }
-    });
-    return () => { cancelled = true; };
-  }, [active, kind, id, showBase]);
-
-  return focus !== "here" || restoring;
-}
 
 /** The catalog's data when it shows `target`, else `null`. */
 export function pageData(target: CatalogPageTarget, data: LibraryDataDto | undefined) {
@@ -173,49 +76,38 @@ export function pageTracks(page: ReturnType<typeof pageData>): TrackRowDto[] {
 
 /**
  * An album or artist page. An artist's lists its albums: a tap opens the
- * album's page over it, which goes back to the artist.
+ * album's page over it. The catalog shows the page once the driver has put
+ * it there (ADR 0016); until then, and while the page is covered, it shows
+ * what it last showed.
  */
-export default function CatalogPage(props: Props) {
-  return props.target.kind === "artist" ? <ArtistPage {...props} /> : <CatalogPageView {...props} />;
-}
-
-/** An artist's page, and the page of the album opened from it (which its tab keeps). */
-function ArtistPage(props: Props) {
-  const album = props.album ?? null;
-  const onAlbum = props.onAlbum;
-  const page = pageData(props.target, props.data);
-  const name = (page?.kind === "artistDetail" ? page.artist?.artistName : null) || props.target.title;
-  const openAlbum = (next: CatalogPageTarget) => onAlbum?.(next);
-  const closeAlbum = () => onAlbum?.(null);
-  return (
-    <PageLayers onBack={closeAlbum} under={<CatalogPageView {...props} onOpenAlbum={openAlbum} />}>
-      {album != null ? (
-        <CatalogPageView
-          {...props}
-          key={album.id}
-          target={album}
-          artistId={props.target.id}
-          backLabel={name}
-          onBack={closeAlbum}
-        />
-      ) : null}
-    </PageLayers>
-  );
-}
-
-function CatalogPageView(props: Props & {
-  onOpenAlbum?: (target: CatalogPageTarget) => void;
-  /** An album opened from its artist's page: marking the artist marks it. */
+export default function CatalogPage({
+  target,
+  backLabel,
+  onBack,
+  onOpen,
+  onGone,
+  artistId,
+}: {
+  target: CatalogPageTarget;
+  /** Where the back button goes: "Search", "Library". */
+  backLabel: string;
+  onBack: () => void;
+  /** Opens another page: an artist's album, a track's "Go to album" or "Go to artist". */
+  onOpen: (target: CatalogPageTarget) => void;
+  /** The page's subject is gone (removed by a sync): close it. */
+  onGone: () => void;
+  /** The artist this album was opened from, for the Add music sheet: marking the artist marks it. */
   artistId?: string;
 }) {
-  const colors = useColors();
   const styles = useStyles();
-  const { target, data, onBack, covered } = props;
   const app = useApp();
+  const data = app?.library.data;
+  const covered = usePageCovered();
+  const [playError, setPlayError] = useState<string | null>(null);
   const picking = usePicking() != null;
   // A command the core refused (a tag renamed to nothing, a delete that
   // failed) only shows in its status.
-  const error = props.error ?? app?.status.lastError ?? null;
+  const error = playError ?? app?.status.lastError ?? null;
   // The page as the catalog shows it; until the catalog shows it again (it
   // turns back to it from another page, or the tab comes back to it), as it
   // last was.
@@ -225,9 +117,20 @@ function CatalogPageView(props: Props & {
   const failed = current == null && data?.kind === "error" ? data : null;
   const page = current ?? (failed == null ? last : null);
   const tracks = pageTracks(page);
-  // Play and Shuffle play the catalog's view: only once it is this page's,
-  // not while the page shows what it last showed.
-  const playable = current != null && tracks.some((track) => track.file === "local");
+  const playable = tracks.some((track) => track.file === "local");
+  const player = app?.player ?? null;
+  const play = (shuffled: boolean) => {
+    setPlayError(null);
+    tapeMobileClient
+      .playCollection(target.kind, target.id, shuffled)
+      .catch((failure) => setPlayError(errorMessage(failure)));
+  };
+  const playTrack = useCallback((track: TrackRowDto) => {
+    // Rows that are not on this phone have no play action (never streams).
+    if (track.file !== "local") return;
+    setPlayError(null);
+    tapeMobileClient.playTrack(track.id).catch((failure) => setPlayError(errorMessage(failure)));
+  }, []);
   const [menu, setMenu] = useState<MenuTarget | null>(null);
 
   const { width } = useWindowDimensions();
@@ -273,33 +176,38 @@ function CatalogPageView(props: Props & {
   const scope = { kind: target.kind, id: target.id } as const;
   // What the Add music sheet marks of the whole page.
   const pagePick: PickItem = target.kind === "album"
-    ? { kind: "album", id: target.id, title, subtitle: lead ?? "", artworkPath, artistId: props.artistId ?? null }
+    ? { kind: "album", id: target.id, title, subtitle: lead ?? "", artworkPath, artistId: artistId ?? null }
     : { kind: "artist", id: target.id, title, subtitle, artworkPath: null };
 
-  // A page the catalog showed, and that left its data for a listing while it
-  // is shown (removed by a sync), goes back instead of waiting for it. Not
-  // while it is not shown: the catalog serves another tab meanwhile, and
-  // shows the page again as it comes back. Not while the catalog turns from
-  // another page to it either.
-  const pageKey = `${target.kind}:${target.id}`;
-  const shownKey = useRef<string | null>(null);
+  // A page whose subject the catalog serves without it, or that the catalog
+  // showed and that left its data for a listing (the core closes a page whose
+  // tracks are all gone), closes. Only while the catalog is driven to it: on
+  // another tab, under another page or under the Add music sheet, the catalog
+  // serves something else meanwhile, and shows this one again once it is the
+  // target (`seen` waits for that). Not while it turns from another page to
+  // it either.
+  const view = useCatalogView();
+  const driven = !covered && sameTarget(view.target, { kind: target.kind, id: target.id });
+  const [seen, setSeen] = useState(false);
+  if (!driven) {
+    if (seen) setSeen(false);
+  } else if (current != null && !seen) {
+    setSeen(true);
+  }
   const turning = data?.kind === "albumDetail" || data?.kind === "artistDetail";
-  const gone = current == null && !turning && failed == null && error == null;
+  const subjectGone = current != null && (current.kind === "albumDetail" ? current.album == null : current.artist == null);
+  const leftForListing = seen && current == null && !turning && failed == null && error == null;
+  const gone = driven && (subjectGone || leftForListing);
   useEffect(() => {
-    if (covered) {
-      shownKey.current = null;
-      return;
-    }
-    if (current != null) shownKey.current = pageKey;
-    else if (gone && shownKey.current === pageKey) onBack();
-  }, [covered, current, gone, pageKey, onBack]);
+    if (gone) onGone();
+  }, [gone, onGone]);
 
   return (
     <View style={styles.screen}>
       <ScreenHeader
         title={title}
         onBack={onBack}
-        backLabel={props.backLabel}
+        backLabel={backLabel}
         trailing={picking ? <PickDoneButton /> :
           <>
             <DownloadsButton />
@@ -324,7 +232,7 @@ function CatalogPageView(props: Props & {
           ) : error != null ? (
             <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
           ) : (
-            <ActivityIndicator color={colors.text} />
+            <CatalogLoading />
           )}
         </View>
       ) : (
@@ -357,8 +265,8 @@ function CatalogPageView(props: Props & {
               {picking ? <PickBar item={pagePick} /> : (
                 <PlayBar
                   disabled={!playable}
-                  onPlay={() => props.onPlayAll(false)}
-                  onShuffle={() => props.onPlayAll(true)}
+                  onPlay={() => play(false)}
+                  onShuffle={() => play(true)}
                 />
               )}
               <View style={styles.divider} />
@@ -377,7 +285,7 @@ function CatalogPageView(props: Props & {
                     style={{ width: tileWidth }}
                     pick={albumPick(album.album, target.id)}
                     onPress={() =>
-                      props.onOpenAlbum?.({ kind: "album", id: album.album.albumId, title: album.album.albumTitle })
+                      onOpen({ kind: "album", id: album.album.albumId, title: album.album.albumTitle })
                     }
                     onLongPress={(event) =>
                       setMenu(menuAt(albumSubject(album.album.albumId, album.album.albumTitle, album.album.artistName, album.album.artworkPath), event))
@@ -396,9 +304,9 @@ function CatalogPageView(props: Props & {
                 number={target.kind === "album" ? item.track.trackNumber : undefined}
                 showArtist={target.kind !== "album" || item.track.artist !== lead}
                 highlighted={item.track.id === target.highlightTrackId}
-                current={item.track.id === props.currentTrackId}
-                playing={props.isPlaying}
-                onPlay={props.onPlay}
+                current={item.track.id === (player?.trackId ?? null)}
+                playing={player?.status === "playing"}
+                onPlay={playTrack}
                 onLongPress={setMenu}
               />
             )
@@ -406,7 +314,7 @@ function CatalogPageView(props: Props & {
           ListEmptyComponent={<Text style={[styles.muted, styles.empty]}>No tracks.</Text>}
         />
       )}
-      <CatalogMenu target={menu} page={scope} onOpen={props.onOpen} onClose={() => setMenu(null)} />
+      <CatalogMenu target={menu} page={scope} onOpen={onOpen} onClose={() => setMenu(null)} />
     </View>
   );
 }

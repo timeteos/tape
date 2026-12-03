@@ -5,7 +5,7 @@ import { act } from "@/src/components/Downloads";
 import { tapeMobileClient } from "@/src/tape/client";
 import type { PlayerDto } from "@/src/tape/types";
 import { CatalogMenu, menuAt, type MenuTarget } from "./CatalogMenu";
-import type { CatalogPageTarget } from "./CatalogPage";
+import type { CatalogPageTarget } from "@/src/navigation/routes";
 import Fade from "./Fade";
 import SharedIcon from "./SharedIcon";
 import OutputButton from "./OutputButton";

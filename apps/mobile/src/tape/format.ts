@@ -1,3 +1,8 @@
+/** `a`, `a and b`, `a, b and c`. */
+export function listText(items: readonly string[]) {
+  return items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
 /** "1 song", "3 songs". */
 export function plural(count: number, noun: string) {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;

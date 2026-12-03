@@ -4,9 +4,8 @@ import { FlashList } from "@shopify/flash-list";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import CatalogPage, { useShownPage, type CatalogPageTarget } from "./CatalogPage";
-import LibraryListing, { CatalogLoading, GROUPS, ListingSortButton, useKeptListing, type Group } from "./LibraryListing";
-import { PageLayers, PageReady } from "./PageLayer";
+import CatalogPage from "./CatalogPage";
+import LibraryListing, { CatalogLoading, GROUPS, ListingSortButton, useKeptListing } from "./LibraryListing";
 import {
   CancelButton,
   PickDoneButton,
@@ -25,9 +24,21 @@ import SharedIcon from "./SharedIcon";
 import { Text, TextInput } from "./Text";
 import { makeStyles, useColors } from "./theme";
 
+import { NO_TARGET, routeTarget } from "@/src/navigation/catalog";
+import PageStack, { usePageCovered, usePageReady } from "@/src/navigation/PageStack";
+import {
+  GROUP_LABELS,
+  routeTitle,
+  type CatalogPageTarget,
+  type Entry,
+  type Group,
+  type Route,
+} from "@/src/navigation/routes";
+import { setCatalogOverride } from "@/src/navigation/store";
+import { closeEntry, pushEntry, top } from "@/src/navigation/stacks";
 import { tapeMobileClient } from "@/src/tape/client";
 import type { SearchResultDto } from "@/src/tape/types";
-import { errorMessage, useAppSnapshot } from "@/src/tape/useAppSnapshot";
+import { errorMessage, useApp, useAppSnapshot } from "@/src/tape/useAppSnapshot";
 
 /**
  * Add music, over a tag being edited: the Library's Tracks, Albums and
@@ -82,10 +93,15 @@ export default function MusicPicker({
   );
 }
 
+/** The owner of the catalog override while the sheet is open. */
+const OVERRIDE_OWNER = "music-picker";
+
 /**
- * The sheet's pages: the root (the groups, or the search results), a group's
- * listing over it, and an album's or an artist's page over that (or over the
- * results).
+ * The sheet's pages, in a stack of its own: the root (the groups, or the
+ * search results), a group's listing over it, and an album's or an artist's
+ * page over that (or over the results). The catalog shows the page on top:
+ * the sheet decides it while it is open, and whoever opened it gets its own
+ * view back once it is closed (ADR 0016).
  */
 function Browser({
   tagName,
@@ -98,123 +114,140 @@ function Browser({
   backRef: RefObject<() => void>;
 }) {
   const snapshot = useAppSnapshot();
-  const app = snapshot.state?.state === "home" ? snapshot.state.app : null;
-  const styles = useStyles();
-  const [group, setGroup] = useState<Group | null>(null);
-  const [page, setPage] = useState<CatalogPageTarget | null>(null);
-  const [opened, setOpened] = useState<{ on: CatalogPageTarget; album: CatalogPageTarget } | null>(null);
-  const album = opened != null && opened.on === page ? opened.album : null;
-  const [error, setError] = useState<string | null>(null);
-  const [scrollMemory] = useState(() => new ScrollMemory());
-  const runAction = useCallback((action: () => Promise<void>) => {
-    setError(null);
-    action().catch((failure) => setError(errorMessage(failure)));
-  }, []);
-  const ready = app != null;
-
-  // The catalog shows the group's listing, and the page over it.
-  const showGroup = useMemo(
-    () => group == null ? undefined : () => tapeMobileClient.dispatchLibrary({ kind: "showGroup", group }),
-    [group],
-  );
-  const pageCovered = useShownPage(ready, "here", album ?? page, app?.library, (failure) => setError(errorMessage(failure)), showGroup);
-
-  const library = app?.library;
-  const data = library?.data;
-  const listing = group != null && library?.listingTags === null && data?.kind === group ? data : null;
-  const { kept, live } = useKeptListing(group ?? undefined, listing, library, ready && error == null);
-
-  const openPage = useCallback((target: CatalogPageTarget) => {
+  const ready = snapshot.state?.state === "home";
+  const [pages, setPages] = useState<{ entries: Entry[]; next: number }>({ entries: [], next: 0 });
+  const { entries } = pages;
+  const openRoute = useCallback((route: Route) => {
     Keyboard.dismiss();
-    setError(null);
-    setPage(target);
+    setPages((current) => {
+      const next = pushEntry(current.entries, route, `p${current.next}`);
+      return { entries: next, next: next.length > current.entries.length ? current.next + 1 : current.next };
+    });
   }, []);
-  const closePage = useCallback(() => setPage(null), []);
-  const closeGroup = useCallback(() => {
-    setPage(null);
-    setGroup(null);
+  const closePage = useCallback((key: string) => {
+    setPages((current) => ({ ...current, entries: closeEntry(current.entries, key) }));
   }, []);
+
+  const last = top(entries);
+  const target = useMemo(() => (last == null ? NO_TARGET : routeTarget(last.route)), [last]);
+  useEffect(() => {
+    setCatalogOverride(OVERRIDE_OWNER, target);
+  }, [target]);
+  useEffect(() => () => setCatalogOverride(OVERRIDE_OWNER, null), []);
 
   useEffect(() => {
     backRef.current = () => {
-      if (album != null) setOpened(null);
-      else if (page != null) closePage();
-      else if (group != null) closeGroup();
+      if (last != null) closePage(last.key);
       else onCancel();
     };
   });
 
-  const pageView = page != null ? (
-    <CatalogPage
-      key={`${page.kind}:${page.id}`}
-      target={page}
-      data={data}
-      currentTrackId={null}
-      isPlaying={false}
-      error={error}
-      covered={pageCovered}
-      backLabel={group != null ? GROUPS.find((known) => known.kind === group)?.label ?? "Back" : "Add music"}
-      onBack={closePage}
-      album={album}
-      onAlbum={(next) => setOpened(next != null && page != null ? { on: page, album: next } : null)}
-      onOpen={openPage}
-      onPlay={() => {}}
-      onPlayAll={() => {}}
-    />
-  ) : null;
+  const items = entries.map((entry, at) => {
+    const below = at > 0 ? entries[at - 1] : null;
+    const backLabel = below != null ? routeTitle(below.route) : "Add music";
+    const onBack = () => closePage(entry.key);
+    const { route } = entry;
+    return {
+      key: entry.key,
+      node: route.kind === "listing" ? (
+        <PickerListing group={route.group} backLabel={backLabel} onBack={onBack} onOpen={openRoute} />
+      ) : route.kind === "tag" ? null : (
+        <CatalogPage
+          target={route}
+          backLabel={backLabel}
+          onBack={onBack}
+          onOpen={openRoute}
+          onGone={onBack}
+          artistId={route.kind === "album" && below?.route.kind === "artist" ? below.route.id : undefined}
+        />
+      ),
+    };
+  });
 
   return (
-    <PageLayers
-      onBack={group != null ? closeGroup : closePage}
-      under={<Root tagName={tagName} ready={ready} onCancel={onCancel} onGroup={setGroup} onOpen={openPage} />}
-    >
-      {group != null ? (
-        <View style={styles.routed}>
-          <PageReady ready={kept != null || error != null} />
-          <PageLayers
-            onBack={closePage}
-            under={
-              <>
-                <ScreenHeader
-                  title={GROUPS.find((known) => known.kind === group)?.label ?? ""}
-                  onBack={closeGroup}
-                  backLabel="Add music"
-                  trailing={
-                    <>
-                      {listing != null && library != null ? (
-                        <ListingSortButton listing={listing} catalogVersion={library.version}
-                          localOnly={library.localOnly} tagged={false} runAction={runAction} />
-                      ) : null}
-                      <PickDoneButton />
-                    </>
-                  }
-                />
-                {kept != null ? (
-                  <LibraryListing
-                    key={group}
-                    listing={kept.data}
-                    catalogVersion={kept.view.version}
-                    scrollKey={kept.scrollKey}
-                    localOnly={kept.view.localOnly}
-                    header={kept.view.header}
-                    scrollMemory={scrollMemory}
-                    covered={!live || page != null}
-                    currentTrackId={null}
-                    onPlay={() => {}}
-                    runAction={runAction}
-                    onOpen={openPage}
-                  />
-                ) : error != null ? (
-                  <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
-                ) : <CatalogLoading />}
-              </>
-            }
-          >
-            {pageView}
-          </PageLayers>
-        </View>
-      ) : pageView}
-    </PageLayers>
+    <PageStack
+      root={
+        <Root
+          tagName={tagName}
+          ready={ready}
+          onCancel={onCancel}
+          onGroup={(group) => openRoute({ kind: "listing", group })}
+          onOpen={openRoute}
+        />
+      }
+      items={items}
+      onBack={closePage}
+    />
+  );
+}
+
+/** A group's listing in the sheet: a row's ⊕ marks it for the tag. */
+function PickerListing({
+  group,
+  backLabel,
+  onBack,
+  onOpen,
+}: {
+  group: Group;
+  backLabel: string;
+  onBack: () => void;
+  onOpen: (page: CatalogPageTarget) => void;
+}) {
+  const styles = useStyles();
+  const app = useApp();
+  const covered = usePageCovered();
+  const [scrollMemory] = useState(() => new ScrollMemory());
+  const [error, setError] = useState<string | null>(null);
+  const runAction = useCallback((action: () => Promise<void>) => {
+    setError(null);
+    action().catch((failure) => setError(errorMessage(failure)));
+  }, []);
+  const library = app?.library;
+  const data = library?.data;
+  const listing = library?.listingTags === null && data?.kind === group ? data : null;
+  const { kept, live } = useKeptListing(group, listing, library, app != null && error == null);
+  usePageReady(kept != null || error != null);
+  return (
+    <View style={styles.routed}>
+      <ScreenHeader
+        title={GROUP_LABELS[group]}
+        onBack={onBack}
+        backLabel={backLabel}
+        trailing={
+          <>
+            {kept != null ? (
+              <ListingSortButton
+                listing={kept.data}
+                catalogVersion={kept.view.version}
+                localOnly={kept.view.localOnly}
+                tagged={false}
+                disabled={!live}
+                runAction={runAction}
+              />
+            ) : null}
+            <PickDoneButton />
+          </>
+        }
+      />
+      {kept != null ? (
+        <LibraryListing
+          key={group}
+          listing={kept.data}
+          catalogVersion={kept.view.version}
+          scrollKey={kept.scrollKey}
+          localOnly={kept.view.localOnly}
+          header={kept.view.header}
+          scrollMemory={scrollMemory}
+          covered={!live || covered}
+          currentTrackId={null}
+          onPlay={() => {}}
+          runAction={runAction}
+          onOpen={onOpen}
+        />
+      ) : error != null ? (
+        <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
+      ) : <CatalogLoading />}
+    </View>
   );
 }
 

@@ -45,9 +45,18 @@ apps/mobile/
     setup.tsx             # Join a library with a pairing code
     (tabs)/               # Tab screens
       index.tsx           # Home
-      library.tsx         # Library browse menu and catalog destinations
-      search.tsx          # Search
+      library.tsx         # Library root: the browse menu and the tag tiles
+      search.tsx          # Search root: the text and its results
   src/
+    navigation/           # One page stack per tab (ADR 0016)
+      routes.ts           # Tab, Route (album, artist, tag, listing), Entry
+      stacks.ts           # Pure operations on the stacks: push, close, back, toRoot, reset
+      store.ts            # The stacks, the shown tab, leave guards and the catalog override, read with useSyncExternalStore; open, close, back, toRoot, openFromPlayer
+      catalog.ts          # The pure planner of the catalog's commands: target of the screen on top, latest target only
+      useCatalogDriver.ts # The one driver, mounted in the tabs layout: sends the planner's commands to the core
+      PageStack.tsx       # A root and its pages as flat siblings: slide in once ready, the one under moves aside and freezes, swipe back from the left edge
+      TabStack.tsx        # A tab's root and its stack; the system's Back and the tab's button
+      RouteScreen.tsx     # The screen of a route: CatalogPage, TagPage or ListingPage
     components/
       PlayerBar.tsx       # The player above the tab bar; a tap opens Now playing with where the bar is
       NowPlaying.tsx      # The Now playing page: cover, track, SeekBar, Transport; grows out of the bar above the tab bar and shrinks back into it
@@ -56,10 +65,11 @@ apps/mobile/
       SeekBar.tsx         # Seek bar of the player
       Transport.tsx       # The player's buttons, at the same place under Now playing and the Tracklist: previous, play, next; under them tags, output, tracklist
       Tracklist.tsx       # The tracklist: history, current, queue, next up; its header sets Repeat; a row's grip drags it onto another, which trade places
-      CatalogPage.tsx     # Album or artist page, shared by Home, Library and Search; an artist's shows its albums in a grid, each opening over it
+      CatalogPage.tsx     # Album or artist page, shared by every tab; an artist's shows its albums in a grid, each opening over it
+      TagPage.tsx         # A tag's page, shared by every tab: its tracks, sort, menu and edit
+      ListingPage.tsx     # The Library's Tracks, Albums or Artists as a page
       MarqueeText.tsx     # A line that never wraps nor changes size: cut with …, a tap makes it go by (Now playing's title)
       SwipeRow.tsx        # A row that slides: to the right a track's Play next / Add to queue (TrackSwipe), to the left the tracklist's Remove
-      PageLayer.tsx       # A page (album, artist, Library listing) slides in over its screen, which stays mounted under it; a swipe right goes back
       CatalogMenu.tsx     # The context menu of a track, an album, a tag or an artist, opened where the finger is; its tags and a new tag's name are pages of it; a tag's Edit opens its page in edit mode
       TagEdit.tsx         # A tag edited on its page: picture (the system's photo picker and square crop), name, description, tracks to remove and to add; saved on ✓
       MusicPicker.tsx     # Add music, over a tag being edited: the Library's Tracks, Albums, Artists, their pages and a search, in pick mode
@@ -265,30 +275,30 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    to a page of its own, under the status bar, when scrolled or pulled up
    (`settings/_layout.tsx`); pulled down or tapped around, it goes. Its
    sections are titled groups of rows (`SettingsList.tsx`), laid out as the
-   desktop's. A tab keeps where it was (an album's page, a Library listing)
-   while another is shown, and its button brings it back there; pressed on
-   the tab shown, the button brings it back to its root (Home, the Library's
-   menu, Search's results). The catalog has one page for all tabs: a tab left
-   gives it back, and shows its own again as it comes back. **Settings → Library** lists devices and their sync status. **Leave library**
+   desktop's. Each tab has a stack of pages over its root (albums, artists,
+   tags, Library listings; ADR 0016) that stays while another tab is shown;
+   its button brings it back there, and pressed on the tab shown, brings it
+   back to its root (Home, the Library's menu, Search's results). The core has
+   one catalog view for all tabs: the catalog driver puts it on the page on top
+   of the tab shown. **Settings → Library** lists devices and their sync status. **Leave library**
    returns the app to setup.
 3. **Home** is the first tab. It shows rows of cards: recently played (albums,
    artists and tags), recently imported albums, albums not played in a while,
    and the tags last updated. A card's play button plays the album, artist or
    tag (`PlaybackCommand::PlayTag` for a tag) if some of it is on the phone;
-   a tap opens the album or artist page over the tab, or, for a tag, the
-   Library tab on that tag's listing. The Home tab selects the catalog's
-   Home view on focus and reads it from `library.data`. Closing a detail page
-   opened from Home returns to Home.
+   a tap opens the album, artist or tag page over the tab. Home reads the
+   catalog's Home view from `library.data` and keeps what it last showed under
+   the pages. Back closes one page at a time.
 4. **Library** opens on a browse menu with **Tracks**, **Albums**, and
    **Artists**, followed by square artwork tiles for tags. Each row or tile
-   opens its listing from the right. Back returns to the menu. Home's tag
-   cards open the same tag screen. The tab requests its current listing
-   again when it regains focus.
-5. A tag screen lists tracks and uses the tag's picture and description in
+   opens its listing or tag page from the right. Back returns to the menu.
+5. A tag page (the same in every tab) lists tracks and uses the tag's picture and description in
    its collapsible heading. The listing carries its own tag IDs
    (`listingTags`) so the screen can wait for the requested rows during
-   navigation. Long-press a tag tile for actions or use **New tag** to create
-   one.
+   navigation. Long-press a tag tile for actions (its **Edit** opens the page
+   already editing) or use **New tag** to create one. While a tag is edited,
+   swiping back is off and leaving the page asks first whether to drop the
+   changes.
 6. Each catalog listing shows its full count, duration and downloaded size.
    Play and Shuffle queue local files across the full selection, including
    rows not loaded on screen. Tracks, albums and tags have one set of actions,
@@ -344,8 +354,8 @@ of artists, albums and tracks; when the input is empty, the last 10 tapped items
 on this device are shown under "Recent" (with "Clear"). An artist or album opens
 its page; a track opens the page of its album (also the album-less group), with
 that track highlighted, and every tap records the item in local search history.
-Pages use the shared catalog view, so leaving the page or the tab brings back the
-listing the Library tab showed. Pages play only downloaded tracks and offer
+Pages open on the Search tab's stack; the player opens its pages on the tab
+shown under it. Pages play only downloaded tracks and offer
 download for the others.
 
 The setup and home DTOs include app status; the downloads DTO carries the

@@ -1,17 +1,18 @@
-import React, { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
-import { ActivityIndicator, BackHandler, Keyboard, Pressable, View } from "react-native";
+import React, { useEffect, useEffectEvent, useRef, useState } from "react";
+import { ActivityIndicator, Keyboard, Pressable, View } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { Text, TextInput } from "@/src/components/Text";
 
 import { CatalogMenu, type MenuTarget } from "@/src/components/CatalogMenu";
-import CatalogPage, { useShownPage, type CatalogPageTarget } from "@/src/components/CatalogPage";
 import SharedIcon from "@/src/components/SharedIcon";
-import { PageLayers } from "@/src/components/PageLayer";
 import ScreenHeader from "@/src/components/ScreenHeader";
 import SearchResultRow from "@/src/components/SearchResultRow";
+import { open, useStack } from "@/src/navigation/store";
+import TabStack from "@/src/navigation/TabStack";
+import type { CatalogPageTarget } from "@/src/navigation/routes";
 import { tapeMobileClient } from "@/src/tape/client";
-import { useTabFocus, useTabRoot } from "@/src/tape/useTabFocus";
-import type { SearchDto, SearchResultDto, TrackRowDto } from "@/src/tape/types";
+import { useTabFocus } from "@/src/tape/useTabFocus";
+import type { SearchDto, SearchResultDto } from "@/src/tape/types";
 import { errorMessage, useAppSnapshot } from "@/src/tape/useAppSnapshot";
 import { makeStyles, useColors } from "@/src/components/theme";
 
@@ -26,16 +27,11 @@ export default function SearchScreen() {
   const [text, setText] = useState("");
   const [typing, setTyping] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [page, setPage] = useState<CatalogPageTarget | null>(null);
   const [menu, setMenu] = useState<MenuTarget | null>(null);
-  const [pageError, setPageError] = useState<string | null>(null);
-  // The album open over an artist's page, for the page it was opened on.
-  const [opened, setOpened] = useState<{ on: CatalogPageTarget; album: CatalogPageTarget } | null>(null);
-  const album = opened != null && opened.on === page ? opened.album : null;
-  // The page stays while another tab or a screen over the tabs is shown, and
-  // comes back with the tab; its button, pressed here, closes it.
+  // The pages over the results stay while another tab or a screen over the
+  // tabs is shown, and come back with the tab.
+  const pages = useStack("search").length;
   const focus = useTabFocus();
-  useTabRoot(() => setPage(null));
   const focused = focus === "here";
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
@@ -86,10 +82,6 @@ export default function SearchScreen() {
     tapeMobileClient.clearSearchHistory().catch((error) => setSearchError(errorMessage(error)));
   };
 
-  // --- Album and artist pages ---------------------------------------------
-  // Search results have their own view. Closing a detail page restores the
-  // catalog's underlying view, which can be Home or a library listing.
-
   useEffect(() => {
     if (!focused) inputRef.current?.blur();
   }, [focused]);
@@ -97,44 +89,22 @@ export default function SearchScreen() {
   // The input is focused as the tab is entered on its results: not as a page
   // closes (the results it kept under the page come back without the
   // keyboard), nor when the tab comes back to an open page.
-  const pageOpen = useRef(page != null);
-  useEffect(() => {
-    pageOpen.current = page != null;
-  });
   const entered = focused && app != null;
-  useEffect(() => {
-    if (!entered || pageOpen.current) return;
+  const focusInput = useEffectEvent(() => {
+    if (pages > 0) return undefined;
     // Wait until the input is mounted.
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(frame);
+  });
+  useEffect(() => {
+    if (!entered) return;
+    return focusInput();
   }, [entered]);
 
-  // The catalog shows this tab's page while the tab is there.
-  const pageCovered = useShownPage(
-    app != null, focus, album ?? page, app?.library, (error) => setPageError(errorMessage(error)),
-  );
-
-  const openPage = useCallback((target: CatalogPageTarget) => {
+  const openPage = (target: CatalogPageTarget) => {
     Keyboard.dismiss();
-    setPageError(null);
-    setPage(target);
-  }, []);
-
-  const closePage = useCallback(() => {
-    setPageError(null);
-    setPage(null);
-  }, []);
-
-  useEffect(() => {
-    if (!focused || page == null) return;
-    // Back closes the album over an artist's page first, then the page.
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (album != null) setOpened(null);
-      else closePage();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [closePage, focused, page, album]);
+    open(target);
+  };
 
   const activate = (item: SearchResultDto) => {
     tapeMobileClient
@@ -155,23 +125,6 @@ export default function SearchScreen() {
         break;
     }
   };
-
-  const playTrack = useCallback((track: TrackRowDto) => {
-    // Rows that are not on this phone have no play action (never streams).
-    if (track.file !== "local") return;
-    tapeMobileClient.playTrack(track.id).catch((error) => setPageError(errorMessage(error)));
-  }, []);
-
-  const catalogVersion = app?.library.version ?? null;
-  const playAll = useCallback(
-    (shuffled: boolean) => {
-      if (catalogVersion == null) return;
-      tapeMobileClient
-        .playView(catalogVersion, shuffled)
-        .catch((error) => setPageError(errorMessage(error)));
-    },
-    [catalogVersion],
-  );
 
   // --- Rendering -----------------------------------------------------------
   if (app == null) {
@@ -197,13 +150,8 @@ export default function SearchScreen() {
     );
   }
 
-  return (
+  const root = (
     <View style={styles.screen}>
-      {/* The page opens over the results, which keep their scroll for the way back. */}
-      <PageLayers
-        onBack={closePage}
-        under={
-          <>
             <ScreenHeader title="Search" />
             <View style={styles.searchRow}>
             <View style={styles.searchBar}>
@@ -294,28 +242,6 @@ export default function SearchScreen() {
                 )}
               </Pressable>
             )}
-          </>
-        }
-      >
-        {page != null ? (
-          <CatalogPage
-            key={`${page.kind}:${page.id}`}
-            target={page}
-            data={app.library.data}
-            currentTrackId={app.player?.trackId ?? null}
-            isPlaying={app.player?.status === "playing"}
-            error={pageError}
-            covered={pageCovered}
-            backLabel="Search"
-            onBack={closePage}
-            album={album}
-            onAlbum={(next) => setOpened(next != null && page != null ? { on: page, album: next } : null)}
-            onOpen={openPage}
-            onPlay={playTrack}
-            onPlayAll={playAll}
-          />
-        ) : null}
-      </PageLayers>
       <CatalogMenu
         target={menu}
         onOpen={openPage}
@@ -323,6 +249,8 @@ export default function SearchScreen() {
       />
     </View>
   );
+  // The pages open over the results, which keep their scroll for the way back.
+  return <TabStack tab="search" root={root} />;
 }
 
 function rowKey(item: SearchResultDto) {

@@ -12,7 +12,7 @@ import {
 } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 
-import type { CatalogPageTarget } from "./CatalogPage";
+import type { CatalogPageTarget } from "@/src/navigation/routes";
 import { act, Icon } from "./Downloads";
 import { Item, PopupMenu, Separator, usePopupMenuStyles, type PopupAnchor } from "./PopupMenu";
 import SharedIcon from "./SharedIcon";
@@ -23,7 +23,7 @@ import Svg, { Circle } from "react-native-svg";
 
 import { tagScope, tapeMobileClient, type Scope } from "@/src/tape/client";
 import { confirmDeleteTracks, confirmRemoval, formatBytes, requestDownload, tracksText } from "@/src/tape/downloads";
-import { plural } from "@/src/tape/format";
+import { listText, plural } from "@/src/tape/format";
 import { confirmDeleteTag, MAX_TAG_NAME_CHARS, normalizeTagName, useTagText } from "@/src/tape/tags";
 import type { AppDto, DownloadPlanDto, RemovalPlanDto, SearchTrackDto, TagSummaryDto, TrackRowDto } from "@/src/tape/types";
 import { errorMessage, imageUri, useApp } from "@/src/tape/useAppSnapshot";
@@ -134,7 +134,8 @@ type Page = "actions" | "tags" | "newTag";
  * The menu of a track or an album, opened by a long press: it comes out of
  * the finger like a right-click menu, with a tap of the haptics, over the app
  * blurred. Play next and Add to queue (while there is a queue), its tags, a track's album and artist;
- * then what its files allow: download what is missing, remove what is here.
+ * then what its files allow: download what is missing, from the devices
+ * named above it; remove what is here.
  * Tags are a page of the menu: a tap checks or unchecks a track's tag, or
  * adds an album to a tag; a new tag can be made there.
  *
@@ -380,12 +381,17 @@ function Actions({
       ) : (
         <>
           {plans.download.tracks > 0 ? (
-            <Item
-              icon={<SharedIcon name="download" size={18} />}
-              text={subject.kind === "track" ? "Download" : `Download ${tracksText(plans.download.tracks)}`}
-              trailing={<Text style={rowStyles.size}>{formatBytes(plans.download.bytes)}</Text>}
-              onPress={() => choose(() => act(() => requestDownload(scope)), true)}
-            />
+            <>
+              {/* Where it would come from, as reported: a download still
+                  asks every member, so it stays possible without one. */}
+              <Sources names={plans.download.sources} />
+              <Item
+                icon={<SharedIcon name="download" size={18} />}
+                text={subject.kind === "track" ? "Download" : `Download ${tracksText(plans.download.tracks)}`}
+                trailing={<Text style={rowStyles.size}>{formatBytes(plans.download.bytes)}</Text>}
+                onPress={() => choose(() => act(() => requestDownload(scope)), true)}
+              />
+            </>
           ) : null}
           {local ? (
             <Item icon={<Icon name="trash" size={18} color={colors.error} />} text="Remove from this phone" danger
@@ -403,6 +409,35 @@ function Actions({
           onPress={() => choose(() => confirmDeleteTag(tag), true)} />
       ) : null}
     </Animated.View>
+  );
+}
+
+/**
+ * The other devices that have the files: the first one and how many more,
+ * which a tap lists in full.
+ */
+function Sources({ names }: { names: string[] }) {
+  const rowStyles = usePopupMenuStyles();
+  const styles = useStyles();
+  const colors = useColors();
+  const [all, setAll] = useState(false);
+  const others = names.length - 1;
+  const text = names.length === 0 ? "On no other device"
+    : all || others === 0 ? `On ${listText(names)}`
+    : `On ${names[0]} and ${plural(others, "other")}`;
+  return (
+    <Pressable
+      accessibilityRole={others > 0 && !all ? "button" : "text"}
+      disabled={others === 0 || all}
+      onPress={() => setAll(true)}
+      style={({ pressed }) => [rowStyles.item, styles.sources, pressed && rowStyles.pressed]}
+    >
+      <View style={rowStyles.icon}>
+        <SharedIcon name="devices" size={18} color={colors.muted} />
+      </View>
+      <Text style={[rowStyles.itemText, styles.counting]}>{text}</Text>
+      {others > 0 && !all ? <SharedIcon name="chevronDown" size={14} color={colors.muted} /> : null}
+    </Pressable>
   );
 }
 
@@ -672,6 +707,8 @@ const useStyles = makeStyles((colors) => ({
   backTitle: { fontWeight: "600" },
   on: { color: colors.accent },
   counting: { color: colors.muted },
+  // The full list wraps over lines.
+  sources: { paddingVertical: 13 },
   form: { gap: 10, paddingHorizontal: 14, paddingVertical: 8 },
   input: {
     backgroundColor: colors.background,

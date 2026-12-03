@@ -14,7 +14,7 @@ import Animated, {
 import { scheduleOnRN } from "react-native-worklets";
 
 import { act } from "./Downloads";
-import { BACK_EDGE } from "./PageLayer";
+import { BACK_EDGE } from "@/src/navigation/PageStack";
 import SharedIcon, { type SharedIconName } from "./SharedIcon";
 import { tapeMobileClient } from "@/src/tape/client";
 import { useQueueState } from "@/src/tape/useAppSnapshot";

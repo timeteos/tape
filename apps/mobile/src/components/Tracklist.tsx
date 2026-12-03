@@ -20,7 +20,7 @@ import { tapeMobileClient } from "@/src/tape/client";
 import { formatTime } from "@/src/tape/format";
 import type { PlayerDto, TracklistDto, TracklistEntryDto } from "@/src/tape/types";
 import { imageUri } from "@/src/tape/useAppSnapshot";
-import type { CatalogPageTarget } from "./CatalogPage";
+import type { CatalogPageTarget } from "@/src/navigation/routes";
 import PlayerClose, { PLAYER_TOP_HEIGHT } from "./PlayerClose";
 import Fade from "./Fade";
 import SharedIcon from "./SharedIcon";

@@ -417,6 +417,8 @@ impl From<tape_app::DownloadsViewModel> for DownloadsDto {
 pub struct DownloadPlanDto {
     pub tracks: u32,
     pub bytes: u64,
+    /// The other devices that reported having some of those files, by name.
+    pub sources: Vec<String>,
     pub free_bytes: Option<u64>,
 }
 
@@ -425,6 +427,7 @@ impl From<tape_app::DownloadPlan> for DownloadPlanDto {
         Self {
             tracks: value.tracks,
             bytes: value.bytes,
+            sources: value.sources,
             free_bytes: value.free_bytes,
         }
     }

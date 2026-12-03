@@ -4,7 +4,8 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 
 import { act } from "@/src/components/Downloads";
-import type { CatalogPageTarget } from "@/src/components/CatalogPage";
+import { openFromPlayer } from "@/src/navigation/store";
+import type { CatalogPageTarget } from "@/src/navigation/routes";
 import NowPlaying from "@/src/components/NowPlaying";
 import type { PlayerBarFrame } from "@/src/components/PlayerBar";
 import Tracklist from "@/src/components/Tracklist";
@@ -96,25 +97,18 @@ export default function NowPlayingScreen() {
       </View>
     );
   }
-  // A page opens in the Library, as on the desktop: the player shrinks into
-  // the bar, then the tab opens as Home's shortcuts open it.
+  // A page opens on the tab under the player (ADR 0016): the tab's page on
+  // top may first ask whether to leave it, then the player shrinks into the
+  // bar, and the page opens once this screen is gone.
   const openPage = (page: CatalogPageTarget) => {
     // The first page asked for is the one opened.
     if (afterClose.current != null) return;
-    afterClose.current = () => router.navigate({
-      pathname: "/(tabs)/library",
-      params: {
-        browse: String(Date.now()),
-        tagId: "",
-        pageKind: page.kind,
-        pageId: page.id,
-        pageTitle: page.title,
-        highlightTrackId: page.highlightTrackId ?? "",
-      },
+    openFromPlayer(page, (done) => {
+      afterClose.current = done;
+      if (tracklist) showTracklist(false);
+      if (closePlayer.current) closePlayer.current();
+      else closed();
     });
-    if (tracklist) showTracklist(false);
-    if (closePlayer.current) closePlayer.current();
-    else closed();
   };
   const closed = () => {
     close();

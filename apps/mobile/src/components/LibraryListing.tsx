@@ -1,11 +1,10 @@
 import type { AlbumSortAttributeDto, CatalogVersion, TrackSortAttributeDto } from "tape-mobile-bridge";
-import { useRef, useState, type ComponentRef, type ReactElement, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ComponentRef, type ReactElement, type ReactNode } from "react";
 import { useSharedValue } from "react-native-reanimated";
 import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
 
 import AlbumsList from "./AlbumsList";
 import ArtistsList from "./ArtistsList";
-import type { CatalogPageTarget } from "./CatalogPage";
 import CatalogHeading from "./CatalogHeading";
 import { albumSubject, artistSubject, menuAt, trackSubject, type MenuTarget } from "./CatalogMenu";
 import { CollapsingCatalogTop } from "./CollapsingCatalog";
@@ -18,6 +17,8 @@ import { Text } from "./Text";
 import { makeStyles, useColors } from "./theme";
 import VirtualizedTrackList from "./VirtualizedTrackList";
 
+import type { CatalogPageTarget, Group } from "@/src/navigation/routes";
+import { retryCatalog, useCatalogFailure } from "@/src/navigation/store";
 import { tapeMobileClient } from "@/src/tape/client";
 import { formatBytes } from "@/src/tape/downloads";
 import { plural } from "@/src/tape/format";
@@ -28,8 +29,8 @@ export const GROUPS = [
   { kind: "track", label: "Tracks", icon: "playing" },
   { kind: "album", label: "Albums", icon: "library" },
   { kind: "artist", label: "Artists", icon: "person" },
-] as const satisfies readonly { kind: string; label: string; icon: SharedIconName }[];
-export type Group = (typeof GROUPS)[number]["kind"];
+] as const satisfies readonly { kind: Group; label: string; icon: SharedIconName }[];
+export type { Group };
 export type ListingData = Extract<LibraryDataDto, { kind: Group }>;
 
 /** A tag's own order of its songs: it has no direction. */
@@ -82,7 +83,10 @@ export default function LibraryListing({
   const [height, setHeight] = useState(100);
   const offset = useSharedValue(0);
   const lastRange = useRef<string | null>(null);
+  // What the list shows, for the core's window to follow again once uncovered.
+  const visible = useRef<{ start: number; end: number } | null>(null);
   const requestRange = (start: number, end: number) => {
+    visible.current = { start, end };
     start = Math.max(0, start);
     end = Math.min(end, listing.totalCount);
     if (covered || start >= end ||
@@ -99,6 +103,15 @@ export default function LibraryListing({
       }
     });
   };
+  // The catalog served another view while this listing was covered: its
+  // window is not the one on screen. Ask for the rows shown, at the version
+  // of the rows shown.
+  const resend = useEffectEvent(() => {
+    if (visible.current != null) requestRange(visible.current.start, visible.current.end);
+  });
+  useEffect(() => {
+    if (!covered) resend();
+  }, [covered]);
   const common = {
     scrollKey, scrollMemory, localOnly, topInset: height, scrollY: offset,
     onVisibleRangeChange: requestRange,
@@ -141,10 +154,28 @@ export default function LibraryListing({
   );
 }
 
+/**
+ * A page waiting for the catalog. A page waits only while the catalog is
+ * driven to it: a failed command is this page's, shown with Try again.
+ */
 export function CatalogLoading() {
   const colors = useColors();
   const styles = useStyles();
-  return <View style={styles.centered}><ActivityIndicator color={colors.text} /></View>;
+  const failure = useCatalogFailure();
+  return (
+    <View style={styles.centered}>
+      {failure != null ? (
+        <>
+          <Text accessibilityRole="alert" style={styles.failure}>{failure.message}</Text>
+          <Pressable accessibilityRole="button" onPress={retryCatalog} style={styles.retry}>
+            <Text style={styles.retryLabel}>Try again</Text>
+          </Pressable>
+        </>
+      ) : (
+        <ActivityIndicator accessibilityLabel="Loading" color={colors.text} />
+      )}
+    </View>
+  );
 }
 function duration(seconds: number) {
   const minutes = Math.floor(seconds / 60);
@@ -183,7 +214,9 @@ function SortFilterButton({
   sort,
   localOnly,
   onLocalOnly,
+  disabled = false,
 }: {
+  disabled?: boolean;
   sort: {
     options: (SortOption & { apply: (ascending: boolean) => void })[];
     keys: { attribute: string; ascending: boolean }[];
@@ -207,9 +240,10 @@ function SortFilterButton({
         ref={button}
         accessibilityRole="button"
         accessibilityLabel="Sort and filter"
-        accessibilityState={{ selected: localOnly }}
+        accessibilityState={{ selected: localOnly, disabled }}
+        disabled={disabled}
         onPress={open}
-        style={({ pressed }) => [styles.roundButton, pressed && styles.pressed]}
+        style={({ pressed }) => [styles.roundButton, (pressed || disabled) && styles.pressed]}
       >
         <SharedIcon name="sliders" size={18} />
         {localOnly && <View style={styles.filterDot} />}
@@ -295,16 +329,20 @@ export function ListingSortButton({
   catalogVersion,
   localOnly,
   tagged,
+  disabled,
   runAction,
 }: {
   listing: ListingData;
   catalogVersion: CatalogVersion;
   localOnly: boolean;
   tagged: boolean;
+  /** The listing is not the catalog's now: its sort and filter would not reach it. */
+  disabled?: boolean;
   runAction: (action: () => Promise<void>) => void;
 }) {
   return (
     <SortFilterButton
+      disabled={disabled}
       sort={listing.kind === "track" ? {
         options: bindSort(trackSortOptions(listing.sort, tagged),
           (attribute, ascending) => runAction(() => tapeMobileClient.dispatchLibrary({ kind: "sortTracks", version: catalogVersion, attribute, ascending }))),
@@ -329,6 +367,9 @@ const useStyles = makeStyles((colors) => ({
     justifyContent: "center",
     padding: 24,
   },
+  failure: { color: colors.error, fontSize: 13, textAlign: "center" },
+  retry: { marginTop: 12, paddingHorizontal: 16, paddingVertical: 10 },
+  retryLabel: { color: colors.muted },
   // Its rim on the gutter: the header leaves room for a borderless 44 button.
   roundButton: {
     marginRight: 10,

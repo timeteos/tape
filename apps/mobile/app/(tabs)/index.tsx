@@ -1,14 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, BackHandler, Image, Pressable, ScrollView, View } from "react-native";
+import { useCallback, useState } from "react";
+import { ActivityIndicator, Image, Pressable, ScrollView, View } from "react-native";
 import { Text } from "@/src/components/Text";
 import { useRouter } from "expo-router";
-import { useTabFocus, useTabRoot } from "@/src/tape/useTabFocus";
 
 import { albumSubject, CatalogMenu, menuAt, type MenuTarget } from "@/src/components/CatalogMenu";
-import CatalogPage, { useShownPage, type CatalogPageTarget } from "@/src/components/CatalogPage";
-import { PageLayers } from "@/src/components/PageLayer";
 import ScreenHeader from "@/src/components/ScreenHeader";
 import SharedIcon from "@/src/components/SharedIcon";
+import { open } from "@/src/navigation/store";
+import TabStack from "@/src/navigation/TabStack";
 import { tapeMobileClient } from "@/src/tape/client";
 import { plural, timeAgo } from "@/src/tape/format";
 import type {
@@ -16,7 +15,6 @@ import type {
   HomeDto,
   PlayedDto,
   TagSummaryDto,
-  TrackRowDto,
 } from "@/src/tape/types";
 import { errorMessage, imageUri, useAppSnapshot } from "@/src/tape/useAppSnapshot";
 import { fonts, makeStyles, useColors } from "@/src/components/theme";
@@ -62,52 +60,12 @@ export default function HomeScreen() {
   if (!ready && lastHome != null) setLastHome(null);
   const home = fresh ?? lastHome;
 
-  const [page, setPage] = useState<CatalogPageTarget | null>(null);
   const [menu, setMenu] = useState<MenuTarget | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // No page outlives the session.
-  if (!ready && page != null) setPage(null);
-
-  // The album open over an artist's page, for the page it was opened on.
-  const [opened, setOpened] = useState<{ on: CatalogPageTarget; album: CatalogPageTarget } | null>(null);
-  const album = opened != null && opened.on === page ? opened.album : null;
-  const focus = useTabFocus();
-  useTabRoot(() => setPage(null));
-  const focused = focus === "here";
-  const pageCovered = useShownPage(
-    ready, focus, album ?? page, app?.library,
-    (failure) => setError(errorMessage(failure)), tapeMobileClient.showHome,
-  );
-
-  const closePage = useCallback(() => {
+  const openSubject = useCallback((subject: Subject) => {
     setError(null);
-    setPage(null);
+    open(subject);
   }, []);
-  useEffect(() => {
-    if (!focused || page == null) return;
-    // Back closes the album over an artist's page first, then the page.
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (album != null) setOpened(null);
-      else closePage();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [closePage, focused, page, album]);
-
-  const open = useCallback(
-    (subject: Subject) => {
-      setError(null);
-      if (subject.kind === "tag") {
-        router.navigate({
-          pathname: "/(tabs)/library",
-          params: { browse: String(Date.now()), tagId: subject.id },
-        });
-        return;
-      }
-      setPage({ kind: subject.kind, id: subject.id, title: subject.title });
-    },
-    [router],
-  );
   const play = useCallback((subject: Subject) => {
     setError(null);
     tapeMobileClient
@@ -117,7 +75,6 @@ export default function HomeScreen() {
 
   const openSettings = useCallback(() => router.push("/settings"), [router]);
 
-  const player = app?.player ?? null;
   const shownError = error ?? app?.status.lastError ?? snapshot.error;
   if (app == null) {
     return (
@@ -147,77 +104,41 @@ export default function HomeScreen() {
     );
   }
 
-  return (
+  const root = (
     <View style={styles.screen}>
-      {/* The page opens over Home, which keeps its scroll for the way back. */}
-      <PageLayers
-        onBack={closePage}
-        under={
-          <>
-            <HomeHeader onSettings={openSettings} />
-            {shownError != null ? (
-              <Text accessibilityRole="alert" style={[styles.error, styles.banner]}>{shownError}</Text>
-            ) : null}
-            {home == null ? (
-              <View style={styles.centered}>
-                {shownError == null ? (
-                  <ActivityIndicator accessibilityLabel="Loading Home" color={colors.text} />
-                ) : null}
-              </View>
-            ) : home.libraryIsEmpty ? (
-              <View style={styles.centered}>
-                <SharedIcon name="waveform" size={32} color={colors.faint} />
-                <Text accessibilityRole="header" style={styles.heading}>Your library is empty</Text>
-                <Text style={styles.muted}>
-                  Its tracks will appear here as they arrive from other devices.
-                </Text>
-              </View>
-            ) : (
-              <HomeSections home={home} onOpen={open} onPlay={play} onMenu={setMenu} />
-            )}
-          </>
-        }
-      >
-        {page != null ? (
-          <CatalogPage
-            key={`${page.kind}:${page.id}`}
-            target={page}
-            data={app.library.data}
-            currentTrackId={player?.trackId ?? null}
-            isPlaying={player?.status === "playing"}
-            error={error}
-            covered={pageCovered}
-            backLabel="Home"
-            onBack={closePage}
-            album={album}
-            onAlbum={(next) => setOpened(next != null && page != null ? { on: page, album: next } : null)}
-            onOpen={(next) => {
-              setError(null);
-              setPage(next);
-            }}
-            onPlay={(track: TrackRowDto) => {
-              // Rows that are not on this phone have no play action (never streams).
-              if (track.file !== "local") return;
-              tapeMobileClient.playTrack(track.id).catch((failure) => setError(errorMessage(failure)));
-            }}
-            onPlayAll={(shuffled) =>
-              tapeMobileClient
-                .playView(app.library.version, shuffled)
-                .catch((failure) => setError(errorMessage(failure)))
-            }
-          />
-        ) : null}
-      </PageLayers>
+      <HomeHeader onSettings={openSettings} />
+      {shownError != null ? (
+        <Text accessibilityRole="alert" style={[styles.error, styles.banner]}>{shownError}</Text>
+      ) : null}
+      {home == null ? (
+        <View style={styles.centered}>
+          {shownError == null ? (
+            <ActivityIndicator accessibilityLabel="Loading Home" color={colors.text} />
+          ) : null}
+        </View>
+      ) : home.libraryIsEmpty ? (
+        <View style={styles.centered}>
+          <SharedIcon name="waveform" size={32} color={colors.faint} />
+          <Text accessibilityRole="header" style={styles.heading}>Your library is empty</Text>
+          <Text style={styles.muted}>
+            Its tracks will appear here as they arrive from other devices.
+          </Text>
+        </View>
+      ) : (
+        <HomeSections home={home} onOpen={openSubject} onPlay={play} onMenu={setMenu} />
+      )}
       <CatalogMenu
         target={menu}
         onOpen={(next) => {
           setError(null);
-          setPage(next);
+          open(next);
         }}
         onClose={() => setMenu(null)}
       />
     </View>
   );
+  // The pages open over Home, which keeps its scroll for the way back.
+  return <TabStack tab="home" root={root} />;
 }
 
 /** Settings is not a tab: it opens from the button at the right of Home's header. */

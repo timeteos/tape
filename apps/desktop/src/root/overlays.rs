@@ -264,7 +264,7 @@ impl TapeRoot {
             }
             Overlay::Removal(modal) => self.render_removal_modal(modal, cx),
             Overlay::Confirm(confirmation) => self.render_confirmation_modal(confirmation, cx),
-            Overlay::NoSpace(plan) => self.render_no_space_modal(*plan, cx),
+            Overlay::NoSpace(plan) => self.render_no_space_modal(plan.clone(), cx),
             Overlay::Care(care) => self.render_library_care(care, cx),
             Overlay::Editor(editor) => self.render_metadata_editor(editor, cx),
             Overlay::TagPicker(menu) => self.render_tag_picker_overlay(menu, cx),

@@ -644,10 +644,13 @@ pub struct FailedFile {
 
 /// What `Download` of a scope would fetch (`TapeApp::plan_download`): the
 /// tracks whose audio file is neither here nor being downloaded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DownloadPlan {
     pub tracks: u32,
     pub bytes: u64,
+    /// The names of the other members that reported having some of those
+    /// files, sorted: where they can come from.
+    pub sources: Vec<String>,
     /// The space left where files go, if it can be read. A download that
     /// does not fit is refused.
     pub free_bytes: Option<u64>,

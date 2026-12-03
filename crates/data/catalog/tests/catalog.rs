@@ -1769,6 +1769,52 @@ async fn file_holders_are_the_members_that_reported_the_file() {
 }
 
 #[tokio::test]
+async fn download_sources_are_the_other_members_with_files_to_download() {
+    use tape_core::AlbumId;
+
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    let tracks = laptop
+        .register_tracks(vec![
+            new_track("One", "Album", 1),   // here and on the phone
+            new_track("Two", "Album", 2),   // on the phone
+            new_track("Three", "Other", 3), // nowhere
+        ])
+        .await
+        .unwrap();
+    laptop.acquired_files(vec![blob(1)]).await.unwrap();
+    phone
+        .describe_device(PHONE, "My phone", ops::DevicePlatform::Android)
+        .await
+        .unwrap();
+    phone.acquired_files(vec![blob(1), blob(2)]).await.unwrap();
+    sync(&phone, &laptop).await;
+    let album = |track: usize| {
+        let laptop = laptop.clone();
+        let track = tracks[track].clone();
+        async move { TrackFilter::album(laptop.track(&track).await.unwrap().unwrap().album_id) }
+    };
+    let (in_album, in_other) = (album(0).await, album(2).await);
+    let sources = |filter: TrackFilter| {
+        let laptop = laptop.clone();
+        async move { laptop.download_sources(&filter).await.unwrap() }
+    };
+
+    assert_eq!(sources(in_album.clone()).await, ["My phone"]);
+    assert_eq!(sources(TrackFilter::All).await, ["My phone"]);
+    // Nobody reported "Three".
+    assert!(sources(in_other).await.is_empty());
+    assert!(sources(TrackFilter::album(AlbumId("none".into()))).await.is_empty());
+    // "Two" coming: nothing left to download from the phone.
+    laptop.mark_downloading(&blob(2), true).await.unwrap();
+    assert!(sources(in_album.clone()).await.is_empty());
+    laptop.mark_downloading(&blob(2), false).await.unwrap();
+    // A removed member is no source.
+    laptop.remove_device(PHONE).await.unwrap();
+    assert!(sources(in_album).await.is_empty());
+}
+
+#[tokio::test]
 async fn file_holders_among_lists_each_blob_once_in_one_order() {
     let laptop = memory_catalog(LAPTOP).await;
     let phone = memory_catalog(PHONE).await;

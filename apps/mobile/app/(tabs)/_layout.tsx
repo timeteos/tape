@@ -1,5 +1,10 @@
+import { useEffect } from "react";
 import { BottomTabBar, Tabs, type BottomTabBarProps } from "expo-router/js-tabs";
 import { View } from "react-native";
+import type { Tab } from "@/src/navigation/routes";
+import { reset, setShown } from "@/src/navigation/store";
+import { useCatalogDriver } from "@/src/navigation/useCatalogDriver";
+import { useApp } from "@/src/tape/useAppSnapshot";
 import type { ColorValue } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import PlayerBar from "@/src/components/PlayerBar";
@@ -20,8 +25,16 @@ function HomeIcon({ color, size }: { color: ColorValue; size: number }) {
   );
 }
 
+/** The tab shown, as the navigator's state says (it is the one authority on it). */
+function shownTab(props: BottomTabBarProps): Tab {
+  const name = props.state.routes[props.state.index].name;
+  return name === "library" ? "library" : name === "search" ? "search" : "home";
+}
+
 /** The tab bar, with the player above it on every tab. */
 function TabBar(props: BottomTabBarProps) {
+  const tab = shownTab(props);
+  useEffect(() => setShown(tab), [tab]);
   return (
     <View>
       <PlayerBar />
@@ -35,6 +48,11 @@ export const unstable_settings = { initialRouteName: "index" };
 export default function TabLayout() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const app = useApp();
+  // One library session: leaving or changing library empties every stack.
+  const session = app?.libraryInfo.databasePath ?? null;
+  useEffect(() => () => reset(), [session]);
+  useCatalogDriver(session);
   return (
     <Tabs
       tabBar={(props) => <TabBar {...props} />}

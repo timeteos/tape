@@ -294,8 +294,11 @@ export type DownloadsDto = {
   autoDownloadStopped: number | null;
 };
 
-/** What downloading a scope would fetch. */
-export type DownloadPlanDto = { tracks: number; bytes: number; freeBytes: number | null };
+/**
+ * What downloading a scope would fetch; `sources`: the other devices that
+ * reported having some of those files, by name.
+ */
+export type DownloadPlanDto = { tracks: number; bytes: number; sources: string[]; freeBytes: number | null };
 
 /** Counts for local file removal. */
 export type RemovalPlanDto = {

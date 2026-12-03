@@ -237,6 +237,40 @@ impl Catalog {
         Ok((count(&row, 0)?, bytes(&row, 1)?))
     }
 
+    /// The names of the other members that reported having at least one of
+    /// the files `to_download` counts: where a download can come from. A
+    /// report, not a promise (ADR 0001, `AcquiredFile`).
+    pub async fn download_sources(&self, filter: &TrackFilter) -> Result<Vec<String>, CatalogError> {
+        let blobs = query_sql::tracks_where(
+            &format!("SELECT tracks.blob_id FROM tracks {WITH_DOWNLOADING}"),
+            filter,
+            &[
+                "tracks.availability <> 'local'",
+                "downloading.blob_id IS NULL",
+                "pending_downloads.blob_id IS NULL",
+            ],
+        )?;
+        let sql = format!(
+            "SELECT devices.name FROM devices
+             WHERE devices.local = 0 AND devices.removed = 0
+               AND EXISTS (SELECT 1 FROM remote_storage
+                           WHERE remote_storage.device = devices.id
+                             AND remote_storage.blob_id IN ({}))
+             ORDER BY devices.name COLLATE NOCASE, devices.id",
+            blobs.sql
+        );
+        let mut rows = self
+            .inner
+            .readers
+            .query(&sql, params_from_iter(blobs.params))
+            .await?;
+        let mut names = Vec::new();
+        while let Some(row) = rows.next().await? {
+            names.push(row.get(0)?);
+        }
+        Ok(names)
+    }
+
     /// The audio files of the tracks matching `filter` that this device neither
     /// has nor downloads: each blob once, with its size, in the order of the
     /// blobs (so that a cut by size falls at the same place every time).

@@ -1050,19 +1050,18 @@ pub(crate) fn clear_failures(state: &AppState) {
 }
 
 /// What downloading `scope` would fetch: the tracks whose file is neither
-/// here nor coming, and the space left.
+/// here nor coming, the devices that have them, and the space left.
 pub(crate) async fn plan_download(
     state: &AppState,
     scope: &DownloadScope,
 ) -> AppResult<DownloadPlan> {
-    let (tracks, bytes) = state
-        .library
-        .catalog
-        .to_download(&scope_filter(scope))
-        .await?;
+    let catalog = &state.library.catalog;
+    let filter = scope_filter(scope);
+    let (tracks, bytes) = catalog.to_download(&filter).await?;
     Ok(DownloadPlan {
         tracks,
         bytes,
+        sources: catalog.download_sources(&filter).await?,
         free_bytes: free_space(&state.library),
     })
 }

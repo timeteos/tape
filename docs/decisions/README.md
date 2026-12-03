@@ -25,6 +25,7 @@ yet says so in its status.
 | [0013](0013-device-settings.md) | Device settings: one versioned value per device | Proposed; implemented on desktop; mobile edits only notifications and automatic downloads |
 | [0014](0014-toasty-orm.md) | Toasty for database schemas and typed queries | Accepted, implemented |
 | [0015](0015-state-versioned-commands.md) | State-versioned commands | Accepted, implemented |
+| [0016](0016-mobile-navigation.md) | Mobile navigation: one page stack per tab | Accepted, implemented; checked on Android, not on iOS |
 
 ## Template
 

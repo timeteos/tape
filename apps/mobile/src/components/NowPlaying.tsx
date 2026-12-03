@@ -20,7 +20,7 @@ import { scheduleOnRN } from "react-native-worklets";
 
 import type { RepeatDto, TracklistVersion } from "tape-mobile-bridge";
 import { act } from "@/src/components/Downloads";
-import type { CatalogPageTarget } from "./CatalogPage";
+import type { CatalogPageTarget } from "@/src/navigation/routes";
 import { tapeMobileClient } from "@/src/tape/client";
 import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
 import PlayerBar, { type PlayerBarFrame } from "./PlayerBar";
