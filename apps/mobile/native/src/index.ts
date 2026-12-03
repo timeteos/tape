@@ -332,6 +332,12 @@ export const OutputPickerView: ComponentType<ViewProps & { color: string; active
 /** Android: open the system's output switcher (Bluetooth, Cast, the phone). */
 export function showOutputSwitcher(): void { TapeMobileBridgeModule.showOutputSwitcher(); }
 
+/**
+ * Cancels the touch in progress: a popup it opened takes the gesture, and the
+ * views behind (lists, swipes) take no more of it.
+ */
+export function cancelTouches(): void { TapeMobileBridgeModule.cancelTouches(); }
+
 export async function requestNotificationPermission(): Promise<void> { await TapeMobileBridgeModule.requestNotificationPermission(); }
 export async function refreshNotificationPermission(): Promise<void> { await TapeMobileBridgeModule.refreshNotificationPermission(); }
 export async function setNotificationPreferences(downloadErrors: boolean): Promise<void> {

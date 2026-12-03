@@ -214,5 +214,27 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("previousTrack") { () throws in
       try self.bridge { try nativePreviousTrack() }
     }
+    // A popup opens over the app while the finger that opened it still
+    // drives the views under it: cancel the recognizers holding a touch, so
+    // nothing behind moves. They take no more of that touch.
+    Function("cancelTouches") {
+      DispatchQueue.main.async {
+        for scene in UIApplication.shared.connectedScenes {
+          for window in (scene as? UIWindowScene)?.windows ?? [] {
+            Self.cancelTouches(in: window)
+          }
+        }
+      }
+    }
+  }
+
+  private static func cancelTouches(in view: UIView) {
+    for recognizer in view.gestureRecognizers ?? [] where recognizer.isEnabled && recognizer.numberOfTouches > 0 {
+      recognizer.isEnabled = false
+      recognizer.isEnabled = true
+    }
+    for subview in view.subviews {
+      cancelTouches(in: subview)
+    }
   }
 }

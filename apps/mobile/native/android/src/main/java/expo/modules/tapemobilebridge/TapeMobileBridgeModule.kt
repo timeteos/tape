@@ -1,7 +1,12 @@
 package expo.modules.tapemobilebridge
 
 import uniffi.tapemobile.*
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import androidx.core.os.bundleOf
+import com.facebook.react.uimanager.RootView
 import androidx.mediarouter.app.SystemOutputSwitcherDialogController
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -145,6 +150,35 @@ class TapeMobileBridgeModule : Module() {
                 ?: throw IllegalStateException("React context is not available")
             SystemOutputSwitcherDialogController.showDialog(context)
         }
+        // A popup opens in its own window, while the finger that opened it
+        // still drives the app's: cancel that touch, so nothing behind moves.
+        // The rest of the gesture comes without a down and goes to no view.
+        Function("cancelTouches") {
+            val activity = appContext.currentActivity
+            activity?.runOnUiThread {
+                val decor = activity.window.decorView
+                val now = SystemClock.uptimeMillis()
+                val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+                // JavaScript drops a cancel whose down time is not its touch's:
+                // its root view cancels the touch it holds, as when a scroll
+                // view takes the gesture, and ignores the rest of it.
+                findRootView(decor)?.onChildStartedNativeGesture(null, cancel)
+                // The native views: scroll views, gesture handlers.
+                decor.dispatchTouchEvent(cancel)
+                cancel.recycle()
+            }
+            null
+        }
+    }
+
+    /** React's root view in `view`'s tree: the one that sends touches to JavaScript. */
+    private fun findRootView(view: View): RootView? {
+        if (view is RootView) return view
+        if (view !is ViewGroup) return null
+        for (index in 0 until view.childCount) {
+            findRootView(view.getChildAt(index))?.let { return it }
+        }
+        return null
     }
 
     private fun ensureOpen() {

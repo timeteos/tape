@@ -11,6 +11,8 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 
+import { tapeMobileClient } from "@/src/tape/client";
+
 import { useKeyboardHeight } from "./Sheet";
 import { Text } from "./Text";
 import { fonts, makeStyles, useColors } from "./theme";
@@ -29,7 +31,6 @@ type PopupMenuProps = {
   anchor: PopupAnchor | null;
   align?: "anchor" | "right";
   cardKey?: string;
-  keyboardMinHeight?: number;
   onClose: () => void;
   onBack?: () => void;
   onGone?: () => void;
@@ -37,13 +38,20 @@ type PopupMenuProps = {
   children: ReactNode;
 };
 
-/** Keeps the card mounted until its close animation finishes. */
+/**
+ * Keeps the card mounted until its close animation finishes. The menu takes
+ * the touch that opened it: a finger kept down after a long press moves
+ * nothing behind.
+ */
 export function PopupMenu({
-  anchor, align = "anchor", cardKey, keyboardMinHeight = 0,
+  anchor, align = "anchor", cardKey,
   onClose, onBack = onClose, onGone, onDismiss, children,
 }: PopupMenuProps) {
   const [shown, setShown] = useState(anchor);
   if (anchor != null && anchor !== shown) setShown(anchor);
+  useEffect(() => {
+    if (anchor != null) tapeMobileClient.cancelTouches();
+  }, [anchor]);
 
   return (
     <Modal
@@ -60,7 +68,6 @@ export function PopupMenu({
           key={cardKey}
           anchor={shown}
           align={align}
-          keyboardMinHeight={keyboardMinHeight}
           closing={anchor == null}
           onClose={onClose}
           onGone={() => {
@@ -76,11 +83,10 @@ export function PopupMenu({
 }
 
 function PopupCard({
-  anchor, align, keyboardMinHeight, closing, onClose, onGone, children,
+  anchor, align, closing, onClose, onGone, children,
 }: {
   anchor: PopupAnchor;
   align: "anchor" | "right";
-  keyboardMinHeight: number;
   closing: boolean;
   onClose: () => void;
   onGone: () => void;
@@ -92,18 +98,18 @@ function PopupCard({
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardHeight();
 
-  // Pick the side on mount. Flex alignment anchors the card without measuring it.
+  // Pick the side on mount. The card opens from the finger toward the screen's
+  // larger half; the gap between them gives way first, so a card too tall for
+  // that half slides back over the finger and stays whole. Only a card taller
+  // than the screen is cut, which is why a long page (the tags) scrolls.
   const top0 = insets.top + MARGIN;
   const bottom0 = window.height - Math.max(insets.bottom, keyboard) - MARGIN;
   const available = Math.max(0, bottom0 - top0);
   const [under] = useState(() => anchor.y <= (top0 + bottom0) / 2);
-
-  // Lift a text page above the keyboard when it needs more room.
-  const liftForKeyboard = under && keyboard > 0 && bottom0 - (anchor.y + MARGIN) < keyboardMinHeight;
-  const alignBottom = !under || liftForKeyboard;
-  const paddingTop = alignBottom ? 0 : Math.max(0, Math.min(available, anchor.y + MARGIN - top0));
-  const paddingBottom = under ? 0 : Math.max(0, Math.min(available, bottom0 - (anchor.y - MARGIN)));
-  const maxHeight = Math.max(0, available - paddingTop - paddingBottom);
+  const gap = Math.max(0, Math.min(available, under ? anchor.y + MARGIN - top0 : bottom0 - (anchor.y - MARGIN)));
+  const spacer = (
+    <Animated.View pointerEvents="none" layout={LinearTransition.duration(180)} style={{ height: gap, flexShrink: 1 }} />
+  );
 
   const minLeft = insets.left + MARGIN;
   const rightEdge = window.width - insets.right - MARGIN;
@@ -161,29 +167,23 @@ function PopupCard({
         pointerEvents="box-none"
         style={[
           styles.slot,
-          {
-            top: top0,
-            left,
-            width,
-            height: available,
-            paddingTop,
-            paddingBottom,
-            justifyContent: alignBottom ? "flex-end" : "flex-start",
-          },
+          { top: top0, left, width, height: available, justifyContent: under ? "flex-start" : "flex-end" },
         ]}
       >
+        {under ? spacer : null}
         <Animated.View
           accessibilityViewIsModal
           pointerEvents={closing ? "none" : "auto"}
           layout={LinearTransition.duration(180)}
           style={[
             styles.card,
-            { width, maxHeight, transformOrigin: `${originX}% ${alignBottom ? "100%" : "0%"}` },
+            { width, maxHeight: available, transformOrigin: `${originX}% ${under ? "0%" : "100%"}` },
             cardStyle,
           ]}
         >
           {children}
         </Animated.View>
+        {under ? null : spacer}
       </View>
     </View>
   );
@@ -250,7 +250,7 @@ const useStyles = makeStyles((colors) => ({
     position: "absolute",
   },
   card: {
-    flexShrink: 1,
+    flexShrink: 0,
     paddingVertical: 6,
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,

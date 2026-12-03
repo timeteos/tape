@@ -86,6 +86,16 @@ export function artistSubject(id: string, name: string, albumCount: number): Men
   return { kind: "artist", id, title: name, albumCount, artworkPath: null };
 }
 
+/**
+ * The 256 px thumbnail of a cover given as a track row's 64 px one, which
+ * would blur at the menu's size; the rows keep the small one to scroll light.
+ * The sizes are written together, side by side (`artwork_thumbnail_path` in
+ * `native/src/lib.rs`); any other path is left as it is.
+ */
+function largerCover(path: string): string {
+  return path.replace("/thumbs/64/", "/thumbs/256/");
+}
+
 /** What the files of a subject are about, for its plans and its download. */
 function subjectScope(subject: MenuSubject): Scope {
   return subject.kind === "tag" ? tagScope(subject.id) : { kind: subject.kind, id: subject.id };
@@ -116,9 +126,6 @@ function usePlans(subject: MenuSubject): { plans: Plans | null; failure: string 
 function isLocal(removal: RemovalPlanDto) {
   return removal.tracks > 0 || removal.autoKept > 0 || removal.playing != null;
 }
-
-/** Minimum vertical space a text-input page needs before lifting above the keyboard. */
-const MIN_FORM_HEIGHT = 260;
 
 /** The menu's pages: its actions, the tags, a new tag's name. */
 type Page = "actions" | "tags" | "newTag";
@@ -195,7 +202,6 @@ export function CatalogMenu({
     <PopupMenu
       anchor={target}
       cardKey={shown == null ? undefined : `${shown.subject.kind}:${shown.subject.id}:${shown.x}:${shown.y}`}
-      keyboardMinHeight={MIN_FORM_HEIGHT}
       onClose={onClose}
       onBack={back}
       onGone={dismissed}
@@ -299,99 +305,103 @@ function Actions({
   const tag = subject.kind === "tag" ? app?.tags.tags.find((known) => known.id === subject.id) : undefined;
 
   return (
+    // Never scrolls: the card slides to stay whole on the screen.
     <Animated.View entering={FadeIn.duration(140)} style={styles.page}>
-      <ScrollView bounces={false} style={styles.list}>
-        {/* What the menu is about: the screen behind it is blurred. */}
-        <View style={styles.heading}>
-          {subject.artworkPath ? (
-            <Image source={{ uri: imageUri(subject.artworkPath) }} style={styles.cover} />
-          ) : (
-            <View style={styles.cover}>
-              <SharedIcon name="waveform" size={20} color={colors.faint} />
-            </View>
-          )}
-          <View style={styles.headingText}>
-            <Text numberOfLines={2} style={styles.title}>{subject.title || "Unknown title"}</Text>
-            <Text numberOfLines={1} style={styles.subtitle}>{detail}</Text>
-          </View>
-        </View>
-        {queueKind != null ? (
-          <>
-            <Separator />
-            <Item icon={<SharedIcon name="next" size={18} />} text="Play next" disabled={!canQueue} onPress={() => choose(queue(true))} />
-            {/* With no queue, adding to it is playing next: only Play next shows. */}
-            {(app?.tracklist.queueLen ?? 0) > 0 ? (
-              <Item icon={<SharedIcon name="queue" size={18} />} text="Add to queue" disabled={!canQueue} onPress={() => choose(queue(false))} />
-            ) : null}
-          </>
-        ) : null}
-        {albumId != null || artistId != null ? <Separator /> : null}
-        {subject.kind === "track" && albumId != null ? (
-          <Item icon={<SharedIcon name="library" size={18} />} text="Go to album"
-            onPress={() => choose(() => onOpen({ kind: "album", id: albumId, title: subject.album, highlightTrackId: subject.id }))} />
-        ) : null}
-        {subject.kind === "track" && artistId != null ? (
-          <Item icon={<SharedIcon name="person" size={18} />} text="Go to artist"
-            onPress={() => choose(() => onOpen({ kind: "artist", id: artistId, title: subject.artist }))} />
-        ) : null}
-        {ofTracks ? (
-          <>
-            <Separator />
-            <Item icon={<SharedIcon name="tag" size={18} />} text="Tags" trailing={<SharedIcon name="chevron" size={14} color={colors.muted} />} onPress={onTags} />
-          </>
-        ) : null}
-        {tag != null ? (
-          <>
-            <Separator />
-            {/* The whole library is kept: a tag's choice would change nothing. */}
-            {!app?.autoDownloadLibrary ? (
-              <Item
-                icon={<SharedIcon name={tag.autoDownload ? "close" : "download"} size={18} />}
-                text={tag.autoDownload ? "Stop keeping on this phone" : "Keep on this phone"}
-                onPress={() => choose(() => act(() => tapeMobileClient.setAutoDownloadTag(tag.id, !tag.autoDownload)))}
-              />
-            ) : null}
-            {/* Its picture, name, description and tracks, on its page. */}
-            {onEditTag != null ? (
-              <Item icon={<SharedIcon name="pencil" size={18} />} text="Edit" onPress={() => choose(() => onEditTag(tag.id))} />
-            ) : null}
-          </>
-        ) : null}
-        {failure != null || plans == null || plans.download.tracks > 0 || local
-          ? <Separator /> : null}
-        {failure != null ? (
-          <Text style={[styles.empty, rowStyles.danger]}>{failure}</Text>
-        ) : plans == null ? (
-          <View style={rowStyles.item}>
-            <ActivityIndicator size="small" color={colors.muted} />
-            <Text style={[rowStyles.itemText, styles.counting]}>Counting the files…</Text>
-          </View>
+      {/* What the menu is about: the screen behind it is blurred. */}
+      <View style={styles.heading}>
+        {subject.artworkPath ? (
+          <Image
+            source={{ uri: imageUri(largerCover(subject.artworkPath)) }}
+            placeholder={{ uri: imageUri(subject.artworkPath) }}
+            placeholderContentFit="cover"
+            style={styles.cover}
+          />
         ) : (
-          <>
-            {plans.download.tracks > 0 ? (
-              <Item
-                icon={<SharedIcon name="download" size={18} />}
-                text={subject.kind === "track" ? "Download" : `Download ${tracksText(plans.download.tracks)}`}
-                trailing={<Text style={rowStyles.size}>{formatBytes(plans.download.bytes)}</Text>}
-                onPress={() => choose(() => act(() => requestDownload(scope)), true)}
-              />
-            ) : null}
-            {local ? (
-              <Item icon={<Icon name="trash" size={18} color={colors.error} />} text="Remove from this phone" danger
-                trailing={plans.removal.tracks > 0 ? <Text style={rowStyles.size}>{formatBytes(plans.removal.bytes)}</Text> : undefined}
-                onPress={() => choose(() => act(() => confirmRemoval(scope, subject.title)), true)} />
-            ) : null}
-          </>
+          <View style={styles.cover}>
+            <SharedIcon name="waveform" size={24} color={colors.faint} />
+          </View>
         )}
-        {ofTracks || tag != null ? <Separator /> : null}
-        {ofTracks ? (
-          <Item icon={<Icon name="trash" size={18} color={colors.error} />} text="Delete from library…" danger
-            onPress={() => choose(() => act(() => confirmDeleteTracks(scope, subject.title || "Unknown title")), true)} />
-        ) : tag != null ? (
-          <Item icon={<Icon name="trash" size={18} color={colors.error} />} text="Delete tag" danger
-            onPress={() => choose(() => confirmDeleteTag(tag), true)} />
-        ) : null}
-      </ScrollView>
+        <View style={styles.headingText}>
+          <Text numberOfLines={2} style={styles.title}>{subject.title || "Unknown title"}</Text>
+          <Text numberOfLines={1} style={styles.subtitle}>{detail}</Text>
+        </View>
+      </View>
+      {queueKind != null ? (
+        <>
+          <Separator />
+          <Item icon={<SharedIcon name="next" size={18} />} text="Play next" disabled={!canQueue} onPress={() => choose(queue(true))} />
+          {/* With no queue, adding to it is playing next: only Play next shows. */}
+          {(app?.tracklist.queueLen ?? 0) > 0 ? (
+            <Item icon={<SharedIcon name="queue" size={18} />} text="Add to queue" disabled={!canQueue} onPress={() => choose(queue(false))} />
+          ) : null}
+        </>
+      ) : null}
+      {albumId != null || artistId != null ? <Separator /> : null}
+      {subject.kind === "track" && albumId != null ? (
+        <Item icon={<SharedIcon name="library" size={18} />} text="Go to album"
+          onPress={() => choose(() => onOpen({ kind: "album", id: albumId, title: subject.album, highlightTrackId: subject.id }))} />
+      ) : null}
+      {subject.kind === "track" && artistId != null ? (
+        <Item icon={<SharedIcon name="person" size={18} />} text="Go to artist"
+          onPress={() => choose(() => onOpen({ kind: "artist", id: artistId, title: subject.artist }))} />
+      ) : null}
+      {ofTracks ? (
+        <>
+          <Separator />
+          <Item icon={<SharedIcon name="tag" size={18} />} text="Tags" trailing={<SharedIcon name="chevron" size={14} color={colors.muted} />} onPress={onTags} />
+        </>
+      ) : null}
+      {tag != null ? (
+        <>
+          <Separator />
+          {/* The whole library is kept: a tag's choice would change nothing. */}
+          {!app?.autoDownloadLibrary ? (
+            <Item
+              icon={<SharedIcon name={tag.autoDownload ? "close" : "download"} size={18} />}
+              text={tag.autoDownload ? "Stop keeping on this phone" : "Keep on this phone"}
+              onPress={() => choose(() => act(() => tapeMobileClient.setAutoDownloadTag(tag.id, !tag.autoDownload)))}
+            />
+          ) : null}
+          {/* Its picture, name, description and tracks, on its page. */}
+          {onEditTag != null ? (
+            <Item icon={<SharedIcon name="pencil" size={18} />} text="Edit" onPress={() => choose(() => onEditTag(tag.id))} />
+          ) : null}
+        </>
+      ) : null}
+      {failure != null || plans == null || plans.download.tracks > 0 || local
+        ? <Separator /> : null}
+      {failure != null ? (
+        <Text style={[styles.empty, rowStyles.danger]}>{failure}</Text>
+      ) : plans == null ? (
+        <View style={rowStyles.item}>
+          <ActivityIndicator size="small" color={colors.muted} />
+          <Text style={[rowStyles.itemText, styles.counting]}>Counting the files…</Text>
+        </View>
+      ) : (
+        <>
+          {plans.download.tracks > 0 ? (
+            <Item
+              icon={<SharedIcon name="download" size={18} />}
+              text={subject.kind === "track" ? "Download" : `Download ${tracksText(plans.download.tracks)}`}
+              trailing={<Text style={rowStyles.size}>{formatBytes(plans.download.bytes)}</Text>}
+              onPress={() => choose(() => act(() => requestDownload(scope)), true)}
+            />
+          ) : null}
+          {local ? (
+            <Item icon={<Icon name="trash" size={18} color={colors.error} />} text="Remove from this phone" danger
+              trailing={plans.removal.tracks > 0 ? <Text style={rowStyles.size}>{formatBytes(plans.removal.bytes)}</Text> : undefined}
+              onPress={() => choose(() => act(() => confirmRemoval(scope, subject.title)), true)} />
+          ) : null}
+        </>
+      )}
+      {ofTracks || tag != null ? <Separator /> : null}
+      {ofTracks ? (
+        <Item icon={<Icon name="trash" size={18} color={colors.error} />} text="Delete from library…" danger
+          onPress={() => choose(() => act(() => confirmDeleteTracks(scope, subject.title || "Unknown title")), true)} />
+      ) : tag != null ? (
+        <Item icon={<Icon name="trash" size={18} color={colors.error} />} text="Delete tag" danger
+          onPress={() => choose(() => confirmDeleteTag(tag), true)} />
+      ) : null}
     </Animated.View>
   );
 }
@@ -496,7 +506,6 @@ export function NewTagMenu({
       anchor={anchor}
       align="right"
       cardKey={String(openId)}
-      keyboardMinHeight={MIN_FORM_HEIGHT}
       onClose={close}
     >
       <TextPage
@@ -653,7 +662,7 @@ function Back({ title, onBack, trailing }: { title: string; onBack: (() => void)
 const useStyles = makeStyles((colors) => ({
   page: { flexShrink: 1 },
   heading: { alignItems: "center", flexDirection: "row", gap: 12, paddingHorizontal: 14, paddingTop: 8, paddingBottom: 10 },
-  cover: { alignItems: "center", backgroundColor: colors.raised, borderRadius: 6, height: 48, justifyContent: "center", width: 48 },
+  cover: { alignItems: "center", backgroundColor: colors.raised, borderRadius: 7, height: 58, justifyContent: "center", width: 58 },
   headingText: { flex: 1, gap: 2, minWidth: 0 },
   title: { color: colors.text, fontSize: 16, fontWeight: "600" },
   subtitle: { color: colors.muted, fontSize: 13 },
