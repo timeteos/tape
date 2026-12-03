@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
-import { ActivityIndicator, BackHandler, FlatList, Keyboard, Pressable, View } from "react-native";
+import { ActivityIndicator, BackHandler, Keyboard, Pressable, View } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { Text, TextInput } from "@/src/components/Text";
 
 import { CatalogMenu, type MenuTarget } from "@/src/components/CatalogMenu";
@@ -258,9 +259,10 @@ export default function SearchScreen() {
             ) : null}
 
             {hasResults ? (
-              <FlatList
+              <FlashList
                 data={results}
                 keyExtractor={rowKey}
+                getItemType={(item) => item.kind}
                 keyboardShouldPersistTaps="handled"
                 keyboardDismissMode="on-drag"
                 contentContainerStyle={styles.listContent}

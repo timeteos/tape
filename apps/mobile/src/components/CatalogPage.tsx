@@ -2,13 +2,13 @@ import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Image } from "expo-image";
 import {
   ActivityIndicator,
-  FlatList,
   PixelRatio,
   Pressable,
   StyleSheet,
   useWindowDimensions,
   View,
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { Text } from "./Text";
 import { GRID_COLUMNS, GRID_GAP, GRID_GUTTER, GRID_ROW_GAP } from "./albumGrid";
 import { COVER_SHARE } from "./CatalogHeading";
@@ -328,14 +328,12 @@ function CatalogPageView(props: Props & {
           )}
         </View>
       ) : (
-        <FlatList
+        <FlashList
           data={items}
-          initialNumToRender={14}
-          maxToRenderPerBatch={10}
-          windowSize={5}
           keyExtractor={(item) =>
             item.kind === "track" ? item.track.id : item.kind === "albums" ? `albums:${item.albums[0].album.albumId}` : "loose"
           }
+          getItemType={(item) => item.kind}
           contentContainerStyle={styles.listContent}
           ListHeaderComponent={
             // They scroll away with the list.

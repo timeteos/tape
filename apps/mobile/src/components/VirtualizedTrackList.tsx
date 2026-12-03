@@ -232,6 +232,7 @@ function VirtualizedTrackList({
   }, [currentTrackId, railSide]);
 
   const keyExtractor = useCallback((item: ListItem) => item.id, []);
+  const getItemType = useCallback((item: ListItem) => (isPlaceholder(item) ? "placeholder" : "track"), []);
 
   const onViewableItemsChanged = useViewableRange(onVisibleRangeChange);
 
@@ -250,6 +251,7 @@ function VirtualizedTrackList({
         data={listData}
         renderItem={renderItem}
         keyExtractor={keyExtractor}
+        getItemType={getItemType}
         drawDistance={TRACK_ROW_HEIGHT * 4}
         ListEmptyComponent={
           <Text style={styles.empty}>

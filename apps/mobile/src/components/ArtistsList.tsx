@@ -1,6 +1,7 @@
-import React, { useRef } from "react";
-import { FlatList, Pressable, View, type GestureResponderEvent } from "react-native";
+import React, { useCallback, useRef } from "react";
+import { Pressable, View, type GestureResponderEvent } from "react-native";
 import { Text } from "./Text";
+import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import Animated, { type SharedValue } from "react-native-reanimated";
 import { TopInset } from "./CollapsingCatalog";
 import { useCatalogListScroll, type ScrollMemory } from "./scrollMemory";
@@ -10,9 +11,18 @@ import SharedIcon from "./SharedIcon";
 import { CollectionBadge } from "./Downloads";
 import { plural } from "@/src/tape/format";
 import type { ArtistDataDto, ArtistRowDto, RailSideDto } from "@/src/tape/types";
-import { isPlaceholder, useViewableRange, useWindowedRows } from "./useWindowedRows";
+import {
+  isPlaceholder,
+  useViewableRange,
+  useWindowedRows,
+  type PlaceholderItem,
+} from "./useWindowedRows";
 import { makeStyles, useColors } from "./theme";
 import { PickSlot, usePickAction, usePicking, type PickItem } from "./pick";
+
+type ArtistListItem = ArtistRowDto | PlaceholderItem;
+
+const AnimatedFlashList = Animated.createAnimatedComponent(FlashList<ArtistListItem>);
 
 /** An artist as the Add music sheet marks it. */
 export function artistPick(artist: ArtistRowDto): PickItem {
@@ -63,7 +73,7 @@ export default function ArtistsList({
 }) {
   const styles = useStyles();
   const railSide = useRailSide();
-  const list = useRef<FlatList>(null);
+  const list = useRef<FlashListRef<ArtistListItem>>(null);
   const { onLayout, scrollProps, railProps } = useCatalogListScroll({
     list,
     scrollKey,
@@ -78,24 +88,18 @@ export default function ArtistsList({
   });
   const data = useWindowedRows(artists);
   const onViewableItemsChanged = useViewableRange(onVisibleRangeChange);
-  // Every row is as high: the list knows where any row is, to scroll there at once.
-  const getItemLayout = (_: unknown, index: number) => ({
-    length: ARTIST_HEIGHT,
-    offset: topInset + LIST_PADDING_TOP + ARTIST_HEIGHT * index,
-    index,
-  });
+  const keyExtractor = useCallback((a: ArtistListItem) => (isPlaceholder(a) ? a.id : a.artistId), []);
+  const getItemType = useCallback((a: ArtistListItem) => (isPlaceholder(a) ? "placeholder" : "artist"), []);
   return (
     <View style={styles.page} onLayout={onLayout}>
-    <Animated.FlatList
+    <AnimatedFlashList
       ref={list}
       {...scrollProps}
-      getItemLayout={getItemLayout}
       data={data}
-      initialNumToRender={14}
-      maxToRenderPerBatch={10}
-      windowSize={5}
+      drawDistance={ARTIST_HEIGHT * 4}
       ListHeaderComponent={<TopInset height={topInset} />}
-      keyExtractor={(a) => (isPlaceholder(a) ? a.id : a.artistId)}
+      keyExtractor={keyExtractor}
+      getItemType={getItemType}
       onViewableItemsChanged={onViewableItemsChanged}
       viewabilityConfig={VIEWABILITY}
       contentContainerStyle={styles.list}

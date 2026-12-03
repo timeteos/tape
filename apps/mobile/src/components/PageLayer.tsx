@@ -17,6 +17,8 @@ const UNDER_DIM = 0.25;
 /** Past this share of the width, or this speed (px/s), a swipe goes back. */
 const BACK_RATIO = 0.33;
 const BACK_VELOCITY = 600;
+/** Critically damped & clamped spring when a back-swipe is released without closing. */
+const BACK_CANCEL_SPRING = { damping: 34, stiffness: 300, mass: 1, overshootClamping: true };
 /** The strip at the screen's left edge a swipe back starts on, as the system's. */
 export const BACK_EDGE = 24;
 
@@ -105,8 +107,9 @@ export function PageLayers({
   }, [open, ready]);
 
   const progress = useSharedValue(0);
-  // Where the page was when the finger took it.
+  // Where the page was when the finger took it, and whether a drag is active.
   const dragStart = useSharedValue(1);
+  const dragging = useSharedValue(false);
   useEffect(() => {
     if (open && ready) {
       // Wait two frames so the newly mounted list commits layout and native
@@ -114,7 +117,9 @@ export function PageLayers({
       let inner = 0;
       const outer = requestAnimationFrame(() => {
         inner = requestAnimationFrame(() => {
-          progress.set(withTiming(1, { duration: OPEN_MS, easing: Easing.out(Easing.cubic) }));
+          if (!dragging.get()) {
+            progress.set(withTiming(1, { duration: OPEN_MS, easing: Easing.out(Easing.cubic) }));
+          }
         });
       });
       return () => {
@@ -127,7 +132,7 @@ export function PageLayers({
       cancelAnimation(progress);
     } else if (present) {
       // From where it is: a page swiped most of the way goes quickly.
-      const duration = Math.max(MIN_CLOSE_MS, CLOSE_MS * progress.get());
+      const duration = Math.max(MIN_CLOSE_MS, CLOSE_MS * Math.min(1, Math.max(0, progress.get())));
       progress.set(
         withTiming(0, { duration, easing: Easing.out(Easing.cubic) }, (finished) => {
           "worklet";
@@ -135,7 +140,7 @@ export function PageLayers({
         }),
       );
     }
-  }, [open, ready, present, progress]);
+  }, [open, ready, present, progress, dragging]);
 
   // The swipe started at the screen's left edge: it takes the page back.
   const fromEdge = useSharedValue(false);
@@ -154,8 +159,9 @@ export function PageLayers({
     onActivate: () => {
       "worklet";
       if (!fromEdge.get()) return;
+      dragging.set(true);
       cancelAnimation(progress);
-      dragStart.set(progress.get());
+      dragStart.set(Math.min(1, Math.max(0, progress.get())));
     },
     onUpdate: (event) => {
       "worklet";
@@ -165,6 +171,7 @@ export function PageLayers({
     onDeactivate: (event) => {
       "worklet";
       if (!fromEdge.get()) return;
+      dragging.set(false);
       const back =
         !event.canceled &&
         (event.translationX > width * BACK_RATIO || (event.translationX > 0 && event.velocityX > BACK_VELOCITY));
@@ -172,18 +179,24 @@ export function PageLayers({
         // The page closes from where the finger left it.
         scheduleOnRN(onBack);
       } else {
-        progress.set(withSpring(1, { damping: 26, stiffness: 260 }));
+        progress.set(
+          withSpring(1, { ...BACK_CANCEL_SPRING, velocity: -event.velocityX / width }),
+        );
       }
     },
   });
 
-  const underStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: -progress.get() * width * UNDER_SHIFT }],
+  const underStyle = useAnimatedStyle(() => {
+    const p = Math.min(1, Math.max(0, progress.get()));
+    return { transform: [{ translateX: -p * width * UNDER_SHIFT }] };
+  });
+  const dimStyle = useAnimatedStyle(() => ({
+    opacity: Math.min(1, Math.max(0, progress.get())) * UNDER_DIM,
   }));
-  const dimStyle = useAnimatedStyle(() => ({ opacity: progress.get() * UNDER_DIM }));
-  const overStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: (1 - progress.get()) * width }],
-  }));
+  const overStyle = useAnimatedStyle(() => {
+    const p = Math.min(1, Math.max(0, progress.get()));
+    return { transform: [{ translateX: (1 - p) * width }] };
+  });
 
   return (
     <View style={styles.fill}>

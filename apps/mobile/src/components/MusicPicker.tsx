@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { ActivityIndicator, FlatList, Keyboard, Modal, Platform, Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Keyboard, Modal, Platform, Pressable, StyleSheet, View } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -308,9 +309,10 @@ function Root({
         <CatalogLoading />
       ) : searching ? (
         results.length > 0 ? (
-          <FlatList
+          <FlashList
             data={results}
             keyExtractor={(item) => `${item.kind}:${item.id}`}
+            getItemType={(item) => item.kind}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
             contentContainerStyle={styles.listContent}
