@@ -20,7 +20,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -29,12 +29,13 @@ use http_body_util::channel::Channel;
 use http_body_util::{BodyExt, Either, Full, Limited};
 use hyper::body::Incoming as Body;
 use hyper::client::conn::http2::SendRequest;
+use hyper::header::{CONNECTION, HeaderValue};
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use tape_core::ops::{DeviceKey, DiscoverySecret};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
@@ -44,7 +45,7 @@ use crate::tls::{self, ALPN_PAIR, ALPN_SYNC};
 use crate::{Incoming, Network, NetworkError, PeerId, Protocol};
 
 /// Largest request or response body accepted.
-const MAX_BODY: usize = 32 << 20;
+const MAX_BODY: usize = crate::MAX_MESSAGE_BYTES;
 
 /// The sending half of an HTTP/2 connection.
 pub(crate) type Sender = SendRequest<Full<Bytes>>;
@@ -54,11 +55,22 @@ pub(crate) type ResponseBody = Either<Full<Bytes>, Channel<Bytes, std::io::Error
 
 /// How long a device that connects may take to finish the TLS handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// An idle ticket connection gives up its anonymous slot after this long.
+const TICKET_HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Handshakes in progress at once; more connections wait.
 const MAX_HANDSHAKES: usize = 256;
 /// Connections without a certificate (ticket downloads) at once: anyone
 /// may open one, so they have their own, small limit, apart from syncing.
 const MAX_ANONYMOUS: usize = 16;
+/// Bounded fair wait queue for incoming ticket connections when all
+/// `MAX_ANONYMOUS` slots are busy.
+const MAX_ANONYMOUS_WAITERS: usize = 16;
+/// How long a waiting ticket connection waits for a busy slot to rotate before
+/// closing (kept well below `TICKET_HEADER_TIMEOUT` so silent floods still drop).
+const ANONYMOUS_QUEUE_TIMEOUT: Duration = Duration::from_millis(500);
+/// Maximum HTTP/1.1 requests served on one persistent ticket socket before
+/// rotating via `Connection: close`.
+const MAX_TICKET_REQUESTS_PER_CONN: usize = 64;
 /// A downloader that takes no data for this long is dropped, connection
 /// and all.
 const STALLED_WRITE: Duration = Duration::from_secs(30);
@@ -227,6 +239,9 @@ pub(crate) struct Inner {
     reachable: watch::Sender<BTreeSet<PeerId>>,
     handshakes: Arc<Semaphore>,
     anonymous: Arc<Semaphore>,
+    anonymous_queue: Arc<Semaphore>,
+    anonymous_waiters: AtomicUsize,
+    anonymous_contended: Notify,
     pub(crate) pairing: crate::pairing::Host,
     /// The tickets this device gave out, to send files to their holders.
     pub(crate) tickets: std::sync::RwLock<Option<Arc<dyn crate::files::Tickets>>>,
@@ -252,6 +267,9 @@ impl LanNetwork {
             reachable: watch::Sender::new(BTreeSet::new()),
             handshakes: Arc::new(Semaphore::new(MAX_HANDSHAKES)),
             anonymous: Arc::new(Semaphore::new(MAX_ANONYMOUS)),
+            anonymous_queue: Arc::new(Semaphore::new(MAX_ANONYMOUS_WAITERS)),
+            anonymous_waiters: AtomicUsize::new(0),
+            anonymous_contended: Notify::new(),
             pairing: crate::pairing::Host::default(),
             tickets: std::sync::RwLock::new(None),
         });
@@ -581,32 +599,86 @@ impl Inner {
     }
 
     /// A connection for ticket downloads: anyone may open one, and it
-    /// reaches nothing but `GET /t/<token>/<blob>`. HTTP/1.1, one request
-    /// per connection, its headers within a few seconds; a file stops when
+    /// reaches nothing but `GET /t/<token>/<blob>`. Each HTTP/1.1 request
+    /// has a header deadline, including on an idle reused connection. A file stops when
     /// the other side stops reading ([`crate::files`]); a few such
-    /// connections at once, the others are closed.
+    /// connections at once, with bounded fair rotation under contention so
+    /// persistent downloaders cannot starve another device.
     async fn serve_tickets(self: Arc<Self>, tls: tokio_rustls::server::TlsStream<TcpStream>) {
-        let Ok(_slot) = Arc::clone(&self.anonymous).try_acquire_owned() else {
-            return;
+        let _slot = match Arc::clone(&self.anonymous).try_acquire_owned() {
+            Ok(slot) => slot,
+            Err(_) => {
+                let Ok(_queued) = Arc::clone(&self.anonymous_queue).try_acquire_owned() else {
+                    return;
+                };
+                struct Waiter<'a>(&'a AtomicUsize);
+                impl Drop for Waiter<'_> {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::AcqRel);
+                    }
+                }
+                self.anonymous_waiters.fetch_add(1, Ordering::AcqRel);
+                let _waiter = Waiter(&self.anonymous_waiters);
+                self.anonymous_contended.notify_waiters();
+                match tokio::time::timeout(
+                    ANONYMOUS_QUEUE_TIMEOUT,
+                    Arc::clone(&self.anonymous).acquire_owned(),
+                )
+                .await
+                {
+                    Ok(Ok(slot)) => slot,
+                    _ => return,
+                }
+            }
         };
+        let requests = Arc::new(AtomicUsize::new(0));
         let this = Arc::clone(&self);
+        let service_requests = Arc::clone(&requests);
         let service = service_fn(move |request| {
+            let count = service_requests.fetch_add(1, Ordering::AcqRel) + 1;
             let tickets = this
                 .tickets
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone();
-            async move { Ok::<_, Infallible>(crate::files::serve(tickets, request).await) }
+            let state = Arc::clone(&this);
+            async move {
+                let mut response = crate::files::serve(tickets, request).await;
+                if count >= MAX_TICKET_REQUESTS_PER_CONN
+                    || state.anonymous_waiters.load(Ordering::Acquire) > 0
+                {
+                    response
+                        .headers_mut()
+                        .insert(CONNECTION, HeaderValue::from_static("close"));
+                }
+                Ok::<_, Infallible>(response)
+            }
         });
-        let _ = hyper::server::conn::http1::Builder::new()
+        let conn = hyper::server::conn::http1::Builder::new()
             .timer(TokioTimer::new())
-            .header_read_timeout(HANDSHAKE_TIMEOUT)
-            .keep_alive(false)
+            .header_read_timeout(TICKET_HEADER_TIMEOUT)
             .serve_connection(
                 TokioIo::new(crate::deadline::WriteDeadline::new(tls, STALLED_WRITE)),
                 service,
-            )
-            .await;
+            );
+        tokio::pin!(conn);
+        let mut closing = false;
+        loop {
+            let notified = self.anonymous_contended.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !closing
+                && requests.load(Ordering::Acquire) > 0
+                && self.anonymous_waiters.load(Ordering::Acquire) > 0
+            {
+                conn.as_mut().graceful_shutdown();
+                closing = true;
+            }
+            tokio::select! {
+                _ = &mut conn => break,
+                () = &mut notified, if !closing => {}
+            }
+        }
     }
 
     async fn serve_sync(

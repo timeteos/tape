@@ -241,6 +241,7 @@ struct MemoryStore {
     rows: Mutex<HashMap<BlobId, (Row, PathBuf, u64)>>,
     /// How many times every `downloading` row was listed.
     listed: Mutex<usize>,
+    verification: Option<(Arc<Semaphore>, Arc<Semaphore>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,38 +275,52 @@ impl Store for MemoryStore {
         self.dir.join(folder).join(name)
     }
 
-    fn begin<'a>(
+    fn begin_many<'a>(
         &'a self,
-        wanted: &'a Wanted,
-        path: &'a Path,
-    ) -> TransferFuture<'a, Result<bool, String>> {
+        destinations: &'a [(Wanted, PathBuf)],
+    ) -> TransferFuture<'a, Result<Vec<bool>, String>> {
         let mut rows = self.rows.lock().unwrap();
-        let claimed = !rows.contains_key(&wanted.blob);
-        if claimed {
-            rows.insert(
-                wanted.blob,
-                (Row::Downloading, path.to_owned(), wanted.size),
-            );
-        }
+        let claimed = destinations
+            .iter()
+            .map(|(wanted, path)| {
+                if let std::collections::hash_map::Entry::Vacant(entry) = rows.entry(wanted.blob) {
+                    entry.insert((Row::Downloading, path.clone(), wanted.size));
+                    true
+                } else {
+                    false
+                }
+            })
+            .collect();
         Box::pin(async move { Ok(claimed) })
     }
 
-    fn finish<'a>(
+    fn verify<'a>(&'a self, row: &'a InProgress) -> TransferFuture<'a, bool> {
+        Box::pin(async move {
+            if let Some((entered, release)) = &self.verification {
+                entered.add_permits(1);
+                release.acquire().await.unwrap().forget();
+            }
+            tape_transfer::is_file_of(&row.path, row.blob, row.size).await
+        })
+    }
+
+    fn finish_many<'a>(
         &'a self,
-        blob: BlobId,
-        path: &'a Path,
+        files: &'a [InProgress],
     ) -> TransferFuture<'a, Result<(), String>> {
         let mut rows = self.rows.lock().unwrap();
-        if let Some((row, at, _)) = rows.get_mut(&blob)
-            && *row == Row::Downloading
-            && at == path
-        {
-            *row = Row::Present;
+        for file in files {
+            if let Some((row, at, _)) = rows.get_mut(&file.blob)
+                && *row == Row::Downloading
+                && *at == file.path
+            {
+                *row = Row::Present;
+            }
         }
         Box::pin(async { Ok(()) })
     }
 
-    fn abandon(&self, blob: BlobId) -> TransferFuture<'_, ()> {
+    fn abandon(&self, blob: BlobId, _kind: FileKind) -> TransferFuture<'_, ()> {
         let mut rows = self.rows.lock().unwrap();
         if rows
             .get(&blob)
@@ -350,7 +365,10 @@ impl Store for MemoryStore {
 }
 
 fn kind_of_path(path: &Path) -> FileKind {
-    if path.components().any(|component| component.as_os_str() == "artwork") {
+    if path
+        .components()
+        .any(|component| component.as_os_str() == "artwork")
+    {
         FileKind::Artwork
     } else {
         FileKind::Audio
@@ -410,6 +428,7 @@ struct Setup<'a> {
     active: Vec<(BlobId, PathBuf)>,
     cancel_delay: Duration,
     active_unknown: bool,
+    verification: Option<(Arc<Semaphore>, Arc<Semaphore>)>,
 }
 
 fn address(n: usize) -> SocketAddr {
@@ -465,6 +484,7 @@ impl Setup<'_> {
                     .collect(),
             ),
             listed: Mutex::default(),
+            verification: self.verification,
         });
         let members = Arc::new(Members {
             library: LIBRARY,
@@ -494,6 +514,7 @@ fn setup<'a>(network: &'a SimNetwork, members: Vec<(&'a str, &'a Server)>) -> Se
         active: Vec::new(),
         cancel_delay: Duration::ZERO,
         active_unknown: false,
+        verification: None,
     }
 }
 
@@ -758,6 +779,34 @@ async fn cancelling_stops_only_the_files_named_and_deletes_what_they_started() {
     let state = idle(&phone.downloads).await;
     assert_eq!((state.done, state.done_bytes), (1, one.len() as u64));
     assert_eq!(phone.store.row(blob_of(&one)), Some(Row::Present));
+}
+
+#[tokio::test]
+async fn cancel_during_verification_keeps_the_engine_responsive_and_never_finishes() {
+    let network = network();
+    let song = song(1);
+    let laptop = server(&network.add_node("laptop"), &[&song], MEMBERS);
+    let mut phone = setup(&network, vec![("laptop", &laptop)]);
+    let entered = Arc::new(Semaphore::new(0));
+    let release = Arc::new(Semaphore::new(0));
+    phone.verification = Some((entered.clone(), release.clone()));
+    let phone = phone.start(tempfile::tempdir().unwrap());
+
+    assert_eq!(phone.request(vec![wanted(&song)]).await, 1);
+    tokio::time::timeout(Duration::from_secs(5), entered.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    tokio::time::timeout(Duration::from_secs(5), phone.downloads.cancel_all())
+        .await
+        .unwrap();
+    let blob = blob_of(&song);
+    assert_eq!(phone.store.row(blob), Some(Row::Downloading));
+    release.add_permits(1);
+    until(&phone.downloads, |state| !state.cancelling).await;
+    assert_eq!(phone.store.row(blob), None);
+    assert_eq!(phone.downloads.state().borrow().done, 0);
 }
 
 #[tokio::test]
@@ -1454,7 +1503,10 @@ async fn covers_download_silently_without_indicators_or_failures() {
     let phone = phone.start(tempfile::tempdir().unwrap());
 
     let before = phone.downloads.state().borrow().generation;
-    assert_eq!(phone.request(vec![cover(&art_ok), cover(&art_fail)]).await, 0);
+    assert_eq!(
+        phone.request(vec![cover(&art_ok), cover(&art_fail)]).await,
+        0
+    );
     eventually("cover job never submitted", || {
         phone.downloader.submitted.lock().unwrap().len() == 1
     })
@@ -1472,7 +1524,15 @@ async fn covers_download_silently_without_indicators_or_failures() {
             .request_if_idle(vec![wanted(&track)], phone.members.clone())
             .await
     );
-    assert_eq!((state.remaining, state.remaining_bytes, state.done, state.done_bytes), (0, 0, 0, 0));
+    assert_eq!(
+        (
+            state.remaining,
+            state.remaining_bytes,
+            state.done,
+            state.done_bytes
+        ),
+        (0, 0, 0, 0)
+    );
     assert!(state.running.is_empty());
     assert!(state.failures.is_empty());
     assert!(phone.downloader.submitted.lock().unwrap()[0].silent);
@@ -1498,7 +1558,10 @@ async fn covers_download_silently_without_indicators_or_failures() {
     let gate2 = Arc::new(Semaphore::new(0));
     phone2.gate = Some(gate2.clone());
     let phone2 = phone2.start(tempfile::tempdir().unwrap());
-    assert_eq!(phone2.request(vec![wanted(&track), cover(&art_two)]).await, 1);
+    assert_eq!(
+        phone2.request(vec![wanted(&track), cover(&art_two)]).await,
+        1
+    );
     eventually("both jobs never submitted", || {
         phone2.downloader.submitted.lock().unwrap().len() == 2
     })
@@ -1509,8 +1572,20 @@ async fn covers_download_silently_without_indicators_or_failures() {
     assert_eq!(state.running.len(), 1);
     assert!(state.running.contains_key(&blob_of(&track)));
     let submitted = phone2.downloader.submitted.lock().unwrap().clone();
-    assert!(!submitted.iter().find(|j| j.id == blob_of(&track)).unwrap().silent);
-    assert!(submitted.iter().find(|j| j.id == blob_of(&art_two)).unwrap().silent);
+    assert!(
+        !submitted
+            .iter()
+            .find(|j| j.id == blob_of(&track))
+            .unwrap()
+            .silent
+    );
+    assert!(
+        submitted
+            .iter()
+            .find(|j| j.id == blob_of(&art_two))
+            .unwrap()
+            .silent
+    );
     gate2.add_permits(2);
     let state = idle(&phone2.downloads).await;
     assert_eq!((state.done, state.done_bytes), (1, track.len() as u64));
@@ -1576,6 +1651,36 @@ async fn cover_no_space_does_not_pause_unrelated_audio() {
     gate.add_permits(1);
     let state = idle(&phone.downloads).await;
     assert_eq!(state.paused, None);
+    assert_eq!(state.done, 1);
+    assert!(state.failures.is_empty());
+    assert_eq!(phone.store.row(blob_of(&track)), Some(Row::Present));
+}
+
+#[tokio::test]
+async fn request_at_start_for_invalid_leftover_is_not_dropped() {
+    // An inactive leftover row with corrupt bytes on disk must be settled
+    // before admitting requests; otherwise `absent` skips the blob as
+    // `Downloading` and verification then abandons it, losing the request.
+    let network = network();
+    let track = song(13);
+    let laptop = server(&network.add_node("laptop"), &[&track], MEMBERS);
+    let dir = tempfile::tempdir().unwrap();
+    let corrupt_path = dir.path().join("corrupt-leftover.flac");
+    std::fs::write(&corrupt_path, b"corrupt partial bytes").unwrap();
+
+    let mut phone = setup(&network, vec![("laptop", &laptop)]);
+    phone.rows = vec![(
+        blob_of(&track),
+        Row::Downloading,
+        corrupt_path.clone(),
+        track.len() as u64,
+    )];
+    let phone = phone.start(dir);
+
+    // Send the request immediately after startup without waiting.
+    let queued = phone.request(vec![wanted(&track)]).await;
+    assert_eq!(queued, 1, "request for invalid leftover must be admitted");
+    let state = idle(&phone.downloads).await;
     assert_eq!(state.done, 1);
     assert!(state.failures.is_empty());
     assert_eq!(phone.store.row(blob_of(&track)), Some(Row::Present));

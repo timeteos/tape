@@ -202,6 +202,7 @@ impl tape_app::Importer for TestImporter {
                 track_number: Some(index + 1),
                 disc_number: None,
                 year: None,
+                cover: None,
             },
             audio: tape_app::PreparedFile {
                 path,

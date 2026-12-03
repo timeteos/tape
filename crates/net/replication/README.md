@@ -1,6 +1,6 @@
 # tape-replication
 
-`tape.replication/8`: synchronizes a library's operation log between devices.
+`tape.replication/9`: synchronizes a library's operation log between devices.
 
 The specification is [ADR 0001](../../../docs/decisions/0001-operation-log-and-replication.md):
 the log is the truth and the tables a projection (section 1), the operations

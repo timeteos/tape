@@ -49,7 +49,7 @@ pub(crate) async fn apply(
     connection: &Connection,
     operation: &Operation,
     local: DeviceId,
-    album_years: &mut HashSet<String>,
+    album_years: Option<&mut HashSet<String>>,
 ) -> Result<(), CatalogError> {
     let version = version_bytes(operation.version());
     match &operation.kind {
@@ -57,11 +57,7 @@ pub(crate) async fn apply(
             record_observed(connection, operation.author(), clock).await
         }
         OperationKind::RegisterTrack(track) => {
-            if let Some(album) =
-                register_track(connection, operation, track, &version, local).await?
-            {
-                album_years.insert(album);
-            }
+            register_track(connection, operation, track, &version, local, album_years).await?;
             Ok(())
         }
         OperationKind::SetTrackField { track, value } => {
@@ -71,11 +67,19 @@ pub(crate) async fn apply(
             clear_field(connection, *track, *field, &version, album_years).await
         }
         OperationKind::DeleteTrack { track } => delete_track(connection, *track, album_years).await,
-        OperationKind::RecordListen { track, count } => {
-            record_play(connection, operation, *track, i64::from(*count), 0).await
-        }
-        OperationKind::RecordListeningTime { track, seconds } => {
-            record_play(connection, operation, *track, 0, i64::from(*seconds)).await
+        OperationKind::RecordPlay {
+            track,
+            listens,
+            seconds,
+        } => {
+            record_play(
+                connection,
+                operation,
+                *track,
+                i64::from(*listens),
+                i64::from(*seconds),
+            )
+            .await
         }
         OperationKind::RecordPlayIntent { source } => {
             let (kind, id) = match source {
@@ -85,22 +89,20 @@ pub(crate) async fn apply(
             };
             // A tag that was deleted has no row: nothing to record.
             connection
-                .execute(
-                    r#"INSERT INTO play_intents (kind, id, last_played_ms)
+                .prepare_cached(r#"INSERT INTO play_intents (kind, id, last_played_ms)
                        SELECT ?1, ?2, ?3
                        WHERE ?1 != 'tag' OR EXISTS (SELECT 1 FROM tags WHERE id = ?2)
-                       ON CONFLICT (kind, id) DO UPDATE SET last_played_ms = MAX(last_played_ms, excluded.last_played_ms)"#,
-                    params![kind, id, operation.timestamp.0 as i64],
+                       ON CONFLICT (kind, id) DO UPDATE SET last_played_ms = MAX(last_played_ms, excluded.last_played_ms)"#).await?
+                .execute(params![kind, id, operation.timestamp.0 as i64],
                 )
                 .await?;
             Ok(())
         }
         OperationKind::RegisterTag { name } => {
             connection
-                .execute(
-                    r#"INSERT INTO tags (id, name, name_v, description_v, image_v, display_name, last_used)
-                       VALUES (?1, ?2, ?3, ?3, ?3, ?2, COALESCE((SELECT MAX(last_used) FROM tags), 0) + 1)"#,
-                    params![tag_key(TagId(operation.id)), name.as_str(), version],
+                .prepare_cached(r#"INSERT INTO tags (id, name, name_v, description_v, image_v, display_name, last_used)
+                       VALUES (?1, ?2, ?3, ?3, ?3, ?2, COALESCE((SELECT MAX(last_used) FROM tags), 0) + 1)"#).await?
+                .execute(params![tag_key(TagId(operation.id)), name.as_str(), version],
                 )
                 .await?;
             refresh_display_names(connection, name).await
@@ -112,10 +114,10 @@ pub(crate) async fn apply(
         OperationKind::SetTagField { tag, value } => {
             match value {
                 TagValue::Description(text) => {
-                    connection.execute("UPDATE tags SET description = ?1, description_v = ?2 WHERE id = ?3 AND ?2 > description_v", params![text.as_str(), version, tag_key(*tag)]).await?;
+                    connection.prepare_cached("UPDATE tags SET description = ?1, description_v = ?2 WHERE id = ?3 AND ?2 > description_v").await?.execute(params![text.as_str(), version, tag_key(*tag)]).await?;
                 }
                 TagValue::Image { blob, size } => {
-                    connection.execute("UPDATE tags SET image_blob_id = ?1, image_size = ?2, image_v = ?3 WHERE id = ?4 AND ?3 > image_v", params![blob_key(*blob), *size as i64, version, tag_key(*tag)]).await?;
+                    connection.prepare_cached("UPDATE tags SET image_blob_id = ?1, image_size = ?2, image_v = ?3 WHERE id = ?4 AND ?3 > image_v").await?.execute(params![blob_key(*blob), *size as i64, version, tag_key(*tag)]).await?;
                 }
             }
             Ok(())
@@ -130,7 +132,9 @@ pub(crate) async fn apply(
                 }
             };
             connection
-                .execute(sql, params![version, tag_key(*tag)])
+                .prepare_cached(sql)
+                .await?
+                .execute(params![version, tag_key(*tag)])
                 .await?;
             Ok(())
         }
@@ -154,19 +158,20 @@ pub(crate) async fn apply(
             // Pairing may supply two initial names. Once the member describes
             // itself, its description takes precedence in every delivery order.
             connection
-                .execute(
+                .prepare_cached(
                     r#"INSERT INTO devices (id, key, name, name_v, local, removed)
                        VALUES (?1, ?2, ?3, ?4, ?5, 0)
                        ON CONFLICT (id) DO UPDATE SET name = excluded.name, name_v = excluded.name_v
                        WHERE devices.platform IS NULL AND excluded.name_v > devices.name_v"#,
-                    params![
-                        device_to_sql(*device),
-                        key.0.to_vec(),
-                        name.as_str(),
-                        version,
-                        *device == local
-                    ],
                 )
+                .await?
+                .execute(params![
+                    device_to_sql(*device),
+                    key.0.to_vec(),
+                    name.as_str(),
+                    version,
+                    *device == local
+                ])
                 .await?;
             Ok(())
         }
@@ -176,16 +181,17 @@ pub(crate) async fn apply(
             platform,
         } => {
             connection
-                .execute(
+                .prepare_cached(
                     "UPDATE devices SET name = ?1, platform = ?2, name_v = ?3 \
                      WHERE id = ?4 AND (platform IS NULL OR name_v < ?3)",
-                    params![
-                        name.as_str(),
-                        *platform as u8 as i64,
-                        version,
-                        device_to_sql(*device)
-                    ],
                 )
+                .await?
+                .execute(params![
+                    name.as_str(),
+                    *platform as u8 as i64,
+                    version,
+                    device_to_sql(*device)
+                ])
                 .await?;
             Ok(())
         }
@@ -193,30 +199,29 @@ pub(crate) async fn apply(
             // Its row is there: whoever removed it had applied its
             // `AddDevice`, and so has this copy (causal delivery).
             connection
-                .execute(
-                    "UPDATE devices SET removed = 1 WHERE id = ?1",
-                    [device_to_sql(*device)],
-                )
+                .prepare_cached("UPDATE devices SET removed = 1 WHERE id = ?1")
+                .await?
+                .execute([device_to_sql(*device)])
                 .await?;
             Ok(())
         }
         OperationKind::InitializeDiscoverySecret { secret } => {
             connection
-                .execute(
-                    r#"INSERT INTO discovery_secret (id, secret, secret_v) VALUES (1, ?1, ?2)
+                .prepare_cached(r#"INSERT INTO discovery_secret (id, secret, secret_v) VALUES (1, ?1, ?2)
                        ON CONFLICT (id) DO UPDATE SET secret = excluded.secret, secret_v = excluded.secret_v
-                       WHERE excluded.secret_v < discovery_secret.secret_v"#,
-                    params![secret.0.to_vec(), version],
+                       WHERE excluded.secret_v < discovery_secret.secret_v"#).await?
+                .execute(params![secret.0.to_vec(), version],
                 )
                 .await?;
             Ok(())
         }
         OperationKind::AcquiredFile { blob } => {
             connection
-                .execute(
+                .prepare_cached(
                     "INSERT OR IGNORE INTO remote_storage (blob_id, device) VALUES (?1, ?2)",
-                    params![blob_key(*blob), device_to_sql(operation.author())],
                 )
+                .await?
+                .execute(params![blob_key(*blob), device_to_sql(operation.author())])
                 .await?;
             if operation.author() == local {
                 set_availability(connection, *blob, "local").await?;
@@ -225,10 +230,9 @@ pub(crate) async fn apply(
         }
         OperationKind::ReleasedFile { blob } => {
             connection
-                .execute(
-                    "DELETE FROM remote_storage WHERE blob_id = ?1 AND device = ?2",
-                    params![blob_key(*blob), device_to_sql(operation.author())],
-                )
+                .prepare_cached("DELETE FROM remote_storage WHERE blob_id = ?1 AND device = ?2")
+                .await?
+                .execute(params![blob_key(*blob), device_to_sql(operation.author())])
                 .await?;
             if operation.author() == local {
                 set_availability(connection, *blob, "remote").await?;
@@ -265,6 +269,91 @@ pub(crate) async fn refresh_album_years(
     Ok(())
 }
 
+/// Build the derived structures once, from the final contents of the tables.
+pub(crate) async fn finish_bulk(connection: &Connection) -> Result<(), CatalogError> {
+    use crate::schema;
+
+    schema::create_track_indexes(connection).await?;
+    let mut albums = HashSet::new();
+    let mut rows = connection
+        .prepare_cached("SELECT DISTINCT album_id FROM tracks")
+        .await?
+        .query(())
+        .await?;
+    while let Some(row) = rows.next().await? {
+        albums.insert(row.get(0)?);
+    }
+    drop(rows);
+    refresh_album_years(connection, albums).await?;
+    schema::create_views(connection).await?;
+
+    connection
+        .prepare_cached("DELETE FROM search_entries")
+        .await?
+        .execute(())
+        .await?;
+    for row in read_all(
+        connection,
+        "SELECT id, title, artist, album, album_artist FROM tracks ORDER BY id",
+    )
+    .await?
+    {
+        index_track_values(
+            connection,
+            &row.get::<String>(0)?,
+            (
+                &row.get::<String>(1)?,
+                &row.get::<String>(2)?,
+                row.get::<Option<String>>(3)?.as_deref(),
+                row.get::<Option<String>>(4)?.as_deref(),
+            ),
+            None,
+        )
+        .await?;
+    }
+    for row in read_all(
+        connection,
+        "SELECT id, title, artist_id, artist FROM albums",
+    )
+    .await?
+    {
+        let artist_id: String = row.get(2)?;
+        let artist: String = row.get(3)?;
+        // The view supplies a display label for a blank credit. Search
+        // folds the original blank credit to no terms.
+        let credit = if artist_id == grouping::UNKNOWN_ARTIST_ID {
+            ""
+        } else {
+            &artist
+        };
+        ensure_album_search(
+            connection,
+            &row.get::<String>(0)?,
+            &row.get::<String>(1)?,
+            credit,
+        )
+        .await?;
+    }
+    for row in read_all(connection, "SELECT id, name FROM artists").await? {
+        ensure_artist_search(connection, &row.get::<String>(0)?, &row.get::<String>(1)?).await?;
+    }
+    schema::create_search_index(connection).await?;
+    connection
+        .execute("DELETE FROM schema_meta WHERE key = 'bulk_fill'", ())
+        .await?;
+    Ok(())
+}
+
+// Drain the read before changing search_entries on the same connection.
+async fn read_all(connection: &Connection, sql: &str) -> Result<Vec<turso::Row>, CatalogError> {
+    let mut rows = connection.query(sql, ()).await?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next().await? {
+        result.push(row);
+    }
+    Ok(result)
+}
+
 /// `availability` is `local` or `remote`.
 async fn set_availability(
     connection: &Connection,
@@ -272,10 +361,9 @@ async fn set_availability(
     availability: &str,
 ) -> Result<(), CatalogError> {
     connection
-        .execute(
-            "UPDATE tracks SET availability = ?1 WHERE blob_id = ?2",
-            params![availability, blob_key(blob)],
-        )
+        .prepare_cached("UPDATE tracks SET availability = ?1 WHERE blob_id = ?2")
+        .await?
+        .execute(params![availability, blob_key(blob)])
         .await?;
     Ok(())
 }
@@ -286,15 +374,15 @@ async fn register_track(
     track: &NewTrack,
     version: &[u8],
     local: DeviceId,
-) -> Result<Option<String>, CatalogError> {
+    album_years: Option<&mut HashSet<String>>,
+) -> Result<(), CatalogError> {
     let id = TrackId(operation.id);
     let key = track_key(id);
     // "Added at" is the registration's timestamp, so a rebuild gives the
     // same value.
     let added_at_ms = operation.timestamp.0 as i64;
-    connection
-        .execute(
-            &format!(r#"INSERT INTO tracks (
+    let sql = format!(
+        r#"INSERT INTO tracks (
                    id, blob_id, size, duration_seconds,
                    title, title_v, artist, artist_v, album, album_v, album_artist, album_artist_v,
                    track_number, track_number_v, disc_number, disc_number_v, year, year_v,
@@ -303,40 +391,83 @@ async fn register_track(
                    artist_auto_sort, album_artist_auto_sort, album_artist_sort_override, availability,
                    artist_id, album_id, album_artist_id)
                VALUES (?1, ?2, ?3, ?4, ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
-                       NULL, NULL, ?11, ?13, COALESCE(?19, ?14), CASE WHEN ?8 IS NULL THEN NULL ELSE COALESCE(?20, ?15) END,
+                       ?21, ?22, ?11, ?13, COALESCE(?19, ?14), CASE WHEN ?8 IS NULL THEN NULL ELSE COALESCE(?20, ?15) END,
                        ?17, ?11, ?18, ?11, ?14, ?15, ?20,
                        CASE WHEN EXISTS (SELECT 1 FROM remote_storage WHERE blob_id = ?2 AND device = ?16)
                             THEN 'local' ELSE 'remote' END,
-                       {artist_id}, {album_id}, {album_artist_id})"#,
-                artist_id = grouping::artist_key("?6"),
-                album_id = grouping::album_key("?6", "?7", "?8"),
-                album_artist_id = grouping::artist_key("?8"),
-            ),
-            params![
-                key.as_str(),
-                blob_key(track.blob),
-                track.size as i64,
-                i64::from(track.duration_seconds),
-                track.title.as_str(),
-                track.artist.as_str(),
+                       {artist_id}, {album_id}, {album_artist_id}){returning}"#,
+        artist_id = grouping::artist_key("?6"),
+        album_id = grouping::album_key("?6", "?7", "?8"),
+        album_artist_id = grouping::artist_key("?8"),
+        returning = if album_years.is_some() {
+            " RETURNING artist_id, album_id, album_artist_id"
+        } else {
+            ""
+        },
+    );
+    let values = params![
+        key.as_str(),
+        blob_key(track.blob),
+        track.size as i64,
+        i64::from(track.duration_seconds),
+        track.title.as_str(),
+        track.artist.as_str(),
+        track.album.as_deref(),
+        track.album_artist.as_deref(),
+        track.track_number.map(i64::from),
+        track.disc_number.map(i64::from),
+        version.to_vec(),
+        track.year.map(i64::from),
+        added_at_ms,
+        sort_key(&track.artist),
+        track.album_artist.as_deref().map(sort_key),
+        device_to_sql(local),
+        track.artist_sort_name.as_deref(),
+        track.album_artist_sort_name.as_deref(),
+        track
+            .artist_sort_name
+            .as_deref()
+            .map(|s| s.trim().to_lowercase()),
+        track
+            .album_artist_sort_name
+            .as_deref()
+            .map(|s| s.trim().to_lowercase()),
+        track.cover.map(|cover| blob_key(cover.blob)),
+        track.cover.map(|cover| cover.size as i64),
+    ];
+    let mut statement = connection.prepare_cached(sql).await?;
+    if let Some(album_years) = album_years {
+        let ids = {
+            let mut rows = statement.query(values).await?;
+            let row = rows
+                .next()
+                .await?
+                .expect("INSERT returns the new identities");
+            let ids = (
+                row.get::<String>(0)?,
+                row.get::<String>(1)?,
+                row.get::<Option<String>>(2)?,
+            );
+            rows.next().await?;
+            ids
+        };
+        index_track_values(
+            connection,
+            &key,
+            (
+                &track.title,
+                &track.artist,
                 track.album.as_deref(),
                 track.album_artist.as_deref(),
-                track.track_number.map(i64::from),
-                track.disc_number.map(i64::from),
-                version.to_vec(),
-                track.year.map(i64::from),
-                added_at_ms,
-                sort_key(&track.artist),
-                track.album_artist.as_deref().map(sort_key),
-                device_to_sql(local),
-                track.artist_sort_name.as_deref(),
-                track.album_artist_sort_name.as_deref(),
-                track.artist_sort_name.as_deref().map(|s| s.trim().to_lowercase()),
-                track.album_artist_sort_name.as_deref().map(|s| s.trim().to_lowercase()),
-            ],
+            ),
+            Some((&ids.0, &ids.1, ids.2.as_deref())),
         )
         .await?;
-    index_track(connection, &key, true).await
+        album_years.insert(ids.1);
+    } else {
+        statement.execute(values).await?;
+    }
+    Ok(())
 }
 
 /// Lower-case articles a name sorts without, when a word follows.
@@ -437,7 +568,7 @@ async fn set_field(
     track: TrackId,
     value: &TrackValue,
     version: &[u8],
-    album_years: &mut HashSet<String>,
+    album_years: Option<&mut HashSet<String>>,
 ) -> Result<(), CatalogError> {
     let text = |text: &str| Value::Text(text.to_owned());
     let values = match value {
@@ -472,7 +603,7 @@ async fn clear_field(
     track: TrackId,
     field: TrackField,
     version: &[u8],
-    album_years: &mut HashSet<String>,
+    album_years: Option<&mut HashSet<String>>,
 ) -> Result<(), CatalogError> {
     if !field.is_clearable() {
         return Ok(());
@@ -489,14 +620,14 @@ async fn write_field(
     field: TrackField,
     values: Vec<Value>,
     version: &[u8],
-    album_years: &mut HashSet<String>,
+    album_years: Option<&mut HashSet<String>>,
 ) -> Result<(), CatalogError> {
     let key = track_key(track);
     let affects_grouping = matches!(
         field,
         TrackField::Artist | TrackField::Album | TrackField::AlbumArtist
     );
-    let old = if affects_grouping {
+    let old = if affects_grouping && album_years.is_some() {
         read_track_identities(connection, &key).await?
     } else {
         None
@@ -506,14 +637,15 @@ async fn write_field(
     let mut parameters = vec![Value::Blob(version.to_vec()), Value::Text(key.clone())];
     parameters.extend(values);
     let changed = connection
-        .execute(
-            &format!("UPDATE tracks SET {set} WHERE id = ?2 AND {version_column} < ?1"),
-            turso::params_from_iter(parameters),
-        )
+        .prepare_cached(&format!(
+            "UPDATE tracks SET {set} WHERE id = ?2 AND {version_column} < ?1"
+        ))
+        .await?
+        .execute(turso::params_from_iter(parameters))
         .await?;
-    if changed == 0 {
+    let Some(album_years) = album_years.filter(|_| changed != 0) else {
         return Ok(());
-    }
+    };
     if (affects_grouping || field == TrackField::Title)
         && let Some(album) = index_track(connection, &key, affects_grouping).await?
     {
@@ -534,37 +666,44 @@ async fn write_field(
 async fn delete_track(
     connection: &Connection,
     track: TrackId,
-    album_years: &mut HashSet<String>,
+    album_years: Option<&mut HashSet<String>>,
 ) -> Result<(), CatalogError> {
     let key = track_key(track);
-    let old = read_track_identities(connection, &key).await?;
+    let old = if album_years.is_some() {
+        read_track_identities(connection, &key).await?
+    } else {
+        None
+    };
     connection
-        .execute(
-            "DELETE FROM track_tag_positions WHERE track_id = ?1",
-            [key.as_str()],
-        )
+        .prepare_cached("DELETE FROM track_tag_positions WHERE track_id = ?1")
+        .await?
+        .execute([key.as_str()])
         .await?;
     connection
-        .execute(
-            "DELETE FROM track_tag_associations WHERE track_id = ?1",
-            [key.as_str()],
-        )
+        .prepare_cached("DELETE FROM track_tag_associations WHERE track_id = ?1")
+        .await?
+        .execute([key.as_str()])
         .await?;
     connection
-        .execute("DELETE FROM plays WHERE track_id = ?1", [key.as_str()])
+        .prepare_cached("DELETE FROM plays WHERE track_id = ?1")
+        .await?
+        .execute([key.as_str()])
         .await?;
     connection
-        .execute("DELETE FROM tracks WHERE id = ?1", [key.as_str()])
+        .prepare_cached("DELETE FROM tracks WHERE id = ?1")
+        .await?
+        .execute([key.as_str()])
         .await?;
-    connection
-        .execute(
-            "DELETE FROM search_entries WHERE key = ?1",
-            [track_search_key(&key)],
-        )
-        .await?;
-    if let Some(old) = old {
-        album_years.insert(old.1.clone());
-        prune_identities(connection, old).await?;
+    if let Some(album_years) = album_years {
+        connection
+            .prepare_cached("DELETE FROM search_entries WHERE key = ?1")
+            .await?
+            .execute([track_search_key(&key)])
+            .await?;
+        if let Some(old) = old {
+            album_years.insert(old.1.clone());
+            prune_identities(connection, old).await?;
+        }
     }
     Ok(())
 }
@@ -586,10 +725,9 @@ async fn read_track_identities(
     track_id: &str,
 ) -> Result<Option<(String, String, Option<String>)>, CatalogError> {
     let mut rows = connection
-        .query(
-            "SELECT artist_id, album_id, album_artist_id FROM tracks WHERE id = ?1",
-            [track_id],
-        )
+        .prepare_cached("SELECT artist_id, album_id, album_artist_id FROM tracks WHERE id = ?1")
+        .await?
+        .query([track_id])
         .await?;
     let Some(row) = rows.next().await? else {
         return Ok(None);
@@ -605,11 +743,12 @@ async fn index_track(
     include_groups: bool,
 ) -> Result<Option<String>, CatalogError> {
     let mut rows = connection
-        .query(
+        .prepare_cached(
             "SELECT title, artist, album, album_artist, artist_id, album_id, album_artist_id \
              FROM tracks WHERE id = ?1",
-            [track_id],
         )
+        .await?
+        .query([track_id])
         .await?;
     let Some(row) = rows.next().await? else {
         return Ok(None);
@@ -623,52 +762,78 @@ async fn index_track(
     let album_artist_id: Option<String> = row.get(6)?;
     drop(rows);
 
-    let mut fields = vec![title.as_str(), artist.as_str()];
-    if let Some(album) = album.as_deref() {
+    index_track_values(
+        connection,
+        track_id,
+        (&title, &artist, album.as_deref(), album_artist.as_deref()),
+        include_groups.then_some((&artist_id, &album_id, album_artist_id.as_deref())),
+    )
+    .await?;
+    Ok(include_groups.then_some(album_id))
+}
+
+async fn index_track_values(
+    connection: &Connection,
+    track_id: &str,
+    (title, artist, album, album_artist): (&str, &str, Option<&str>, Option<&str>),
+    groups: Option<(&str, &str, Option<&str>)>,
+) -> Result<(), CatalogError> {
+    let mut fields = vec![title, artist];
+    if let Some(album) = album {
         fields.push(album);
     }
-    if let Some(album_artist) = album_artist.as_deref() {
+    if let Some(album_artist) = album_artist {
         fields.push(album_artist);
     }
     connection
-        .execute(
+        .prepare_cached(
             r#"INSERT INTO search_entries (key, kind, entity_id, search_text)
                VALUES (?1, 'track', ?2, ?3)
                ON CONFLICT (key) DO UPDATE SET search_text = excluded.search_text"#,
-            params![
-                track_search_key(track_id),
-                track_id,
-                search::indexed_fields(&fields),
-            ],
         )
+        .await?
+        .execute(params![
+            track_search_key(track_id),
+            track_id,
+            search::indexed_fields(&fields),
+        ])
         .await?;
 
-    if !include_groups {
-        return Ok(None);
+    if let Some((artist_id, album_id, album_artist_id)) = groups {
+        if let Some(album) = album {
+            ensure_album_search(connection, album_id, album, album_artist.unwrap_or(artist))
+                .await?;
+        }
+        ensure_artist_search(connection, artist_id, artist).await?;
+        if let (Some(aa_id), Some(aa_name)) = (album_artist_id, album_artist) {
+            ensure_artist_search(connection, aa_id, aa_name).await?;
+        }
     }
+    Ok(())
+}
 
-    if let Some(album) = album.as_deref()
-        && !grouping::is_unknown_album(&album_id)
-    {
-        let credit = album_artist.as_deref().unwrap_or(&artist);
+async fn ensure_album_search(
+    connection: &Connection,
+    album_id: &str,
+    album: &str,
+    credit: &str,
+) -> Result<(), CatalogError> {
+    if !grouping::is_unknown_album(album_id) {
         connection
-            .execute(
+            .prepare_cached(
                 r#"INSERT INTO search_entries (key, kind, entity_id, search_text)
                    VALUES (?1, 'album', ?2, ?3)
                    ON CONFLICT (key) DO NOTHING"#,
-                params![
-                    album_search_key(&album_id),
-                    album_id.as_str(),
-                    search::indexed_fields(&[album, credit]),
-                ],
             )
+            .await?
+            .execute(params![
+                album_search_key(album_id),
+                album_id,
+                search::indexed_fields(&[album, credit]),
+            ])
             .await?;
     }
-    ensure_artist_search(connection, &artist_id, &artist).await?;
-    if let (Some(aa_id), Some(aa_name)) = (album_artist_id.as_deref(), album_artist.as_deref()) {
-        ensure_artist_search(connection, aa_id, aa_name).await?;
-    }
-    Ok(Some(album_id))
+    Ok(())
 }
 
 async fn ensure_artist_search(
@@ -680,16 +845,17 @@ async fn ensure_artist_search(
         return Ok(());
     }
     connection
-        .execute(
+        .prepare_cached(
             r#"INSERT INTO search_entries (key, kind, entity_id, search_text)
                VALUES (?1, 'artist', ?2, ?3)
                ON CONFLICT (key) DO NOTHING"#,
-            params![
-                artist_search_key(artist_id),
-                artist_id,
-                search::indexed_fields(&[name]),
-            ],
         )
+        .await?
+        .execute(params![
+            artist_search_key(artist_id),
+            artist_id,
+            search::indexed_fields(&[name]),
+        ])
         .await?;
     Ok(())
 }
@@ -699,11 +865,12 @@ async fn prune_identities(
     (artist_id, album_id, album_artist_id): (String, String, Option<String>),
 ) -> Result<(), CatalogError> {
     connection
-        .execute(
+        .prepare_cached(
             "DELETE FROM search_entries \
              WHERE key = ?1 AND NOT EXISTS (SELECT 1 FROM tracks WHERE album_id = ?2)",
-            params![album_search_key(&album_id), album_id],
         )
+        .await?
+        .execute(params![album_search_key(&album_id), album_id])
         .await?;
     prune_artist_search(connection, &artist_id).await?;
     if let Some(album_artist_id) = album_artist_id {
@@ -714,13 +881,14 @@ async fn prune_identities(
 
 async fn prune_artist_search(connection: &Connection, artist_id: &str) -> Result<(), CatalogError> {
     connection
-        .execute(
+        .prepare_cached(
             "DELETE FROM search_entries \
              WHERE key = ?1 \
                AND NOT EXISTS (SELECT 1 FROM tracks WHERE artist_id = ?2) \
                AND NOT EXISTS (SELECT 1 FROM tracks WHERE album_artist_id = ?2)",
-            params![artist_search_key(artist_id), artist_id],
         )
+        .await?
+        .execute(params![artist_search_key(artist_id), artist_id])
         .await?;
     Ok(())
 }
@@ -734,19 +902,20 @@ async fn record_play(
     seconds: i64,
 ) -> Result<(), CatalogError> {
     connection
-        .execute(
+        .prepare_cached(
             r#"INSERT INTO plays (id, track_id, device, at_ms, listens, seconds)
                SELECT ?1, ?2, ?3, ?4, ?5, ?6
                WHERE EXISTS (SELECT 1 FROM tracks WHERE id = ?2)"#,
-            params![
-                operation.id.to_text(),
-                track_key(track),
-                device_to_sql(operation.author()),
-                operation.timestamp.0 as i64,
-                listens,
-                seconds
-            ],
         )
+        .await?
+        .execute(params![
+            operation.id.to_text(),
+            track_key(track),
+            device_to_sql(operation.author()),
+            operation.timestamp.0 as i64,
+            listens,
+            seconds
+        ])
         .await?;
     Ok(())
 }
@@ -759,7 +928,9 @@ async fn rename_tag(
 ) -> Result<(), CatalogError> {
     let key = tag_key(tag);
     let mut rows = connection
-        .query("SELECT name FROM tags WHERE id = ?1", [key.as_str()])
+        .prepare_cached("SELECT name FROM tags WHERE id = ?1")
+        .await?
+        .query([key.as_str()])
         .await?;
     let Some(row) = rows.next().await? else {
         return Ok(()); // deleted
@@ -767,10 +938,9 @@ async fn rename_tag(
     let old_name: String = row.get(0)?;
     drop(rows);
     connection
-        .execute(
-            "UPDATE tags SET name = ?1, name_v = ?2 WHERE id = ?3 AND name_v < ?2",
-            params![name, version.to_vec(), key.as_str()],
-        )
+        .prepare_cached("UPDATE tags SET name = ?1, name_v = ?2 WHERE id = ?3 AND name_v < ?2")
+        .await?
+        .execute(params![name, version.to_vec(), key.as_str()])
         .await?;
     refresh_display_names(connection, &old_name).await?;
     refresh_display_names(connection, name).await
@@ -779,19 +949,19 @@ async fn rename_tag(
 async fn delete_tag(connection: &Connection, tag: TagId) -> Result<(), CatalogError> {
     let key = tag_key(tag);
     connection
-        .execute(
-            "DELETE FROM track_tag_positions WHERE tag_id = ?1",
-            [key.as_str()],
-        )
+        .prepare_cached("DELETE FROM track_tag_positions WHERE tag_id = ?1")
+        .await?
+        .execute([key.as_str()])
         .await?;
     connection
-        .execute(
-            "DELETE FROM play_intents WHERE kind = 'tag' AND id = ?1",
-            [key.as_str()],
-        )
+        .prepare_cached("DELETE FROM play_intents WHERE kind = 'tag' AND id = ?1")
+        .await?
+        .execute([key.as_str()])
         .await?;
     let mut rows = connection
-        .query("SELECT name FROM tags WHERE id = ?1", [key.as_str()])
+        .prepare_cached("SELECT name FROM tags WHERE id = ?1")
+        .await?
+        .query([key.as_str()])
         .await?;
     let name: Option<String> = match rows.next().await? {
         Some(row) => Some(row.get(0)?),
@@ -799,13 +969,14 @@ async fn delete_tag(connection: &Connection, tag: TagId) -> Result<(), CatalogEr
     };
     drop(rows);
     connection
-        .execute(
-            "DELETE FROM track_tag_associations WHERE tag_id = ?1",
-            [key.as_str()],
-        )
+        .prepare_cached("DELETE FROM track_tag_associations WHERE tag_id = ?1")
+        .await?
+        .execute([key.as_str()])
         .await?;
     connection
-        .execute("DELETE FROM tags WHERE id = ?1", [key.as_str()])
+        .prepare_cached("DELETE FROM tags WHERE id = ?1")
+        .await?
+        .execute([key.as_str()])
         .await?;
     if let Some(name) = name {
         refresh_display_names(connection, &name).await?;
@@ -821,21 +992,21 @@ async fn add_tag(
 ) -> Result<(), CatalogError> {
     // Only for a live track and a live tag: a deleted one has no row.
     connection
-        .execute(
-            r#"INSERT INTO track_tag_associations (track_id, tag_id, device, last_add)
+        .prepare_cached(r#"INSERT INTO track_tag_associations (track_id, tag_id, device, last_add)
                SELECT ?1, ?2, ?3, ?4
                WHERE EXISTS (SELECT 1 FROM tracks WHERE id = ?1)
                  AND EXISTS (SELECT 1 FROM tags WHERE id = ?2)
-               ON CONFLICT (track_id, tag_id, device) DO UPDATE SET last_add = MAX(last_add, excluded.last_add)"#,
-            params![track_key(track), tag_key(tag), device_to_sql(id.device), i64::from(id.sequence)],
+               ON CONFLICT (track_id, tag_id, device) DO UPDATE SET last_add = MAX(last_add, excluded.last_add)"#).await?
+        .execute(params![track_key(track), tag_key(tag), device_to_sql(id.device), i64::from(id.sequence)],
         )
         .await?;
     // Local ordering preference: recently used tags first.
     connection
-        .execute(
+        .prepare_cached(
             "UPDATE tags SET last_used = (SELECT MAX(last_used) FROM tags) + 1 WHERE id = ?1",
-            [tag_key(tag)],
         )
+        .await?
+        .execute([tag_key(tag)])
         .await?;
     Ok(())
 }
@@ -849,9 +1020,8 @@ async fn remove_tag(
     // Cancel each device's latest addition if the remover had seen it.
     let basis = basis(connection, operation).await?;
     let mut rows = connection
-        .query(
-            "SELECT device, last_add FROM track_tag_associations WHERE track_id = ?1 AND tag_id = ?2",
-            params![track_key(track), tag_key(tag)],
+        .prepare_cached("SELECT device, last_add FROM track_tag_associations WHERE track_id = ?1 AND tag_id = ?2").await?
+        .query(params![track_key(track), tag_key(tag)],
         )
         .await?;
     let mut seen = Vec::new();
@@ -865,9 +1035,8 @@ async fn remove_tag(
     drop(rows);
     for device in seen {
         connection
-            .execute(
-                "DELETE FROM track_tag_associations WHERE track_id = ?1 AND tag_id = ?2 AND device = ?3",
-                params![track_key(track), tag_key(tag), device_to_sql(device)],
+            .prepare_cached("DELETE FROM track_tag_associations WHERE track_id = ?1 AND tag_id = ?2 AND device = ?3").await?
+            .execute(params![track_key(track), tag_key(tag), device_to_sql(device)],
             )
             .await?;
     }
@@ -882,14 +1051,15 @@ async fn record_observed(
 ) -> Result<(), CatalogError> {
     let author = device_to_sql(author);
     connection
-        .execute("DELETE FROM observed WHERE author = ?1", [author])
+        .prepare_cached("DELETE FROM observed WHERE author = ?1")
+        .await?
+        .execute([author])
         .await?;
     for (device, sequence) in clock.iter() {
         connection
-            .execute(
-                "INSERT INTO observed (author, device, sequence) VALUES (?1, ?2, ?3)",
-                params![author, device_to_sql(device), i64::from(sequence)],
-            )
+            .prepare_cached("INSERT INTO observed (author, device, sequence) VALUES (?1, ?2, ?3)")
+            .await?
+            .execute(params![author, device_to_sql(device), i64::from(sequence)])
             .await?;
     }
     Ok(())
@@ -901,10 +1071,9 @@ async fn record_observed(
 async fn basis(connection: &Connection, operation: &Operation) -> Result<Clock, CatalogError> {
     let author = operation.author();
     let mut rows = connection
-        .query(
-            "SELECT device, sequence FROM observed WHERE author = ?1",
-            [device_to_sql(author)],
-        )
+        .prepare_cached("SELECT device, sequence FROM observed WHERE author = ?1")
+        .await?
+        .query([device_to_sql(author)])
         .await?;
     let mut basis = Clock::new();
     while let Some(row) = rows.next().await? {
@@ -920,10 +1089,9 @@ async fn basis(connection: &Connection, operation: &Operation) -> Result<Clock, 
 /// shows `name`, the next ones `name - 1`, `name - 2`, ...
 async fn refresh_display_names(connection: &Connection, name: &str) -> Result<(), CatalogError> {
     let mut rows = connection
-        .query(
-            "SELECT id FROM tags WHERE name = ?1 ORDER BY name_v, id",
-            [name],
-        )
+        .prepare_cached("SELECT id FROM tags WHERE name = ?1 ORDER BY name_v, id")
+        .await?
+        .query([name])
         .await?;
     let mut ids = Vec::new();
     while let Some(row) = rows.next().await? {
@@ -937,10 +1105,9 @@ async fn refresh_display_names(connection: &Connection, name: &str) -> Result<()
             format!("{name} - {rank}")
         };
         connection
-            .execute(
-                "UPDATE tags SET display_name = ?1 WHERE id = ?2",
-                params![display_name, id.as_str()],
-            )
+            .prepare_cached("UPDATE tags SET display_name = ?1 WHERE id = ?2")
+            .await?
+            .execute(params![display_name, id.as_str()])
             .await?;
     }
     Ok(())
@@ -953,7 +1120,7 @@ async fn set_position(
     version: &[u8],
 ) -> Result<(), CatalogError> {
     connection
-        .execute(
+        .prepare_cached(
             "INSERT INTO track_tag_positions (tag_id, track_id, position, position_v)
          SELECT ?1, ?2, ?3, ?4
          WHERE EXISTS (SELECT 1 FROM tracks WHERE id = ?2)
@@ -961,13 +1128,14 @@ async fn set_position(
          ON CONFLICT (tag_id, track_id) DO UPDATE
          SET position = excluded.position, position_v = excluded.position_v
          WHERE excluded.position_v > track_tag_positions.position_v",
-            params![
-                tag_key(tag),
-                track_key(track),
-                position.as_bytes().to_vec(),
-                version.to_vec()
-            ],
         )
+        .await?
+        .execute(params![
+            tag_key(tag),
+            track_key(track),
+            position.as_bytes().to_vec(),
+            version.to_vec()
+        ])
         .await?;
     Ok(())
 }

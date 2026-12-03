@@ -144,17 +144,28 @@ impl Operation {
             | OperationKind::MoveTrackInTag { position, .. } => {
                 position.validate().map_err(InvalidOperation::Position)?
             }
+            OperationKind::RecordPlay {
+                listens: 0,
+                seconds: 0,
+                ..
+            } => return Err(InvalidOperation::EmptyPlay),
             OperationKind::RecordPlayIntent {
                 source: PlaySource::Album(AlbumId(id)) | PlaySource::Artist(ArtistId(id)),
-            } if id.is_empty() => return Err(InvalidOperation::EmptyRequiredText),
+            } => {
+                if id.is_empty() {
+                    return Err(InvalidOperation::EmptyRequiredText);
+                }
+                if id.len() > MAX_BROWSING_ID_BYTES {
+                    return Err(InvalidOperation::BrowsingIdTooLong(id.len()));
+                }
+            }
             OperationKind::RecordPlayIntent { .. }
             | OperationKind::RemoveDevice { .. }
             | OperationKind::SetTagField { .. }
             | OperationKind::ClearTagField { .. }
             | OperationKind::InitializeDiscoverySecret { .. }
             | OperationKind::DeleteTrack { .. }
-            | OperationKind::RecordListen { .. }
-            | OperationKind::RecordListeningTime { .. }
+            | OperationKind::RecordPlay { .. }
             | OperationKind::DeleteTag { .. }
             | OperationKind::RemoveTagFromTrack { .. }
             | OperationKind::AcquiredFile { .. }
@@ -163,7 +174,8 @@ impl Operation {
         Ok(())
     }
 
-    /// Every text the operation carries.
+    /// Every ordinary text the operation carries (browsing ids on
+    /// `RecordPlayIntent` have their own [`MAX_BROWSING_ID_BYTES`] limit).
     fn texts(&self) -> impl Iterator<Item = &str> {
         let texts: Vec<&str> = match &self.kind {
             OperationKind::RegisterTrack(track) => [
@@ -195,26 +207,33 @@ impl Operation {
             | OperationKind::RenameTag { name, .. }
             | OperationKind::AddDevice { name, .. }
             | OperationKind::DescribeDevice { name, .. } => vec![name.as_str()],
-            OperationKind::RecordPlayIntent {
-                source: PlaySource::Album(AlbumId(id)) | PlaySource::Artist(ArtistId(id)),
-            } => vec![id.as_str()],
             _ => Vec::new(),
         };
         texts.into_iter()
     }
 }
 
-/// Longest text an operation can carry, in UTF-8 bytes (its length is
-/// encoded on 16 bits).
-pub const MAX_TEXT_BYTES: usize = u16::MAX as usize;
+/// Longest ordinary text field an operation can carry, in UTF-8 bytes
+/// (track metadata, tag descriptions, device names).
+pub const MAX_TEXT_BYTES: usize = 2_048;
+
+/// Longest derived album or artist browsing id carried by `RecordPlayIntent`,
+/// in UTF-8 bytes. Holds `credit || NUL || album` as well as hex-encoded
+/// virtual ids (`unknown-album:` / `unknown-artist-album:`).
+pub const MAX_BROWSING_ID_BYTES: usize = 2 * MAX_TEXT_BYTES + 128;
 
 /// Longest tag name, in characters (Unicode scalar values). The catalog's
 /// `tags` table checks it too.
 pub const MAX_TAG_NAME_CHARS: usize = 64;
 
-/// Most devices an `Observed` clock can list (its length is encoded on 16
-/// bits). Clocks list every device that ever wrote in the library.
-pub const MAX_DEVICES: usize = u16::MAX as usize;
+/// Most distinct author devices a library clock (`Observed`, `Hello`, `Pull`,
+/// `Push`) can list over the lifetime of a library.
+pub const MAX_DEVICES: usize = 1_024;
+
+/// Maximum wire-encoded byte size of any single valid operation, including
+/// its 21-byte header. Guaranteed by the per-field caps above and verified
+/// by unit tests in `wire`.
+pub const MAX_OP_BYTES: usize = 16_384;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperationKind {
@@ -226,7 +245,7 @@ pub enum OperationKind {
     },
     /// A track was imported. The track id is this operation's id.
     RegisterTrack(NewTrack),
-    /// The user (or the import, for the cover) set one field of a track.
+    /// The user set one field of a track.
     SetTrackField {
         track: TrackId,
         value: TrackValue,
@@ -239,12 +258,11 @@ pub enum OperationKind {
     DeleteTrack {
         track: TrackId,
     },
-    RecordListen {
+    /// A play delta: listen count (usually 0 or 1) and/or heard seconds.
+    /// At least one of `listens` and `seconds` must be non-zero.
+    RecordPlay {
         track: TrackId,
-        count: u32,
-    },
-    RecordListeningTime {
-        track: TrackId,
+        listens: u32,
         seconds: u32,
     },
     /// The user chose to play an album, an artist or a tag.
@@ -348,6 +366,13 @@ impl TagValue {
     }
 }
 
+/// Cover artwork attached to a track: its image blob and byte size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cover {
+    pub blob: BlobId,
+    pub size: u64,
+}
+
 /// The fields of an imported track.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewTrack {
@@ -363,6 +388,7 @@ pub struct NewTrack {
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     pub year: Option<u32>,
+    pub cover: Option<Cover>,
 }
 
 /// The editable fields of a track, each with its own version.
@@ -445,7 +471,9 @@ pub enum InvalidOperation {
     BadDeviceKey,
     DescribeOtherDevice,
     NotClearable(TrackField),
+    EmptyPlay,
     TextTooLong(usize),
+    BrowsingIdTooLong(usize),
     /// A tag name longer than [`MAX_TAG_NAME_CHARS`], with its length.
     TagNameTooLong(usize),
     TooManyDevices(usize),
@@ -465,7 +493,12 @@ impl fmt::Display for InvalidOperation {
             Self::DescribeOtherDevice => f.write_str("a device can only describe itself"),
             Self::BadDeviceKey => f.write_str("not a compressed P-256 public key"),
             Self::NotClearable(field) => write!(f, "{field:?} cannot be cleared"),
+            Self::EmptyPlay => f.write_str("a play must record a listen or listening seconds"),
             Self::TextTooLong(len) => write!(f, "text of {len} bytes exceeds {MAX_TEXT_BYTES}"),
+            Self::BrowsingIdTooLong(len) => write!(
+                f,
+                "browsing id of {len} bytes exceeds {MAX_BROWSING_ID_BYTES}"
+            ),
             Self::TagNameTooLong(len) => write!(
                 f,
                 "tag name of {len} characters exceeds {MAX_TAG_NAME_CHARS}"

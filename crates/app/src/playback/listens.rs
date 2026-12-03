@@ -1,4 +1,4 @@
-//! What counts as a listen (ADR 0001, `RecordListen`).
+//! What counts as a listen (ADR 0001, `RecordPlay`).
 //!
 //! A *play* is one start of a track (the player's `Started`) until another
 //! track starts or playback stops. [`Listens`] is fed with what happens and
@@ -13,13 +13,13 @@ use tape_core::ops::TrackId;
 /// A play is a listen after half its track, or this, whichever is shorter.
 const LISTEN_AFTER: Duration = Duration::from_secs(4 * 60);
 
-/// An operation to write.
+/// One `RecordPlay` operation to write (at least one of `listens` or
+/// `seconds` is non-zero).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Write {
-    /// `RecordListen`, count 1.
-    Listen(TrackId),
-    /// `RecordListeningTime`, whole seconds.
-    ListeningTime(TrackId, u32),
+pub(crate) struct Write {
+    pub(crate) track: TrackId,
+    pub(crate) listens: u32,
+    pub(crate) seconds: u32,
 }
 
 struct Play {
@@ -51,8 +51,8 @@ impl Listens {
         track: TrackId,
         duration_ms: Option<u64>,
         now: Instant,
-    ) -> Vec<Write> {
-        let writes = self.stopped_playing(now);
+    ) -> Option<Write> {
+        let write = self.stopped_playing(now);
         let threshold = duration_ms
             .map(|ms| Duration::from_millis(ms / 2).min(LISTEN_AFTER))
             .unwrap_or(LISTEN_AFTER);
@@ -64,7 +64,7 @@ impl Listens {
             listened: false,
             since: (self.playing && !self.interrupted).then_some(now),
         });
-        writes
+        write
     }
 
     /// Playback plays (or goes on after a pause).
@@ -78,82 +78,77 @@ impl Listens {
     }
 
     /// Playback is paused: what was heard is written, the play goes on.
-    pub(crate) fn paused(&mut self, now: Instant) -> Vec<Write> {
+    pub(crate) fn paused(&mut self, now: Instant) -> Option<Write> {
         self.playing = false;
-        match &mut self.play {
-            Some(play) => {
-                let writes = play.flush(now);
-                play.since = None;
-                writes
-            }
-            None => Vec::new(),
-        }
+        let play = self.play.as_mut()?;
+        let write = play.flush(now);
+        play.since = None;
+        write
     }
 
     /// A temporary interruption stops heard time without changing user intent.
-    pub(crate) fn interrupted(&mut self, interrupted: bool, now: Instant) -> Vec<Write> {
+    pub(crate) fn interrupted(&mut self, interrupted: bool, now: Instant) -> Option<Write> {
         if self.interrupted == interrupted {
-            return Vec::new();
+            return None;
         }
         self.interrupted = interrupted;
-        let Some(play) = &mut self.play else {
-            return Vec::new();
-        };
+        let play = self.play.as_mut()?;
         if interrupted {
-            let writes = play.flush(now);
+            let write = play.flush(now);
             play.since = None;
-            writes
+            write
         } else {
             if self.playing {
                 play.since = Some(now);
             }
-            Vec::new()
+            None
         }
     }
 
     /// End the old play at the last event known to have been read, never
     /// charging an unknown later track or interruption to it.
-    pub(crate) fn lagged(&mut self, last_event: Instant) -> Vec<Write> {
-        let writes = self.stopped(last_event);
+    pub(crate) fn lagged(&mut self, last_event: Instant) -> Option<Write> {
+        let write = self.stopped(last_event);
         self.interrupted = false;
-        writes
+        write
     }
 
     /// Playback stopped: the play ends.
-    pub(crate) fn stopped(&mut self, now: Instant) -> Vec<Write> {
+    pub(crate) fn stopped(&mut self, now: Instant) -> Option<Write> {
         self.playing = false;
         self.stopped_playing(now)
     }
 
-    fn stopped_playing(&mut self, now: Instant) -> Vec<Write> {
-        match self.play.take() {
-            Some(mut play) => play.flush(now),
-            None => Vec::new(),
-        }
+    fn stopped_playing(&mut self, now: Instant) -> Option<Write> {
+        self.play.take()?.flush(now)
     }
 }
 
 impl Play {
     /// Adds the time heard since `since`, and returns what is new to write.
-    fn flush(&mut self, now: Instant) -> Vec<Write> {
+    fn flush(&mut self, now: Instant) -> Option<Write> {
         if let Some(since) = self.since {
             self.heard += now.saturating_duration_since(since);
             self.since = Some(now);
         }
-        let mut writes = Vec::new();
-        if !self.listened && self.heard >= self.threshold {
+        let listens = if !self.listened && self.heard >= self.threshold {
             self.listened = true;
-            writes.push(Write::Listen(self.track));
-        }
-        let seconds = (self.heard - self.written).as_secs();
-        if seconds > 0 {
-            self.written += Duration::from_secs(seconds);
-            writes.push(Write::ListeningTime(
-                self.track,
-                u32::try_from(seconds).unwrap_or(u32::MAX),
-            ));
-        }
-        writes
+            1
+        } else {
+            0
+        };
+        let whole_seconds = (self.heard - self.written).as_secs();
+        let seconds = if whole_seconds > 0 {
+            self.written += Duration::from_secs(whole_seconds);
+            u32::try_from(whole_seconds).unwrap_or(u32::MAX)
+        } else {
+            0
+        };
+        (listens > 0 || seconds > 0).then_some(Write {
+            track: self.track,
+            listens,
+            seconds,
+        })
     }
 }
 

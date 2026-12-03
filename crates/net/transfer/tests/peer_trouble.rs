@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -151,29 +151,26 @@ impl Store for MemoryStore {
             .join(format!("{}.{}", wanted.blob, extension.unwrap_or("bin")))
     }
 
-    fn begin<'a>(
+    fn begin_many<'a>(
         &'a self,
-        wanted: &'a Wanted,
-        path: &'a Path,
-    ) -> TransferFuture<'a, Result<bool, String>> {
-        let claimed = self
-            .rows
-            .lock()
-            .unwrap()
-            .insert(wanted.blob, path.to_owned())
-            .is_none();
+        destinations: &'a [(Wanted, PathBuf)],
+    ) -> TransferFuture<'a, Result<Vec<bool>, String>> {
+        let mut rows = self.rows.lock().unwrap();
+        let claimed = destinations
+            .iter()
+            .map(|(wanted, path)| rows.insert(wanted.blob, path.clone()).is_none())
+            .collect();
         Box::pin(async move { Ok(claimed) })
     }
 
-    fn finish<'a>(
+    fn finish_many<'a>(
         &'a self,
-        _blob: BlobId,
-        _path: &'a Path,
+        _files: &'a [InProgress],
     ) -> TransferFuture<'a, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }
 
-    fn abandon(&self, blob: BlobId) -> TransferFuture<'_, ()> {
+    fn abandon(&self, blob: BlobId, _kind: FileKind) -> TransferFuture<'_, ()> {
         self.rows.lock().unwrap().remove(&blob);
         Box::pin(async {})
     }

@@ -540,7 +540,10 @@ impl Change {
             self.remote = true;
             self.covers |= matches!(
                 event.operation.kind,
-                tape_core::ops::OperationKind::SetTrackField {
+                tape_core::ops::OperationKind::RegisterTrack(tape_core::ops::NewTrack {
+                    cover: Some(_),
+                    ..
+                }) | tape_core::ops::OperationKind::SetTrackField {
                     value: tape_core::ops::TrackValue::Cover { .. },
                     ..
                 } | tape_core::ops::OperationKind::SetTagField {
@@ -656,8 +659,7 @@ async fn load_trust(library: &Library, network: Option<&Network>) -> Option<Vec<
 /// `failed`, and the next one waits [`RETRY_DELAY`]. `progress` is called
 /// with the running attempt's counts, `(received, to_receive)`.
 ///
-/// The search index is built once at the end: updated track by track, it
-/// made this sync about eight times longer.
+/// Browsing views and search are built once after the sync succeeds.
 pub(crate) async fn first_sync(
     library: &Library,
     network: &Network,
@@ -712,15 +714,11 @@ pub(crate) async fn first_sync(
             .and_then(|peer| peer.last.as_ref())
             .map(|outcome| outcome.at.0)
     };
-    library
-        .catalog
-        .fill_without_search_index(syncs)
-        .await
-        .map_err(|error| {
-            AppError::Failed(format!(
-                "cannot prepare the library's search index: {error}"
-            ))
-        })
+    library.catalog.fill_bulk(syncs).await.map_err(|error| {
+        AppError::Failed(format!(
+            "cannot finish building the library catalog: {error}"
+        ))
+    })
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

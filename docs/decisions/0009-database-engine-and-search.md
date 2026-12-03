@@ -149,9 +149,15 @@ flowchart TD
 - **Writing.** Every write keeps `search_entries` and `search_entries_fts` up
   to date (`ON CONFLICT DO NOTHING` avoids rewriting an existing artist or
   album row for every track in an album; edits and deletes prune an album or
-  artist only when its last track leaves). A rebuild from the log drops the
-  index during the replay and builds it once; so does the first sync of a
-  library just joined (`Catalog::fill_without_search_index`).
+  artist only when its last track leaves). Rebuild and first sync replay with
+  the browsing indexes, materialized views and full-text index out of the
+  write path. They compute album years and search entries from the final
+  projection and build the derived structures once. The first sync commits
+  log pages as it receives them and activates the library after finalization.
+  A catalog reopened after an interruption finalizes its committed pages
+  before exposing them. Pages commit with `synchronous = NORMAL`: a crash may
+  lose the last ones, which the next sync pulls again. The finalizing commit
+  runs with `FULL`.
 
 ## Alternatives considered
 

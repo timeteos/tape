@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use tape_core::ops::{BlobId, NewTrack, TagField, TagValue};
+use tape_core::ops::{BlobId, Cover, NewTrack, TagField, TagValue};
 use tape_core::{Placement, TagId, TagQuery};
 use tape_storage::{ImportedSource, Status, StoredFile};
 use tokio::runtime::Handle;
@@ -198,18 +198,11 @@ async fn run(
     );
 }
 
-/// A new track waiting for its batch.
-struct Pending {
-    track: NewTrack,
-    /// Its cover, placed.
-    cover: Option<(BlobId, u64)>,
-}
-
 struct Import {
     state: AppState,
     progress: ImportProgressViewModel,
     shown: Instant,
-    batch: Vec<Pending>,
+    batch: Vec<NewTrack>,
     /// The sources dealt with since the last batch, remembered with it.
     sources: Vec<ImportedSource>,
     /// The blobs of the batch: a second source with the same audio is the
@@ -502,7 +495,10 @@ impl Import {
         }
         let cover = match &prepared.cover {
             Some(cover) => match place(library, cover, Kind::Cover).await {
-                Ok(()) => Some((cover.blob, cover.size)),
+                Ok(()) => Some(Cover {
+                    blob: cover.blob,
+                    size: cover.size,
+                }),
                 Err(error) => {
                     log::warn!("import: cover not kept: {error}");
                     None
@@ -510,11 +506,10 @@ impl Import {
             },
             None => None,
         };
+        let mut track = prepared.track;
+        track.cover = cover;
         self.in_batch.insert(blob);
-        self.batch.push(Pending {
-            track: prepared.track,
-            cover,
-        });
+        self.batch.push(track);
         Ok(())
     }
 
@@ -528,19 +523,8 @@ impl Import {
         self.in_batch.clear();
         let library = &self.state.library;
         if !batch.is_empty() {
-            let audio: Vec<BlobId> = batch.iter().map(|pending| pending.track.blob).collect();
-            // A track and its cover in one transaction: a crash between the
-            // two would lose the cover for good, since the track would be
-            // known at the next import.
-            let ids = library
-                .catalog
-                .register_tracks_with_covers(
-                    batch
-                        .into_iter()
-                        .map(|pending| (pending.track, pending.cover))
-                        .collect(),
-                )
-                .await?;
+            let audio: Vec<BlobId> = batch.iter().map(|track| track.blob).collect();
+            let ids = library.catalog.register_tracks(batch).await?;
             self.progress.imported += ids.len();
             // A file another job is still downloading is reported when that
             // download ends.

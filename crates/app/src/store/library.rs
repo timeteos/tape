@@ -1,5 +1,6 @@
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::SystemTime;
 
 use std::collections::HashMap;
@@ -199,6 +200,72 @@ impl Library {
     }
 }
 
+/// Maximum width or height accepted for thumbnail generation.
+const MAX_THUMBNAIL_SOURCE_DIMENSION: u32 = 16_384;
+/// Maximum decoded pixel count for a single cover (16 MP = 64 MiB RGBA).
+/// Larger covers keep their verified original without generating thumbnails.
+const MAX_THUMBNAIL_SOURCE_PIXELS: u64 = 16_000_000;
+/// Maximum aggregate decoded RGBA memory across all concurrent thumbnail workers.
+const MAX_DECODE_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
+/// Per-decode allocator cap passed to `image::Limits` as defense-in-depth.
+const MAX_DECODE_ALLOC_BYTES: u64 = 96 * 1024 * 1024;
+
+struct DecodeBudget {
+    used: Mutex<u64>,
+    freed: Condvar,
+}
+
+static DECODE_BUDGET: DecodeBudget = DecodeBudget {
+    used: Mutex::new(0),
+    freed: Condvar::new(),
+};
+
+struct DecodeBudgetGuard {
+    bytes: u64,
+}
+
+impl Drop for DecodeBudgetGuard {
+    fn drop(&mut self) {
+        let mut used = DECODE_BUDGET.used.lock().unwrap_or_else(|e| e.into_inner());
+        *used = used.saturating_sub(self.bytes);
+        DECODE_BUDGET.freed.notify_all();
+    }
+}
+
+impl DecodeBudget {
+    fn acquire(&self, bytes: u64) -> DecodeBudgetGuard {
+        let bytes = bytes.clamp(1, MAX_DECODE_MEMORY_BYTES);
+        let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        while *used + bytes > MAX_DECODE_MEMORY_BYTES {
+            used = self.freed.wait(used).unwrap_or_else(|e| e.into_inner());
+        }
+        *used += bytes;
+        DecodeBudgetGuard { bytes }
+    }
+}
+
+fn decode_budget_bytes(width: u32, height: u32) -> Option<u64> {
+    if width == 0
+        || height == 0
+        || width > MAX_THUMBNAIL_SOURCE_DIMENSION
+        || height > MAX_THUMBNAIL_SOURCE_DIMENSION
+    {
+        return None;
+    }
+    let pixels = u64::from(width).checked_mul(u64::from(height))?;
+    if pixels > MAX_THUMBNAIL_SOURCE_PIXELS {
+        return None;
+    }
+    let bytes = pixels.checked_mul(4)?;
+    (bytes <= MAX_DECODE_MEMORY_BYTES).then_some(bytes)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThumbnailMode {
+    Publish,
+    Stage,
+}
+
 /// Thumbnails of a cover, those not made yet. Decoding and resizing run on
 /// a blocking thread: they would hold up the async runtime.
 pub(crate) async fn write_artwork_thumbnails(
@@ -206,59 +273,176 @@ pub(crate) async fn write_artwork_thumbnails(
     blob_id: &BlobId,
     bytes: &[u8],
 ) -> AppResult<()> {
-    let missing: Vec<(PathBuf, ArtworkThumbnailSpec)> = storage
-        .artwork_thumbnail_specs()
-        .into_iter()
-        .map(|spec| (storage.artwork_thumbnail_path(blob_id, spec), spec))
-        .filter(|(path, _)| !path.exists())
-        .collect();
-    if missing.is_empty() {
-        return Ok(());
-    }
     let bytes = bytes.to_vec();
     let blob_id = *blob_id;
+    let specs = storage
+        .artwork_thumbnail_specs()
+        .into_iter()
+        .map(|spec| (storage.artwork_thumbnail_path(&blob_id, spec), spec))
+        .collect();
     tokio::task::spawn_blocking(move || {
-        let image = match image::load_from_memory(&bytes) {
-            Ok(image) => image,
-            Err(error) => {
-                log::warn!("skipping artwork thumbnails for blob_id={blob_id:?}: {error}");
-                return Ok(());
-            }
-        };
-        for (path, spec) in missing {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| {
-                    AppError::Failed(format!("failed to create {}: {error}", parent.display()))
-                })?;
-            }
-            let failed = |error: &dyn std::fmt::Display| {
-                AppError::Failed(format!(
-                    "failed to write artwork thumbnail {}: {error}",
-                    path.display()
-                ))
-            };
-            // Encoded in memory, so that a write error (a full disk) is
-            // seen, not lost in a buffer dropped without its flush.
-            let mut encoded = std::io::Cursor::new(Vec::new());
-            image
-                .thumbnail(spec.edge_px, spec.edge_px)
-                .write_to(&mut encoded, image_format(spec.format))
-                .map_err(|error| failed(&error))?;
-            // Written aside, then renamed: views look for thumbnails while
-            // they are written, and must not find one half done.
-            let partial = partial_thumbnail_path(&path);
-            std::fs::write(&partial, encoded.into_inner())
-                .and_then(|()| std::fs::rename(&partial, &path))
-                .map_err(|error| {
-                    let _ = std::fs::remove_file(&partial);
-                    failed(&error)
-                })?;
-            invalidate_thumbnail(blob_id);
-        }
-        Ok(())
+        write_thumbnails(blob_id, &bytes, specs, ThumbnailMode::Publish).map(|_| ())
     })
     .await
     .map_err(|error| AppError::Failed(format!("artwork thumbnails: {error}")))?
+}
+
+/// Generate missing thumbnails into `.part` staging paths without publishing
+/// them or invalidating the lookup cache. Returns `(staged, final)` pairs for
+/// settlement to either publish or discard.
+pub(crate) fn stage_artwork_thumbnails_blocking(
+    storage: &dyn LibraryStorageService,
+    blob_id: &BlobId,
+    bytes: &[u8],
+) -> AppResult<Vec<(PathBuf, PathBuf)>> {
+    let specs = storage
+        .artwork_thumbnail_specs()
+        .into_iter()
+        .map(|spec| (storage.artwork_thumbnail_path(blob_id, spec), spec))
+        .collect();
+    write_thumbnails(*blob_id, bytes, specs, ThumbnailMode::Stage)
+}
+
+/// Atomically publish staged thumbnails once the download is accepted.
+pub(crate) fn publish_staged_artwork_thumbnails_blocking(
+    blob_id: BlobId,
+    staged: &[(PathBuf, PathBuf)],
+) {
+    let mut published = false;
+    for (partial, final_path) in staged {
+        if !partial.exists() {
+            continue;
+        }
+        if final_path.exists() {
+            let _ = std::fs::remove_file(partial);
+            published = true;
+            continue;
+        }
+        match std::fs::rename(partial, final_path) {
+            Ok(()) => published = true,
+            Err(error) => {
+                let _ = std::fs::remove_file(partial);
+                log::warn!(
+                    "failed to publish artwork thumbnail {}: {error}",
+                    final_path.display()
+                );
+            }
+        }
+    }
+    if published {
+        invalidate_thumbnail(blob_id);
+    }
+}
+
+/// Remove staged thumbnails for a download that was cancelled or superseded.
+pub(crate) fn discard_staged_artwork_thumbnails_blocking(staged: &[(PathBuf, PathBuf)]) {
+    for (partial, _) in staged {
+        let _ = std::fs::remove_file(partial);
+    }
+}
+
+fn write_thumbnails(
+    blob_id: BlobId,
+    bytes: &[u8],
+    mut missing: Vec<(PathBuf, ArtworkThumbnailSpec)>,
+    mode: ThumbnailMode,
+) -> AppResult<Vec<(PathBuf, PathBuf)>> {
+    missing.retain(|(path, _)| !path.exists());
+    if missing.is_empty() {
+        return Ok(Vec::new());
+    }
+    missing.sort_unstable_by_key(|(_, spec)| std::cmp::Reverse(spec.edge_px));
+    let (width, height) = match image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| error.to_string())
+        .and_then(|reader| reader.into_dimensions().map_err(|error| error.to_string()))
+    {
+        Ok(dimensions) => dimensions,
+        Err(error) => {
+            log::warn!("skipping artwork thumbnails for blob_id={blob_id:?}: {error}");
+            return Ok(Vec::new());
+        }
+    };
+    let Some(decoded_bytes) = decode_budget_bytes(width, height) else {
+        log::warn!(
+            "skipping artwork thumbnails for oversized cover blob_id={blob_id:?} ({width}x{height})"
+        );
+        return Ok(Vec::new());
+    };
+    let _budget = DECODE_BUDGET.acquire(decoded_bytes);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_THUMBNAIL_SOURCE_DIMENSION);
+    limits.max_image_height = Some(MAX_THUMBNAIL_SOURCE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    let mut reader =
+        match image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format() {
+            Ok(reader) => reader,
+            Err(error) => {
+                log::warn!("skipping artwork thumbnails for blob_id={blob_id:?}: {error}");
+                return Ok(Vec::new());
+            }
+        };
+    reader.limits(limits);
+    let decoded = match reader.decode() {
+        Ok(image) => image,
+        Err(error) => {
+            log::warn!("skipping artwork thumbnails for blob_id={blob_id:?}: {error}");
+            return Ok(Vec::new());
+        }
+    };
+    // Each size is shrunk from the previous, larger one.
+    let mut image = if decoded.color().has_alpha() {
+        image::DynamicImage::ImageRgba8(decoded.into_rgba8())
+    } else {
+        image::DynamicImage::ImageRgb8(decoded.into_rgb8())
+    };
+    let mut resizer = fast_image_resize::Resizer::new();
+    let mut staged = Vec::new();
+    for (path, spec) in missing {
+        let failed = |error: &dyn std::fmt::Display| {
+            AppError::Failed(format!(
+                "failed to write artwork thumbnail {}: {error}",
+                path.display()
+            ))
+        };
+        if image.width().max(image.height()) > spec.edge_px {
+            image = shrink(&mut resizer, &image, spec.edge_px).map_err(|error| failed(&error))?;
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                AppError::Failed(format!("failed to create {}: {error}", parent.display()))
+            })?;
+        }
+        // Encoded in memory, so that a write error (a full disk) is
+        // seen, not lost in a buffer dropped without its flush.
+        let encoded = encode(&image, spec.format).map_err(|error| failed(&error))?;
+        match mode {
+            ThumbnailMode::Publish => {
+                // Written aside, then renamed: views look for thumbnails while
+                // they are written, and must not find one half done.
+                let temp = unique_temp_thumbnail_path(&path);
+                std::fs::write(&temp, encoded)
+                    .and_then(|()| std::fs::rename(&temp, &path))
+                    .map_err(|error| {
+                        let _ = std::fs::remove_file(&temp);
+                        failed(&error)
+                    })?;
+                invalidate_thumbnail(blob_id);
+            }
+            ThumbnailMode::Stage => {
+                let partial = partial_thumbnail_path(&path);
+                let temp = unique_temp_thumbnail_path(&path);
+                std::fs::write(&temp, encoded)
+                    .and_then(|()| std::fs::rename(&temp, &partial))
+                    .map_err(|error| {
+                        let _ = std::fs::remove_file(&temp);
+                        failed(&error)
+                    })?;
+                staged.push((partial, path));
+            }
+        }
+    }
+    Ok(staged)
 }
 
 /// What this device has of some files, as the device storage says, for
@@ -316,19 +500,206 @@ impl LocalFiles {
     }
 }
 
-/// Where a thumbnail is written before it is renamed to `path`. One left by
-/// a stopped app is written over by the next attempt, and deleted with the
-/// cover's thumbnails.
+/// Where a thumbnail is staged before settlement renames it to `path`. One
+/// left by a stopped app is written over by the next attempt, and deleted with
+/// the cover's thumbnails.
 pub(crate) fn partial_thumbnail_path(path: &std::path::Path) -> PathBuf {
     let mut partial = path.to_path_buf().into_os_string();
     partial.push(".part");
     PathBuf::from(partial)
 }
 
-fn image_format(format: ArtworkImageFormat) -> image::ImageFormat {
-    match format {
-        ArtworkImageFormat::Jpeg => image::ImageFormat::Jpeg,
+fn unique_temp_thumbnail_path(path: &std::path::Path) -> PathBuf {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+    let mut temp = path.to_path_buf().into_os_string();
+    temp.push(format!(".{}.{n}.tmp", std::process::id()));
+    PathBuf::from(temp)
+}
+
+/// `image` fitted within `edge` pixels, its proportions kept. A box filter
+/// averages the pixels each one covers.
+fn shrink(
+    resizer: &mut fast_image_resize::Resizer,
+    image: &image::DynamicImage,
+    edge: u32,
+) -> Result<image::DynamicImage, fast_image_resize::ResizeError> {
+    use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions};
+
+    let scale = f64::from(edge) / f64::from(image.width().max(image.height()));
+    let side = |length: u32| ((f64::from(length) * scale).round() as u32).clamp(1, edge);
+    let mut shrunk =
+        image::DynamicImage::new(side(image.width()), side(image.height()), image.color());
+    let options = ResizeOptions::new()
+        .resize_alg(ResizeAlg::Convolution(FilterType::Box))
+        .use_alpha(true);
+    resizer.resize(image, &mut shrunk, &options)?;
+    Ok(shrunk)
+}
+
+/// Composite 8-bit RGBA pixels onto an opaque black matte for JPEG output so
+/// fully transparent pixels never expose hidden RGB and translucent edges
+/// blend smoothly instead of becoming opaque.
+fn composite_rgba_on_black(rgba: &[u8]) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity((rgba.len() / 4) * 3);
+    for px in rgba.chunks_exact(4) {
+        let a = u16::from(px[3]);
+        rgb.push(((u16::from(px[0]) * a + 127) / 255) as u8);
+        rgb.push(((u16::from(px[1]) * a + 127) / 255) as u8);
+        rgb.push(((u16::from(px[2]) * a + 127) / 255) as u8);
+    }
+    rgb
+}
+
+/// `image` is 8-bit RGB or RGBA; JPEG composites alpha onto an opaque black
+/// matte, while PNG and WebP preserve alpha.
+fn encode(image: &image::DynamicImage, format: ArtworkImageFormat) -> Result<Vec<u8>, String> {
+    let format = match format {
+        ArtworkImageFormat::Jpeg => {
+            let side = |length: u32| u16::try_from(length).map_err(|error| error.to_string());
+            let mut encoded = Vec::new();
+            let encoder = jpeg_encoder::Encoder::new(&mut encoded, 85);
+            if let Some(rgba) = image.as_rgba8() {
+                let rgb = composite_rgba_on_black(rgba.as_raw());
+                encoder
+                    .encode(
+                        &rgb,
+                        side(image.width())?,
+                        side(image.height())?,
+                        jpeg_encoder::ColorType::Rgb,
+                    )
+                    .map_err(|error| error.to_string())?;
+            } else {
+                let rgb = image.to_rgb8();
+                encoder
+                    .encode(
+                        rgb.as_raw(),
+                        side(image.width())?,
+                        side(image.height())?,
+                        jpeg_encoder::ColorType::Rgb,
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+            return Ok(encoded);
+        }
         ArtworkImageFormat::Png => image::ImageFormat::Png,
         ArtworkImageFormat::Webp => image::ImageFormat::WebP,
+    };
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut encoded, format)
+        .map_err(|error| error.to_string())?;
+    Ok(encoded.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jpeg_composites_transparent_and_translucent_pixels_while_png_and_webp_preserve_alpha() {
+        // 4x1 RGBA image:
+        // (0,0): fully transparent with bright red hidden RGB -> must become black in JPEG
+        // (1,0): half transparent pure red -> must blend to ~128 red in JPEG
+        // (2,0): half transparent pure white -> must blend to ~128 gray in JPEG
+        // (3,0): opaque green -> stays green
+        let mut rgba = image::RgbaImage::new(4, 1);
+        rgba.put_pixel(0, 0, image::Rgba([255, 0, 0, 0]));
+        rgba.put_pixel(1, 0, image::Rgba([255, 0, 0, 128]));
+        rgba.put_pixel(2, 0, image::Rgba([255, 255, 255, 128]));
+        rgba.put_pixel(3, 0, image::Rgba([0, 255, 0, 255]));
+        let src = image::DynamicImage::ImageRgba8(rgba);
+
+        // Verify exact compositing helper first.
+        let composited = composite_rgba_on_black(src.as_rgba8().unwrap().as_raw());
+        assert_eq!(
+            composited,
+            vec![0, 0, 0, 128, 0, 0, 128, 128, 128, 0, 255, 0]
+        );
+
+        // Use larger 16x16 uniform blocks so JPEG chroma subsampling/DCT stays clean.
+        let mut block = image::RgbaImage::new(32, 16);
+        for y in 0..16 {
+            for x in 0..16 {
+                // Left half: fully transparent with hidden bright red.
+                block.put_pixel(x, y, image::Rgba([255, 0, 0, 0]));
+            }
+            for x in 16..32 {
+                // Right half: 50% transparent white (blends to mid-gray ~128, not 255).
+                block.put_pixel(x, y, image::Rgba([255, 255, 255, 128]));
+            }
+        }
+        let block_img = image::DynamicImage::ImageRgba8(block);
+
+        let jpeg_bytes = encode(&block_img, ArtworkImageFormat::Jpeg).unwrap();
+        let jpeg_decoded = image::load_from_memory(&jpeg_bytes).unwrap().to_rgb8();
+        let left = jpeg_decoded.get_pixel(8, 8).0;
+        let right = jpeg_decoded.get_pixel(24, 8).0;
+        assert!(
+            left[0] < 15 && left[1] < 15 && left[2] < 15,
+            "fully transparent pixel leaked hidden RGB in JPEG: {left:?}"
+        );
+        assert!(
+            (110..=145).contains(&right[0])
+                && (110..=145).contains(&right[1])
+                && (110..=145).contains(&right[2]),
+            "partially transparent pixel was not composited onto matte in JPEG: {right:?}"
+        );
+
+        // PNG and WebP preserve full alpha.
+        for format in [ArtworkImageFormat::Png, ArtworkImageFormat::Webp] {
+            let encoded = encode(&block_img, format).unwrap();
+            let decoded = image::load_from_memory(&encoded).unwrap().to_rgba8();
+            assert_eq!(
+                decoded.get_pixel(8, 8).0[3],
+                0,
+                "{format:?} dropped transparent alpha"
+            );
+            assert!(
+                (120..=136).contains(&decoded.get_pixel(24, 8).0[3]),
+                "{format:?} dropped translucent alpha: {:?}",
+                decoded.get_pixel(24, 8).0
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_cover_dimensions_skip_thumbnail_generation_without_decoding() {
+        assert_eq!(decode_budget_bytes(6000, 6000), None);
+        assert_eq!(decode_budget_bytes(0, 100), None);
+        assert_eq!(decode_budget_bytes(20_000, 100), None);
+        assert_eq!(decode_budget_bytes(4000, 4000), Some(64_000_000));
+        assert_eq!(decode_budget_bytes(1000, 1000), Some(4_000_000));
+
+        // Craft a valid PNG header claiming 6000x6000 pixels (tiny compressed bytes,
+        // huge decoded footprint). `write_thumbnails` must skip without OOMing or writing.
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&6000u32.to_be_bytes());
+        ihdr.extend_from_slice(&6000u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&(ihdr.len() as u32).to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&ihdr);
+        png.extend_from_slice(&0u32.to_be_bytes()); // dummy CRC (dimensions only)
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("thumb.jpg");
+        let staged = write_thumbnails(
+            BlobId([7; 32]),
+            &png,
+            vec![(
+                out.clone(),
+                ArtworkThumbnailSpec {
+                    edge_px: 256,
+                    format: ArtworkImageFormat::Jpeg,
+                },
+            )],
+            ThumbnailMode::Publish,
+        )
+        .unwrap();
+        assert!(staged.is_empty());
+        assert!(!out.exists());
     }
 }

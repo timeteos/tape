@@ -60,6 +60,7 @@ pub fn prepare(source: &Source, scratch: &Path) -> Result<Prepared, ImportError>
             track_number: fields.track_number,
             disc_number: fields.disc_number,
             year: fields.year,
+            cover: None,
         },
         audio,
         cover,

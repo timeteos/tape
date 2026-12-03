@@ -64,6 +64,25 @@ fn every_kind() -> Vec<OperationKind> {
             track_number: Some(3),
             disc_number: None,
             year: Some(1999),
+            cover: Some(Cover {
+                blob: BlobId([8; 32]),
+                size: 4096,
+            }),
+        }),
+        OperationKind::RegisterTrack(NewTrack {
+            blob: BlobId([7; 32]),
+            size: 12_345_678,
+            duration_seconds: 215,
+            title: "Song".into(),
+            artist: "Band".into(),
+            album: None,
+            album_artist: None,
+            artist_sort_name: None,
+            album_artist_sort_name: None,
+            track_number: None,
+            disc_number: None,
+            year: None,
+            cover: None,
         }),
         OperationKind::SetTrackField {
             track: TRACK,
@@ -105,12 +124,9 @@ fn every_kind() -> Vec<OperationKind> {
             field: TrackField::AlbumArtistSortName,
         },
         OperationKind::DeleteTrack { track: TRACK },
-        OperationKind::RecordListen {
+        OperationKind::RecordPlay {
             track: TRACK,
-            count: 1,
-        },
-        OperationKind::RecordListeningTime {
-            track: TRACK,
+            listens: 1,
             seconds: 215,
         },
         OperationKind::RegisterTag {
@@ -169,7 +185,7 @@ fn tag_fields_use_the_specified_bytes_and_general_text_limit() {
                 tag: TAG,
                 value: TagValue::Description("a".into()),
             },
-            19,
+            18,
             0,
         ),
         (
@@ -180,7 +196,7 @@ fn tag_fields_use_the_specified_bytes_and_general_text_limit() {
                     size: 10,
                 },
             },
-            19,
+            18,
             1,
         ),
         (
@@ -188,7 +204,7 @@ fn tag_fields_use_the_specified_bytes_and_general_text_limit() {
                 tag: TAG,
                 field: TagField::Description,
             },
-            20,
+            19,
             0,
         ),
         (
@@ -196,7 +212,7 @@ fn tag_fields_use_the_specified_bytes_and_general_text_limit() {
                 tag: TAG,
                 field: TagField::Image,
             },
-            20,
+            19,
             1,
         ),
     ] {
@@ -306,8 +322,8 @@ fn a_device_only_describes_itself_with_a_name() {
 fn file_kinds_have_their_bytes() {
     let kind_byte = |kind| encode(&op(kind)).unwrap()[HEADER_SIZE - 1];
     let blob = BlobId([5; 32]);
-    assert_eq!(kind_byte(OperationKind::AcquiredFile { blob }), 16);
-    assert_eq!(kind_byte(OperationKind::ReleasedFile { blob }), 17);
+    assert_eq!(kind_byte(OperationKind::AcquiredFile { blob }), 15);
+    assert_eq!(kind_byte(OperationKind::ReleasedFile { blob }), 16);
 }
 
 #[test]
@@ -316,6 +332,12 @@ fn every_kind_round_trips() {
         let operation = op(kind);
         let bytes = encode(&operation).unwrap();
         assert_eq!(decode(&bytes).unwrap(), operation);
+        let payload = encode_payload(&operation.kind).unwrap();
+        assert_eq!(payload, &bytes[HEADER_SIZE..]);
+        assert_eq!(
+            decode_payload(kind_code(&operation.kind), &payload).unwrap(),
+            operation.kind
+        );
     }
 }
 
@@ -329,11 +351,12 @@ fn fixed_sizes_match_the_spec() {
     );
     assert_eq!(size(OperationKind::DeleteTag { tag: TAG }), 33);
     assert_eq!(
-        size(OperationKind::RecordListen {
+        size(OperationKind::RecordPlay {
             track: TRACK,
-            count: 1
+            listens: 1,
+            seconds: 215,
         }),
-        37
+        41
     );
     assert_eq!(
         size(OperationKind::AddTagToTrack {
@@ -458,6 +481,95 @@ fn invalid_positions_do_not_decode() {
         encoded.extend(bytes);
         assert_eq!(decode(&encoded), Err(DecodeError::InvalidPosition));
     }
+}
+
+#[test]
+fn record_play_validation_and_max_op_size_invariants() {
+    use super::super::{InvalidOperation, MAX_BROWSING_ID_BYTES, MAX_TEXT_BYTES};
+
+    assert_eq!(
+        op(OperationKind::RecordPlay {
+            track: TRACK,
+            listens: 0,
+            seconds: 0,
+        })
+        .validate(),
+        Err(InvalidOperation::EmptyPlay)
+    );
+    for (listens, seconds) in [(1, 0), (0, 30), (1, 180)] {
+        assert!(
+            op(OperationKind::RecordPlay {
+                track: TRACK,
+                listens,
+                seconds,
+            })
+            .validate()
+            .is_ok()
+        );
+    }
+
+    // Worst-case valid operation of each variable-length kind stays <= MAX_OP_BYTES.
+    let max_text = "a".repeat(MAX_TEXT_BYTES);
+    let max_track = op(OperationKind::RegisterTrack(NewTrack {
+        blob: BlobId([1; 32]),
+        size: u64::MAX,
+        duration_seconds: u32::MAX,
+        title: max_text.clone(),
+        artist: max_text.clone(),
+        album: Some(max_text.clone()),
+        album_artist: Some(max_text.clone()),
+        artist_sort_name: Some(max_text.clone()),
+        album_artist_sort_name: Some(max_text.clone()),
+        track_number: Some(u32::MAX),
+        disc_number: Some(u32::MAX),
+        year: Some(u32::MAX),
+        cover: Some(Cover {
+            blob: BlobId([2; 32]),
+            size: u64::MAX,
+        }),
+    }));
+    assert!(max_track.validate().is_ok());
+    assert!(encode(&max_track).unwrap().len() <= MAX_OP_BYTES);
+
+    let mut max_clock = Clock::new();
+    for i in 1..=(MAX_DEVICES as u64) {
+        max_clock.observe(OpId::new(DeviceId(i), 1));
+    }
+    let max_observed = op(OperationKind::Observed { clock: max_clock });
+    assert!(max_observed.validate().is_ok());
+    assert!(encode(&max_observed).unwrap().len() <= MAX_OP_BYTES);
+
+    let mut over_clock = Clock::new();
+    for i in 1..=((MAX_DEVICES + 1) as u64) {
+        over_clock.observe(OpId::new(DeviceId(i), 1));
+    }
+    assert!(matches!(
+        encode(&op(OperationKind::Observed { clock: over_clock })),
+        Err(EncodeError::TooManyDevices(_))
+    ));
+
+    let max_intent = op(OperationKind::RecordPlayIntent {
+        source: PlaySource::Album(crate::AlbumId("x".repeat(MAX_BROWSING_ID_BYTES))),
+    });
+    assert!(max_intent.validate().is_ok());
+    assert!(encode(&max_intent).unwrap().len() <= MAX_OP_BYTES);
+    assert_eq!(
+        op(OperationKind::RecordPlayIntent {
+            source: PlaySource::Album(crate::AlbumId("x".repeat(MAX_BROWSING_ID_BYTES + 1))),
+        })
+        .validate(),
+        Err(InvalidOperation::BrowsingIdTooLong(
+            MAX_BROWSING_ID_BYTES + 1
+        ))
+    );
+
+    let max_pos = op(OperationKind::AddTagToTrack {
+        track: TRACK,
+        tag: TAG,
+        position: Position::from_bytes(vec![1; MAX_POSITION_BYTES]).unwrap(),
+    });
+    assert!(max_pos.validate().is_ok());
+    assert!(encode(&max_pos).unwrap().len() <= MAX_OP_BYTES);
 }
 
 #[test]

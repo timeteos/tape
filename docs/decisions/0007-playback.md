@@ -419,7 +419,7 @@ replaced library is still draining waits for it too, within the same
 deadline, and no library is opened after quit begins. A timeout is logged
 before the remaining tasks are aborted. A cancelled writer completion is
 logged as failure. A process kill still loses heard time
-not written yet ([0001](0001-operation-log-and-replication.md), `RecordListen`).
+not written yet ([0001](0001-operation-log-and-replication.md), `RecordPlay`).
 
 The player reports what happens to the items and nothing of what it was
 told: whether it plays or is paused is what the app and the system asked
@@ -456,7 +456,7 @@ The app implements it with the catalog (title, artist, cover) and the
 device storage (`Storage::locate`: present and there). It also listens to
 `Playback`'s ordered events to record listens; what counts as a listen
 is specified with the operations that record it
-([0001](0001-operation-log-and-replication.md), `RecordListen`).
+([0001](0001-operation-log-and-replication.md), `RecordPlay`).
 
 ### 5. The players
 

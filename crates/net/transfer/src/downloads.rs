@@ -21,17 +21,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tape_core::ops::BlobId;
 use tape_downloader::{Downloader, Event, Failure, Job, Progress};
 use tape_network::{Network, PeerId};
-use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::tickets::{self, MAX_BLOBS, Ticket};
-use crate::{FileKind, InProgress, Sources, Store, Wanted, is_file_of};
+use crate::{FileKind, InProgress, Sources, Store, Wanted};
 
 /// Failures kept in [`DownloadState::failures`].
 pub const MAX_FAILURES: usize = 20;
@@ -146,7 +146,12 @@ impl Downloads {
             published,
             answers,
             asks: 0,
-            stopping: HashSet::new(),
+            stopping: HashMap::new(),
+            verifying: HashSet::new(),
+            workers: JoinSet::new(),
+            turns: Arc::new(Semaphore::new(
+                std::thread::available_parallelism().map_or(1, |count| count.get().min(8)),
+            )),
             reports_progress,
         };
         let task = tokio::spawn(engine.run(commands_rx, events, answers_rx, progress));
@@ -240,7 +245,10 @@ struct Engine<N> {
     /// Ticket requests made so far: each answer names its request.
     asks: u64,
     /// Cancelled downloads that have not ended yet.
-    stopping: HashSet<BlobId>,
+    stopping: HashMap<BlobId, FileKind>,
+    verifying: HashSet<BlobId>,
+    workers: JoinSet<(InProgress, bool)>,
+    turns: Arc<Semaphore>,
     /// Whether the platform downloader reports byte progress.
     reports_progress: bool,
 }
@@ -312,9 +320,20 @@ impl<N: Network> Engine<N> {
             started.elapsed().as_millis()
         ));
         self.publish();
+        let mut verified = Vec::new();
+        let mut flush_at = None;
         loop {
             tokio::select! {
-                biased;
+                Some(result) = self.workers.join_next(), if !self.workers.is_empty() => {
+                    let result = result.expect("verification worker returns its file");
+                    verified.push(result);
+                    flush_at.get_or_insert_with(|| tokio::time::Instant::now()
+                        + std::time::Duration::from_millis(10));
+                }
+                () = wait_for_batch(flush_at) => {
+                    self.on_verified(std::mem::take(&mut verified)).await;
+                    flush_at = None;
+                }
                 Some(event) = events.recv() => self.on_event(event).await,
                 Some(answer) = answers.recv() => self.on_answer(answer).await,
                 command = commands.recv() => match command {
@@ -369,26 +388,90 @@ impl<N: Network> Engine<N> {
                 self.queue(wanted, None);
                 self.set_running(row.blob, None, row.path, true);
             } else {
-                self.settle(row).await;
+                self.verify(row);
             }
+        }
+        // Settle inactive leftovers (verified in parallel across `self.turns`)
+        // before admitting commands so a request for an invalid leftover is not
+        // skipped by `Store::absent` while its stale `Downloading` row still sits
+        // in storage.
+        let mut verified = Vec::new();
+        while let Some(result) = self.workers.join_next().await {
+            let result = result.expect("verification worker returns its file");
+            verified.push(result);
+        }
+        if !verified.is_empty() {
+            self.on_verified(verified).await;
         }
     }
 
-    /// Keep a downloaded file if it is the right one; otherwise delete it.
-    async fn settle(&mut self, row: InProgress) {
-        let started = std::time::Instant::now();
-        let valid = is_file_of(&row.path, row.blob, row.size).await;
-        let checked = started.elapsed();
-        let finished = valid && self.finish(row.blob, &row.path).await.is_ok();
-        perf_log(&format!(
-            "startup_settle_file size={} hash_ms={} finish_ms={}",
-            row.size,
-            checked.as_millis(),
-            started.elapsed().saturating_sub(checked).as_millis()
-        ));
-        if !finished {
-            self.abandon(row.blob).await;
+    fn verify(&mut self, row: InProgress) {
+        if self.verifying.insert(row.blob) {
+            let store = Arc::clone(&self.store);
+            let turns = Arc::clone(&self.turns);
+            self.workers.spawn(async move {
+                let _turn = turns
+                    .acquire()
+                    .await
+                    .expect("verification semaphore stays open");
+                let valid = store.verify(&row).await;
+                (row, valid)
+            });
         }
+    }
+
+    async fn abandon_stopped(&mut self, blob: BlobId, kind: FileKind) {
+        self.abandon(blob, kind).await;
+        // Re-requested while stopping or paused back to waiting.
+        if self
+            .files
+            .get(&blob)
+            .is_some_and(|tracked| is_visible(tracked.wanted.kind))
+        {
+            self.store.queued(&[blob]);
+        }
+    }
+
+    async fn on_verified(&mut self, results: Vec<(InProgress, bool)>) {
+        let mut finished = Vec::new();
+        for (row, valid) in results {
+            self.verifying.remove(&row.blob);
+            if let Some(kind) = self.stopping.remove(&row.blob) {
+                self.abandon_stopped(row.blob, kind).await;
+            } else if valid {
+                finished.push(row);
+            } else if !self.files.contains_key(&row.blob) {
+                // Left by an earlier session and not followed: it goes quietly.
+                self.abandon(row.blob, row.kind).await;
+            } else {
+                let peer = self
+                    .files
+                    .get(&row.blob)
+                    .and_then(|tracked| match &tracked.phase {
+                        Phase::Running { peer, .. } => peer.clone(),
+                        _ => None,
+                    });
+                self.abandon(row.blob, row.kind).await;
+                let from = peer
+                    .as_ref()
+                    .map_or_else(|| "the device".to_owned(), ToString::to_string);
+                self.try_elsewhere(row.blob, peer.as_ref(), format!("{from} sent a wrong file"));
+            }
+        }
+        if !finished.is_empty() {
+            let result = self.store.finish_many(&finished).await;
+            self.state.generation += 1;
+            for row in finished {
+                match &result {
+                    Ok(()) => self.done(row.blob),
+                    Err(error) => {
+                        self.abandon(row.blob, row.kind).await;
+                        self.fail(row.blob, error.clone());
+                    }
+                }
+            }
+        }
+        self.dispatch().await;
     }
 
     async fn on_request(&mut self, files: Vec<Wanted>, sources: Arc<dyn Sources>) -> usize {
@@ -397,7 +480,7 @@ impl<N: Network> Engine<N> {
         // now.
         let (again, others): (Vec<Wanted>, Vec<Wanted>) = files
             .into_iter()
-            .partition(|wanted| self.stopping.contains(&wanted.blob));
+            .partition(|wanted| self.stopping.contains_key(&wanted.blob));
         let mut absent = self.store.absent(others).await;
         absent.extend(again);
         let mut visible_queued = Vec::new();
@@ -441,7 +524,7 @@ impl<N: Network> Engine<N> {
             if !matches!(tracked.phase, Phase::Waiting) {
                 continue;
             }
-            if self.stopping.contains(&blob) {
+            if self.stopping.contains_key(&blob) {
                 still.push(blob);
                 continue;
             }
@@ -559,46 +642,56 @@ impl<N: Network> Engine<N> {
         };
         let offered: HashMap<BlobId, Option<String>> = ticket.files.into_iter().collect();
         let address = sources.address(&peer);
-        let mut jobs = Vec::new();
+        let mut destinations = Vec::new();
         for blob in asked {
             let Some(extension) = offered.get(&blob) else {
                 self.try_elsewhere(blob, Some(&peer), format!("{peer} does not have it"));
                 continue;
             };
-            let Some(address) = address else {
+            if address.is_none() {
                 self.try_elsewhere(blob, Some(&peer), format!("no address for {peer}"));
                 continue;
-            };
+            }
             let wanted = self.files[&blob].wanted;
             let path = self.store.destination(&wanted, extension.as_deref());
-            match self.begin(&wanted, &path).await {
-                Ok(true) => {}
-                // The device got it meanwhile (imported, or downloaded for
-                // another request).
-                Ok(false) => {
-                    if is_visible(wanted.kind) {
-                        self.store.dequeued(&[blob]);
-                    }
-                    self.done(blob);
-                    continue;
-                }
+            destinations.push((wanted, path));
+        }
+        let mut jobs = Vec::new();
+        if let Some(address) = address.filter(|_| !destinations.is_empty()) {
+            match self.store.begin_many(&destinations).await {
                 Err(error) => {
-                    self.fail(blob, error);
-                    continue;
+                    for (wanted, _) in destinations {
+                        self.fail(wanted.blob, error.clone());
+                    }
                 }
-            }
-            let visible = is_visible(wanted.kind);
-            jobs.push(Job {
-                id: blob,
-                url: ticket_url(address, &ticket.token, blob),
-                destination: path.clone(),
-                size: wanted.size,
-                silent: !visible,
-            });
-            let started = !self.reports_progress || !visible;
-            self.set_running(blob, Some(peer.clone()), path, started);
-            if started && visible {
-                self.store.started(blob);
+                Ok(claimed) => {
+                    for ((wanted, path), claimed) in destinations.into_iter().zip(claimed) {
+                        let blob = wanted.blob;
+                        if !claimed {
+                            if is_visible(wanted.kind) {
+                                self.store.dequeued(&[blob]);
+                            }
+                            self.done(blob);
+                            continue;
+                        }
+                        let visible = is_visible(wanted.kind);
+                        jobs.push(Job {
+                            id: blob,
+                            url: ticket_url(address, &ticket.token, blob),
+                            destination: path.clone(),
+                            size: wanted.size,
+                            silent: !visible,
+                        });
+                        let started = !self.reports_progress || !visible;
+                        self.set_running(blob, Some(peer.clone()), path, started);
+                        if visible {
+                            self.state.generation += 1;
+                            if started {
+                                self.store.started(blob);
+                            }
+                        }
+                    }
+                }
             }
         }
         if !jobs.is_empty() {
@@ -617,18 +710,11 @@ impl<N: Network> Engine<N> {
         let blob = match &event {
             Event::Finished(blob) | Event::Failed { id: blob, .. } => *blob,
         };
-        // The end of a cancelled download: its file and row go, and the
-        // file may be asked again.
-        if self.stopping.remove(&blob) {
-            self.abandon(blob).await;
-            // Re-requested while stopping or paused back to waiting: mark pending again.
-            if self
-                .files
-                .get(&blob)
-                .is_some_and(|tracked| is_visible(tracked.wanted.kind))
-            {
-                self.store.queued(&[blob]);
-            }
+        if self.verifying.contains(&blob) {
+            return;
+        }
+        if let Some(kind) = self.stopping.remove(&blob) {
+            self.abandon_stopped(blob, kind).await;
             self.dispatch().await;
             return;
         }
@@ -651,39 +737,19 @@ impl<N: Network> Engine<N> {
             if !self.files.contains_key(&blob)
                 && let Some(row) = self.store.downloading(blob).await
             {
-                self.settle(row).await;
+                self.verify(row);
             }
             return;
         };
         match event {
-            Event::Finished(_) => {
-                let started = std::time::Instant::now();
-                let valid = is_file_of(&path, blob, size).await;
-                let checked = started.elapsed();
-                if !valid {
-                    self.abandon(blob).await;
-                    let from = peer
-                        .as_ref()
-                        .map_or("the device".to_owned(), |p| p.to_string());
-                    self.try_elsewhere(blob, peer.as_ref(), format!("{from} sent a wrong file"));
-                } else {
-                    let result = self.finish(blob, &path).await;
-                    perf_log(&format!(
-                        "settled blob={blob} size={size} hash_ms={} finish_ms={}",
-                        checked.as_millis(),
-                        started.elapsed().saturating_sub(checked).as_millis()
-                    ));
-                    match result {
-                        Ok(()) => self.done(blob),
-                        Err(error) => {
-                            self.abandon(blob).await;
-                            self.fail(blob, error);
-                        }
-                    }
-                }
-            }
+            Event::Finished(_) => self.verify(InProgress {
+                blob,
+                kind,
+                path,
+                size,
+            }),
             Event::Failed { failure, .. } => {
-                self.abandon(blob).await;
+                self.abandon(blob, kind).await;
                 match failure {
                     // Stopped by someone else (the system): nothing to say.
                     Failure::Cancelled => {
@@ -741,8 +807,14 @@ impl<N: Network> Engine<N> {
             match self.take(blob) {
                 Some(Tracked {
                     phase: Phase::Running { .. },
+                    wanted,
                     ..
-                }) => running.push(blob),
+                }) => {
+                    self.stopping.insert(blob, wanted.kind);
+                    if !self.verifying.contains(&blob) {
+                        running.push(blob);
+                    }
+                }
                 Some(tracked) => {
                     if is_visible(tracked.wanted.kind) {
                         dequeued.push(blob);
@@ -760,7 +832,6 @@ impl<N: Network> Engine<N> {
             self.state.paused = None;
         }
         if !running.is_empty() {
-            self.stopping.extend(running.iter().copied());
             // Shown before the downloader is told: a mobile system may take
             // seconds to stop many downloads.
             self.publish();
@@ -773,19 +844,20 @@ impl<N: Network> Engine<N> {
     /// request. `blob` is the file that found the disk full.
     fn pause(&mut self, blob: BlobId) {
         self.state.paused = Some(NO_SPACE.to_owned());
-        let running: Vec<(BlobId, bool, bool)> = (self.files.iter())
+        let running: Vec<(BlobId, bool, FileKind)> = (self.files.iter())
             .filter_map(|(running, tracked)| match &tracked.phase {
                 Phase::Running { peer, .. } => {
-                    Some((*running, peer.is_none(), is_visible(tracked.wanted.kind)))
+                    Some((*running, peer.is_none(), tracked.wanted.kind))
                 }
                 _ => None,
             })
             .collect();
         let mut others = Vec::new();
-        for (running, adopted, visible) in running {
+        for (running, adopted, kind) in running {
             // `blob` has ended; the others end when the downloader says so,
             // and their rows go then.
             if running != blob {
+                self.stopping.insert(running, kind);
                 others.push(running);
             }
             if adopted {
@@ -796,15 +868,15 @@ impl<N: Network> Engine<N> {
                 self.set_waiting(running);
                 // `blob`'s row was already abandoned before `pause`; restore its
                 // pending marker right away (the others restore theirs on cancel end).
-                if running == blob && visible {
+                if running == blob && is_visible(kind) {
                     self.state.generation += 1;
                     self.store.queued(&[running]);
                 }
             }
         }
+        others.retain(|blob| !self.verifying.contains(blob));
         if !others.is_empty() {
             self.downloader.cancel(&others);
-            self.stopping.extend(others);
         }
     }
 
@@ -934,22 +1006,9 @@ impl<N: Network> Engine<N> {
 
     // ---- The store; each change of a row is a new generation -------------
 
-    async fn begin(&mut self, wanted: &Wanted, path: &Path) -> Result<bool, String> {
-        let begun = self.store.begin(wanted, path).await;
-        if begun == Ok(true) && is_visible(wanted.kind) {
-            self.state.generation += 1;
-        }
-        begun
-    }
-
-    async fn finish(&mut self, blob: BlobId, path: &Path) -> Result<(), String> {
+    async fn abandon(&mut self, blob: BlobId, kind: FileKind) {
         self.state.generation += 1;
-        self.store.finish(blob, path).await
-    }
-
-    async fn abandon(&mut self, blob: BlobId) {
-        self.state.generation += 1;
-        self.store.abandon(blob).await;
+        self.store.abandon(blob, kind).await;
     }
 
     /// O(running + failures): the counters are kept as files change phase.
@@ -967,6 +1026,14 @@ impl<N: Network> Engine<N> {
             }
             changed
         });
+    }
+}
+
+/// When verified files are settled together; never, if none wait.
+async fn wait_for_batch(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 

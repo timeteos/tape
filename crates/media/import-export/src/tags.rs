@@ -81,10 +81,11 @@ fn fields(
 ) -> Fields {
     // Names are printable: control characters (ID3v2.4 separates the values
     // of a field with NUL) are dropped, then the spaces around: a value of
-    // only spaces and NULs is none.
+    // only spaces and NULs is none. Truncate to the operation wire limit so a
+    // single oversized tag never fails an import batch.
     let text = |value: Option<std::borrow::Cow<'_, str>>| {
         value
-            .map(|value| value.replace(char::is_control, "").trim().to_owned())
+            .map(|value| truncate_text(&value.replace(char::is_control, "")))
             .filter(|value| !value.is_empty())
     };
     let album_artist =
@@ -132,10 +133,22 @@ fn fields(
     }
 }
 
+fn truncate_text(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.len() <= tape_core::ops::MAX_TEXT_BYTES {
+        return trimmed.to_owned();
+    }
+    let mut end = tape_core::ops::MAX_TEXT_BYTES;
+    while !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    trimmed[..end].trim_end().to_owned()
+}
+
 fn file_title(path: &Path) -> String {
     path.file_stem()
         .and_then(|stem| stem.to_str())
-        .map(|stem| stem.trim().to_owned())
+        .map(truncate_text)
         .filter(|stem| !stem.is_empty())
         .unwrap_or_else(|| "Unknown Title".to_owned())
 }

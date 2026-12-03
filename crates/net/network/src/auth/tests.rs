@@ -70,7 +70,9 @@ async fn outsiders_get_only_fresh_certificates_under_every_alpn() {
                 closed(&mut stream).await;
             } else {
                 stream
-                    .write_all(b"GET /ping HTTP/1.1\r\nhost: tape\r\n\r\n")
+                    // This probe reads to EOF. Ticket connections otherwise stay open
+                    // for another request.
+                    .write_all(b"GET /ping HTTP/1.1\r\nHost: tape\r\nConnection: close\r\n\r\n")
                     .await
                     .unwrap();
                 let mut reply = String::new();

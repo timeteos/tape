@@ -196,10 +196,14 @@ async fn activity_reports_progress_page_by_page_then_the_outcome() {
     let seen = recorder.await.unwrap();
 
     let progress: Vec<Progress> = seen.iter().filter_map(|state| state.running).collect();
-    // Pulled in pages of three, then pushed in pages of three.
+    // Pulled in pages of three, then pushed in pages of three. The next page
+    // is pulled while one is appended, so a watcher may see two pages' counts
+    // as one change.
     let received: Vec<u64> = progress.iter().map(|p| p.received).collect();
     assert!(
-        received.contains(&3) && received.contains(&9),
+        received.contains(&3)
+            && received.windows(2).all(|pair| pair[0] <= pair[1])
+            && received.last() == Some(&10),
         "{progress:?}"
     );
     assert!(

@@ -1,4 +1,4 @@
-//! Listening statistics, read from `plays` (ADR 0001, `RecordListen`).
+//! Listening statistics, read from `plays` (ADR 0001, `RecordPlay`).
 //!
 //! Local time is `at_ms / 1000 + utc_offset_seconds`: one offset for the
 //! whole range, so days and hours across a daylight saving change are off
@@ -53,7 +53,7 @@ impl Catalog {
         utc_offset_seconds: i32,
         bucket: StatsBucket,
     ) -> Result<ListeningStats, CatalogError> {
-        let reader = self.inner.readers.lease()?;
+        let reader = self.inner.readers.lease().await?;
         let mut rows = reader
             .query(
                 r#"SELECT COALESCE(SUM(seconds), 0), COALESCE(SUM(listens), 0),

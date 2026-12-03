@@ -32,13 +32,13 @@ impl Accounting {
         event: Result<PlaybackEvent, broadcast::error::RecvError>,
         states: &watch::Receiver<PlaybackState>,
         now: Instant,
-    ) -> Vec<Write> {
+    ) -> Option<Write> {
         match event {
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 self.lagged = true;
                 self.listens.lagged(self.last_event.unwrap_or(now))
             }
-            Err(broadcast::error::RecvError::Closed) => Vec::new(),
+            Err(broadcast::error::RecvError::Closed) => None,
             Ok(PlaybackEvent::Started { track, duration_ms }) => {
                 if self.lagged {
                     let state = states.borrow();
@@ -49,7 +49,7 @@ impl Accounting {
                 self.last_event = Some(now);
                 self.listens.started(track, duration_ms, now)
             }
-            Ok(_) if self.lagged => Vec::new(),
+            Ok(_) if self.lagged => None,
             Ok(event) => {
                 self.last_event = Some(now);
                 match event {
@@ -59,18 +59,18 @@ impl Accounting {
                     }
                     PlaybackEvent::Missing(_)
                     | PlaybackEvent::Failed { .. }
-                    | PlaybackEvent::Error(_) => Vec::new(),
+                    | PlaybackEvent::Error(_) => None,
                     PlaybackEvent::Started { .. } => unreachable!(),
                 }
             }
         }
     }
 
-    fn status(&mut self, status: PlayerState, now: Instant) -> Vec<Write> {
+    fn status(&mut self, status: PlayerState, now: Instant) -> Option<Write> {
         match status {
             PlayerState::Playing => {
                 self.listens.playing(now);
-                Vec::new()
+                None
             }
             PlayerState::Paused => self.listens.paused(now),
             PlayerState::Stopped => self.listens.stopped(now),
@@ -91,12 +91,12 @@ pub(crate) async fn account_loop(
         let event = events.recv().await;
         let at = now();
         if matches!(event, Err(broadcast::error::RecvError::Closed)) {
-            for write in accounting.listens.stopped(at) {
+            if let Some(write) = accounting.listens.stopped(at) {
                 let _ = writes.send(write);
             }
             return;
         }
-        for write in accounting.event(event, &states, at) {
+        if let Some(write) = accounting.event(event, &states, at) {
             let _ = writes.send(write);
         }
     }
@@ -115,16 +115,11 @@ pub(crate) async fn write_accounting<F, Fut>(
 }
 
 pub(crate) async fn write_one(state: &AppState, write: Write) {
-    let result = match write {
-        Write::Listen(track) => state.library.catalog.record_listen(&track.into(), 1).await,
-        Write::ListeningTime(track, seconds) => {
-            state
-                .library
-                .catalog
-                .record_listening_time(&track.into(), seconds)
-                .await
-        }
-    };
+    let result = state
+        .library
+        .catalog
+        .record_play(&write.track.into(), write.listens, write.seconds)
+        .await;
     match result {
         // The home page shows what was played.
         Ok(()) => state.plays_changed(),

@@ -11,10 +11,10 @@ use tape_core::{
     ArtistQuery, BlobId, Placement, TagId, TagQuery, TrackFilter, TrackId, TrackQuery,
     TrackSortOrder,
 };
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, MutexGuard, broadcast, watch};
 use turso::{Builder, Connection, params, params_from_iter};
 
-use crate::readers::{BUSY_TIMEOUT, Readers};
+use crate::readers::{BUSY_TIMEOUT, BulkRecovery, Readers, wait_for_bulk_recovery};
 use crate::types::{
     CatalogConfig, CatalogTrackRow, Device, FoundAlbum, FoundArtist, FoundTrack, LibraryInfo,
     ListingTotals, SearchItem, SearchResult, SortValue, Tag, Track,
@@ -69,7 +69,29 @@ pub(crate) struct CatalogInner {
     /// Writes and appends take this lock: it serializes changes to the log
     /// and holds the author of this device's next operations.
     author: Mutex<Author>,
+    /// Set while a finished or cancelled `fill_bulk` is restoring
+    /// `synchronous = FULL`, indexes, browsing views, and search.
+    bulk_recovery: BulkRecovery,
     events: broadcast::Sender<CatalogOperationEvent>,
+}
+
+/// Owns an in-progress bulk fill: if `fill_bulk` is dropped before
+/// finalizing, spawns an uncancelled cleanup task on the catalog's runtime
+/// and closes the `bulk_recovery` gate synchronously so surviving handles
+/// never observe `NORMAL` durability or missing browsing views.
+struct BulkFillGuard {
+    catalog: Catalog,
+    runtime: tokio::runtime::Handle,
+    armed: bool,
+}
+
+impl Drop for BulkFillGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.armed = false;
+            let _ = self.catalog.spawn_bulk_finish(&self.runtime);
+        }
+    }
 }
 
 fn track_op_id(id: &TrackId) -> Result<ops::TrackId, CatalogError> {
@@ -92,11 +114,29 @@ impl Catalog {
                 db_path.display()
             )));
         }
-        let (connection, readers, models) = connect(&db_path).await?;
+        let bulk_recovery: BulkRecovery = Arc::new(std::sync::Mutex::new(None));
+        let (connection, readers, models) = connect(&db_path, Arc::clone(&bulk_recovery)).await?;
         schema::validate(&connection, &models).await?;
         schema::create_local_tables(&connection).await?;
+        // An interrupted join may have committed pages before building the
+        // derived structures. Finalize them before exposing this catalog.
+        if schema::is_bulk(&connection).await? {
+            let tx = connection.unchecked_transaction().await?;
+            if schema::is_bulk(&tx).await? {
+                projection::finish_bulk(&tx).await?;
+            }
+            tx.commit().await?;
+        }
         let device_id = local_device(&connection).await?;
-        Self::start(db_path, device_id, connection, readers, models).await
+        Self::start(
+            db_path,
+            device_id,
+            connection,
+            readers,
+            models,
+            bulk_recovery,
+        )
+        .await
     }
 
     /// Create a new catalog, whose first operation adds this device's
@@ -136,7 +176,9 @@ impl Catalog {
     #[doc(hidden)]
     pub async fn create_empty(config: CatalogConfig) -> Result<Self, CatalogError> {
         create_parent_dir(&config.db_path)?;
-        let (connection, readers, models) = connect(&config.db_path).await?;
+        let bulk_recovery: BulkRecovery = Arc::new(std::sync::Mutex::new(None));
+        let (connection, readers, models) =
+            connect(&config.db_path, Arc::clone(&bulk_recovery)).await?;
         schema::initialize(&connection, &models).await?;
         schema::LibraryRow::create()
             .id(1)
@@ -151,6 +193,7 @@ impl Catalog {
             connection,
             readers,
             models,
+            bulk_recovery,
         )
         .await
     }
@@ -161,6 +204,7 @@ impl Catalog {
         connection: Connection,
         readers: Readers,
         models: toasty::Db,
+        bulk_recovery: BulkRecovery,
     ) -> Result<Self, CatalogError> {
         let author = log::restore_author(&connection, device_id).await?;
         let (events, _) = broadcast::channel(256);
@@ -172,9 +216,15 @@ impl Catalog {
                 models,
                 db_path,
                 author: Mutex::new(author),
+                bulk_recovery,
                 events,
             }),
         })
+    }
+
+    async fn lock_author(&self) -> MutexGuard<'_, Author> {
+        wait_for_bulk_recovery(&self.inner.bulk_recovery).await;
+        self.inner.author.lock().await
     }
 
     /// The database connection, for tests that inspect tables directly
@@ -214,7 +264,7 @@ impl Catalog {
 
     /// The last sequence held from each device.
     pub async fn clock(&self) -> Result<Clock, CatalogError> {
-        Ok(self.inner.author.lock().await.applied().clone())
+        Ok(self.lock_author().await.applied().clone())
     }
 
     /// Up to `limit` operations not in `known`, in a causal order, and
@@ -224,13 +274,15 @@ impl Catalog {
         known: &Clock,
         limit: usize,
     ) -> Result<(Vec<Operation>, bool), CatalogError> {
-        let reader = self.inner.readers.lease()?;
-        log::missing_from(&reader, known, limit).await
+        let reader = self.inner.readers.lease().await?;
+        // Keep the author's clock and the reader's view of the log aligned.
+        let author = self.lock_author().await;
+        log::missing_from(&reader, author.applied(), known, limit).await
     }
 
     /// Every operation, in appending order.
     pub async fn operations(&self) -> Result<Vec<Operation>, CatalogError> {
-        let reader = self.inner.readers.lease()?;
+        let reader = self.inner.readers.lease().await?;
         log::all(&reader).await
     }
 
@@ -238,10 +290,10 @@ impl Catalog {
     /// be causally ready when its turn comes; duplicates are skipped. All or
     /// nothing. Returns how many were applied.
     pub async fn append(&self, operations: Vec<Operation>) -> Result<usize, CatalogError> {
-        let mut author = self.inner.author.lock().await;
+        let mut author = self.lock_author().await;
         let mut next = author.clone();
         let tx = self.inner.connection.unchecked_transaction().await?;
-        let mut album_years = HashSet::new();
+        let mut album_years = (!schema::is_bulk(&tx).await?).then(HashSet::new);
         let mut applied = Vec::new();
         for operation in operations {
             match readiness(next.applied(), &operation) {
@@ -252,12 +304,14 @@ impl Catalog {
                 }
                 Readiness::Ready => {}
             }
-            projection::apply(&tx, &operation, self.inner.device_id, &mut album_years).await?;
+            projection::apply(&tx, &operation, self.inner.device_id, album_years.as_mut()).await?;
             log::insert(&tx, &operation).await?;
             next.observe(&operation);
             applied.push(operation);
         }
-        projection::refresh_album_years(&tx, album_years).await?;
+        if let Some(albums) = album_years {
+            projection::refresh_album_years(&tx, albums).await?;
+        }
         tx.commit().await?;
         *author = next;
         drop(author);
@@ -316,7 +370,7 @@ impl Catalog {
                 _ => {}
             }
         }
-        let mut author = self.inner.author.lock().await;
+        let mut author = self.lock_author().await;
         let mut result = crate::EditResult::default();
         let ids: Vec<_> = edits
             .iter()
@@ -385,7 +439,7 @@ impl Catalog {
         if kinds.is_empty() {
             return Ok(Vec::new());
         }
-        let mut author = self.inner.author.lock().await;
+        let mut author = self.lock_author().await;
         self.write_locked(&mut author, wall, kinds).await
     }
 
@@ -400,13 +454,15 @@ impl Catalog {
     ) -> Result<Vec<Operation>, CatalogError> {
         let mut next = author.clone();
         let tx = self.inner.connection.unchecked_transaction().await?;
-        let mut album_years = HashSet::new();
+        let mut album_years = (!schema::is_bulk(&tx).await?).then(HashSet::new);
         let mut written = Vec::new();
         for kind in kinds {
             self.write_one(&tx, &mut next, wall, kind, &mut written, &mut album_years)
                 .await?;
         }
-        projection::refresh_album_years(&tx, album_years).await?;
+        if let Some(albums) = album_years {
+            projection::refresh_album_years(&tx, albums).await?;
+        }
         tx.commit().await?;
         *author = next;
         self.publish(written.clone());
@@ -422,14 +478,14 @@ impl Catalog {
         wall: Timestamp,
         kind: OperationKind,
         written: &mut Vec<Operation>,
-        album_years: &mut HashSet<String>,
+        album_years: &mut Option<HashSet<String>>,
     ) -> Result<(), CatalogError> {
         for operation in next.write(wall, kind).map_err(CatalogError::Write)? {
             operation
                 .validate()
                 .map_err(|error| CatalogError::InvalidOperation(operation.id, error))?;
             check_live_targets(tx, &operation).await?;
-            projection::apply(tx, &operation, self.inner.device_id, album_years).await?;
+            projection::apply(tx, &operation, self.inner.device_id, album_years.as_mut()).await?;
             log::insert(tx, &operation).await?;
             written.push(operation);
         }
@@ -466,61 +522,6 @@ impl Catalog {
         Ok(Self::created_ids(&written)
             .map(|id| TrackId::from(ops::TrackId(id)))
             .collect())
-    }
-
-    /// Imported tracks and their covers, in one transaction: a track is
-    /// never written without the cover it was imported with (ADR 0006).
-    pub async fn register_tracks_with_covers(
-        &self,
-        tracks: Vec<(NewTrack, Option<(BlobId, u64)>)>,
-    ) -> Result<Vec<TrackId>, CatalogError> {
-        if tracks.is_empty() {
-            return Ok(Vec::new());
-        }
-        let wall = Timestamp(now_ms());
-        let mut author = self.inner.author.lock().await;
-        let mut next = author.clone();
-        let tx = self.inner.connection.unchecked_transaction().await?;
-        let mut album_years = HashSet::new();
-        let mut written = Vec::new();
-        let mut ids = Vec::with_capacity(tracks.len());
-        for (track, cover) in tracks {
-            let start = written.len();
-            self.write_one(
-                &tx,
-                &mut next,
-                wall,
-                OperationKind::RegisterTrack(track),
-                &mut written,
-                &mut album_years,
-            )
-            .await?;
-            let id = ops::TrackId(
-                Self::created_ids(&written[start..])
-                    .last()
-                    .expect("a track was written"),
-            );
-            ids.push(TrackId::from(id));
-            if let Some((blob, size)) = cover {
-                self.write_one(
-                    &tx,
-                    &mut next,
-                    wall,
-                    OperationKind::SetTrackField {
-                        track: id,
-                        value: TrackValue::Cover { blob, size },
-                    },
-                    &mut written,
-                    &mut album_years,
-                )
-                .await?;
-            }
-        }
-        projection::refresh_album_years(&tx, album_years).await?;
-        tx.commit().await?;
-        *author = next;
-        self.publish(written);
-        Ok(ids)
     }
 
     pub async fn set_cover_arts(
@@ -688,26 +689,24 @@ impl Catalog {
         Ok(holders)
     }
 
-    pub async fn record_listen(&self, track: &TrackId, count: u32) -> Result<(), CatalogError> {
+    pub async fn record_play(
+        &self,
+        track: &TrackId,
+        listens: u32,
+        seconds: u32,
+    ) -> Result<(), CatalogError> {
         let track = track_op_id(track)?;
-        self.write(vec![OperationKind::RecordListen { track, count }])
-            .await
-            .map(drop)
+        self.write(vec![OperationKind::RecordPlay {
+            track,
+            listens,
+            seconds,
+        }])
+        .await
+        .map(drop)
     }
 
     pub async fn record_play_intent(&self, source: PlaySource) -> Result<(), CatalogError> {
         self.write(vec![OperationKind::RecordPlayIntent { source }])
-            .await
-            .map(drop)
-    }
-
-    pub async fn record_listening_time(
-        &self,
-        track: &TrackId,
-        seconds: u32,
-    ) -> Result<(), CatalogError> {
-        let track = track_op_id(track)?;
-        self.write(vec![OperationKind::RecordListeningTime { track, seconds }])
             .await
             .map(drop)
     }
@@ -748,7 +747,7 @@ impl Catalog {
         tag: &TagId,
         tracks: &[TrackId],
     ) -> Result<(), CatalogError> {
-        let mut author = self.inner.author.lock().await;
+        let mut author = self.lock_author().await;
         let mut rows = self
             .inner
             .connection
@@ -812,7 +811,7 @@ impl Catalog {
         tracks: &[TrackId],
         placement: &Placement,
     ) -> Result<(), CatalogError> {
-        let mut author = self.inner.author.lock().await;
+        let mut author = self.lock_author().await;
         let mut rows = self.inner.connection.query(
             "SELECT p.track_id, p.position FROM track_tag_positions p
              WHERE p.tag_id = ?1 AND p.track_id IN (SELECT track_id FROM track_tag_associations WHERE tag_id = ?1)
@@ -912,41 +911,97 @@ impl Catalog {
         self.write(kinds).await.map(drop)
     }
 
-    /// Run `fill`, which fills this catalog in bulk (the first sync of a
-    /// library just joined), with the search index out: kept up to date, it
-    /// costs several times what the rest of registering a track does. It is
-    /// built once `fill` is done. Nothing may search meanwhile.
-    pub async fn fill_without_search_index<T>(
-        &self,
-        fill: impl Future<Output = T>,
-    ) -> Result<T, CatalogError> {
-        {
-            let _author = self.inner.author.lock().await;
-            schema::drop_search_index(&self.inner.connection).await?;
-        }
+    /// During the first sync, keep the log and primary projection current
+    /// on each page. The browsing views and search become available once
+    /// the fill has finished. The joining app activates the library then.
+    pub async fn fill_bulk<T>(&self, fill: impl Future<Output = T>) -> Result<T, CatalogError> {
+        let mut guard = {
+            let _author = self.lock_author().await;
+            let tx = self.inner.connection.unchecked_transaction().await?;
+            if !schema::is_bulk(&tx).await? {
+                schema::begin_bulk(&tx).await?;
+            }
+            tx.commit().await?;
+            let guard = BulkFillGuard {
+                catalog: self.clone(),
+                runtime: tokio::runtime::Handle::current(),
+                armed: true,
+            };
+            // A crash during the fill may lose its last pages, which the
+            // next sync pulls again; WAL keeps the file consistent.
+            set_synchronous(&self.inner.connection, "NORMAL").await?;
+            guard
+        };
         let filled = fill.await;
-        let _author = self.inner.author.lock().await;
-        schema::create_search_index(&self.inner.connection).await?;
+        let finish = self.spawn_bulk_finish(&guard.runtime);
+        guard.armed = false;
+        finish.await.map_err(|error| {
+            CatalogError::Corrupt(format!("bulk fill finalization failed: {error}"))
+        })??;
         Ok(filled)
     }
 
-    /// Empty the projected tables and replay the whole log into them (ADR
-    /// 0001, section 1). Used after schema changes; tests check that it
-    /// gives the same tables as applying operations one by one.
-    pub async fn rebuild(&self) -> Result<(), CatalogError> {
-        let _author = self.inner.author.lock().await;
+    async fn finish_bulk_locked(&self) -> Result<(), CatalogError> {
+        // The final commit syncs every page committed before it.
+        set_synchronous(&self.inner.connection, "FULL").await?;
         let tx = self.inner.connection.unchecked_transaction().await?;
-        let mut album_years = HashSet::new();
-        // Out while the tables are emptied and filled, built once at the end.
-        schema::drop_search_index(&tx).await?;
+        if schema::is_bulk(&tx).await? {
+            projection::finish_bulk(&tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    fn spawn_bulk_finish(
+        &self,
+        runtime: &tokio::runtime::Handle,
+    ) -> tokio::task::JoinHandle<Result<(), CatalogError>> {
+        let (tx, rx) = watch::channel(false);
+        {
+            let mut recovery = self
+                .inner
+                .bulk_recovery
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *recovery = Some(rx);
+        }
+        let catalog = self.clone();
+        runtime.spawn(async move {
+            let result = {
+                let _author = catalog.inner.author.lock().await;
+                catalog.finish_bulk_locked().await
+            };
+            {
+                let mut recovery = catalog
+                    .inner
+                    .bulk_recovery
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if recovery
+                    .as_ref()
+                    .is_some_and(|current| current.same_channel(&tx.subscribe()))
+                {
+                    *recovery = None;
+                }
+            }
+            let _ = tx.send(true);
+            result
+        })
+    }
+
+    /// Empty the projected tables and replay the whole log into them (ADR
+    /// 0001, section 1). Tests check equivalence with incremental apply.
+    pub async fn rebuild(&self) -> Result<(), CatalogError> {
+        let _author = self.lock_author().await;
+        let tx = self.inner.connection.unchecked_transaction().await?;
+        schema::begin_bulk(&tx).await?;
         for table in schema::PROJECTION_TABLES {
             tx.execute(&format!("DELETE FROM {table}"), ()).await?;
         }
         for operation in log::all(&tx).await? {
-            projection::apply(&tx, &operation, self.inner.device_id, &mut album_years).await?;
+            projection::apply(&tx, &operation, self.inner.device_id, None).await?;
         }
-        schema::create_search_index(&tx).await?;
-        projection::refresh_album_years(&tx, album_years).await?;
+        projection::finish_bulk(&tx).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -957,7 +1012,7 @@ impl Catalog {
     /// says when the library opens (ADR 0005).
     pub async fn set_downloading(&self, blobs: &[BlobId]) -> Result<(), CatalogError> {
         // Writes share the connection: one at a time.
-        let _author = self.inner.author.lock().await;
+        let _author = self.lock_author().await;
         let tx = self.inner.connection.unchecked_transaction().await?;
         tx.execute("DELETE FROM downloading", ()).await?;
         for chunk in blobs.chunks(400) {
@@ -982,7 +1037,7 @@ impl Catalog {
         downloading: bool,
     ) -> Result<(), CatalogError> {
         let id = blob.to_text();
-        let _author = self.inner.author.lock().await;
+        let _author = self.lock_author().await;
         let tx = self.inner.connection.unchecked_transaction().await?;
         if downloading {
             tx.execute(
@@ -1002,7 +1057,7 @@ impl Catalog {
 
     /// The files queued for download are these, when the library opens or reconciles.
     pub async fn set_pending_downloads(&self, blobs: &[BlobId]) -> Result<(), CatalogError> {
-        let _author = self.inner.author.lock().await;
+        let _author = self.lock_author().await;
         let tx = self.inner.connection.unchecked_transaction().await?;
         tx.execute("DELETE FROM pending_downloads", ()).await?;
         for chunk in blobs.chunks(400) {
@@ -1027,7 +1082,7 @@ impl Catalog {
         if blobs.is_empty() {
             return Ok(());
         }
-        let _author = self.inner.author.lock().await;
+        let _author = self.lock_author().await;
         let tx = self.inner.connection.unchecked_transaction().await?;
         for chunk in blobs.chunks(400) {
             let ids: Vec<String> = chunk.iter().map(|blob| blob.to_text()).collect();
@@ -1069,7 +1124,7 @@ impl Catalog {
         listens: bool,
     ) -> Result<Vec<Track>, CatalogError> {
         let query = query_sql::tracks_query(query, listens)?;
-        let connection = self.inner.readers.lease()?;
+        let connection = self.inner.readers.lease().await?;
         let mut rows = connection
             .query(&query.sql, params_from_iter(query.params))
             .await?;
@@ -1332,7 +1387,7 @@ impl Catalog {
     /// Record a clicked search item, drop entries whose entity no longer
     /// exists, and keep at most `SEARCH_HISTORY_LIMIT` newest rows.
     pub async fn record_search_history(&self, item: &SearchItem) -> Result<(), CatalogError> {
-        let _author = self.inner.author.lock().await;
+        let _author = self.lock_author().await;
         let tx = self.inner.connection.unchecked_transaction().await?;
         let prev: i64 = {
             let mut rows = tx
@@ -1383,7 +1438,7 @@ impl Catalog {
 
     /// Forget all search history on this device.
     pub async fn clear_search_history(&self) -> Result<(), CatalogError> {
-        let _author = self.inner.author.lock().await;
+        let _author = self.lock_author().await;
         self.inner
             .connection
             .execute("DELETE FROM search_history", ())
@@ -2026,7 +2081,27 @@ impl Catalog {
         key: DeviceKey,
         name: impl Into<String>,
     ) -> Result<(), CatalogError> {
-        let mut author = self.inner.author.lock().await;
+        let mut author = self.lock_author().await;
+        // Enforce lifetime device capacity so vector clocks never exceed MAX_DEVICES.
+        let mut count_rows = self
+            .inner
+            .connection
+            .query(
+                "SELECT COUNT(*), EXISTS(SELECT 1 FROM devices WHERE id = ?1) FROM devices",
+                [log::device_to_sql(device)],
+            )
+            .await?;
+        if let Some(row) = count_rows.next().await? {
+            let total = row.get::<i64>(0)? as usize;
+            let exists = row.get::<i64>(1)? != 0;
+            if !exists && total >= ops::MAX_DEVICES {
+                return Err(CatalogError::InvalidInput(format!(
+                    "library already has the maximum of {} device memberships",
+                    ops::MAX_DEVICES
+                )));
+            }
+        }
+        drop(count_rows);
         let mut kinds: Vec<OperationKind> = self
             .devices()
             .await?
@@ -2072,7 +2147,7 @@ impl Catalog {
         &self,
         secret: DiscoverySecret,
     ) -> Result<(), CatalogError> {
-        let mut author = self.inner.author.lock().await;
+        let mut author = self.lock_author().await;
         if let Some(existing) = self.discovery_secret().await? {
             return if existing == secret {
                 Ok(())
@@ -2158,7 +2233,7 @@ impl Catalog {
                 "Tag field/value mismatch".into(),
             ));
         }
-        let mut author = self.inner.author.lock().await;
+        let mut author = self.lock_author().await;
         let current = self
             .tag(tag)
             .await?
@@ -2252,7 +2327,10 @@ fn device_from_row(row: &turso::Row) -> Result<Device, CatalogError> {
 
 /// The connection for writes, and the pool for reads. (Also for `:memory:`:
 /// the connections of a database share its content.)
-async fn connect(path: &Path) -> Result<(Connection, Readers, toasty::Db), CatalogError> {
+async fn connect(
+    path: &Path,
+    bulk_recovery: BulkRecovery,
+) -> Result<(Connection, Readers, toasty::Db), CatalogError> {
     let path = path
         .to_str()
         .ok_or_else(|| CatalogError::Database(format!("not a UTF-8 path: {}", path.display())))?;
@@ -2266,7 +2344,14 @@ async fn connect(path: &Path) -> Result<(Connection, Readers, toasty::Db), Catal
     let reader = database.connect()?;
     reader.busy_timeout(BUSY_TIMEOUT)?;
     let models = schema::attach(Arc::new(reader)).await?;
-    Ok((writer, Readers::new(database), models))
+    Ok((writer, Readers::new(database, bulk_recovery), models))
+}
+
+async fn set_synchronous(connection: &Connection, mode: &str) -> Result<(), CatalogError> {
+    connection
+        .execute(&format!("PRAGMA synchronous = {mode}"), ())
+        .await?;
+    Ok(())
 }
 
 /// This copy's device, from its membership.
@@ -2303,8 +2388,7 @@ async fn check_live_targets(
         OperationKind::SetTrackField { track, .. }
         | OperationKind::ClearTrackField { track, .. }
         | OperationKind::DeleteTrack { track }
-        | OperationKind::RecordListen { track, .. }
-        | OperationKind::RecordListeningTime { track, .. } => (Some(*track), None),
+        | OperationKind::RecordPlay { track, .. } => (Some(*track), None),
         OperationKind::SetTagField { tag, .. }
         | OperationKind::ClearTagField { tag, .. }
         | OperationKind::RenameTag { tag, .. }
