@@ -3,7 +3,6 @@ import { Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView,
 import { Text } from "./Text";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import SharedIcon from "./SharedIcon";
 import { makeStyles } from "./theme";
 
 /** The sheet's side margin: its pages have the rest of the screen's width. */
@@ -90,28 +89,6 @@ export function SheetTitle({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** The title of a page of the sheet, beside the button back to the page before. */
-export function SheetBack({ title, onBack }: { title: string; onBack: () => void }) {
-  const styles = useStyles();
-  return (
-    <View style={styles.backRow}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`Back from ${title}`}
-        onPress={onBack}
-        style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
-      >
-        <View style={{ transform: [{ rotate: "180deg" }] }}>
-          <SharedIcon name="chevron" size={18} />
-        </View>
-      </Pressable>
-      <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, styles.backTitle]}>
-        {title}
-      </Text>
-    </View>
-  );
-}
-
 const useStyles = makeStyles((colors) => ({
   fill: { flex: 1 },
   dim: { flex: 1, backgroundColor: colors.scrim },
@@ -128,8 +105,4 @@ const useStyles = makeStyles((colors) => ({
   pageFixed: { flex: 1 },
   grab: { alignSelf: "center", backgroundColor: colors.lineStrong, borderRadius: 2, height: 4, marginBottom: 10, width: 34 },
   title: { color: colors.text, fontSize: 16, fontWeight: "700", marginBottom: 6 },
-  backRow: { alignItems: "center", flexDirection: "row", gap: 2, marginBottom: 6 },
-  backButton: { alignItems: "center", height: 44, justifyContent: "center", marginLeft: -10, width: 44 },
-  backTitle: { flex: 1, marginBottom: 0 },
-  pressed: { opacity: 0.6 },
 }));

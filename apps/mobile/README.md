@@ -74,8 +74,7 @@ apps/mobile/
       SearchResultRow.tsx # A search result's row, shared by Search and Add music
       albumGrid.ts        # The size of an album's cover in the grid, which the tag tiles share
       Downloads.tsx       # A file's and a collection's download marks, the downloads' button and sheet
-      Sheet.tsx           # The sheet frame the downloads and new tag sheets share
-      TagSheets.tsx       # The new tag sheet's text page
+      Sheet.tsx           # The downloads sheet frame and keyboard height hook
       SharedIcon.tsx
       theme.ts            # The desktop's light and dark colors and its fonts; Settings picks the theme, or the system's appearance
       Text.tsx            # Text and TextInput in IBM Plex Sans: every text of the app uses these

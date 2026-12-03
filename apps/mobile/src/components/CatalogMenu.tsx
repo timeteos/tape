@@ -2,6 +2,7 @@ import * as Haptics from "expo-haptics";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Keyboard,
   Platform,
   Pressable,
   ScrollView,
@@ -13,7 +14,7 @@ import Animated, { FadeIn } from "react-native-reanimated";
 
 import type { CatalogPageTarget } from "./CatalogPage";
 import { act, Icon } from "./Downloads";
-import { Item, PopupMenu, Separator, usePopupMenuStyles } from "./PopupMenu";
+import { Item, PopupMenu, Separator, usePopupMenuStyles, type PopupAnchor } from "./PopupMenu";
 import SharedIcon from "./SharedIcon";
 import { Text, TextInput } from "./Text";
 import { makeStyles, useColors } from "./theme";
@@ -467,6 +468,53 @@ function Tags({
   );
 }
 
+/**
+ * The popup card that creates a tag by name: the same text page as
+ * `CatalogMenu`'s New tag, anchored to the button that opened it.
+ */
+export function NewTagMenu({
+  anchor,
+  onClose,
+  onSubmit,
+}: {
+  anchor: PopupAnchor | null;
+  onClose: () => void;
+  onSubmit: (name: string) => void;
+}) {
+  const [openId, setOpenId] = useState(0);
+  const [prevAnchor, setPrevAnchor] = useState<PopupAnchor | null>(null);
+  if (anchor !== prevAnchor) {
+    setPrevAnchor(anchor);
+    if (anchor != null) setOpenId((n) => n + 1);
+  }
+  const close = () => {
+    Keyboard.dismiss();
+    onClose();
+  };
+  return (
+    <PopupMenu
+      anchor={anchor}
+      align="right"
+      cardKey={String(openId)}
+      keyboardMinHeight={MIN_FORM_HEIGHT}
+      onClose={close}
+    >
+      <TextPage
+        title="New tag"
+        placeholder="Tag name"
+        submitLabel="Create"
+        maxLength={MAX_TAG_NAME_CHARS}
+        normalize={normalizeTagName}
+        onBack={null}
+        onSubmit={(name) => {
+          close();
+          onSubmit(name);
+        }}
+      />
+    </PopupMenu>
+  );
+}
+
 /** A new tag's name; the tag is made with the track or the album in it. */
 function NewTag({ subject, onBack }: { subject: MenuSubject; onBack: () => void }) {
   return (
@@ -507,7 +555,7 @@ function TextPage({
   submitLabel: string;
   maxLength: number;
   normalize: (text: string) => string;
-  onBack: () => void;
+  onBack: (() => void) | null;
   onSubmit: (text: string) => void;
 }) {
   const rowStyles = usePopupMenuStyles();
