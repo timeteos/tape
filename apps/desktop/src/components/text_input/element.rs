@@ -121,12 +121,12 @@ impl Element for TextElement {
 
         // Scroll just enough for the cursor to show.
         let width = bounds.size.width;
-        let cursor_x = if content.is_empty() {
-            px(0.)
-        } else {
-            line.x_for_index(cursor)
+        let cursor_x = match (content.is_empty(), input.centered) {
+            (true, true) => line.width / 2.,
+            (true, false) => px(0.),
+            (false, _) => line.x_for_index(cursor),
         };
-        let mut scroll_x = input.scroll_x;
+        let mut scroll_x = input.scroll_x.max(px(0.));
         if cursor_x - scroll_x > width - px(2.) {
             scroll_x = cursor_x - width + px(2.);
         }
@@ -134,7 +134,12 @@ impl Element for TextElement {
             scroll_x = cursor_x;
         }
         if line.width <= width || content.is_empty() {
-            scroll_x = px(0.);
+            // A negative scroll shifts a centered line right.
+            scroll_x = if input.centered {
+                -((width - line.width) / 2.).max(px(0.))
+            } else {
+                px(0.)
+            };
         }
         let left = bounds.left() - scroll_x;
 

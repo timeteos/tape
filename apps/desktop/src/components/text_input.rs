@@ -21,12 +21,13 @@ use gpui::{
     MouseButton, Pixels, Point, ShapedLine, SharedString, UTF16Selection, Window, point, px, rems,
 };
 
-pub(crate) use self::actions::bind_keys;
+pub(crate) use self::actions::{Backspace, Delete, bind_keys};
 use self::actions::{CONTEXT, CONTEXT_KEEPING_ARROWS};
 use self::element::TextElement;
 use self::history::{History, Snapshot};
+use crate::assets::MONO_FONT_FAMILY;
 use crate::components::primary_selection;
-use crate::components::ui::h_flex;
+use crate::components::ui::{h_flex, mono};
 use crate::components::words::plain_word_char;
 use crate::theme::{BASE_REM_SIZE, Theme, theme};
 
@@ -49,11 +50,15 @@ pub(crate) struct TextInput {
     /// box shows only on hover and focus.
     bare: Option<(f32, InputColor, gpui::FontWeight)>,
     /// How far the line is scrolled left, so the cursor stays visible.
+    /// Negative while a centered line fits and is shifted right.
     scroll_x: Pixels,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     max_chars: Option<usize>,
+    monospace_columns: Option<usize>,
+    /// Centers the line (or placeholder) while it fits the field.
+    centered: bool,
     history: History,
     /// Up and down are not this input's (macOS: home and end).
     keeps_arrows: bool,
@@ -79,6 +84,8 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
             max_chars: None,
+            monospace_columns: None,
+            centered: false,
             history: History::default(),
             keeps_arrows: false,
         }
@@ -87,6 +94,18 @@ impl TextInput {
     /// Typing or pasting stops at `max` characters.
     pub(crate) fn with_max_chars(mut self, max: usize) -> Self {
         self.max_chars = Some(max);
+        self
+    }
+
+    /// Sizes the field to a number of monospace characters without limiting input.
+    pub(crate) fn with_monospace_columns(mut self, columns: usize) -> Self {
+        self.monospace_columns = Some(columns);
+        self
+    }
+
+    /// Centers the text and placeholder while they fit the field.
+    pub(crate) fn centered(mut self) -> Self {
+        self.centered = true;
         self
     }
 
@@ -265,6 +284,18 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Removes the final character and leaves the cursor at the end.
+    pub(crate) fn delete_last_character(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let end = self.content.len();
+        self.edit(
+            Some(self.previous_boundary(end)..end),
+            "",
+            false,
+            window,
+            cx,
+        );
+    }
+
     fn offset_from_utf16(&self, offset: usize) -> usize {
         let mut utf8_offset = 0;
         let mut utf16_count = 0;
@@ -374,6 +405,7 @@ impl EntityInputHandler for TextInput {
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.marked_range.take().is_some() {
             self.history.end_composition(&self.content);
+            cx.emit(Edited);
         }
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -497,10 +529,30 @@ impl Render for TextInput {
                 gpui::FontWeight::NORMAL,
             ));
         let line_height = window.rem_size() * ((size + 5.) / BASE_REM_SIZE.as_f32());
+        let horizontal_padding = px(8.);
         h_flex()
-            .w_full()
+            .map(|input| {
+                if let Some(columns) = self.monospace_columns {
+                    let text_system = window.text_system();
+                    let font = gpui::Font {
+                        weight,
+                        ..gpui::font(MONO_FONT_FAMILY)
+                    };
+                    let font_id = text_system.resolve_font(&font);
+                    let font_size = window.rem_size() * (size / 16.);
+                    let advance = text_system
+                        .advance(font_id, font_size, '0')
+                        .map_or(font_size, |advance| advance.width);
+                    // Two one-pixel borders and two pixels for the caret.
+                    let width =
+                        (advance * columns as f32).ceil() + horizontal_padding * 2. + px(4.);
+                    mono(input).w(width)
+                } else {
+                    input.w_full()
+                }
+            })
             .h(line_height + px(12.))
-            .px(px(8.))
+            .px(horizontal_padding)
             .key_context(if self.keeps_arrows {
                 CONTEXT_KEEPING_ARROWS
             } else {

@@ -1,12 +1,20 @@
 import { type ComponentRef, useRef, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, View } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { Text, TextInput } from "@/src/components/Text";
 import SharedIcon from "@/src/components/SharedIcon";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { tapeMobileClient } from "@/src/tape/client";
 import type { SetupActivityDto, SetupErrorDto } from "@/src/tape/types";
 import { errorMessage, useAppSnapshot } from "@/src/tape/useAppSnapshot";
-import { makeStyles, useColors } from "@/src/components/theme";
+import { fonts, makeStyles, useColors } from "@/src/components/theme";
+
+const CODE_BLOCK_LENGTH = 4;
+const CODE_FONT_SIZE = 20;
+const CODE_PADDING = 4;
+const CODE_BORDER = 1;
+const CODE_CARET_SPACE = 2;
+// IBM Plex Mono advances by 600 units per 1000-unit em.
+const CODE_GLYPH_WIDTH = 0.6;
 
 /** "4 000" style grouping is locale work Hermes may lack: group by hand. */
 const grouped = (count: number) => String(count).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -36,10 +44,13 @@ export default function SetupScreen() {
   const colors = useColors();
   const styles = useStyles();
   const insets = useSafeAreaInsets();
+  const { fontScale } = useWindowDimensions();
+  const codeBoxWidth = Math.ceil(CODE_FONT_SIZE * fontScale * CODE_GLYPH_WIDTH * CODE_BLOCK_LENGTH)
+    + 2 * (CODE_PADDING + CODE_BORDER) + CODE_CARET_SPACE;
   const [blocks, setBlocks] = useState(["", "", ""]);
   const inputs = useRef<(ComponentRef<typeof TextInput> | null)[]>([]);
   const code = blocks.join("");
-  const codeComplete = blocks.every((block) => block.length === 4);
+  const codeComplete = blocks.every((block) => block.length === CODE_BLOCK_LENGTH);
 
   const [error, setError] = useState<SetupErrorDto | null>(null);
   const [dismissed, setDismissed] = useState(false);
@@ -75,19 +86,19 @@ export default function SetupScreen() {
   const wrongCode = shownNotice?.wrongCode ?? false;
 
   const updateBlock = (index: number, text: string) => {
-    const value = text.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, (3 - index) * 4);
+    const value = text.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, (3 - index) * CODE_BLOCK_LENGTH);
     if (error != null) setError(null);
     if (pushedNotice != null && !dismissed) setDismissed(true);
     setBlocks((previous) => {
       const next = [...previous];
-      next[index] = value.slice(0, 4);
-      for (let offset = 4; offset < value.length; offset += 4) {
-        next[index + offset / 4] = value.slice(offset, offset + 4);
+      next[index] = value.slice(0, CODE_BLOCK_LENGTH);
+      for (let offset = CODE_BLOCK_LENGTH; offset < value.length; offset += CODE_BLOCK_LENGTH) {
+        next[index + offset / CODE_BLOCK_LENGTH] = value.slice(offset, offset + CODE_BLOCK_LENGTH);
       }
       return next;
     });
-    if (value.length >= 4 && index < 2) {
-      inputs.current[Math.min(index + Math.floor(value.length / 4), 2)]?.focus();
+    if (value.length >= CODE_BLOCK_LENGTH && index < 2) {
+      inputs.current[Math.min(index + Math.floor(value.length / CODE_BLOCK_LENGTH), 2)]?.focus();
     }
   };
 
@@ -145,13 +156,19 @@ export default function SetupScreen() {
                 autoCapitalize="characters" autoCorrect={false} spellCheck={false}
                 value={block} onChangeText={(text) => updateBlock(index, text)}
                 onKeyPress={({ nativeEvent }) => {
-                  if (nativeEvent.key === "Backspace" && !block && index > 0) inputs.current[index - 1]?.focus();
+                  if (nativeEvent.key !== "Backspace" || block || index === 0) return;
+                  const previous = index - 1;
+                  const shortened = blocks[previous].slice(0, -1);
+                  updateBlock(previous, shortened);
+                  inputs.current[previous]?.focus();
+                  inputs.current[previous]?.setSelection?.(shortened.length, shortened.length);
                 }}
                 returnKeyType={index === 2 ? "go" : "next"} submitBehavior="submit"
                 onSubmitEditing={() => { if (index < 2) inputs.current[index + 1]?.focus(); else join(); }}
-                style={[styles.input, wrongCode && styles.inputError]} />
+                style={[styles.input, { width: codeBoxWidth }, wrongCode && styles.inputError]} />
             ))}
           </View>
+          <Text style={styles.codeHelp}>It’s Crockford Base32, a human-friendly Base32 encoding that accepts O as 0 and I or L as 1.</Text>
           <Pressable accessibilityRole="button" accessibilityLabel="Join library" onPress={join} disabled={!codeComplete}
             accessibilityState={{ disabled: !codeComplete }}
             style={[styles.button, !codeComplete && styles.disabled]}>
@@ -182,8 +199,19 @@ const useStyles = makeStyles((colors) => ({
   activity: { alignItems: "center", gap: 16 },
   track: { alignSelf: "stretch", backgroundColor: colors.raised, borderRadius: 4, height: 8, overflow: "hidden" },
   fill: { backgroundColor: colors.accent, height: 8 },
-  codeBlocks: { flexDirection: "row", gap: 10 },
-  input: { flex: 1, minWidth: 0, textAlign: "center", color: colors.text, borderWidth: 1, borderColor: colors.muted, borderRadius: 8, paddingVertical: 14, paddingHorizontal: 4, fontSize: 20 },
+  codeBlocks: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  input: {
+    textAlign: "center",
+    color: colors.text,
+    borderWidth: CODE_BORDER,
+    borderColor: colors.muted,
+    borderRadius: 8,
+    paddingVertical: 14,
+    paddingHorizontal: CODE_PADDING,
+    fontFamily: Platform.OS === "web" ? "monospace" : fonts.mono,
+    fontSize: CODE_FONT_SIZE,
+  },
+  codeHelp: { color: colors.secondary, fontSize: 14 },
   inputError: { borderColor: colors.error },
   button: { backgroundColor: colors.accent, padding: 16, borderRadius: 8, alignItems: "center" },
   disabled: { opacity: 0.5 },

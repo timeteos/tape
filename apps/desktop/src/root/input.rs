@@ -5,6 +5,7 @@ use tape_app::{DeviceSettingsChange, TapeMode};
 
 use super::overlays::{LibraryOnboarding, Overlay};
 use super::{ProgressInteractionState, Surface, TapeRoot};
+use crate::components::library_onboarding_modal::pairing_code;
 use crate::{OpenSearch, ToggleFilters, TogglePlayback, ToggleTracklist};
 
 impl TapeRoot {
@@ -27,9 +28,9 @@ impl TapeRoot {
                 let name = input.read(cx).text().to_owned();
                 self.submit_create_library(&name);
             }
-            ("enter", Some(Overlay::LibraryOnboarding(LibraryOnboarding::Join { input, .. }))) => {
-                let code = input.read(cx).text().to_owned();
-                self.submit_join_library(&code);
+            ("enter", Some(Overlay::LibraryOnboarding(LibraryOnboarding::Join { inputs, .. }))) => {
+                let code = pairing_code(inputs, cx);
+                self.submit_join_library(code);
             }
             _ => return,
         }

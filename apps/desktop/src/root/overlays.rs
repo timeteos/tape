@@ -65,10 +65,10 @@ pub(crate) struct NewTag {
 pub(crate) enum LibraryOnboarding {
     /// The library's name.
     Create(Entity<TextInput>),
-    /// The pairing code; the subscription keeps it well formed.
+    /// The pairing code; the subscriptions distribute input across the three blocks.
     Join {
-        input: Entity<TextInput>,
-        _subscription: Subscription,
+        inputs: [Entity<TextInput>; 3],
+        _subscriptions: [Subscription; 3],
     },
     Import,
 }
@@ -207,9 +207,12 @@ impl TapeRoot {
         let handle = match self.overlays.last() {
             Some(Overlay::Search(search)) => search.input.read(cx).focus_handle(cx),
             Some(Overlay::NewTag(tag)) => tag.input.read(cx).focus_handle(cx),
-            Some(Overlay::LibraryOnboarding(
-                LibraryOnboarding::Create(input) | LibraryOnboarding::Join { input, .. },
-            )) => input.read(cx).focus_handle(cx),
+            Some(Overlay::LibraryOnboarding(LibraryOnboarding::Create(input))) => {
+                input.read(cx).focus_handle(cx)
+            }
+            Some(Overlay::LibraryOnboarding(LibraryOnboarding::Join { inputs, .. })) => {
+                inputs[0].read(cx).focus_handle(cx)
+            }
             Some(Overlay::Care(care)) => care.focus_handle.clone(),
             _ => self.focus_handle.clone(),
         };

@@ -2,7 +2,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, ElementId, Entity, PathPromptOptions, SharedString, Window, div, px,
+    AnyElement, App, Context, ElementId, Entity, Focusable, PathPromptOptions, SharedString,
+    Window, div, px,
 };
 
 use tape_app::{
@@ -10,8 +11,10 @@ use tape_app::{
     OnboardingCommand,
 };
 
+use tape_network::pairing_code::DEFAULT_LENGTH;
+
 use crate::components::selectable_text::selectable_text;
-use crate::components::text_input::{Edited, TextInput};
+use crate::components::text_input::{Backspace, Delete, Edited, TextInput};
 use crate::components::ui::{
     OnClick, card, dialog_footer, dialog_header, h_flex, icon, modal_layer, primary_button,
     secondary_button, v_flex,
@@ -21,8 +24,46 @@ use crate::root::overlays::{LibraryOnboarding, Overlay};
 use crate::root::{ImportState, LibraryOnboardingModal, TapeRoot};
 use crate::theme::theme;
 
-/// The longest pairing code.
-const JOIN_CODE_LIMIT: usize = 16;
+const CODE_BLOCK_LENGTH: usize = 4;
+
+pub(crate) fn pairing_code(inputs: &[Entity<TextInput>; 3], cx: &App) -> Option<String> {
+    let mut code = String::with_capacity(DEFAULT_LENGTH);
+    for input in inputs {
+        let input = input.read(cx);
+        if input.is_composing() || input.text().len() != CODE_BLOCK_LENGTH {
+            return None;
+        }
+        code.push_str(input.text());
+    }
+    Some(code)
+}
+
+fn pairing_code_block(
+    input: &Entity<TextInput>,
+    previous: Option<&Entity<TextInput>>,
+) -> impl IntoElement {
+    let block = div().flex_none().child(input.clone());
+    if let Some(previous) = previous {
+        let current = input.clone();
+        let previous = previous.clone();
+        let delete_previous = move |window: &mut Window, cx: &mut App| {
+            let field = current.read(cx);
+            if field.text().is_empty() && !field.is_composing() {
+                cx.stop_propagation();
+                previous.read(cx).focus_handle(cx).focus(window, cx);
+                previous.update(cx, |input, cx| input.delete_last_character(window, cx));
+            }
+        };
+        block
+            .capture_action({
+                let delete_previous = delete_previous.clone();
+                move |_: &Backspace, window, cx| delete_previous(window, cx)
+            })
+            .capture_action(move |_: &Delete, window, cx| delete_previous(window, cx))
+    } else {
+        block
+    }
+}
 
 impl TapeRoot {
     pub(crate) fn open_library_onboarding_modal(
@@ -41,33 +82,23 @@ impl TapeRoot {
             LibraryOnboardingModal::JoinLibrary => {
                 self.local_error = None;
                 self.status_view.last_error = None;
-                let input = cx.new(|cx| {
-                    let mut input = TextInput::new("", cx);
-                    input.set_placeholder("XXXX-XXXX-XXXX");
-                    input
+                let inputs = std::array::from_fn(|_| {
+                    cx.new(|cx| {
+                        let mut input = TextInput::new("", cx)
+                            .with_monospace_columns(CODE_BLOCK_LENGTH)
+                            .centered();
+                        input.set_placeholder("XXXX");
+                        input
+                    })
                 });
-                // A code is upper case letters, digits and dashes.
-                let subscription =
-                    cx.subscribe(&input, |this, input: Entity<TextInput>, _: &Edited, cx| {
-                        let text = input.read(cx).text();
-                        let code: String = text
-                            .chars()
-                            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-                            .take(JOIN_CODE_LIMIT)
-                            .map(|c| c.to_ascii_uppercase())
-                            .collect();
-                        if code != text {
-                            input.update(cx, |input, cx| input.set_text(code, cx));
-                        }
-                        if this.local_error.is_some() || this.status_view.last_error.is_some() {
-                            this.local_error = None;
-                            this.status_view.last_error = None;
-                            cx.notify();
-                        }
-                    });
+                let subscriptions = inputs.each_ref().map(|input| {
+                    cx.subscribe_in(input, window, |this, input, _: &Edited, window, cx| {
+                        this.edit_pairing_code(input, window, cx);
+                    })
+                });
                 LibraryOnboarding::Join {
-                    input,
-                    _subscription: subscription,
+                    inputs,
+                    _subscriptions: subscriptions,
                 }
             }
             LibraryOnboardingModal::ImportMusic => LibraryOnboarding::Import,
@@ -75,15 +106,63 @@ impl TapeRoot {
         self.open_overlay(Overlay::LibraryOnboarding(onboarding), window, cx);
     }
 
-    pub(crate) fn submit_join_library(&mut self, code: &str) {
+    fn edit_pairing_code(
+        &mut self,
+        input: &Entity<TextInput>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Overlay::LibraryOnboarding(LibraryOnboarding::Join { inputs, .. })) =
+            self.overlays.last()
+        else {
+            return;
+        };
+        let Some(index) = inputs.iter().position(|block| block == input) else {
+            return;
+        };
+        let field = input.read(cx);
+        if field.is_composing() {
+            cx.notify();
+            return;
+        }
+
+        let advance = field.focus_handle(cx).is_focused(window);
+        let code: String = field
+            .text()
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take((inputs.len() - index) * CODE_BLOCK_LENGTH)
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        let mut remaining = code.as_str();
+        for block in &inputs[index..] {
+            let (text, rest) = remaining.split_at(remaining.len().min(CODE_BLOCK_LENGTH));
+            if block.read(cx).text() != text {
+                block.update(cx, |block, cx| block.set_text(text.to_owned(), cx));
+            }
+            if rest.is_empty() {
+                break;
+            }
+            remaining = rest;
+        }
+        if advance && code.len() >= CODE_BLOCK_LENGTH {
+            let next = (index + code.len() / CODE_BLOCK_LENGTH).min(inputs.len() - 1);
+            inputs[next].read(cx).focus_handle(cx).focus(window, cx);
+        }
+
+        self.local_error = None;
+        self.status_view.last_error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn submit_join_library(&mut self, code: Option<String>) {
         if self.joining != JoiningViewModel::Idle {
             return;
         }
-        let code = code.trim().to_owned();
-        if code.is_empty() {
-            self.local_error = Some("Type the code shown on the other device.".to_owned());
+        let Some(code) = code else {
+            self.local_error = Some("Type all 12 characters shown on the other device.".to_owned());
             return;
-        }
+        };
         self.dispatch_onboarding(OnboardingCommand::JoinLibrary { code });
     }
 
@@ -156,46 +235,55 @@ impl TapeRoot {
                     ],
                 )
             }
-            LibraryOnboarding::Join { input, .. } => {
-                let input = input.clone();
+            LibraryOnboarding::Join { inputs, .. } => {
+                let code = pairing_code(inputs, cx);
                 let idle = self.joining == JoiningViewModel::Idle;
-                let submit: Option<OnClick> = idle.then(|| -> OnClick {
-                    Box::new(cx.listener({
-                        let input = input.clone();
-                        move |this, _, _, cx| {
-                            let code = input.read(cx).text().to_owned();
-                            this.submit_join_library(&code);
-                            cx.notify();
-                        }
+                let submit: Option<OnClick> = code.filter(|_| idle).map(|code| -> OnClick {
+                    Box::new(cx.listener(move |this, _, _, cx| {
+                        this.submit_join_library(Some(code.clone()));
+                        cx.notify();
                     }))
                 });
                 let notice = idle
                     .then(|| self.onboarding_error_notice("Incomplete pairing code"))
                     .flatten();
+                let fields =
+                    h_flex()
+                        .justify_center()
+                        .gap_2()
+                        .children(inputs.iter().enumerate().map(|(index, input)| {
+                            let previous = index.checked_sub(1).map(|index| &inputs[index]);
+                            pairing_code_block(input, previous)
+                        }));
                 (
-                        "Join a library",
-                        v_flex()
-                            .gap_3()
-                            .child(div().text_color(t.text_muted).child(selectable_text(
-                                "join-library-help",
-                                "On a device that has the library, open the library info and choose \
-                                 \"Add a device\", then type the code it shows. Both devices must be on \
-                                 the same network.",
-                            )))
-                            .child(input)
-                            .when_some(notice, |this, notice| {
-                                this.child(error_note(notice.title, notice.detail))
-                            })
-                            .into_any_element(),
-                        vec![
-                            cancel(),
-                            primary_button(
-                                "confirm-join-library",
-                                if submit.is_some() { "Join" } else { "Joining…" },
-                                submit,
-                            ),
-                        ],
-                    )
+                    "Join a library",
+                    v_flex()
+                        .gap_3()
+                        .text_sm()
+                        .text_color(t.text_muted)
+                        .child(selectable_text(
+                            "join-library-help",
+                            "Enter the code from Library Info → Add a device on a device with the \
+                             library. Both devices must be on the same network.",
+                        ))
+                        .child(fields)
+                        .child(div().text_center().child(selectable_text(
+                            "join-library-encoding",
+                            "The code uses Crockford Base32, which accepts O as 0 and I or L as 1.",
+                        )))
+                        .when_some(notice, |this, notice| {
+                            this.child(error_note(notice.title, notice.detail))
+                        })
+                        .into_any_element(),
+                    vec![
+                        cancel(),
+                        primary_button(
+                            "confirm-join-library",
+                            if idle { "Join" } else { "Joining…" },
+                            submit,
+                        ),
+                    ],
+                )
             }
             LibraryOnboarding::Import => {
                 let (body, buttons) = self.render_import_music_modal_body(cx, cancel);
