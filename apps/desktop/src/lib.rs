@@ -70,9 +70,6 @@ actions!(
         CancelEdit,
         FocusNextField,
         FocusPreviousField,
-        CareOpen,
-        CareNext,
-        CarePrevious,
     ]
 );
 
@@ -122,9 +119,6 @@ pub fn run(
                 // The selected tag's header, inside "Tape".
                 KeyBinding::new("escape", CancelEdit, Some("TapeTagHeader")),
                 KeyBinding::new("enter", SaveEdit, Some("TapeTagHeader")),
-                KeyBinding::new("enter", CareOpen, Some("TapeCare")),
-                KeyBinding::new("down", CareNext, Some("TapeCare")),
-                KeyBinding::new("up", CarePrevious, Some("TapeCare")),
             ]);
             components::text_input::bind_keys(cx);
             components::selectable_text::bind_keys(cx);

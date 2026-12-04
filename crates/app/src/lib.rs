@@ -14,13 +14,13 @@ mod metadata;
 mod notifications;
 #[cfg(feature = "online-lookup")]
 pub use metadata::{
-    AlbumYearCandidate, CoverCandidate, ReleaseTrack, ReleaseTracklist, TrackOrderAssignment,
-    TrackOrderCandidate, TrackOrderResolution, match_release_tracklist,
-    resolve_tracklist_candidates,
+    AlbumYearCandidate, COVER_SOURCES, CoverCandidate, CoverSearchEvent, CoverSearchSummary,
+    CoverSource, ReleaseTrack, ReleaseTracklist, TrackOrderAssignment, TrackOrderCandidate,
+    TrackOrderResolution, match_release_tracklist, resolve_tracklist_candidates,
 };
 pub use metadata::{
-    CareReport, CoverDetails, EditResult, Finding, FindingKind, Track, TrackDetails, TrackEdit,
-    TrackField, TrackValue,
+    CareReport, CoverDetails, EditResult, Finding, FindingKind, Fix, FixInput, MIN_COVER_SIDE,
+    Track, TrackDetails, TrackEdit, TrackField, TrackValue,
 };
 mod playback;
 mod projection;

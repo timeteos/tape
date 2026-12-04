@@ -51,7 +51,7 @@ pub(crate) struct MetadataEditor {
     /// Bulk: the user's choice of giving a new cover only to the tracks
     /// without one (`draft::only_missing`). Kept across reloads.
     cover_only_missing: Option<bool>,
-    /// "Find online…": the candidates replace the form.
+    /// The cover screen, opened by the cover's "Edit": it replaces the form.
     pub(crate) covers: Option<CoverSearch>,
     year_lookup: Option<YearLookup>,
     phase: Phase,
@@ -76,14 +76,12 @@ pub(crate) enum EditorOrigin {
         source: ArtistRenameOrigin,
     },
     /// A Library care finding (its key), marked done once saved.
-    Care(String),
     CareYear(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ArtistRenameOrigin {
     Detail { id: ArtistId, in_panel: bool },
-    Care(String),
 }
 
 enum YearLookup {
@@ -752,12 +750,7 @@ impl TapeRoot {
                     self.dispatch(AppCommand::Catalog(CatalogCommand::ClosePage));
                 }
             }
-            EditorOrigin::Care(key)
-            | EditorOrigin::CareYear(key)
-            | EditorOrigin::Artist {
-                source: ArtistRenameOrigin::Care(key),
-                ..
-            } => self.care_resolve(&key, window, cx),
+            EditorOrigin::CareYear(key) => self.care_resolve(&key, window, cx),
             // The edit can move the rows selected: the selection is of rows.
             EditorOrigin::Library => self.clear_selection(),
             EditorOrigin::Album { in_panel: true, .. } => {}
@@ -804,6 +797,8 @@ impl TapeRoot {
                     path,
                     source: None,
                 };
+                // Chosen from the cover screen, it is done.
+                editor.covers = None;
                 cx.notify();
             }
         });
@@ -820,20 +815,37 @@ impl TapeRoot {
     /// Searches covers online for the draft `target` (`None`: the
     /// album-wide one).
     fn open_editor_cover_search(&mut self, target: Option<usize>, cx: &mut Context<Self>) {
-        let album = self.editor_text(TrackField::Album, cx);
+        // Without an album or an artist the search reports it; a local file
+        // can still be chosen.
+        let album = self.editor_text(TrackField::Album, cx).unwrap_or_default();
         let artist = self
             .editor_text(TrackField::AlbumArtist, cx)
-            .or_else(|| self.editor_text(TrackField::Artist, cx));
-        let (Some(album), Some(artist)) = (album, artist) else {
-            return;
-        };
+            .or_else(|| self.editor_text(TrackField::Artist, cx))
+            .unwrap_or_default();
         self.ui_generation += 1;
         let search_id = self.ui_generation;
-        if let Some(editor) = self.editor_mut() {
-            editor.cover_target = target;
-            editor.covers = Some(CoverSearch::new(search_id, artist, album));
-        }
-        self.search_covers(SearchOwner::Editor, cx);
+        let Some(editor) = self.editor_mut() else {
+            return;
+        };
+        editor.cover_target = target;
+        // The tracks the cover is for: a disc's, or all.
+        let disc = target.and_then(|index| editor.disc_covers.get(index).map(|d| d.disc));
+        let tracks: Vec<_> = editor
+            .loaded
+            .iter()
+            .flatten()
+            .filter(|d| disc.is_none_or(|disc| d.track.disc_number == disc))
+            .collect();
+        let current = tracks.iter().find_map(|d| d.track.cover_art);
+        let search = CoverSearch::new(
+            search_id,
+            artist,
+            album,
+            tracks.len(),
+            tracks.iter().find_map(|d| d.artwork_path.clone()),
+            current.is_some(),
+        );
+        self.start_cover_search(SearchOwner::Editor, search, current, cx);
         cx.notify();
     }
 }

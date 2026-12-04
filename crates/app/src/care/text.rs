@@ -1,154 +1,47 @@
-//! Album patterns and track-number affixes, with one patch per affected title.
-use super::{F, Finding, FindingKind, Track, TrackEdit, V, fold};
+//! Text helpers shared by the checks.
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-pub(super) fn check_album(tracks: &[&Track], findings: &mut Vec<Finding>) {
-    let shared = shared_phrase(tracks);
-    for track in tracks {
-        let mut reason = Vec::new();
-        let mut parsed = number_affix(&track.title, track.track_number);
-        let mut title = parsed
-            .as_ref()
-            .map_or_else(|| track.title.clone(), |(title, _)| title.clone());
-        if let Some(phrase) = &shared {
-            if let Some(cleaned) = remove_matching_phrase(&title, phrase) {
-                title = cleaned;
-                reason.push("Title contains a phrase shared by the album");
-            } else if let Some(cleaned) = remove_matching_phrase(&track.title, phrase) {
-                // The stripped number was part of the shared phrase.
-                title = cleaned;
-                parsed = None;
-                reason.push("Title contains a phrase shared by the album");
-            }
-        }
-        let mut number = parsed.map(|(_, position)| position);
-        let before_credits = title.clone();
-        for credit in [
-            Some(track.artist.as_str()),
-            track.album_artist.as_deref(),
-            track.album.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if let Some(cleaned) = remove_matching_phrase(&title, &fold(credit)) {
-                title = cleaned;
-            }
-        }
-        if title != before_credits {
-            reason.push("Title contains a metadata credit");
-        }
-        if number.is_none()
-            && let Some((cleaned, position)) = number_affix(&title, track.track_number)
-        {
-            title = cleaned;
-            number = Some(position);
-        }
-        if number.is_some() {
-            reason.push("Title contains the track number");
-        }
-        if title == track.title {
-            continue;
-        }
-        let mut changes = vec![TrackEdit {
-            track: track.id.clone(),
-            field: F::Title,
-            before: track.field(F::Title),
-            after: Some(V::Title(title)),
-        }];
-        if let Some(number) = number {
-            changes.push(TrackEdit {
-                track: track.id.clone(),
-                field: F::TrackNumber,
-                before: track.field(F::TrackNumber),
-                after: Some(V::TrackNumber(number)),
-            });
-        }
-        findings.push(Finding {
-            key: format!("title:{}", track.id.0),
-            kind: FindingKind::CheckInfo,
-            tracks: vec![track.id.clone()],
-            subject: track.title.clone(),
-            reason: reason.join(" · "),
-            changes,
-            exact: false,
-        });
-    }
+/// Lowercase with single spaces.
+pub(super) fn fold(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
-fn word_spans(title: &str) -> Vec<(usize, usize)> {
-    let mut spans = Vec::new();
-    let mut start = None;
-    for (i, c) in title.char_indices() {
-        if c.is_alphanumeric() {
-            start.get_or_insert(i);
-        } else if let Some(start) = start.take() {
-            spans.push((start, i));
-        }
-    }
-    if let Some(start) = start {
-        spans.push((start, title.len()));
-    }
-    spans
+/// The (last, first) parts of a "Last, First" name.
+pub(super) fn inverted(name: &str) -> Option<(&str, &str)> {
+    let (last, first) = name.split_once(',')?;
+    let (last, first) = (last.trim(), first.trim());
+    (!first.contains(',') && !last.is_empty() && !first.is_empty()).then_some((last, first))
 }
 
-fn shared_phrase(tracks: &[&Track]) -> Option<String> {
-    if tracks.len() < 2 || tracks[0].album.is_none() {
-        return None;
-    }
-    let titles: Vec<_> = tracks.iter().map(|track| fold(&track.title)).collect();
-    let shortest = titles.iter().min_by_key(|title| title.len())?;
-    if titles.iter().all(|title| title == shortest) {
-        return None;
-    }
-    // Prefer a known credit to a coincidental common phrase.
-    for credit in [
-        tracks[0].album.as_deref(),
-        tracks[0].album_artist.as_deref(),
-        Some(tracks[0].artist.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-    .map(fold)
-    {
-        if !credit.is_empty()
-            && tracks
-                .iter()
-                .all(|track| remove_matching_phrase(&track.title, &credit).is_some())
-        {
-            return Some(credit);
-        }
-    }
-    // A shared phrase needs visible separators in every title.
-    let spans = word_spans(shortest);
-    let mut best = None;
-    let mut best_count = 0;
-    for (index, &(start, _)) in spans.iter().enumerate() {
-        let ends = &spans[index..];
-        let phrase = |count: usize| &shortest[start..ends[count - 1].1];
-        let common = |phrase: &str| titles.iter().all(|title| title.contains(phrase));
-        if ends.len() <= best_count || !common(phrase(best_count + 1)) {
-            continue;
-        }
-        // A common longer substring implies its shorter prefixes are common.
-        let max = ends.partition_point(|&(_, end)| common(&shortest[start..end]));
-        for count in (best_count + 1..=max).rev() {
-            let candidate = phrase(count);
-            if candidate.chars().any(char::is_alphabetic)
-                && !is_version_label(candidate)
-                && tracks
-                    .iter()
-                    .all(|track| remove_matching_phrase(&track.title, candidate).is_some())
-            {
-                best = Some(candidate.into());
-                best_count = count;
-                break;
-            }
-        }
-    }
-    best
+/// A spelling-insensitive key for artist and album names: case, accents,
+/// punctuation, "&" or "and", a leading "The" and "Last, First" order do not
+/// change it.
+pub(super) fn name_key(name: &str) -> String {
+    let name = match inverted(name) {
+        Some((last, first)) => format!("{first} {last}"),
+        None => name.to_owned(),
+    };
+    let name = name
+        .nfkd()
+        .filter(|c| !is_combining_mark(*c))
+        .collect::<String>();
+    let name = name.to_lowercase().replace(['&', '+'], " and ");
+    let words: Vec<_> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| if matches!(w, "et" | "und") { "and" } else { w })
+        .collect();
+    let words = match words.as_slice() {
+        ["the", rest @ ..] if !rest.is_empty() => rest,
+        all => all,
+    };
+    words.concat()
 }
 
-fn remove_matching_phrase(title: &str, phrase: &str) -> Option<String> {
+pub(super) fn remove_matching_phrase(title: &str, phrase: &str) -> Option<String> {
     if phrase.is_empty() {
         return None;
     }
@@ -184,7 +77,8 @@ fn remove_matching_phrase(title: &str, phrase: &str) -> Option<String> {
         };
         let left = title[..offsets[left].1].trim_end();
         let right = title[offsets[right].1..].trim_start();
-        let separator = |c: char| matches!(c, '-' | '–' | '—' | ':' | '|' | '_' | '/' | '•');
+        // Not ':': "Star Wars: Main Title" and "Symphony No. 5: I. Allegro" name a work.
+        let separator = |c: char| matches!(c, '-' | '–' | '—' | '|' | '_' | '/' | '•');
         let (left, right, wrapped) = [('(', ')'), ('[', ']'), ('{', '}')]
             .into_iter()
             .find_map(|(open, close)| {
@@ -222,7 +116,7 @@ fn remove_matching_phrase(title: &str, phrase: &str) -> Option<String> {
     None
 }
 
-fn is_version_label(title: &str) -> bool {
+pub(super) fn is_version_label(title: &str) -> bool {
     let title =
         title.trim_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']'));
     let words = fold(title);
@@ -249,16 +143,24 @@ pub(super) fn number_affix(title: &str, expected: Option<u32>) -> Option<(String
     if (1..=3).contains(&digits) {
         let rest = &prefix[digits..];
         let n: u32 = prefix[..digits].parse().ok()?;
+        // "8-Bit World", "1-800-273-8255", "3-D": a separator between two words
+        // is a position only when padded ("01-Intro") or the track's own number.
+        let mut after = rest.chars();
+        let tight =
+            after.next().is_some_and(separator) && after.next().is_some_and(|c| !c.is_whitespace());
+        let position = !tight || prefix.starts_with('0') || expected == Some(n);
         let remainder = match closing {
             Some(closing) => rest.strip_prefix(closing),
             None => ((rest.trim_start().starts_with(separator)
                 || (prefix.starts_with('0') && rest.starts_with(char::is_whitespace)))
                 && !rest
-                    .strip_prefix('.')
+                    // "1.5" and "10:15" are one number, not a position.
+                    .strip_prefix(['.', ':'])
                     .is_some_and(|fraction| fraction.starts_with(|c: char| c.is_ascii_digit())))
             .then_some(rest),
         };
         if n > 0
+            && position
             && expected.is_none_or(|old| old == n)
             && (expected.is_some() || digits <= 2)
             && let Some(rest) = remainder

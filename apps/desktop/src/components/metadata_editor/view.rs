@@ -64,35 +64,39 @@ impl TapeRoot {
             });
 
         let evaluation = editor.evaluate(cx);
-        let body = match (&editor.phase, &editor.covers) {
-            (Phase::Unloadable(error), _) => div()
-                .text_color(t.text_error)
-                .child(selectable_text(
-                    "editor-load-error",
-                    format!("These tracks could not be read: {error}"),
-                ))
-                .into_any_element(),
-            (_, Some(search)) => self.render_editor_covers(search, cx),
-            _ => self.render_editor_form(editor, &evaluation, cx),
-        };
-
         let card = card(640.)
             .id("metadata-editor")
             .key_context("TapeEditor")
             .track_focus(&editor.focus_handle)
             .on_action(cx.listener(Self::save_edit_action))
             .on_action(cx.listener(|_, _: &FocusNextField, window, cx| window.focus_next(cx)))
-            .on_action(cx.listener(|_, _: &FocusPreviousField, window, cx| window.focus_prev(cx)))
-            .child(dialog_header(title, subtitle, None))
-            .child(
-                div()
-                    .id("editor-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
-            )
-            .child(self.render_editor_footer(editor, &evaluation, cx));
+            .on_action(cx.listener(|_, _: &FocusPreviousField, window, cx| window.focus_prev(cx)));
+        let card = match (&editor.phase, &editor.covers) {
+            // The cover screen replaces the whole form, header and footer.
+            (Phase::Unloadable(_), _) | (_, None) => {
+                let body = match &editor.phase {
+                    Phase::Unloadable(error) => div()
+                        .text_color(t.text_error)
+                        .child(selectable_text(
+                            "editor-load-error",
+                            format!("These tracks could not be read: {error}"),
+                        ))
+                        .into_any_element(),
+                    _ => self.render_editor_form(editor, &evaluation, cx),
+                };
+                card.child(dialog_header(title, subtitle, None))
+                    .child(
+                        div()
+                            .id("editor-body")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(body),
+                    )
+                    .child(self.render_editor_footer(editor, &evaluation, cx))
+            }
+            (_, Some(search)) => card.child(self.render_editor_covers(search, &title, cx)),
+        };
 
         modal_layer(
             "metadata-editor-backdrop",
@@ -445,7 +449,7 @@ impl TapeRoot {
         let t = theme();
         let has_changes = !evaluation.edits.is_empty() || editor.has_cover_change();
         let can_save = editor.phase == Phase::Editing || matches!(editor.phase, Phase::Failed(_));
-        let can_save = can_save && editor.covers.is_none() && evaluation.valid && has_changes;
+        let can_save = can_save && evaluation.valid && has_changes;
 
         let moved: Vec<&TrackId> = evaluation
             .edits
@@ -530,27 +534,12 @@ impl TapeRoot {
             Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
         });
 
-        let skip = (matches!(
-            editor.origin,
-            EditorOrigin::Care(_) | EditorOrigin::CareYear(_)
-        ) && !editor.is_busy()
-            && !has_changes)
-            .then(|| {
-                secondary_button(
-                    "editor-care-skip",
-                    "Skip",
-                    Some(Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.close_overlay(window, cx);
-                        this.care_skip(window, cx);
-                    }))),
-                )
-            });
         dialog_footer(
             Some(message),
-            [secondary_button("editor-cancel", "Cancel", cancel)]
-                .into_iter()
-                .chain(skip)
-                .chain([primary_button("editor-save", save_label, save)]),
+            [
+                secondary_button("editor-cancel", "Cancel", cancel),
+                primary_button("editor-save", save_label, save),
+            ],
         )
         .pt(px(12.))
         .border_t_1()

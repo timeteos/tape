@@ -7424,6 +7424,7 @@ dependencies = [
  "toasty",
  "tokio",
  "turso",
+ "unicode-normalization",
  "uuid",
 ]
 
@@ -7516,6 +7517,7 @@ name = "tape-lookup"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "futures-util",
  "httpdate",
  "image",
  "reqwest",

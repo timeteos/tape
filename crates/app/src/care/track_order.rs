@@ -14,7 +14,7 @@ use tape_catalog::Track;
 use tape_core::TrackId;
 use tape_lookup::{ReleaseTrack, ReleaseTracklist};
 
-use super::titles::number_affix;
+use super::text::number_affix;
 
 /// A suggested position for one local track from a MusicBrainz release.
 #[derive(Debug, Clone, PartialEq, Eq)]

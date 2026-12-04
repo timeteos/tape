@@ -1,22 +1,29 @@
-//! Library care: a local scan for missing info, suggested fixes, missing
-//! covers and duplicates. Nothing is applied without a click; duplicates
-//! are only compared (Keep both or Skip), never removed or merged.
-//! The review and its selectable details live in `view.rs`.
+//! Library care: a local scan for missing info, titles that hold other
+//! fields, similar spellings, covers and duplicates, shown as a filtered,
+//! scrollable list of findings. Each finding is corrected, or dismissed for
+//! this session, on its own card; nothing is applied without a click.
+//! A finding with a fix (`Finding::fix`) is applied from its card, with the
+//! value typed in the card's field when the fix has one; the others open the
+//! year search, the track order screen, or a screen of their own (covers and
+//! duplicate comparison, which are only compared, never removed or merged).
+//! The list and its cards live in `view.rs`.
 
 use gpui::{
-    AnyWindowHandle, Context, FocusHandle, ScrollStrategy, UniformListScrollHandle, Window,
+    AnyWindowHandle, AppContext, Context, Entity, FocusHandle, ListAlignment, ListState,
+    Subscription, Window, px,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use tape_app::{CareReport, Finding, FindingKind, TrackDetails, TrackField};
+use tape_app::{CareReport, Finding, FindingKind, Fix, TrackDetails, TrackEdit, TrackField};
 
-use crate::CareOpen;
-use crate::components::cover_search::CoverSearch;
+use crate::components::cover_search::{CoverSearch, SearchOwner};
 use crate::components::metadata_editor::EditorOrigin;
-use crate::components::metadata_editor::draft::{Change, field_edits};
+use crate::components::metadata_editor::draft::{Change, field_edits, parse};
+use crate::components::text_input::{Edited, TextInput};
 use crate::components::track_order::TrackOrderScreen;
 use crate::root::{Overlay, TapeRoot};
 
+mod compare;
 mod view;
 
 pub(crate) struct LibraryCare {
@@ -25,18 +32,111 @@ pub(crate) struct LibraryCare {
     report: Option<CareReport>,
     scanning: bool,
     error: Option<String>,
-    /// `None`: all kinds.
-    filter: Option<FindingKind>,
-    /// The row selected in the filtered list.
-    selected: usize,
-    /// Findings kept, applied or saved this session (by key); they come
+    filter: Filter,
+    /// Findings dismissed, applied or saved this session (by key); they come
     /// back at the next scan if still true.
     done: HashSet<String>,
+    /// The list's rows: indexes into the report's findings.
+    shown: Vec<usize>,
+    list: ListState,
+    /// What each card shows, by finding key.
+    cards: HashMap<String, Card>,
     pub(crate) screen: CareScreen,
     /// The missing cover finding's search.
     pub(crate) covers: Option<CoverSearch>,
     pub(crate) focus_handle: FocusHandle,
-    scroll: UniformListScrollHandle,
+}
+
+#[derive(Default)]
+struct Card {
+    expanded: bool,
+    busy: bool,
+    message: Option<String>,
+    /// The field of a fix with a typed value, made when the card is first shown.
+    input: Option<Entity<TextInput>>,
+    /// Typing re-renders the card (its button depends on the text).
+    _edited: Option<Subscription>,
+}
+
+/// What a card writes: the fix's own changes, and its typed edits with the
+/// value typed in `text`, left out where they would not change the track.
+/// `Err` when the button is disabled: the text is empty or changes nothing
+/// (`""`), or is invalid.
+fn fix_edits(fix: &Fix, text: &str) -> Result<Vec<TrackEdit>, &'static str> {
+    let mut edits = fix.changes.clone();
+    if let Some(input) = &fix.input {
+        if text.trim().is_empty() {
+            return Err("");
+        }
+        let fixed = edits.len();
+        for edit in &input.edits {
+            let value = parse(edit.field, text)?;
+            if edit.before.as_ref() != Some(&value) {
+                edits.push(TrackEdit {
+                    after: Some(value),
+                    ..edit.clone()
+                });
+            }
+        }
+        if edits.len() == fixed {
+            return Err("");
+        }
+    }
+    Ok(edits)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    All,
+    Titles,
+    Names,
+    Missing,
+    Covers,
+    SplitAlbums,
+    Duplicates,
+}
+
+impl Filter {
+    const ALL: [Filter; 7] = [
+        Filter::All,
+        Filter::Titles,
+        Filter::Names,
+        Filter::Missing,
+        Filter::Covers,
+        Filter::SplitAlbums,
+        Filter::Duplicates,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Filter::All => "All",
+            Filter::Titles => "Titles",
+            Filter::Names => "Names",
+            Filter::Missing => "Missing info",
+            Filter::Covers => "Covers",
+            Filter::SplitAlbums => "Split albums",
+            Filter::Duplicates => "Duplicates",
+        }
+    }
+
+    fn matches(self, kind: FindingKind) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Titles => matches!(kind, FindingKind::TitleFields | FindingKind::TitleNoise),
+            Filter::Names => matches!(kind, FindingKind::SimilarNames | FindingKind::ArtistSort),
+            Filter::Missing => matches!(
+                kind,
+                FindingKind::MissingInfo
+                    | FindingKind::MissingYear
+                    | FindingKind::MissingTrackNumber
+            ),
+            Filter::Covers => {
+                matches!(kind, FindingKind::MissingCover | FindingKind::LowResCover)
+            }
+            Filter::SplitAlbums => kind == FindingKind::SplitAlbum,
+            Filter::Duplicates => kind == FindingKind::Duplicates,
+        }
+    }
 }
 
 pub(crate) enum CareScreen {
@@ -45,39 +145,57 @@ pub(crate) enum CareScreen {
     TrackOrder(Box<TrackOrderScreen>),
 }
 
+/// The screen of a finding that needs one: covers and duplicate comparison.
 pub(crate) struct FindingScreen {
     key: String,
     /// The finding's tracks, read when the screen opens.
     details: Option<Vec<TrackDetails>>,
     busy: bool,
     message: Option<String>,
-    /// Missing covers: the cover also replaces the covers some tracks got
-    /// since the scan (a sync can bring them while the screen is open).
-    replace_covers: bool,
+    kind: FindingKind,
+}
+
+/// The tracks a cover is written to: those still without one for a missing
+/// cover (a sync can bring covers while the screen is open), all for a
+/// low-resolution one.
+fn cover_targets(kind: FindingKind, details: &[TrackDetails]) -> Vec<TrackDetails> {
+    details
+        .iter()
+        .filter(|d| kind == FindingKind::LowResCover || d.track.cover_art.is_none())
+        .cloned()
+        .collect()
 }
 
 impl LibraryCare {
-    fn visible(&self) -> Vec<&Finding> {
-        let Some(report) = &self.report else {
-            return Vec::new();
-        };
-        report
-            .findings
+    /// The open findings of a filter, with their index in the report.
+    fn matching(&self, filter: Filter) -> impl Iterator<Item = (usize, &Finding)> {
+        let findings = self.report.as_ref().map_or(&[][..], |r| &r.findings);
+        findings
             .iter()
-            .filter(|f| !self.done.contains(&f.key))
-            .filter(|f| self.filter.is_none_or(|kind| matches_filter(kind, f.kind)))
-            .collect()
+            .enumerate()
+            .filter(move |(_, f)| !self.done.contains(&f.key) && filter.matches(f.kind))
     }
 
-    fn count(&self, kind: Option<FindingKind>) -> usize {
-        self.report.as_ref().map_or(0, |report| {
-            report
-                .findings
-                .iter()
-                .filter(|f| !self.done.contains(&f.key))
-                .filter(|f| kind.is_none_or(|kind| matches_filter(kind, f.kind)))
-                .count()
-        })
+    fn count(&self, filter: Filter) -> usize {
+        self.matching(filter).count()
+    }
+
+    /// Rows and scroll position start over: a new filter or report.
+    fn rebuild(&mut self) {
+        self.shown = self.matching(self.filter).map(|(index, _)| index).collect();
+        self.list.reset(self.shown.len());
+    }
+
+    /// Takes the findings off the list; the rows below keep their place.
+    fn dismiss(&mut self, keys: impl IntoIterator<Item = String>) {
+        self.done.extend(keys);
+        let Some(report) = &self.report else { return };
+        for row in (0..self.shown.len()).rev() {
+            if self.done.contains(&report.findings[self.shown[row]].key) {
+                self.shown.remove(row);
+                self.list.splice(row..row + 1, 0);
+            }
+        }
     }
 
     fn finding(&self, key: &str) -> Option<&Finding> {
@@ -92,15 +210,6 @@ impl LibraryCare {
     }
 }
 
-fn matches_filter(filter: FindingKind, kind: FindingKind) -> bool {
-    filter == kind
-        || (filter == FindingKind::MissingInfo
-            && matches!(
-                kind,
-                FindingKind::MissingYear | FindingKind::MissingTrackNumber
-            ))
-}
-
 impl TapeRoot {
     pub(crate) fn open_library_care(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ui_generation += 1;
@@ -109,41 +218,27 @@ impl TapeRoot {
             report: None,
             scanning: false,
             error: None,
-            filter: None,
-            selected: 0,
+            filter: Filter::All,
             done: HashSet::new(),
+            shown: Vec::new(),
+            list: ListState::new(0, ListAlignment::Top, px(400.)),
+            cards: HashMap::new(),
             screen: CareScreen::List,
             covers: None,
             focus_handle: cx.focus_handle(),
-            scroll: UniformListScrollHandle::new(),
         };
         self.open_overlay(Overlay::Care(care), window, cx);
+        self.scan_library(cx);
     }
 
+    /// A finding is done, from a screen of its own or the editor: it leaves
+    /// the list, which shows again where it was.
     pub(crate) fn care_resolve(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(care) = self.care_mut() {
-            care.done.insert(key.to_owned());
-        }
-        self.care_advance(false, window, cx);
-    }
-
-    pub(crate) fn care_skip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.care_advance(true, window, cx);
-    }
-
-    fn care_advance(&mut self, skipped: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(care) = self.care_mut() else { return };
+        care.dismiss([key.to_owned()]);
         care.screen = CareScreen::List;
         care.covers = None;
-        let index = care.selected + usize::from(skipped);
-        let visible = care.visible();
-        let next = visible.get(index).map(|finding| finding.key.clone());
-        care.selected = index.min(visible.len().saturating_sub(1));
-        care.scroll
-            .scroll_to_item(care.selected, ScrollStrategy::Center);
-        if let Some(next) = next {
-            self.open_care_finding(next, window, cx);
-        }
+        care.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -151,7 +246,8 @@ impl TapeRoot {
         let Some(care) = self.care_mut() else {
             return;
         };
-        if care.scanning {
+        // A card's write lands first: the new scan clears the cards.
+        if care.scanning || care.cards.values().any(|card| card.busy) {
             return;
         }
         care.scanning = true;
@@ -169,8 +265,9 @@ impl TapeRoot {
                     Ok(report) => {
                         // Findings come back at each scan.
                         care.done.clear();
+                        care.cards.clear();
                         care.report = Some(report);
-                        care.selected = 0;
+                        care.rebuild();
                         care.screen = CareScreen::List;
                         care.covers = None;
                     }
@@ -183,8 +280,46 @@ impl TapeRoot {
         cx.notify();
     }
 
-    /// Opens the finding: the editor for info to fill in or check without a
-    /// suggestion (missing info, album credits), its screen otherwise.
+    fn set_care_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        if let Some(care) = self.care_mut() {
+            care.filter = filter;
+            care.rebuild();
+        }
+        cx.notify();
+    }
+
+    /// Makes the field of the card in `row` if its fix has a typed value.
+    fn ensure_care_input(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(care) = self.care() else { return };
+        let Some(finding) = care
+            .shown
+            .get(row)
+            .and_then(|&index| care.report.as_ref()?.findings.get(index))
+        else {
+            return;
+        };
+        let Some(input) = finding.fix.as_ref().and_then(|fix| fix.input.as_ref()) else {
+            return;
+        };
+        if care
+            .cards
+            .get(&finding.key)
+            .is_some_and(|card| card.input.is_some())
+        {
+            return;
+        }
+        let (key, value) = (finding.key.clone(), input.value.clone());
+        let entity = cx.new(|cx| TextInput::new(value, cx));
+        let subscription = cx.subscribe(&entity, |_, _, _: &Edited, cx| cx.notify());
+        if let Some(care) = self.care_mut() {
+            let card = care.cards.entry(key).or_default();
+            card.input = Some(entity);
+            card._edited = Some(subscription);
+        }
+    }
+
+    /// Opens what corrects the finding by hand: the year search, the track
+    /// order screen, or its own screen for covers and duplicates.
     fn open_care_finding(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(care) = self.care_mut() else {
             return;
@@ -195,34 +330,26 @@ impl TapeRoot {
         let Some(finding) = care.finding(&key).cloned() else {
             return;
         };
-        if finding.kind == FindingKind::MissingYear {
-            self.open_metadata_editor(finding.tracks, EditorOrigin::CareYear(key), window, cx);
-            return;
-        }
-        if finding.kind == FindingKind::MissingTrackNumber {
-            self.open_care_track_order(key, finding.tracks, window, cx);
-            return;
-        }
-        if matches!(
-            finding.kind,
-            FindingKind::MissingInfo | FindingKind::CheckInfo
-        ) && finding.changes.is_empty()
-        {
-            self.open_metadata_editor(finding.tracks, EditorOrigin::Care(key), window, cx);
-            return;
+        match finding.kind {
+            FindingKind::MissingYear => {
+                self.open_metadata_editor(finding.tracks, EditorOrigin::CareYear(key), window, cx);
+                return;
+            }
+            FindingKind::MissingTrackNumber => {
+                self.open_care_track_order(key, finding.tracks, window, cx);
+                return;
+            }
+            FindingKind::MissingCover | FindingKind::LowResCover | FindingKind::Duplicates => {}
+            _ => return,
         }
         care.screen = CareScreen::Finding(FindingScreen {
             key: key.clone(),
             details: None,
             busy: false,
             message: None,
-            replace_covers: false,
+            kind: finding.kind,
         });
         care.covers = None;
-        if !finding.changes.is_empty() {
-            cx.notify();
-            return;
-        }
         let id = care.id;
         let app = self.app_shell.clone();
         cx.spawn(async move |this, cx| {
@@ -233,24 +360,40 @@ impl TapeRoot {
                 let Some(care) = this.care_mut().filter(|c| c.id == id) else {
                     return;
                 };
-                let Some(screen) = care.screen_mut().filter(|s| s.key == key) else {
+                // Reopened before the answer: the first answer fills the screen.
+                let Some(screen) = care
+                    .screen_mut()
+                    .filter(|s| s.key == key && s.details.is_none())
+                else {
                     return;
                 };
+                let mut search = None;
                 match details {
                     Ok(details) => {
-                        if finding.kind == FindingKind::MissingCover
+                        // Opening a cover screen is the request to search.
+                        if finding.kind != FindingKind::Duplicates
                             && let Some(first) = details.first()
-                            && let Some(album) = first.track.album.clone()
                         {
-                            let artist = (first.track.album_artist.clone())
-                                .unwrap_or_else(|| first.track.artist.clone());
-                            care.covers = Some(CoverSearch::new(search_id, artist, album));
+                            let current = details.iter().find_map(|d| d.track.cover_art);
+                            search = Some((
+                                CoverSearch::new(
+                                    search_id,
+                                    (first.track.album_artist.clone())
+                                        .unwrap_or_else(|| first.track.artist.clone()),
+                                    first.track.album.clone().unwrap_or_default(),
+                                    details.len(),
+                                    details.iter().find_map(|d| d.artwork_path.clone()),
+                                    current.is_some(),
+                                ),
+                                current,
+                            ));
                         }
-                        if let Some(screen) = care.screen_mut() {
-                            screen.details = Some(details);
-                        }
+                        screen.details = Some(details);
                     }
                     Err(error) => screen.message = Some(error.to_string()),
+                }
+                if let Some((search, current)) = search {
+                    this.start_cover_search(SearchOwner::Care, search, current, cx);
                 }
                 cx.notify();
             });
@@ -259,7 +402,30 @@ impl TapeRoot {
         cx.notify();
     }
 
-    /// Escape: back from a finding to the list, then closes Library care.
+    /// Closes Library care from any screen (✕, a click outside). A screen busy
+    /// saving stays; a track order with changes asks first.
+    pub(crate) fn care_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let can_close = match self.care_mut().map(|care| &mut care.screen) {
+            Some(CareScreen::Finding(screen)) => !screen.busy,
+            Some(CareScreen::TrackOrder(screen)) => {
+                if screen.is_saving() {
+                    false
+                } else if screen.has_changes(cx) && !screen.discard_armed() {
+                    screen.arm_discard();
+                    cx.notify();
+                    false
+                } else {
+                    true
+                }
+            }
+            _ => true,
+        };
+        if can_close {
+            self.close_overlay(window, cx);
+        }
+    }
+
+    /// Escape: back from a screen to the list, then closes Library care.
     pub(crate) fn care_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(care) = self.care_mut() else {
             return;
@@ -289,72 +455,39 @@ impl TapeRoot {
         }
     }
 
-    fn care_move(&mut self, down: bool, cx: &mut Context<Self>) {
-        let Some(care) = self.care_mut() else {
-            return;
-        };
-        if !matches!(care.screen, CareScreen::List) {
-            return;
-        }
-        let count = care.visible().len();
-        if count == 0 {
-            return;
-        }
-        care.selected = if down {
-            (care.selected + 1).min(count - 1)
-        } else {
-            care.selected.saturating_sub(1)
-        };
-        care.scroll
-            .scroll_to_item(care.selected, ScrollStrategy::Center);
-        cx.notify();
-    }
-
-    fn care_open_selected(&mut self, _: &CareOpen, window: &mut Window, cx: &mut Context<Self>) {
-        cx.stop_propagation();
-        let Some(care) = self.care() else {
-            return;
-        };
-        if !matches!(care.screen, CareScreen::List) {
-            return;
-        }
-        if let Some(key) = care.visible().get(care.selected).map(|f| f.key.clone()) {
-            self.open_care_finding(key, window, cx);
-        }
-    }
-
-    /// Writes the finding's suggested changes, all or nothing.
-    fn apply_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(care) = self.care_mut() else {
+    /// Writes the card's fix with the typed value, all or nothing.
+    fn apply_care_fix(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(care) = self.care_mut().filter(|care| !care.scanning) else {
             return;
         };
         let id = care.id;
-        let Some(key) = care.screen_mut().map(|s| s.key.clone()) else {
+        let Some(fix) = care.finding(&key).and_then(|f| f.fix.as_ref()) else {
             return;
         };
-        let Some(changes) = care.finding(&key).map(|f| f.changes.clone()) else {
+        let text = care
+            .cards
+            .get(&key)
+            .and_then(|card| card.input.as_ref())
+            .map(|input| input.read(cx).text().to_owned())
+            .unwrap_or_default();
+        let Ok(changes) = fix_edits(fix, &text) else {
             return;
         };
-        let Some(screen) = care.screen_mut().filter(|s| !s.busy) else {
+        let card = care.cards.entry(key.clone()).or_default();
+        if card.busy {
             return;
-        };
-        screen.busy = true;
-        screen.message = None;
+        }
+        card.busy = true;
+        card.message = None;
         let app = self.app_shell.clone();
         let session = app.session();
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             if app.session() != session {
                 return;
             }
-            let outcome = app.edit_tracks(changes).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.finish_care_write(
-                    id,
-                    &key,
-                    outcome.map(|o| o.conflicts.is_empty()),
-                    window,
-                    cx,
-                );
+            let outcome = app.edit_tracks(changes.clone()).await;
+            let _ = this.update(cx, |this, cx| {
+                this.finish_care_fix(id, key, changes, outcome.map(|o| o.conflicts.is_empty()));
                 cx.notify();
             });
         })
@@ -362,64 +495,59 @@ impl TapeRoot {
         cx.notify();
     }
 
-    /// After a write from a finding's screen: done, or a message.
-    fn finish_care_write(
+    fn finish_care_fix(
         &mut self,
         id: u64,
-        key: &str,
+        key: String,
+        changes: Vec<tape_app::TrackEdit>,
         outcome: tape_app::AppResult<bool>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
     ) {
         let Some(care) = self.care_mut().filter(|c| c.id == id) else {
             return;
         };
-        let Some(screen) = care.screen_mut().filter(|s| s.key == key) else {
-            return;
-        };
-        screen.busy = false;
+        let card = care.cards.entry(key.clone()).or_default();
+        card.busy = false;
         match outcome {
             Ok(true) => {
-                if let Some(finding) = care.finding(key) {
-                    let filled: HashSet<_> = finding
-                        .changes
-                        .iter()
-                        .filter(|change| {
-                            change.field == TrackField::TrackNumber
-                                && change.before.is_none()
-                                && change.after.is_some()
-                        })
-                        .map(|change| change.track.clone())
-                        .collect();
-                    if !filled.is_empty()
-                        && let Some(report) = &mut care.report
-                    {
-                        for finding in &mut report.findings {
-                            if finding.kind == FindingKind::MissingTrackNumber {
-                                finding.tracks.retain(|track| !filled.contains(track));
-                                finding.reason = format!(
-                                    "{} track(s) without track number",
-                                    finding.tracks.len()
-                                );
+                // Tracks that got a number no longer lack one.
+                let filled: HashSet<_> = changes
+                    .iter()
+                    .filter(|change| {
+                        change.field == TrackField::TrackNumber
+                            && change.before.is_none()
+                            && change.after.is_some()
+                    })
+                    .map(|change| change.track.clone())
+                    .collect();
+                let mut done = vec![key];
+                if let Some(report) = &mut care.report {
+                    for finding in &mut report.findings {
+                        if finding.kind == FindingKind::MissingTrackNumber
+                            && finding.tracks.iter().any(|track| filled.contains(track))
+                        {
+                            finding.tracks.retain(|track| !filled.contains(track));
+                            finding.reason =
+                                format!("{} track(s) without track number", finding.tracks.len());
+                            if finding.tracks.is_empty() {
+                                done.push(finding.key.clone());
                             }
                         }
-                        report.findings.retain(|finding| !finding.tracks.is_empty());
                     }
                 }
-                self.care_resolve(key, window, cx);
+                care.dismiss(done);
             }
             Ok(false) => {
-                screen.message = Some(
+                card.message = Some(
                     "These tracks changed since the scan; nothing was written. Scan again."
                         .to_owned(),
                 )
             }
-            Err(error) => screen.message = Some(error.to_string()),
+            Err(error) => card.message = Some(error.to_string()),
         }
     }
 
-    /// Places the image, then gives it to the finding's tracks without a
-    /// cover (or all, if asked).
+    /// Places the image, then gives it to the finding's tracks
+    /// (`cover_targets`).
     fn apply_care_cover(&mut self, path: PathBuf, window: AnyWindowHandle, cx: &mut Context<Self>) {
         let Some(care) = self.care_mut() else {
             return;
@@ -431,10 +559,7 @@ impl TapeRoot {
         let Some(details) = screen.details.clone() else {
             return;
         };
-        let targets: Vec<TrackDetails> = details
-            .into_iter()
-            .filter(|d| screen.replace_covers || d.track.cover_art.is_none())
-            .collect();
+        let targets = cover_targets(screen.kind, &details);
         screen.busy = true;
         screen.message = None;
         let key = screen.key.clone();
@@ -462,13 +587,41 @@ impl TapeRoot {
             };
             let _ = window.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.finish_care_write(id, &key, outcome, window, cx);
+                    this.finish_care_cover(id, &key, outcome, window, cx);
                     cx.notify();
                 });
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// After a cover write from the finding's screen: done, or a message.
+    fn finish_care_cover(
+        &mut self,
+        id: u64,
+        key: &str,
+        outcome: tape_app::AppResult<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(care) = self.care_mut().filter(|c| c.id == id) else {
+            return;
+        };
+        let Some(screen) = care.screen_mut().filter(|s| s.key == key) else {
+            return;
+        };
+        screen.busy = false;
+        match outcome {
+            Ok(true) => self.care_resolve(key, window, cx),
+            Ok(false) => {
+                screen.message = Some(
+                    "These tracks changed since the scan; nothing was written. Scan again."
+                        .to_owned(),
+                )
+            }
+            Err(error) => screen.message = Some(error.to_string()),
+        }
     }
 
     fn choose_care_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {

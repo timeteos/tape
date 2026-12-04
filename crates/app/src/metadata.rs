@@ -1,5 +1,6 @@
 //! Metadata editing and library care. Mutations use the replicated catalog.
 use crate::{AppResult, TapeApp};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 pub use tape_catalog::{EditResult, Track, TrackEdit};
 use tape_core::TrackId;
@@ -34,15 +35,47 @@ pub struct CoverDetails {
     /// Upper case, as in "JPEG"; `None` when the image crate does not know it.
     pub format: Option<String>,
 }
+/// A cover whose shorter side has fewer pixels is low resolution.
+pub const MIN_COVER_SIDE: u32 = 500;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FindingKind {
     MissingInfo,
     MissingYear,
     MissingTrackNumber,
-    CheckInfo,
-    ArtistNames,
     MissingCover,
+    LowResCover,
+    TitleFields,
+    TitleNoise,
+    SimilarNames,
+    ArtistSort,
+    SplitAlbum,
     Duplicates,
+}
+/// The correction a card offers.
+#[derive(Debug, Clone)]
+pub struct Fix {
+    /// The button: "Set sort name", "Rename artist for 16 tracks", "Clean 12 titles".
+    pub action: String,
+    /// Written as they are.
+    pub changes: Vec<TrackEdit>,
+    /// A value the user can correct before applying.
+    pub input: Option<FixInput>,
+}
+/// A value typed on a card, written to `edits`.
+#[derive(Debug, Clone)]
+pub struct FixInput {
+    /// "Sort name", "Artist name", "Album name", "Year", "Album artist".
+    pub label: String,
+    /// The suggested value; empty when there is none.
+    pub value: String,
+    /// A line under the field, e.g. "Only changes the A–Z order; the name shown stays “X”."
+    pub hint: Option<String>,
+    /// Other values to fill the field with, with their track count (spellings).
+    pub suggestions: Vec<(String, usize)>,
+    /// Edits whose `after` is replaced by the typed text, parsed for their own
+    /// field. Generated with `after` set to the suggestion, or `None` when
+    /// `value` is empty.
+    pub edits: Vec<TrackEdit>,
 }
 #[derive(Debug, Clone)]
 pub struct Finding {
@@ -51,7 +84,8 @@ pub struct Finding {
     pub tracks: Vec<TrackId>,
     pub subject: String,
     pub reason: String,
-    pub changes: Vec<TrackEdit>,
+    /// `None` when the user must correct it elsewhere.
+    pub fix: Option<Fix>,
     pub exact: bool,
 }
 #[derive(Debug, Clone, Default)]
@@ -266,7 +300,29 @@ impl TapeApp {
                 .catalog
                 .tracks(tape_core::TrackQuery::new())
                 .await?;
-            Ok(crate::care::scan(&tracks))
+            // Cover sizes: only those on this device, read from the image header.
+            let blobs: BTreeSet<BlobId> = tracks.iter().filter_map(|t| t.cover_art).collect();
+            let mut paths = Vec::new();
+            for blob in blobs {
+                if let Some(path) = state.library.files.locate(blob).await? {
+                    paths.push((blob, path));
+                }
+            }
+            tokio::task::spawn_blocking(move || {
+                let covers = paths
+                    .into_iter()
+                    .filter_map(|(blob, path)| {
+                        let reader = image::ImageReader::open(path).ok()?;
+                        Some((
+                            blob,
+                            reader.with_guessed_format().ok()?.into_dimensions().ok()?,
+                        ))
+                    })
+                    .collect();
+                crate::care::scan(&tracks, &covers)
+            })
+            .await
+            .map_err(|e| crate::AppError::Failed(e.to_string()))
         })
         .await
     }
@@ -280,7 +336,18 @@ pub use crate::care::track_order::{
     resolve_tracklist_candidates,
 };
 #[cfg(feature = "online-lookup")]
-pub use tape_lookup::{AlbumYearCandidate, CoverCandidate, ReleaseTrack, ReleaseTracklist};
+pub use tape_lookup::{
+    AlbumYearCandidate, COVER_SOURCES, CoverCandidate, CoverSearchSummary, CoverSource,
+    ReleaseTrack, ReleaseTracklist,
+};
+/// What a cover search publishes.
+#[cfg(feature = "online-lookup")]
+#[derive(Debug, Clone)]
+pub enum CoverSearchEvent {
+    Candidate(Box<CoverCandidate>),
+    /// The search ended.
+    Done(CoverSearchSummary),
+}
 #[cfg(feature = "online-lookup")]
 impl TapeApp {
     pub fn search_album_years(
@@ -343,12 +410,13 @@ impl TapeApp {
         Ok(rx)
     }
 
-    /// A cancel-on-drop stream of preview candidates, on the app runtime.
+    /// A cancel-on-drop stream of preview candidates, on the app runtime. It
+    /// ends with `Done`, unless the search itself failed.
     pub fn search_cover_previews(
         &self,
         artist: String,
         album: String,
-    ) -> AppResult<tokio::sync::mpsc::UnboundedReceiver<AppResult<CoverCandidate>>> {
+    ) -> AppResult<tokio::sync::mpsc::UnboundedReceiver<AppResult<CoverSearchEvent>>> {
         self.app_state()?;
         let cache = self.inner.config.files_path.join("lookup-cache");
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -357,7 +425,7 @@ impl TapeApp {
                 tape_lookup::Lookup::new(cache)
                     .map_err(crate::AppError::Failed)?
                     .find_covers_with_progress(&artist, &album, |candidate| {
-                        let _ = tx.send(Ok(candidate));
+                        let _ = tx.send(Ok(CoverSearchEvent::Candidate(Box::new(candidate))));
                     })
                     .await
                     .map_err(crate::AppError::Failed)
@@ -365,7 +433,7 @@ impl TapeApp {
             tokio::select! {
                 _ = tx.closed() => {},
                 result = search => {
-                    if let Err(error) = result { let _ = tx.send(Err(error)); }
+                    let _ = tx.send(result.map(CoverSearchEvent::Done));
                 }
             }
         });

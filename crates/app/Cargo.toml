@@ -32,6 +32,7 @@ tape-replication.workspace = true
 tape-transfer = { workspace = true, features = ["lan"] }
 tape-downloader.workspace = true
 tokio.workspace = true
+unicode-normalization.workspace = true
 uuid.workspace = true
 
 # Watching the app's files for deletions (`files::watch`): desktop only.

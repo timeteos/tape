@@ -533,8 +533,10 @@ editor. `album_track_order_details` loads an album's tracks for the track-order 
 `edit_tracks` applies an optimistic, atomic patch through the catalog; any
 conflict rejects the entire patch. `prepare_cover` validates and places artwork
 before a patch refers to its blob. These methods run on the application runtime.
-`scan_library` performs local read-only checks; findings carry reasons and optional
-optimistic title-cleanup or artist sort-name patches. `artist_credit_details`
+`scan_library` performs local read-only checks, one module of `care` each; findings
+carry reasons and an optional `Fix`: optimistic patches (title fields and cleanup,
+similar spellings, artist sort names) and, where the user can correct the value, a
+`FixInput` (sort name, spelling, album, year, album artist). `artist_credit_details`
 loads both track and album credits for library-wide renames. Duplicate
 detection never removes anything.
 

@@ -1,7 +1,8 @@
 //! Presentational primitives: buttons, icon, flex helpers, dialog card, modal
 //! layer, badges. Components use them rather than building their own button,
 //! card, backdrop or icon; add one here only when a second place needs it.
-//! Dialog headings and warning notes support selection.
+//! Dialog headings and warning notes support selection. Screens inside a
+//! dialog share `subscreen_header` and `album_header` (`headers.rs`).
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -16,6 +17,9 @@ use crate::assets::MONO_FONT_FAMILY;
 use crate::components::selectable_text::selectable_text;
 use crate::icons::Icon;
 use crate::theme::theme;
+
+mod headers;
+pub(crate) use headers::{album_header, subscreen_header};
 
 pub(crate) type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 

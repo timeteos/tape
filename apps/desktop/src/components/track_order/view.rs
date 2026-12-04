@@ -11,8 +11,8 @@ use super::{LookupState, TrackOrderPhase, TrackOrderScreen};
 use crate::components::progress_ring::spinner;
 use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{
-    OnClick, badge, dialog_footer, h_flex, link_button, mono, primary_button, secondary_button,
-    v_flex, warning_note,
+    OnClick, album_header, badge, dialog_footer, h_flex, link_button, mono, primary_button,
+    secondary_button, subscreen_header, v_flex, warning_note,
 };
 use crate::helpers::{format_seconds, tracks_text};
 use crate::root::TapeRoot;
@@ -34,7 +34,7 @@ impl TapeRoot {
         ) && evaluation.valid
             && has_changes;
 
-        let subtitle = screen
+        let (title, subtitle) = screen
             .loaded
             .as_deref()
             .and_then(|loaded| {
@@ -44,50 +44,40 @@ impl TapeRoot {
                     .album_artist
                     .as_deref()
                     .unwrap_or(&first.track.artist);
-                Some(match &first.track.album {
-                    Some(album) => format!("{album} · {artist} · {}", tracks_text(loaded.len())),
-                    None => format!("{artist} · {}", tracks_text(loaded.len())),
-                })
+                Some((
+                    first.track.album.clone()?,
+                    format!("{artist} · {}", tracks_text(loaded.len())),
+                ))
             })
-            .unwrap_or_else(|| finding.subject.clone());
+            .unwrap_or_else(|| (finding.subject.clone(), String::new()));
 
-        let back: Option<OnClick> = (!screen.is_saving()).then(|| -> OnClick {
-            Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.care_back(window, cx);
-            }))
-        });
-
-        let header = div()
-            .flex()
+        let header = v_flex()
             .flex_none()
-            .items_start()
-            .gap_2()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(rems(15. / 16.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(selectable_text("order-title", "Set track numbers")),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .child(selectable_text("order-subtitle", subtitle)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(t.text_muted)
-                            .truncate()
-                            .child(selectable_text("order-reason", finding.reason.clone())),
-                    ),
-            )
-            .child(secondary_button("care-back", "Back", back));
+            .gap_3()
+            .child(subscreen_header(
+                "Library care",
+                (!screen.is_saving()).then(|| -> OnClick {
+                    Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.care_back(window, cx);
+                    }))
+                }),
+                "Track order",
+                Box::new(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.care_close(window, cx)),
+                ),
+            ))
+            .child(album_header(
+                None,
+                title,
+                subtitle,
+                Some(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_muted)
+                        .child(selectable_text("order-reason", finding.reason.clone()))
+                        .into_any_element(),
+                ),
+            ));
 
         let body: gpui::AnyElement = match (&screen.phase, &screen.loaded) {
             (TrackOrderPhase::Loading, _) => div()
@@ -156,11 +146,11 @@ impl TapeRoot {
 
         let actions = vec![
             secondary_button(
-                "care-skip",
-                "Skip",
+                "track-order-cancel",
+                "Cancel",
                 (!screen.is_saving()).then(|| -> OnClick {
                     Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.care_skip(window, cx);
+                        this.care_back(window, cx);
                     }))
                 }),
             ),

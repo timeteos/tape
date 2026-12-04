@@ -36,20 +36,65 @@ after joining, while a device was offline, or whose first transfer failed all
 arrive. Cancelling after preparation can leave an
 unreferenced image, as can an interrupted import; it never changes audio.
 
-Library care performs an explicit read-only scan of a catalog snapshot. It groups
-missing fields, proposes title cleanup for repeated album phrases, credits and
-track numbers, flags an album name
-split across album credits (distinct track positions and at most one year, so
-two artists' "Greatest Hits" are not flagged), and reports duplicate candidates.
-Findings without a proposed change open the metadata editor, except missing track numbers
-which open a dedicated per-track order screen (editable track and disc number per row,
-saved atomically via `edit_tracks`). Applying, keeping
-or skipping a finding advances the review. Analysis lives in `tape-app::care`
-and uses `tape-person-name` for personal-name suggestions. Exact matches use the normalized blob across
-all metadata. Likely matches use normalized title/artist and known durations no
-more than two seconds apart. Duration windows do not chain transitively. These
-are candidates, not authority to delete tracks. Review and dismissal are local to
-the current UI session. No duplicate entries, tags or listen counts are merged.
+Library care performs an explicit read-only scan of a catalog snapshot. Each check
+is a module of `tape-app::care` that reads the tracks (or the tracks grouped by
+album) and pushes findings; `care::scan` only builds the grouping and calls them:
+
+- Missing album, year, track number and cover, grouped per album.
+- Low-resolution covers: a cover under 500 pixels on its shorter side, one finding
+  per album and cover. `scan_library` reads the width and height from the header
+  of each distinct cover file on the device; covers the device lacks are not
+  checked. The cover search then replaces the small cover.
+- Title fields: titles of one album that all join the same fields with " - "
+  (`01 - U2 - Song`, `Artist - CD01 - Album - 02 - Song`). A position is a credit
+  (it equals the artist, album artist or album by spelling key), a disc, a track
+  number, or text. One text position is the title; two are the album and the title
+  when no track has an album, the one with fewer distinct values being the album.
+  A pattern needs at least one credit, disc or number, so classical titles such as
+  `Work: Movement - Part` are left alone. The fix fills the title, the missing
+  album, track number and, unless each album sits on one disc, the disc number;
+  a track number that already differs from the title's cancels the finding.
+- Title noise: a phrase shared by all titles of an album (a version label such as
+  "(Main Version)" included, but never leaving only a version label or removing a
+  guest credit such as "(feat. X)"), a credit, or a track number in a title. Phrases
+  are cut at brackets and at dashes, bars and slashes, not at a colon: "Star Wars:
+  Main Title" and "Symphony No. 5: I. Allegro" name a work. A number joined to a
+  word ("8-Bit", "3-D") is a position only when zero-padded or equal to the track's. One finding per album holds one fix for all its
+  tracks. An album with title fields gets no title noise finding: both rewrite
+  titles, and two fixes editing one title would conflict.
+- Similar names: artist and album-artist spellings that share a key, and album
+  spellings that share a key under one artist (`care::text::name_key`: "Last, First"
+  swapped, case, accents, "&"/"and", a leading "The" and punctuation ignored). Each
+  group has a target (a non-inverted spelling first, then the most tracks, then
+  alphabetical) and one finding per other spelling, whose name field starts as the
+  target and offers the group's spellings; an inverted "Last, First" spelling that
+  is replaced by a "First Last" target becomes the missing sort name.
+- Artist sort names (below), an album name split across album credits (credits
+  that differ by spelling key, numbered tracks at distinct positions and at most one
+  year, so two artists' "Greatest Hits" are not flagged), and duplicate candidates within one album (by spelling key), since the
+  same song on a compilation or a live album is not a duplicate. Exact matches use
+  the normalized blob across all other metadata. Likely matches use normalized
+  title/artist and known durations no more than two seconds apart. Duration windows do not chain transitively. These
+  are candidates, not authority to delete tracks; no duplicate entries, tags or
+  listen counts are merged.
+
+A finding carries at most one fix: optimistic `TrackEdit` patches (`changes`,
+written as they are) and optionally a typed value (`FixInput`: a label, the
+suggested value, a hint, other values to offer, and the `edits` whose new value is
+the typed text). The desktop lists the findings in a scrollable, filterable list, as
+there are often false positives to skip rather than a sequence to follow. Every card
+has one model: the subject and the reason; when the fix has a value, a text field
+named for what it is ("Sort name", "Artist name", "Year") filled with the suggestion;
+Not a problem, which hides the finding for the current UI session; and one primary
+button stating the action ("Set sort name", "Rename artist for 16 tracks"), which
+writes `changes` and the typed edits through `edit_tracks`, all or nothing, and is
+off while the text is empty, invalid or changes nothing, and during a scan. Below the card, the changes that are not
+typed (title cleanup, sort names kept) show as before and after. Findings without a
+fix open a dedicated screen instead: a per-track order screen for missing track
+numbers (editable track and disc number per row, saved atomically via `edit_tracks`),
+cover search, or a side-by-side duplicate comparison; a missing year also offers the
+MusicBrainz year search. Saving from one of them marks the finding done.
+Analysis uses `tape-person-name` for personal-name suggestions.
 
 `tape-lookup` is an optional desktop HTTP feature of `tape-app`, not a catalog or
 peer-network dependency. Mobile builds do not enable it. External public metadata
@@ -57,7 +102,9 @@ requests are a separate transport from trusted peer protocols in `tape-network`.
 
 ### Public-service citizenship
 
-Artwork search and tracklist lookup start on request. Opening a missing-year finding
+Artwork search and tracklist lookup start on request. Opening a cover screen (a cover
+finding in Library care, or the editor's artwork search) searches for artwork at once:
+opening it is the request. Opening a missing-year finding
 automatically searches MusicBrainz release groups for the original year, which the user can
 choose or enter manually before saving. Tracklist lookup queries MusicBrainz releases
 (`release` search, up to four results, followed by `release/{mbid}?inc=recordings`),
@@ -66,29 +113,57 @@ asking the user to disambiguate when equally matched editions disagree), and pre
 the track-order screen for review before any write. Only album and artist search text is
 sent, one album at a time, with up to four results. Scans and imports never make
 these requests. Release data is credited to MusicBrainz and artwork to the
-Cover Art Archive; each artwork or release candidate retains its release MBID while choosing.
+Cover Art Archive; each release candidate retains its release MBID while choosing.
+
+Artwork search queries three services in parallel: MusicBrainz with the Cover Art
+Archive, the Deezer API and the Apple iTunes Search API. They are listed in
+`COVER_SOURCES` (`crates/net/lookup`); removing a line disables a source. Each receives
+only the artist and album text, with the same User-Agent, and returns up to four
+albums, of which only those credited to the searched artist (the credit holds the
+name after case and space folding, so "Pink" is not "Pink Floyd") are kept. An error
+answer is not cached (Deezer reports its quota in a 200 answer). Every candidate retains its source and that source's album
+id while choosing, and the picker names the source on each tile and in its
+attribution line (Deezer and Apple Music images are credited by name). A source
+that fails does not fail the others: the screen says which could not be reached, and
+the search fails only if every source does. Deezer and Apple images come from their
+CDNs (`*.dzcdn.net`, `*.mzstatic.com`).
 
 - HTTPS and a meaningful `Tape/<version> (https://gitlab.com/timete_OS/track)`
   User-Agent identifying the project, without personal library/device data.
-- One process-wide serialized gate, at least 1.1 seconds between requests,
-  including requests from separate app handles. Different processes/devices can
+- One process-wide serialized gate per service, so sources never wait on each
+  other: MusicBrainz, Cover Art Archive and archive.org at least 1.1 seconds
+  between requests (MusicBrainz's documented limit), the Deezer API 0.2 seconds
+  (documented: 50 requests per 5 seconds), the iTunes API 3 seconds (documented:
+  about 20 calls per minute), and the Deezer and Apple image hosts 0.1 seconds each.
+  A retry never comes sooner than the gate's interval.
+  Gates apply across separate app handles. Different processes/devices can
   share an IP, so overload responses still need handling.
 - Cache successful searches and missing artwork responses for 24 hours; image
   bytes are cached locally. A repeated query reuses its cached results.
 - Respect Retry-After seconds and HTTP dates on 429/503; retry at most once.
   A delay over 30 seconds is reported immediately and kept: later requests
-  fail at once, without waiting, until it ends.
+  fail at once, without waiting, until it ends. Both are kept per gate.
 - Bound timeouts, redirect count and response sizes. Redirects may only target
-  HTTPS MusicBrainz, Cover Art Archive or Internet Archive hosts.
-- Search previews use Cover Art Archive’s 250px endpoint, decoded with bounded
-  memory/dimensions and published to the UI one at a time. The selected image
-  alone is fetched at 1200px (rather than an unbounded original). Closing the
-  search or selecting a candidate cancels remaining preview requests.
+  the HTTPS hosts above (the services, their image CDNs and Internet Archive).
+- Search previews use a 250px image (Cover Art Archive’s endpoint, Deezer’s
+  `cover_medium`, Apple’s `250x250bb`), decoded with bounded memory/dimensions
+  and published to the UI one at a time. The selected image alone is fetched at full
+  size (CAA 1200px, Deezer `cover_xl`, Apple 1200px) rather than an unbounded
+  original. Closing the search or using a candidate cancels remaining preview requests.
+- Each candidate costs one more request: a ranged read (`Range: bytes=0-65535`,
+  cached apart from the whole image) of its full image, to show the size the user
+  would get. A server that ignores the range is read only up to 64 KiB. A candidate
+  whose full image is gone is not shown.
+- A candidate that fails (network error, bad JSON, missing image) is skipped and
+  counted, and the search goes on; only a source's own search failing makes that
+  source unreachable.
 - Never submit fingerprints, edits, recordings or user data to these services.
 
 References: [MusicBrainz rate limits](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting),
 [release search](https://musicbrainz.org/doc/MusicBrainz_API/Search/ReleaseSearch),
-[Cover Art Archive API](https://musicbrainz.org/doc/Cover_Art_Archive/API).
+[Cover Art Archive API](https://musicbrainz.org/doc/Cover_Art_Archive/API),
+[Deezer API](https://developers.deezer.com/api),
+[iTunes Search API](https://performance-partners.apple.com/search-api).
 
 ## Consequences
 

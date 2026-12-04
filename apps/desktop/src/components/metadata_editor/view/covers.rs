@@ -4,15 +4,15 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Context, ObjectFit, div, img, px, rems};
-use tape_app::{CoverCandidate, TrackField};
 
 use super::super::draft::{CoverKind, disc_label, only_missing};
 use super::super::{CoverDraft, MetadataEditor};
-use crate::components::cover_search::{CoverSearch, OnUse, SearchOwner, render_cover_search};
+use crate::components::cover_search::{CoverScreen, CoverSearch, OnBack, SearchOwner};
 use crate::components::selectable_text::selectable_text;
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
-    OnClick, checkbox, field_label, ghost_icon_button, h_flex, link_button, v_flex,
+    OnClick, checkbox, field_label, ghost_icon_button, h_flex, link_button, secondary_button,
+    v_flex,
 };
 use crate::helpers::tracks_text;
 use crate::icons::Icon;
@@ -20,85 +20,71 @@ use crate::root::TapeRoot;
 use crate::theme::theme;
 
 impl TapeRoot {
+    /// The cover screen of the editor, in place of its form. `back_label` is
+    /// the editor's title.
     pub(super) fn render_editor_covers(
         &self,
         search: &CoverSearch,
+        back_label: &str,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let on_search: OnClick = Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.search_covers(SearchOwner::Editor, cx);
-        }));
-        let on_use: OnUse = {
-            let this = cx.entity().downgrade();
-            Rc::new(move |index, candidate: &CoverCandidate, _, cx: &mut App| {
-                let candidate = candidate.clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.download_search_cover(
-                        SearchOwner::Editor,
-                        index,
-                        move |this, path, cx| {
-                            if let Some(editor) = this.editor_mut() {
-                                if let Some(draft) = editor.draft_mut(editor.cover_target) {
-                                    *draft = CoverDraft::Image {
-                                        path,
-                                        preview: candidate.thumbnail_path.clone(),
-                                        source: Some(format!(
-                                            "{} · {} · MusicBrainz {}",
-                                            candidate.release_title,
-                                            candidate.artist_credit,
-                                            candidate.release_mbid
-                                        )),
-                                    };
-                                }
-                                editor.covers = None;
-                                cx.notify();
-                            }
-                        },
-                        cx,
-                    );
-                });
-            })
-        };
+        let this = cx.entity().downgrade();
+        let back: OnBack = Rc::new(move |_, _, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                if let Some(editor) = this.editor_mut() {
+                    editor.covers = None;
+                }
+                cx.notify();
+            });
+        });
         // The disc the cover is for, if it is a disc's.
         let disc = self.editor().and_then(|editor| {
             let index = editor.cover_target?;
             editor.disc_covers.get(index).map(|d| d.disc)
         });
-        v_flex()
-            .gap_3()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(selectable_text(
-                                "editor-cover-search-title",
-                                format!(
-                                    "Find artwork · {} · {}{}",
-                                    search.album,
-                                    search.artist,
-                                    disc.map(|disc| format!(" · {}", disc_label(disc)))
-                                        .unwrap_or_default()
-                                ),
-                            )),
-                    )
-                    .child(link_button(
-                        "editor-covers-back",
-                        "Back",
-                        Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if let Some(editor) = this.editor_mut() {
-                                editor.covers = None;
+        let screen = CoverScreen {
+            owner: SearchOwner::Editor,
+            back_label: back_label.to_owned(),
+            back: Some(back),
+            // Closing the cover screen closes the editor: same discard check as the backdrop.
+            close: Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                if this.can_replace_editor(cx) {
+                    this.close_overlay(window, cx);
+                }
+            })),
+            title: match disc {
+                Some(disc) => format!("Cover · {}", disc_label(disc)),
+                None => "Cover".to_owned(),
+            },
+            choose: Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+                let target = this.editor().and_then(|editor| editor.cover_target);
+                this.choose_cover_file(target, cx)
+            }))),
+            summary: "Sets the cover in the album changes; nothing is saved until you save."
+                .to_owned(),
+            use_label: "Use this cover".to_owned(),
+            on_use: Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.download_selected_cover(
+                    SearchOwner::Editor,
+                    |this, path, candidate, cx| {
+                        if let Some(editor) = this.editor_mut() {
+                            if let Some(draft) = editor.draft_mut(editor.cover_target) {
+                                *draft = CoverDraft::Image {
+                                    path,
+                                    preview: candidate.thumbnail_path.clone(),
+                                    source: Some(candidate.provenance()),
+                                };
                             }
+                            editor.covers = None;
                             cx.notify();
-                        }))),
-                    )),
-            )
-            .child(render_cover_search(search, on_search, on_use))
-            .into_any_element()
+                        }
+                    },
+                    cx,
+                );
+            }))),
+            notice: None,
+        };
+        self.render_cover_screen(search, screen, cx)
     }
 
     pub(super) fn render_cover_column(
@@ -182,10 +168,6 @@ impl TapeRoot {
     ) -> Vec<gpui::AnyElement> {
         let t = theme();
         let editable = !editor.is_busy();
-        let can_look_up = self.status_view.can_import;
-        let has_album = self.editor_text(TrackField::Album, cx).is_some()
-            && (self.editor_text(TrackField::AlbumArtist, cx).is_some()
-                || self.editor_text(TrackField::Artist, cx).is_some());
         let draft = editor.draft(target).unwrap();
         let tracks = || {
             editor
@@ -228,12 +210,8 @@ impl TapeRoot {
                 .into_any_element(),
             None => fallback(),
         };
-        let choose: Option<OnClick> = editable.then(|| -> OnClick {
-            Box::new(
-                cx.listener(move |this, _: &ClickEvent, _, cx| this.choose_cover_file(target, cx)),
-            )
-        });
-        let find: Option<OnClick> = (editable && has_album).then(|| -> OnClick {
+        // The cover screen: a local file or an online search.
+        let edit: Option<OnClick> = editable.then(|| -> OnClick {
             Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.open_editor_cover_search(target, cx)
             }))
@@ -288,6 +266,19 @@ impl TapeRoot {
                         "editor-disc-cover-remove-tooltip",
                     ))
                     .tooltip(Tooltip::builder("Remove cover".into(), Vec::new()))
+            }))
+            .children(edit.map(|on_click| {
+                div()
+                    .absolute()
+                    .bottom_1()
+                    .left_1()
+                    .rounded_sm()
+                    .bg(t.bg_surface)
+                    .child(secondary_button(
+                        id("editor-cover-edit", "editor-disc-cover-edit"),
+                        "Edit",
+                        Some(on_click),
+                    ))
             }));
         let mut elements = vec![tile.into_any_element()];
         elements.extend(caption.map(|caption| {
@@ -302,29 +293,6 @@ impl TapeRoot {
                 ))
                 .into_any_element()
         }));
-        elements.push(link_button(
-            id("editor-cover-choose", "editor-disc-cover-choose"),
-            "Choose image…",
-            choose,
-        ));
-        if can_look_up {
-            elements.push(
-                div()
-                    .id(id("editor-cover-find", "editor-disc-cover-find"))
-                    .when(!has_album, |this| {
-                        this.tooltip(Tooltip::builder(
-                            "Needs an album and an artist".into(),
-                            Vec::new(),
-                        ))
-                    })
-                    .child(link_button(
-                        id("editor-cover-find-button", "editor-disc-cover-find-button"),
-                        "Find online…",
-                        find,
-                    ))
-                    .into_any_element(),
-            );
-        }
         elements.extend(revert.map(|on_click| {
             link_button(
                 id("editor-cover-revert", "editor-disc-cover-revert"),

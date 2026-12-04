@@ -1,7 +1,7 @@
 use super::*;
 
 async fn cache_response(lookup: &Lookup, url: &str, bytes: &[u8]) -> PathBuf {
-    let path = lookup.cache.join(blake3::hash(url.as_bytes()).to_hex());
+    let path = lookup.cache_path(&Url::parse(url).unwrap(), MAX_BODY, false);
     tokio::fs::write(&path, bytes).await.unwrap();
     path
 }
@@ -43,21 +43,38 @@ async fn search_publishes_small_previews_and_fetches_only_the_selected_source() 
     )
     .await;
     let full_url = format!("https://coverartarchive.org/release/{id}/42-1200.jpg");
-    let full_path = dir.path().join(blake3::hash(full_url.as_bytes()).to_hex());
-    let mut candidates = Vec::new();
+    // Its size comes from the first bytes only, cached apart from the whole image.
+    let mut full = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(1200, 900)
+        .write_to(&mut full, image::ImageFormat::Png)
+        .unwrap();
+    let image_url = Url::parse(&full_url).unwrap();
+    tokio::fs::write(
+        lookup.cache_path(&image_url, 64 * 1024, true),
+        &full.into_inner()[..64],
+    )
+    .await
+    .unwrap();
+    let full_path = lookup.cache_path(&image_url, MAX_BODY, false);
+    let candidates = std::sync::Mutex::new(Vec::new());
+    let collect = |c: CoverCandidate| {
+        assert!(
+            !full_path.exists(),
+            "search must not download the full image"
+        );
+        assert!(c.thumbnail_path.exists());
+        candidates.lock().unwrap().push(c);
+    };
     lookup
-        .find_covers_with_progress("Artist", "Album", |c| {
-            assert!(
-                !full_path.exists(),
-                "search must not download the full image"
-            );
-            assert!(c.thumbnail_path.exists());
-            candidates.push(c);
-        })
+        .musicbrainz_covers("Artist", "Album", &collect)
         .await
         .unwrap();
+    let candidates = candidates.into_inner().unwrap();
     assert_eq!(candidates.len(), 1);
-    assert_eq!(candidates[0].image_id, "42");
+    assert_eq!(candidates[0].source, CoverSource::MusicBrainz);
+    assert_eq!(candidates[0].id, id);
+    assert_eq!(candidates[0].image_url.as_str(), full_url);
+    assert_eq!(candidates[0].size, Some((1200, 900)));
     assert!(!full_path.exists());
     cache_response(&lookup, &full_url, b"selected full source").await;
     let downloaded = lookup.download_cover(&candidates[0]).await.unwrap();
@@ -67,10 +84,10 @@ async fn search_publishes_small_previews_and_fetches_only_the_selected_source() 
         b"selected full source"
     );
     let mut invalid = candidates[0].clone();
-    invalid.image_id = "../../evil".into();
+    invalid.image_url = Url::parse("https://evil.test/cover.jpg").unwrap();
     assert!(lookup.download_cover(&invalid).await.is_err());
 
-    // A later edition failing must not hide a preview already published.
+    // A later edition failing is skipped and counted: the search goes on.
     let other = "87654321-1234-1234-1234-123456789abc";
     cache_response(
         &lookup,
@@ -89,15 +106,15 @@ async fn search_publishes_small_previews_and_fetches_only_the_selected_source() 
         b"invalid json",
     )
     .await;
-    let mut published = Vec::new();
-    assert!(
-        lookup
-            .find_covers_with_progress("Artist", "Album", |c| published.push(c))
-            .await
-            .is_err()
-    );
+    let published = std::sync::Mutex::new(Vec::new());
+    let failed = lookup
+        .musicbrainz_covers("Artist", "Album", &|c| published.lock().unwrap().push(c))
+        .await
+        .unwrap();
+    let published = published.into_inner().unwrap();
+    assert_eq!(failed, 1);
     assert_eq!(published.len(), 1);
-    assert_eq!(published[0].release_mbid, id);
+    assert_eq!(published[0].id, id);
 }
 #[test]
 fn queries_are_escaped_and_redirects_cannot_leave_trusted_https_hosts() {
@@ -113,9 +130,87 @@ fn queries_are_escaped_and_redirects_cannot_leave_trusted_https_hosts() {
     for url in [
         "https://coverartarchive.org/a",
         "https://ia800001.us.archive.org/a",
+        "https://api.deezer.com/search/album",
+        "https://cdn-images.dzcdn.net/images/cover/x/1000x1000.jpg",
+        "https://itunes.apple.com/search",
+        "https://is1-ssl.mzstatic.com/image/x/100x100bb.jpg",
     ] {
         assert!(allowed(&Url::parse(url).unwrap()));
     }
+    for url in [
+        "https://evildzcdn.net/a",
+        "https://mzstatic.com.evil.test/a",
+        "http://itunes.apple.com/search",
+    ] {
+        assert!(!allowed(&Url::parse(url).unwrap()));
+    }
+}
+
+#[test]
+fn each_service_has_its_own_gate() {
+    let gate = |url: &str, expected: &Gate| {
+        assert!(
+            std::ptr::eq(gate_for(&Url::parse(url).unwrap()), expected),
+            "{url}"
+        );
+    };
+    gate("https://musicbrainz.org/ws/2/", &MUSICBRAINZ);
+    gate("https://coverartarchive.org/a", &MUSICBRAINZ);
+    gate("https://api.deezer.com/search", &DEEZER);
+    gate("https://itunes.apple.com/search", &ITUNES);
+    gate("https://e-cdns-images.dzcdn.net/a", &DEEZER_IMAGES);
+    gate("https://is3-ssl.mzstatic.com/a", &APPLE_IMAGES);
+}
+
+#[test]
+fn deezer_hits_keep_the_searched_artist_and_the_big_cover() {
+    let data = serde_json::json!({"data": [
+        {"id": 302127, "title": "Discovery", "nb_tracks": 14, "record_type": "album",
+         "artist": {"name": "Daft Punk"},
+         "cover_medium": "https://cdn-images.dzcdn.net/images/cover/abc/250x250-000000-80-0-0.jpg",
+         "cover_xl": "https://cdn-images.dzcdn.net/images/cover/abc/1000x1000-000000-80-0-0.jpg"},
+        {"id": 1, "title": "Daft Punk tribute", "nb_tracks": 9,
+         "artist": {"name": "Somebody Else"},
+         "cover_medium": "https://cdn-images.dzcdn.net/m.jpg",
+         "cover_xl": "https://cdn-images.dzcdn.net/x.jpg"},
+        {"id": 2, "title": "No cover", "artist": {"name": "daftpunk"}}
+    ]});
+    let found = deezer_covers(&data, "Daft  Punk").unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].source, CoverSource::Deezer);
+    assert_eq!(found[0].id, "302127");
+    assert_eq!(found[0].title, "Discovery");
+    assert_eq!(found[0].track_count, Some(14));
+    assert!(found[0].image_url.as_str().contains("/1000x1000-"));
+    assert!(found[0].thumbnail_url.as_str().contains("/250x250-"));
+    let error = serde_json::json!({"error": {"type": "Exception", "message": "Quota", "code": 4}});
+    assert!(deezer_covers(&error, "Daft Punk").is_err());
+}
+
+#[test]
+fn itunes_hits_keep_the_searched_artist_and_rewrite_the_artwork_size() {
+    let data = serde_json::json!({"resultCount": 2, "results": [
+        {"collectionId": 697194953, "collectionName": "Discovery", "artistName": "Daft Punk",
+         "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music/x/cover.jpg/100x100bb.jpg",
+         "releaseDate": "2001-03-12T08:00:00Z", "country": "USA", "trackCount": 14},
+        {"collectionId": 5, "collectionName": "Other", "artistName": "Another",
+         "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music/y/cover.jpg/100x100bb.jpg"}
+    ]});
+    let found = itunes_covers(&data, "daft punk").unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].source, CoverSource::ITunes);
+    assert_eq!(found[0].id, "697194953");
+    assert_eq!(found[0].date.as_deref(), Some("2001-03-12"));
+    assert_eq!(found[0].country.as_deref(), Some("USA"));
+    assert_eq!(found[0].track_count, Some(14));
+    assert_eq!(
+        found[0].thumbnail_url.as_str(),
+        "https://is1-ssl.mzstatic.com/image/thumb/Music/x/cover.jpg/250x250bb.jpg"
+    );
+    assert_eq!(
+        found[0].image_url.as_str(),
+        "https://is1-ssl.mzstatic.com/image/thumb/Music/x/cover.jpg/1200x1200bb.jpg"
+    );
 }
 #[test]
 fn retry_after_seconds_and_http_date_are_honored() {
@@ -129,28 +224,27 @@ async fn fresh_disk_cache_and_negative_cache_work_without_network() {
     let dir = tempfile::tempdir().unwrap();
     let lookup = Lookup::new(dir.path().into()).unwrap();
     let url = Url::parse("https://musicbrainz.org/ws/2/release/?test=offline").unwrap();
-    let path = dir
-        .path()
-        .join(blake3::hash(url.as_str().as_bytes()).to_hex());
+    let path = lookup.cache_path(&url, 100, false);
     tokio::fs::write(&path, b"cached").await.unwrap();
     assert_eq!(
-        lookup.cached(url.clone(), 100).await.unwrap(),
+        lookup.cached(url.clone(), 100, false).await.unwrap(),
         Some(b"cached".to_vec())
     );
     tokio::fs::write(&path, b"").await.unwrap();
-    assert_eq!(lookup.cached(url, 100).await.unwrap(), None);
+    assert_eq!(lookup.cached(url, 100, false).await.unwrap(), None);
 }
 
 #[tokio::test(start_paused = true)]
 async fn pacer_separates_requests_and_waits_out_a_short_server_cooldown() {
     let start = Instant::now();
     let mut next = start;
-    pace(&mut next).await.unwrap();
-    pace(&mut next).await.unwrap();
+    let interval = Duration::from_millis(1100);
+    pace(&mut next, interval).await.unwrap();
+    pace(&mut next, interval).await.unwrap();
     assert!(start.elapsed() >= Duration::from_millis(1100));
     next = Instant::now() + Duration::from_secs(20);
     let cooldown = Instant::now();
-    pace(&mut next).await.unwrap();
+    pace(&mut next, interval).await.unwrap();
     assert!(cooldown.elapsed() >= Duration::from_secs(20));
 }
 
@@ -160,20 +254,19 @@ async fn pacer_separates_requests_and_waits_out_a_short_server_cooldown() {
 async fn a_search_during_a_long_server_cooldown_fails_at_once_and_keeps_it() {
     let dir = tempfile::tempdir().unwrap();
     let lookup = Lookup::new(dir.path().into()).unwrap();
-    let gate = GATE.get_or_init(|| Mutex::new(Instant::now()));
     let until = Instant::now() + Duration::from_secs(3600);
-    *gate.lock().await = until;
+    *MUSICBRAINZ.lock().await = until;
     // Uncached: without the cooldown check this would wait, then go online.
     let result = tokio::time::timeout(
         Duration::from_secs(5),
-        lookup.find_covers_with_progress("Cooldown artist", "Cooldown album", |_| {
+        lookup.musicbrainz_covers("Cooldown artist", "Cooldown album", &|_| {
             panic!("no candidate can be found during a cooldown")
         }),
     )
     .await
     .expect("the search must not wait for the cooldown");
     assert_eq!(result.unwrap_err(), BUSY);
-    let mut next = gate.lock().await;
+    let mut next = MUSICBRAINZ.lock().await;
     assert_eq!(*next, until, "the server's cooldown must stay in place");
     *next = Instant::now();
 }
