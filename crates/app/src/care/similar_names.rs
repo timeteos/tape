@@ -1,7 +1,7 @@
 //! Artist or album names written slightly differently: case, accents, "&" or
 //! "and", punctuation, "Last, First" order.
 use super::text::{inverted, name_key};
-use super::{F, Finding, FindingKind, Fix, FixInput, Track, V, edit, tracks_text};
+use super::{F, Finding, FindingKind, Fix, FixInput, Track, V, edit};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,8 +52,9 @@ pub(super) fn check(tracks: &[Track], findings: &mut Vec<Finding>) {
     }
 }
 
-/// One finding per spelling that differs from the group's first (the one to
-/// keep); `key` is the group's, `what` the kind of name ("artist", "album").
+/// One finding per group of spellings: the user picks one (or types another)
+/// and every use is renamed to it. `key` is the group's, `what` the kind of
+/// name ("artist", "album").
 fn group(key: &str, what: &str, uses: &[Use], findings: &mut Vec<Finding>) {
     let label = if what == "artist" {
         "Artist name"
@@ -71,55 +72,69 @@ fn group(key: &str, what: &str, uses: &[Use], findings: &mut Vec<Finding>) {
         .iter()
         .map(|(name, ids)| (*name, ids.len()))
         .collect();
-    // "Last, First" is a sort name: kept only when nothing else is.
+    // The suggested choice: "Last, First" is a sort name, chosen only when
+    // nothing else is; then the most tracks.
     ranked.sort_by_key(|&(name, count)| (inverted(name).is_some(), Reverse(count), name));
     let target = ranked[0].0;
-    let mut suggestions: Vec<_> = ranked.iter().map(|&(n, c)| (n.to_owned(), c)).collect();
-    suggestions.sort_by_key(|&(_, count)| Reverse(count));
-    for &(spelling, count) in &ranked[1..] {
-        let own: Vec<_> = uses.iter().filter(|u| u.name == spelling).collect();
-        let mut edits = Vec::new();
-        let mut changes = Vec::new();
-        for u in &own {
-            edits.push(edit(u.track, u.field, Some(named(u.field, target))));
-            // A "Last, First" spelling of a "First Last" target is already a sort
-            // name; "Tyler, the Creator" for "Tyler, The Creator" is not.
-            if u.field != F::Album && inverted(spelling).is_some() && inverted(target).is_none() {
-                let sort = match u.field {
-                    F::Artist => F::ArtistSortName,
-                    _ => F::AlbumArtistSortName,
-                };
-                if u.track.field(sort).is_none() {
-                    changes.push(edit(u.track, sort, Some(named(sort, spelling))));
-                }
+    let mut edits = Vec::new();
+    let mut changes = Vec::new();
+    for u in uses {
+        // The value is the typed one; tracks that already have it are left out.
+        edits.push(edit(u.track, u.field, Some(named(u.field, target))));
+        // A "Last, First" spelling of a "First Last" name is already a sort
+        // name; "Tyler, the Creator" for "Tyler, The Creator" is not.
+        if u.field != F::Album && inverted(u.name).is_some() && inverted(target).is_none() {
+            let sort = match u.field {
+                F::Artist => F::ArtistSortName,
+                _ => F::AlbumArtistSortName,
+            };
+            if u.track.field(sort).is_none() {
+                changes.push(edit(u.track, sort, Some(named(sort, u.name))));
             }
         }
-        let kept = (!changes.is_empty()).then(|| format!("“{spelling}” is kept as the sort name."));
-        findings.push(Finding {
-            key: format!("{key}:{spelling}"),
-            kind: FindingKind::SimilarNames,
-            tracks: own
-                .iter()
-                .map(|u| u.track.id.clone())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect(),
-            subject: spelling.into(),
-            reason: format!("another spelling of “{target}”"),
-            fix: Some(Fix {
-                action: format!("Rename {what} for {}", tracks_text(count)),
-                changes,
-                input: Some(FixInput {
-                    label: label.into(),
-                    value: target.into(),
-                    hint: kept,
-                    suggestions: suggestions.clone(),
-                    edits,
-                }),
-            }),
-            exact: false,
-        });
     }
+    let inverted_names: Vec<_> = ranked
+        .iter()
+        .map(|&(name, _)| name)
+        .filter(|name| inverted(name).is_some() && inverted(target).is_none())
+        .collect();
+    let kept = (!changes.is_empty()).then(|| {
+        format!(
+            "“{}” is kept as the sort name.",
+            inverted_names.join("”, “")
+        )
+    });
+    let mut choices: Vec<_> = ranked.iter().map(|&(n, c)| (n.to_owned(), c)).collect();
+    choices.sort_by_key(|&(_, count)| Reverse(count));
+    findings.push(Finding {
+        key: key.to_owned(),
+        kind: FindingKind::SimilarNames,
+        tracks: spellings
+            .values()
+            .flatten()
+            .map(|&id| id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        subject: choices
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(" / "),
+        reason: format!("One {what} spelled {} ways", choices.len()),
+        fix: Some(Fix {
+            action: format!("Rename {what}"),
+            changes,
+            input: Some(FixInput {
+                label: label.into(),
+                value: target.into(),
+                hint: kept,
+                suggestions: choices,
+                edits,
+            }),
+        }),
+        exact: false,
+    });
 }
 
 /// `name` as the value of `field`.

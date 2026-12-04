@@ -1,11 +1,12 @@
 //! Library care: the list of finding cards, and the cover screen. Duplicate
 //! comparison is in `compare.rs`.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Context, div, list, px};
-use tape_app::{Finding, FindingKind, Fix, TrackDetails, TrackField};
+use tape_app::{Finding, FindingKind, Fix, TrackDetails, TrackEdit, TrackField};
 
 use super::compare::shown;
 use super::{CareScreen, Filter, FindingScreen, LibraryCare, cover_targets, fix_edits};
@@ -13,8 +14,9 @@ use crate::components::cover_search::{CoverScreen, CoverSearch, OnBack, SearchOw
 use crate::components::metadata_editor::draft::label;
 use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{
-    OnClick, badge, card, dialog_header, ghost_icon_button, h_flex, icon, link_button, modal_layer,
-    mono, muted_text, primary_button, secondary_button, subscreen_header, v_flex, warning_note,
+    OnClick, badge, card, chip, dialog_header, ghost_icon_button, h_flex, icon, link_button,
+    modal_layer, mono, muted_text, primary_button, secondary_button, subscreen_header, v_flex,
+    warning_note,
 };
 use crate::helpers::tracks_text;
 use crate::icons::Icon;
@@ -60,6 +62,18 @@ fn preview_rows(fix: &Fix) -> Vec<(TrackField, String, String, usize)> {
         }
     }
     rows
+}
+
+/// The card's button: the fix's action, completed for a typed value with the
+/// tracks it changes (`edits` from `fix_edits`; all its tracks while the value
+/// is empty or invalid).
+fn action_label(fix: &Fix, edits: Option<&[TrackEdit]>) -> String {
+    let Some(input) = &fix.input else {
+        return fix.action.clone();
+    };
+    let typed = edits.map_or(input.edits.as_slice(), |edits| &edits[fix.changes.len()..]);
+    let tracks: HashSet<_> = typed.iter().map(|edit| &edit.track).collect();
+    format!("{} for {}", fix.action, tracks_text(tracks.len()))
 }
 
 impl TapeRoot {
@@ -282,6 +296,8 @@ impl TapeRoot {
             .unwrap_or_default();
         let parsed = fix.map(|fix| fix_edits(fix, &text));
         let ready = !busy && !care.scanning && matches!(parsed, Some(Ok(_)));
+        let action =
+            fix.map(|fix| action_label(fix, parsed.as_ref().and_then(|p| p.as_deref().ok())));
         // An empty field only disables the button.
         let invalid = parsed
             .and_then(Result::err)
@@ -392,13 +408,16 @@ impl TapeRoot {
             )
         };
         // One primary button: the fix, or opening what corrects the finding.
-        let primary = match (fix, by_hand) {
-            (Some(fix), _) => {
+        let primary = match (action, by_hand) {
+            (Some(action), _) => {
                 let key = key.clone();
-                let label = if busy { "Applying…" } else { &fix.action };
                 Some(primary_button(
                     ("care-apply", index),
-                    label.to_owned(),
+                    if busy {
+                        "Applying…".to_owned()
+                    } else {
+                        action
+                    },
                     ready.then(|| -> OnClick {
                         Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.apply_care_fix(key.clone(), cx)
@@ -454,42 +473,25 @@ impl TapeRoot {
                     this.children(hint.map(|hint| div().child(hint))).when_some(
                         suggestions,
                         |this, suggestions| {
-                            this.child(
-                                h_flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .child("Spellings:")
-                                    .children(suggestions.iter().enumerate().map(
-                                        |(n, (name, count))| {
-                                            let (name, input) = (name.clone(), entity.clone());
-                                            h_flex()
-                                                .items_center()
-                                                .child(link_button(
-                                                    format!("care-suggestion-{index}-{n}"),
-                                                    name.clone(),
-                                                    Some(Box::new(cx.listener(
-                                                        move |_, _: &ClickEvent, _, cx| {
-                                                            if let Some(input) = &input {
-                                                                input.update(cx, |input, cx| {
-                                                                    input.set_text(name.clone(), cx)
-                                                                });
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    ))),
-                                                ))
-                                                .child(format!(
-                                                    "{}{}",
-                                                    tracks_text(*count),
-                                                    if n + 1 < suggestions.len() {
-                                                        " ·"
-                                                    } else {
-                                                        ""
-                                                    }
-                                                ))
-                                        },
-                                    )),
-                            )
+                            // The choices; the field takes the one clicked.
+                            this.child(h_flex().flex_wrap().gap_1().children(
+                                suggestions.iter().enumerate().map(|(n, (name, count))| {
+                                    let (name, input) = (name.clone(), entity.clone());
+                                    chip(
+                                        format!("care-choice-{index}-{n}"),
+                                        format!("{name} · {}", tracks_text(*count)),
+                                        text == name,
+                                        Box::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                            if let Some(input) = &input {
+                                                input.update(cx, |input, cx| {
+                                                    input.set_text(name.clone(), cx)
+                                                });
+                                            }
+                                            cx.notify();
+                                        })),
+                                    )
+                                }),
+                            ))
                         },
                     )
                 })

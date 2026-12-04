@@ -1,23 +1,32 @@
 //! Album patterns, track-number affixes and credits inside titles, as one
 //! finding per album.
-use super::text::{fold, number_affix, remove_matching_phrase};
+use super::text::{fold, is_version_label, number_affix, remove_matching_phrase};
 use super::{F, Finding, FindingKind, Fix, Track, TrackEdit, V};
 
 pub(super) fn check(tracks: &[&Track]) -> Option<Finding> {
-    let shared = shared_phrase(tracks);
+    let album = album_prefix(tracks);
+    // Both would rewrite the start of every title.
+    let shared = album.is_none().then(|| shared_phrase(tracks)).flatten();
     let mut changes = Vec::new();
     let mut reasons: Vec<&str> = Vec::new();
     let mut affected = 0;
     for track in tracks {
-        let mut parsed = number_affix(&track.title, track.track_number);
-        let mut title = parsed
-            .as_ref()
-            .map_or_else(|| track.title.clone(), |(title, _)| title.clone());
         let mut note = |reason| {
             if !reasons.contains(&reason) {
                 reasons.push(reason);
             }
         };
+        let start = match album.and_then(|album| without_prefix(&track.title, album)) {
+            Some(rest) => {
+                note("the album name");
+                rest
+            }
+            None => track.title.clone(),
+        };
+        let mut parsed = number_affix(&start, track.track_number);
+        let mut title = parsed
+            .as_ref()
+            .map_or_else(|| start.clone(), |(title, _)| title.clone());
         if let Some(phrase) = &shared {
             if let Some(cleaned) = remove_matching_phrase(&title, phrase) {
                 title = cleaned;
@@ -91,6 +100,34 @@ pub(super) fn check(tracks: &[&Track]) -> Option<Finding> {
         }),
         exact: false,
     })
+}
+
+/// The album's name when every title of the album starts with it
+/// (`String Quartet No.3 "Mishima" I. 1957`): the work, repeated per movement.
+fn album_prefix<'a>(tracks: &[&'a Track]) -> Option<&'a str> {
+    let album = tracks.first()?.album.as_deref()?;
+    (tracks.len() >= 2
+        && tracks
+            .iter()
+            .all(|t| without_prefix(&t.title, album).is_some()))
+    .then_some(album)
+}
+
+/// `title` without `name` at its start, ignoring case, when a word, not a
+/// version label ("Song (Live)"), remains after a space or a separator.
+fn without_prefix(title: &str, name: &str) -> Option<String> {
+    let head = title.get(..name.len())?;
+    if head.to_lowercase() != name.to_lowercase() {
+        return None;
+    }
+    let rest = &title[name.len()..];
+    if rest.starts_with(char::is_alphanumeric) {
+        return None;
+    }
+    let rest = rest.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '-' | '–' | '—' | ':' | '|' | '_' | '/' | '•' | ',')
+    });
+    (rest.chars().any(char::is_alphanumeric) && !is_version_label(rest)).then(|| rest.to_owned())
 }
 
 fn word_spans(title: &str) -> Vec<(usize, usize)> {

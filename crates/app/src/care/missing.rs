@@ -1,5 +1,5 @@
 //! Albums with tracks that lack an album name, year, track number or cover.
-use super::{F, Finding, FindingKind, Fix, FixInput, Track, edit, tracks_text};
+use super::{F, Finding, FindingKind, Fix, FixInput, Track, edit};
 use std::collections::BTreeMap;
 
 pub(super) fn check(albums: &BTreeMap<&str, Vec<&Track>>, findings: &mut Vec<Finding>) {
@@ -39,7 +39,7 @@ pub(super) fn check(albums: &BTreeMap<&str, Vec<&Track>>, findings: &mut Vec<Fin
                 continue;
             };
             let fix = input.map(|(field, label, what)| Fix {
-                action: format!("Set {what} for {}", tracks_text(missing.len())),
+                action: format!("Set {what}"),
                 changes: Vec::new(),
                 input: Some(FixInput {
                     label: label.into(),

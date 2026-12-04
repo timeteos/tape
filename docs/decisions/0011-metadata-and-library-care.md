@@ -58,17 +58,21 @@ album) and pushes findings; `care::scan` only builds the grouping and calls them
   "(Main Version)" included, but never leaving only a version label or removing a
   guest credit such as "(feat. X)"), a credit, or a track number in a title. Phrases
   are cut at brackets and at dashes, bars and slashes, not at a colon: "Star Wars:
-  Main Title" and "Symphony No. 5: I. Allegro" name a work. A number joined to a
-  word ("8-Bit", "3-D") is a position only when zero-padded or equal to the track's. One finding per album holds one fix for all its
-  tracks. An album with title fields gets no title noise finding: both rewrite
+  Main Title" and "Symphony No. 5: I. Allegro" name a work. The exception is the
+  album's own name at the start of every title, after which a space is enough
+  (`String Quartet No.3 "Mishima" I. 1957` on that album: the work repeated on each
+  movement). A number joined to a word ("8-Bit", "3-D") is a position only when
+  zero-padded or equal to the track's. One finding per album holds one fix for all
+  its tracks. An album with title fields gets no title noise finding: both rewrite
   titles, and two fixes editing one title would conflict.
 - Similar names: artist and album-artist spellings that share a key, and album
   spellings that share a key under one artist (`care::text::name_key`: "Last, First"
   swapped, case, accents, "&"/"and", a leading "The" and punctuation ignored). Each
-  group has a target (a non-inverted spelling first, then the most tracks, then
-  alphabetical) and one finding per other spelling, whose name field starts as the
-  target and offers the group's spellings; an inverted "Last, First" spelling that
-  is replaced by a "First Last" target becomes the missing sort name.
+  group is one finding: its spellings are the choices, with their track counts, and
+  the chosen (or typed) one renames every track spelled otherwise. The suggested
+  choice is a non-inverted spelling first, then the most tracks, then alphabetical;
+  an inverted "Last, First" spelling replaced by a "First Last" name becomes the
+  missing sort name.
 - Artist sort names (below), an album name split across album credits (credits
   that differ by spelling key, numbered tracks at distinct positions and at most one
   year, so two artists' "Greatest Hits" are not flagged), and duplicate candidates within one album (by spelling key), since the
@@ -86,9 +90,11 @@ there are often false positives to skip rather than a sequence to follow. Every 
 has one model: the subject and the reason; when the fix has a value, a text field
 named for what it is ("Sort name", "Artist name", "Year") filled with the suggestion;
 Not a problem, which hides the finding for the current UI session; and one primary
-button stating the action ("Set sort name", "Rename artist for 16 tracks"), which
-writes `changes` and the typed edits through `edit_tracks`, all or nothing, and is
-off while the text is empty, invalid or changes nothing, and during a scan. Below the card, the changes that are not
+button stating the action ("Set sort name for 3 tracks", "Rename artist for 16
+tracks", the count following the typed value), which writes `changes` and the typed
+edits through `edit_tracks`, all or nothing, and is off while the text is empty,
+invalid or changes nothing, and during a scan. Values to choose from (the spellings of
+a name) show as choices under the field. Below the card, the changes that are not
 typed (title cleanup, sort names kept) show as before and after. Findings without a
 fix open a dedicated screen instead: a per-track order screen for missing track
 numbers (editable track and disc number per row, saved atomically via `edit_tracks`),

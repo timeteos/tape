@@ -1,6 +1,6 @@
 //! One album name spread over several album credits.
 use super::text::{fold, name_key};
-use super::{F, Finding, FindingKind, Fix, FixInput, Track, V, edit, tracks_text};
+use super::{F, Finding, FindingKind, Fix, FixInput, Track, V, edit};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn check(tracks: &[Track], findings: &mut Vec<Finding>) {
@@ -36,7 +36,7 @@ pub(super) fn check(tracks: &[Track], findings: &mut Vec<Finding>) {
                          is a compilation"
                     .into(),
                 fix: Some(Fix {
-                    action: format!("Set album artist for {}", tracks_text(ts.len())),
+                    action: "Set album artist".into(),
                     changes: Vec::new(),
                     input: Some(FixInput {
                         label: "Album artist".into(),

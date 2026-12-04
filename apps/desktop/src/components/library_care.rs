@@ -58,7 +58,7 @@ struct Card {
     _edited: Option<Subscription>,
 }
 
-/// What a card writes: the fix's own changes, and its typed edits with the
+/// What a card writes: the fix's own changes, then its typed edits with the
 /// value typed in `text`, left out where they would not change the track.
 /// `Err` when the button is disabled: the text is empty or changes nothing
 /// (`""`), or is invalid.

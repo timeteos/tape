@@ -54,7 +54,8 @@ pub enum FindingKind {
 /// The correction a card offers.
 #[derive(Debug, Clone)]
 pub struct Fix {
-    /// The button: "Set sort name", "Rename artist for 16 tracks", "Clean 12 titles".
+    /// The button: "Clean 12 titles"; with an `input`, a verb ("Rename artist")
+    /// that the card completes with the tracks the typed value changes.
     pub action: String,
     /// Written as they are.
     pub changes: Vec<TrackEdit>,
@@ -70,7 +71,7 @@ pub struct FixInput {
     pub value: String,
     /// A line under the field, e.g. "Only changes the A–Z order; the name shown stays “X”."
     pub hint: Option<String>,
-    /// Other values to fill the field with, with their track count (spellings).
+    /// Values to choose from, with their track count (the spellings of a name).
     pub suggestions: Vec<(String, usize)>,
     /// Edits whose `after` is replaced by the typed text, parsed for their own
     /// field. Generated with `after` set to the suggestion, or `None` when

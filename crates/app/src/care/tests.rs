@@ -160,7 +160,7 @@ fn credits_flag_a_split_compilation_but_not_albums_that_share_a_name() {
         FindingKind::SplitAlbum,
     );
     let fix = fix_of(&split[0]);
-    assert_eq!(fix.action, "Set album artist for 2 tracks");
+    assert_eq!(fix.action, "Set album artist");
     let input = fix.input.as_ref().unwrap();
     assert_eq!(input.label, "Album artist");
     assert_eq!(input.value, "Various Artists");
@@ -346,7 +346,7 @@ fn missing_album_year_finding_targets_only_undated_tracks() {
         .unwrap();
     assert_eq!(finding.tracks, [missing_id]);
     let fix = fix_of(finding);
-    assert_eq!(fix.action, "Set year for 1 track");
+    assert_eq!(fix.action, "Set year");
     let input = fix.input.as_ref().unwrap();
     assert_eq!((input.label.as_str(), input.value.as_str()), ("Year", ""));
     assert_eq!(input.edits.len(), 1);
@@ -363,7 +363,7 @@ fn missing_album_finding_asks_for_an_album_name() {
         .find(|f| f.kind == FindingKind::MissingInfo)
         .unwrap();
     let fix = fix_of(finding);
-    assert_eq!(fix.action, "Set album for 2 tracks");
+    assert_eq!(fix.action, "Set album");
     let input = fix.input.as_ref().unwrap();
     assert_eq!(input.label, "Album name");
     assert!(input.edits.iter().all(|e| e.field == F::Album));
@@ -569,7 +569,7 @@ fn similar_names_ignore_case_accents_ampersands_and_name_order() {
         let tracks = [track(1, "A", a, 180, 1), track(2, "B", b, 180, 2)];
         let findings = of_kind(&tracks, FindingKind::SimilarNames);
         assert_eq!(findings.len(), 1, "{a}");
-        assert_eq!(findings[0].tracks.len(), 1);
+        assert_eq!(findings[0].tracks.len(), 2);
     }
 }
 
@@ -581,19 +581,18 @@ fn similar_names_rank_spellings_by_tracks_and_set_inverted_sort_names() {
     ];
     let findings = of_kind(&tracks, FindingKind::SimilarNames);
     assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].subject, "Brassens, Georges");
+    // Equal counts: the "Last, First" spelling is not the suggested choice.
+    assert_eq!(findings[0].subject, "Georges Brassens / Brassens, Georges");
     let fix = fix_of(&findings[0]);
-    assert_eq!(fix.action, "Rename artist for 1 track");
+    assert_eq!(fix.action, "Rename artist");
     let input = fix.input.as_ref().unwrap();
     assert_eq!(input.value, "Georges Brassens");
     assert_eq!(
         input.hint.as_deref(),
         Some("“Brassens, Georges” is kept as the sort name.")
     );
-    assert_eq!(
-        input.edits[0].after,
-        Some(V::Artist("Georges Brassens".into()))
-    );
+    assert_eq!(fix.changes.len(), 1);
+    assert_eq!(fix.changes[0].track, tracks[1].id);
     assert_eq!(
         fix.changes[0].after,
         Some(V::ArtistSortName("Brassens, Georges".into()))
@@ -605,25 +604,30 @@ fn similar_names_rank_spellings_by_tracks_and_set_inverted_sort_names() {
     many.push(track(5, "E", "flunk", 180, 5));
     let findings = of_kind(&many, FindingKind::SimilarNames);
     assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].subject, "flunk");
-    assert_eq!(findings[0].reason, "another spelling of “Flunk”");
-    assert_eq!(findings[0].tracks, [many[2].id.clone()]);
+    assert_eq!(findings[0].subject, "Flunk / flunk");
+    assert_eq!(findings[0].reason, "One artist spelled 2 ways");
+    assert_eq!(findings[0].tracks.len(), 3);
+    assert_eq!(fix_of(&findings[0]).input.as_ref().unwrap().value, "Flunk");
     assert!(fix_of(&findings[0]).changes.is_empty());
 }
 
 #[test]
-fn similar_names_give_one_finding_per_spelling_to_replace() {
+fn similar_names_give_one_finding_per_name_to_choose_a_spelling() {
     let mut tracks: Vec<_> = (0..86)
         .map(|n| track(n, "A", "Bring Me the Horizon", 180, 1))
         .collect();
     tracks.extend((100..116).map(|n| track(n, "B", "Bring Me The Horizon", 180, 2)));
+    tracks.push(track(200, "C", "BRING ME THE HORIZON", 180, 3));
     let findings = of_kind(&tracks, FindingKind::SimilarNames);
     assert_eq!(findings.len(), 1);
     let finding = &findings[0];
-    assert_eq!(finding.subject, "Bring Me The Horizon");
-    assert_eq!(finding.tracks.len(), 16);
+    assert_eq!(
+        finding.subject,
+        "Bring Me the Horizon / Bring Me The Horizon / BRING ME THE HORIZON"
+    );
+    assert_eq!(finding.tracks.len(), 103);
     let fix = fix_of(finding);
-    assert_eq!(fix.action, "Rename artist for 16 tracks");
+    assert_eq!(fix.action, "Rename artist");
     let input = fix.input.as_ref().unwrap();
     assert_eq!(input.label, "Artist name");
     assert_eq!(input.value, "Bring Me the Horizon");
@@ -632,13 +636,11 @@ fn similar_names_give_one_finding_per_spelling_to_replace() {
         [
             ("Bring Me the Horizon".to_owned(), 86),
             ("Bring Me The Horizon".to_owned(), 16),
+            ("BRING ME THE HORIZON".to_owned(), 1),
         ]
     );
-    assert_eq!(input.edits.len(), 16);
-    assert_eq!(
-        input.edits[0].after,
-        Some(V::Artist("Bring Me the Horizon".into()))
-    );
+    // Every use: whichever spelling is chosen, the others are renamed to it.
+    assert_eq!(input.edits.len(), 103);
 }
 
 #[test]
@@ -664,8 +666,8 @@ fn a_comma_in_both_spellings_sets_no_sort_name() {
     ];
     let findings = of_kind(&tracks, FindingKind::SimilarNames);
     assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].subject, "Tyler, the Creator");
     let fix = fix_of(&findings[0]);
+    assert_eq!(fix.input.as_ref().unwrap().value, "Tyler, The Creator");
     assert!(fix.changes.is_empty());
     assert_eq!(fix.input.as_ref().unwrap().hint, None);
 }
@@ -708,12 +710,49 @@ fn numbers_joined_to_words_and_works_and_guests_stay_in_titles() {
         ],
         "Symphonies",
     ));
+    // The album's name starts only one title.
     untouched(album(
-        &["Star Wars: Main Title", "Star Wars: Cantina Band"],
+        &["Star Wars: Main Title", "Cantina Band"],
         "Star Wars",
     ));
+    // Or leaves a version label.
+    untouched(album(&["Hello (Live)", "Hello"], "Hello"));
     untouched(album(
         &["Song A (feat. Guest)", "Song B (feat. Guest)"],
         "Duets",
     ));
+}
+
+#[test]
+fn the_album_name_at_the_start_of_every_title_is_removed() {
+    let album = "String Quartet No.3 \"Mishima\"";
+    let titles = [
+        "String Quartet No.3 \"Mishima\" I. 1957 - Award Montage",
+        "String Quartet No.3 \"Mishima\" V. Blood Oath",
+        "string quartet no.3 \"mishima\": VI. Mishima/Closing",
+    ];
+    let tracks: Vec<_> = titles
+        .iter()
+        .enumerate()
+        .map(|(i, title)| on_album(track(i as u64, title, "Philip Glass", 180, i as u8), album))
+        .collect();
+    let findings = of_kind(&tracks, FindingKind::TitleNoise);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].reason, "3 titles hold the album name");
+    let titles: Vec<_> = fix_of(&findings[0])
+        .changes
+        .iter()
+        .filter_map(|edit| match &edit.after {
+            Some(V::Title(title)) => Some(title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "I. 1957 - Award Montage",
+            "V. Blood Oath",
+            "VI. Mishima/Closing"
+        ]
+    );
 }
