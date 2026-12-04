@@ -179,6 +179,7 @@ impl Element for GridAlbumCardContent {
             let note = self.styles.note.clone();
             img(path.clone())
                 .size(cover_side)
+                .aspect_square()
                 .rounded_sm()
                 .object_fit(ObjectFit::Cover)
                 .with_fallback(move || {
@@ -279,7 +280,12 @@ impl Element for GridAlbumCardContent {
         }
 
         if let Some(cover) = &mut state.cover_img {
-            cover.paint(window, cx);
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: state.cover_bounds,
+                }),
+                |window| cover.paint(window, cx),
+            );
         } else {
             paint_note(state.cover_bounds, &self.styles.note, window);
         }
