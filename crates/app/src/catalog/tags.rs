@@ -244,9 +244,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
         tags.library_files = fresh.library_files;
     });
     // Keep the remaining tags, or return to All Music if the last one was deleted.
-    let request = state
-        .catalog_state
-        .read(|catalog| catalog.library.request());
+    let request = state.read_catalog_state(|catalog| catalog.library.request());
     let settings = state.device.settings.current();
     let group = settings.all_music_group_by;
     if let Some(resolved) = state

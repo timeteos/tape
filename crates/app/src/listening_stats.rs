@@ -88,11 +88,8 @@ impl TapeApp {
         back: u32,
     ) -> AppResult<ListeningStatsViewModel> {
         let state = self.app_state()?;
-        self.inner
-            .runtime
-            .spawn(async move { read(&state, period, back).await })
+        self.on_app_runtime(async move { read(&state, period, back).await })
             .await
-            .map_err(|error| AppError::Failed(error.to_string()))?
     }
 }
 

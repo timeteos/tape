@@ -8,8 +8,8 @@
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -120,21 +120,13 @@ struct MappedVersion<S> {
 /// Bridges an internal `tape-player` `u64` identifier (tracklist version or
 /// current occurrence id) to a process-wide [`Version<S>`].
 pub(crate) struct VersionMap<S> {
-    inner: Arc<Mutex<Option<MappedVersion<S>>>>,
-}
-
-impl<S> Clone for VersionMap<S> {
-    fn clone(&self) -> Self {
-        Self {
-            inner: Arc::clone(&self.inner),
-        }
-    }
+    inner: Mutex<Option<MappedVersion<S>>>,
 }
 
 impl<S> Default for VersionMap<S> {
     fn default() -> Self {
         Self {
-            inner: Arc::new(Mutex::new(None)),
+            inner: Mutex::new(None),
         }
     }
 }

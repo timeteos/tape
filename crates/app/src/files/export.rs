@@ -80,11 +80,7 @@ impl TapeApp {
             .map_err(|error| AppError::Failed(error.to_string()))?
             .map_err(|error| AppError::Failed(error.to_string()))
         };
-        self.inner
-            .runtime
-            .spawn(export)
-            .await
-            .map_err(|error| AppError::Failed(error.to_string()))?
+        self.on_app_runtime(export).await
     }
 }
 

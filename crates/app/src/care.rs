@@ -12,8 +12,8 @@ pub(crate) fn scan(tracks: &[Track]) -> CareReport {
         scanned: tracks.len(),
         findings: Vec::new(),
     };
-    let mut missing: BTreeMap<(String, String), Vec<&Track>> = BTreeMap::new();
-    let mut blobs: BTreeMap<String, Vec<&Track>> = BTreeMap::new();
+    let mut missing: BTreeMap<(&str, &str), Vec<&Track>> = BTreeMap::new();
+    let mut blobs = BTreeMap::<_, Vec<&Track>>::new();
     let mut album_names: BTreeMap<String, Vec<&Track>> = BTreeMap::new();
     let mut duplicates: BTreeMap<(String, String), Vec<&Track>> = BTreeMap::new();
     let mut albums: BTreeMap<_, Vec<&Track>> = BTreeMap::new();
@@ -34,11 +34,10 @@ pub(crate) fn scan(tracks: &[Track]) -> CareReport {
                 .or_default()
                 .push((t, F::AlbumArtist));
         }
-        blobs.entry(t.blob_id.to_string()).or_default().push(t);
+        blobs.entry(t.blob_id).or_default().push(t);
         if let Some(album) = &t.album {
             album_names.entry(fold(album)).or_default().push(t);
         }
-        let group = t.album_id.0.clone();
         for (name, absent) in [
             ("Album", t.album.is_none()),
             ("Year", t.year.is_none()),
@@ -47,7 +46,7 @@ pub(crate) fn scan(tracks: &[Track]) -> CareReport {
         ] {
             if absent {
                 missing
-                    .entry((group.clone(), name.into()))
+                    .entry((t.album_id.0.as_str(), name))
                     .or_default()
                     .push(t);
             }
@@ -101,7 +100,7 @@ pub(crate) fn scan(tracks: &[Track]) -> CareReport {
         let first = ts[0];
         report.findings.push(Finding {
             key: format!("missing:{group}:{field}"),
-            kind: match field.as_str() {
+            kind: match field {
                 "Cover" => FindingKind::MissingCover,
                 "Year" => FindingKind::MissingYear,
                 "Track number" => FindingKind::MissingTrackNumber,

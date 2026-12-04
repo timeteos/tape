@@ -232,7 +232,6 @@ impl Drop for TapeAppInner {
 
 /// The device exists only in the states that can use it.
 #[derive(Clone)]
-#[allow(clippy::large_enum_variant)]
 pub(crate) enum TapeState {
     /// The device and its library are being opened.
     Loading,
@@ -330,7 +329,7 @@ impl TapeApp {
                     // Its code names a port that is about to close.
                     crate::devices::cancel_invitation(&state);
                 }
-                state.device
+                state.device.clone()
             }
             TapeState::Loading | TapeState::Error(_) => return,
         };
@@ -346,7 +345,7 @@ impl TapeApp {
     }
 
     pub fn mode(&self) -> TapeMode {
-        self.inner.state.current().mode()
+        self.inner.state.read(TapeState::mode)
     }
 
     /// The current session (generation + mode).
@@ -381,24 +380,20 @@ impl TapeApp {
     /// executor may await it.
     pub async fn plan_download(&self, scope: DownloadScope) -> AppResult<DownloadPlan> {
         let state = self.app_state()?;
-        let plan = async move { crate::files::downloads::plan_download(&state, &scope).await };
-        self.inner
-            .runtime
-            .spawn(plan)
-            .await
-            .map_err(|error| AppError::Failed(error.to_string()))?
+        self.on_app_runtime(
+            async move { crate::files::downloads::plan_download(&state, &scope).await },
+        )
+        .await
     }
 
     /// The catalog's estimate for confirming `DeleteFiles(scope)`, including
     /// the tracks whose audio no other member has.
     pub async fn plan_removal(&self, scope: DownloadScope) -> AppResult<RemovalPlan> {
         let state = self.app_state()?;
-        let plan = async move { crate::files::cleanup::plan_removal(&state, &scope).await };
-        self.inner
-            .runtime
-            .spawn(plan)
-            .await
-            .map_err(|error| AppError::Failed(error.to_string()))?
+        self.on_app_runtime(
+            async move { crate::files::cleanup::plan_removal(&state, &scope).await },
+        )
+        .await
     }
 
     /// The ids of the tracks of these albums and artists, collection after
@@ -408,22 +403,28 @@ impl TapeApp {
         pages: Vec<crate::Page>,
     ) -> AppResult<Vec<tape_core::TrackId>> {
         let state = self.app_state()?;
-        let ids = async move { crate::catalog::collections_track_ids(&state, &pages).await };
-        self.inner
-            .runtime
-            .spawn(ids)
-            .await
-            .map_err(|error| AppError::Failed(error.to_string()))?
+        self.on_app_runtime(
+            async move { crate::catalog::collections_track_ids(&state, &pages).await },
+        )
+        .await
     }
 
     /// What the library has on this device, by album, artist or tag, and the
     /// disk's space: to choose what to remove.
     pub async fn storage(&self, kind: CollectionKind) -> AppResult<StorageViewModel> {
         let state = self.app_state()?;
-        let storage = async move { crate::files::downloads::storage(&state, kind).await };
+        self.on_app_runtime(async move { crate::files::downloads::storage(&state, kind).await })
+            .await
+    }
+
+    /// Run an API call on Tape's runtime even when the caller uses a different executor.
+    pub(crate) async fn on_app_runtime<T: Send + 'static>(
+        &self,
+        work: impl std::future::Future<Output = AppResult<T>> + Send + 'static,
+    ) -> AppResult<T> {
         self.inner
             .runtime
-            .spawn(storage)
+            .spawn(work)
             .await
             .map_err(|error| AppError::Failed(error.to_string()))?
     }
@@ -476,23 +477,20 @@ impl TapeApp {
             &device.pending_downloads,
         )
         .await;
-        let notifications = Arc::new(crate::notifications::AppNotifications::new(
+        let notifications = crate::notifications::AppNotifications::new(
             self.inner.services.notifications.clone(),
             device.settings.clone(),
             self.inner.window_active.clone(),
-        ));
-        let state = AppState::new(library, playback, device, notifications);
+        );
         // Compute the first catalog view before publishing the session.
-        let settings = state.device.settings.current();
+        let settings = device.settings.current();
         let request = if self.inner.config.opens_on_home {
             crate::RequestType::Home
         } else {
             crate::RequestType::FullLibrary(settings.all_music_group_by)
         };
         let shown = crate::catalog::shown(&settings, request);
-        state.catalog_state.update(|catalog| {
-            catalog.show(shown, false);
-        });
+        let state = AppState::new(library, playback, device, notifications, shown);
         let (computed, name, initial_last_synced) = tokio::join!(
             crate::projection::compute_library(&state),
             crate::devices::refresh_name(&state),

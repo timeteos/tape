@@ -30,19 +30,30 @@ pub struct AppView {
     pub downloads: ViewNode<DownloadsViewModel>,
 }
 
+/// Cloning the active state shares the same library session with its workers.
 #[derive(Clone)]
-pub(crate) struct AppState {
+pub(crate) struct AppState(Arc<LibrarySession>);
+
+impl std::ops::Deref for AppState {
+    type Target = LibrarySession;
+
+    fn deref(&self) -> &LibrarySession {
+        &self.0
+    }
+}
+
+pub(crate) struct LibrarySession {
     pub(crate) listening_stats: RuntimeNode<crate::ListeningStatsViewModel>,
     pub(crate) library: Library,
     pub(crate) playback: tape_player::Playback,
     pub(crate) tracklist_versions: crate::version::VersionMap<crate::Tracklist>,
     pub(crate) player_versions: crate::version::VersionMap<crate::Player>,
     pub(crate) tracklist_page: watch::Sender<Option<usize>>,
-    pub(crate) play_confirmation: Arc<Mutex<crate::playback::PlayConfirmation>>,
-    pub(crate) notifications: Arc<crate::notifications::AppNotifications>,
+    pub(crate) play_confirmation: Mutex<crate::playback::PlayConfirmation>,
+    pub(crate) notifications: crate::notifications::AppNotifications,
     /// What the catalog should show. Source of truth for the catalog query
     /// and the tag selection; never exposed directly to frontends.
-    pub(crate) catalog_state: RuntimeNode<CatalogState>,
+    catalog_state: Mutex<CatalogState>,
     player: RuntimeNode<Option<PlayerViewModel>>,
     pub(crate) catalog: RuntimeNode<CatalogViewModel>,
     pub(crate) panel: RuntimeNode<Option<PanelViewModel>>,
@@ -60,14 +71,14 @@ pub(crate) struct AppState {
     /// The device the library is open on.
     pub(crate) device: Arc<Device>,
     /// The imports asked for in this session.
-    pub(crate) imports: Arc<crate::files::imports::ImportQueue>,
+    pub(crate) imports: crate::files::imports::ImportQueue,
     /// What tells the catalog, tags and search views to be computed again.
-    projections: Arc<crate::projection::Projections>,
-    pub(crate) tag_images: Arc<Mutex<HashMap<tape_core::TagId, tape_core::BlobId>>>,
-    pub(crate) auto_download: Arc<crate::files::auto_download::AutomaticDownloads>,
+    projections: crate::projection::Projections,
+    pub(crate) tag_images: Mutex<HashMap<tape_core::TagId, tape_core::BlobId>>,
+    pub(crate) auto_download: crate::files::auto_download::AutomaticDownloads,
     /// True once leaving has forgotten the library: guards persisting
     /// `peer_last_synced` so a late sync task cannot recreate deleted rows.
-    pub(crate) sync_forgotten: Arc<tokio::sync::Mutex<bool>>,
+    pub(crate) sync_forgotten: tokio::sync::Mutex<bool>,
     /// The commands of the playback and files owners, run one by one in the
     /// order queued by a worker task each. The receivers wait here until
     /// the session's tasks start (`start_command_workers`).
@@ -77,7 +88,7 @@ pub(crate) struct AppState {
     file_inbox: Inbox<FileCommand>,
 }
 
-type Inbox<C> = Arc<Mutex<Option<mpsc::UnboundedReceiver<C>>>>;
+type Inbox<C> = Mutex<Option<mpsc::UnboundedReceiver<C>>>;
 
 impl AppState {
     /// With empty views: the catalog and tags views are the projections'
@@ -86,8 +97,11 @@ impl AppState {
         active_library: Library,
         playback: tape_player::Playback,
         device: Arc<Device>,
-        notifications: Arc<crate::notifications::AppNotifications>,
+        notifications: crate::notifications::AppNotifications,
+        shown: crate::state::catalog_state::Shown,
     ) -> Self {
+        let mut catalog_state = CatalogState::default();
+        catalog_state.show(shown, false);
         let library_info = LibraryInfoViewModel {
             device_name: device.name.current(),
             device_id: crate::tape::device_text(active_library.device_id()),
@@ -99,18 +113,18 @@ impl AppState {
 
         let (playback_commands, playback_receiver) = mpsc::unbounded_channel();
         let (file_commands, file_receiver) = mpsc::unbounded_channel();
-        Self {
+        Self(Arc::new(LibrarySession {
             playback_commands,
-            playback_inbox: Arc::new(Mutex::new(Some(playback_receiver))),
+            playback_inbox: Mutex::new(Some(playback_receiver)),
             file_commands,
-            file_inbox: Arc::new(Mutex::new(Some(file_receiver))),
+            file_inbox: Mutex::new(Some(file_receiver)),
             library: active_library,
             playback,
             tracklist_versions: crate::version::VersionMap::default(),
             player_versions: crate::version::VersionMap::default(),
-            play_confirmation: Arc::default(),
+            play_confirmation: Default::default(),
             tracklist_page: watch::channel(None).0,
-            catalog_state: RuntimeNode::named("app.catalog_state", CatalogState::default()),
+            catalog_state: Mutex::new(catalog_state),
             player: RuntimeNode::named("app.player", None),
             catalog: RuntimeNode::named("app.catalog", CatalogViewModel::default()),
             panel: RuntimeNode::named("app.panel", None),
@@ -132,12 +146,12 @@ impl AppState {
             session_tasks: Arc::new(SessionTasks::default()),
             accounting_done: watch::channel(true).0,
             device,
-            imports: Arc::default(),
-            projections: Arc::default(),
-            tag_images: Arc::default(),
-            auto_download: Arc::default(),
-            sync_forgotten: Arc::new(tokio::sync::Mutex::new(false)),
-        }
+            imports: Default::default(),
+            projections: Default::default(),
+            tag_images: Default::default(),
+            auto_download: Default::default(),
+            sync_forgotten: tokio::sync::Mutex::new(false),
+        }))
     }
 
     /// Put a playback command in the playback worker's queue; it does not wait.
@@ -386,18 +400,27 @@ impl AppState {
         });
     }
 
+    /// Drop the guard before awaiting or calling another method that locks the catalog state.
+    fn catalog_state(&self) -> std::sync::MutexGuard<'_, CatalogState> {
+        self.catalog_state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The closure runs under the catalog lock and must not reacquire it.
+    pub(crate) fn read_catalog_state<T>(&self, read: impl FnOnce(&CatalogState) -> T) -> T {
+        read(&self.catalog_state())
+    }
+
     /// Change what the catalog shows; its view follows.
     pub(crate) fn update_catalog_state<T>(&self, f: impl FnOnce(&mut CatalogState) -> T) -> T {
-        let mut result = None;
-        self.catalog_state.update(|catalog| {
-            let had_panel = catalog.panel.is_some();
-            result = Some(f(catalog));
-            if had_panel && catalog.panel.is_none() {
-                self.panel.publish(None);
-            }
-        });
+        let mut catalog = self.catalog_state();
+        let had_panel = catalog.panel.is_some();
+        let result = f(&mut catalog);
+        if had_panel && catalog.panel.is_none() {
+            self.panel.publish(None);
+        }
+        drop(catalog);
         self.projections.query_changed();
-        result.expect("the catalog update ran")
+        result
     }
 
     /// The library's tracks or tags changed:
@@ -412,7 +435,7 @@ impl AppState {
 
     /// A play intent or a listen was recorded: only the home page shows it.
     pub(crate) fn plays_changed(&self) {
-        if self.catalog_state.read(CatalogState::shows_home) {
+        if self.catalog_state().shows_home() {
             self.projections.plays_changed();
         }
     }
@@ -449,41 +472,24 @@ impl AppState {
         view: Option<CatalogViewModel>,
         panel: Option<Option<PanelViewModel>>,
     ) -> Option<CatalogState> {
-        let resolved_panel = match &panel {
-            Some(item) => item.as_ref().map(PanelViewModel::page),
-            None => computed_for.panel.clone(),
-        };
-        let publish = |current: &CatalogState| {
-            if *current != computed_for {
-                log::debug!("discarding catalog view computed for an outdated query");
-                return false;
-            }
-            if let Some(view) = view {
-                self.catalog.publish(view);
-                self.tags.update(|tags| {
-                    tags.request = current.library.request();
-                    tags.local_only = current.library.local_only;
-                });
-            }
-            if let Some(panel) = panel {
-                self.panel.publish(panel);
-            }
-            true
-        };
-        let published = if resolved_panel == computed_for.panel {
-            self.catalog_state.read(publish)
-        } else {
-            let mut published = false;
-            self.catalog_state.update(|current| {
-                published = publish(current);
-                if published {
-                    current.panel.clone_from(&resolved_panel);
-                }
+        let mut current = self.catalog_state();
+        if *current != computed_for {
+            log::debug!("discarding catalog view computed for an outdated query");
+            return None;
+        }
+        if let Some(view) = view {
+            self.catalog.publish(view);
+            self.tags.update(|tags| {
+                tags.request = current.library.request();
+                tags.local_only = current.library.local_only;
             });
-            published
-        };
-        computed_for.panel = resolved_panel;
-        published.then_some(computed_for)
+        }
+        if let Some(panel) = panel {
+            computed_for.panel = panel.as_ref().map(PanelViewModel::page);
+            current.panel.clone_from(&computed_for.panel);
+            self.panel.publish(panel);
+        }
+        Some(computed_for)
     }
 
     pub(crate) fn publish_player(&self, player: Option<PlayerViewModel>) {

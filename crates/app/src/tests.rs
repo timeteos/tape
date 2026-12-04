@@ -5856,8 +5856,7 @@ fn the_panel_follows_an_album_rename_without_closing() {
     assert_eq!(
         app.app_state()
             .unwrap()
-            .catalog_state
-            .read(|state| state.panel.clone()),
+            .read_catalog_state(|catalog| catalog.panel.clone()),
         Some(renamed.page())
     );
 }
@@ -5885,8 +5884,7 @@ fn the_panel_closes_when_an_albums_tracks_split_between_albums() {
     assert!(
         app.app_state()
             .unwrap()
-            .catalog_state
-            .read(|state| state.panel.is_none())
+            .read_catalog_state(|catalog| catalog.panel.is_none())
     );
 }
 
@@ -5919,8 +5917,7 @@ fn panel_requests_close_detail_pages_even_when_the_requested_album_is_gone() {
     assert!(
         app.app_state()
             .unwrap()
-            .catalog_state
-            .read(|state| state.panel.is_none())
+            .read_catalog_state(|catalog| catalog.panel.is_none())
     );
 }
 
@@ -5966,7 +5963,7 @@ fn a_catalog_query_error_keeps_the_catalog_and_panel_publications() {
     assert_eq!(*catalog.borrow(), opened);
     assert!(panel.borrow().is_none());
     assert_eq!(
-        state.catalog_state.read(|state| state.panel.clone()),
+        state.read_catalog_state(|catalog| catalog.panel.clone()),
         Some(requested.clone())
     );
 

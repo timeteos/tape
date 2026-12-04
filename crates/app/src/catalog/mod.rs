@@ -244,7 +244,7 @@ pub(crate) fn listing_tracks_query(state: &CatalogState) -> Option<TrackQuery> {
 /// The album or artist page open, if it has no track left (deleted here or
 /// on another device): it is closed, back to the listing under it.
 pub(crate) async fn close_gone_page(state: &AppState) -> AppResult<()> {
-    let Some(page) = state.catalog_state.read(|catalog| catalog.page.clone()) else {
+    let Some(page) = state.read_catalog_state(|catalog| catalog.page.clone()) else {
         return Ok(());
     };
     let filter = match &page {
@@ -407,27 +407,6 @@ async fn listing_metadata(
     })
 }
 
-fn needed_rail_step(metadata: &ListingMetadata) -> Option<usize> {
-    (metadata.total_count > 0 && metadata.rail.ticks.is_empty())
-        .then(|| metadata.total_count.div_ceil(RAIL_TICKS).max(1))
-}
-
-async fn load_rail<F>(
-    step: Option<usize>,
-    read: impl FnOnce(usize) -> F,
-) -> AppResult<Option<ListingRail>>
-where
-    F: Future<Output = Result<Vec<Option<crate::SortValue>>, tape_catalog::CatalogError>>,
-{
-    let Some(step) = step else {
-        return Ok(None);
-    };
-    Ok(Some(ListingRail {
-        step,
-        ticks: read(step).await?,
-    }))
-}
-
 fn cached_view(known: &Option<Known>, version: CatalogVersion) -> Option<&CatalogViewModel> {
     let known = known.as_ref()?;
     (known.files_current && known.view.version() == version).then_some(&known.view)
@@ -472,6 +451,28 @@ where
     Ok(ListingWindow { metadata, rows })
 }
 
+async fn listing_window<Row: Clone, Rows, Rail>(
+    metadata: ListingMetadata,
+    cached: Option<&ListingWindow<Row>>,
+    rows: impl FnMut(Range<usize>) -> Rows,
+    rail: impl FnOnce(usize) -> Rail,
+) -> AppResult<ListingWindow<Row>>
+where
+    Rows: Future<Output = AppResult<Vec<Row>>>,
+    Rail: Future<Output = Result<Vec<Option<crate::SortValue>>, tape_catalog::CatalogError>>,
+{
+    let total = metadata.total_count;
+    let needs_rail = total > 0 && metadata.rail.ticks.is_empty();
+    let window = load_window(metadata, cached, rows);
+    if !needs_rail {
+        return window.await;
+    }
+    let step = total.div_ceil(RAIL_TICKS);
+    let (mut window, ticks) = tokio::try_join!(window, async { Ok(rail(step).await?) })?;
+    window.metadata.rail = ListingRail { step, ticks };
+    Ok(window)
+}
+
 async fn track_list_view(
     library: &Library,
     marks: &DownloadMarks,
@@ -490,13 +491,14 @@ async fn track_list_view(
         known.as_ref(),
     )
     .await?;
-    let rail_step = needed_rail_step(&metadata);
     let cached = match cached_view(&known, version) {
         Some(CatalogViewModel::Tracks(view)) => Some(&view.window),
         _ => None,
     };
-    let (mut window, rail) = tokio::try_join!(
-        load_window(metadata, cached, |range| {
+    let window = listing_window(
+        metadata,
+        cached,
+        |range| {
             let query = query
                 .clone()
                 .limit(range_limit(&range))
@@ -505,14 +507,10 @@ async fn track_list_view(
                 let rows = library.catalog.track_view_rows(query).await?;
                 track_rows(library, marks, rows).await
             }
-        }),
-        load_rail(rail_step, |step| {
-            library.catalog.track_rail(&query.filter, &query.sort, step)
-        }),
-    )?;
-    if let Some(rail) = rail {
-        window.metadata.rail = rail;
-    }
+        },
+        |step| library.catalog.track_rail(&query.filter, &query.sort, step),
+    )
+    .await?;
     Ok(CatalogViewModel::Tracks(TracksViewModel {
         window,
         sort: *sort,
@@ -536,7 +534,6 @@ async fn album_list_view(
         known.as_ref(),
     )
     .await?;
-    let rail_step = needed_rail_step(&metadata);
     let cached = match cached_view(&known, version) {
         Some(CatalogViewModel::Albums(view)) => Some(&view.window),
         _ => None,
@@ -547,22 +544,20 @@ async fn album_list_view(
             metadata.total_count == 0 && library.catalog.count_tracks(TrackFilter::All).await? == 0
         }
     };
-    let (mut window, rail) = tokio::try_join!(
-        load_window(metadata, cached, |range| {
+    let window = listing_window(
+        metadata,
+        cached,
+        |range| {
             let query = AlbumGroupQuery::new()
                 .tracks_matching(filter.clone())
                 .sort(*sort)
                 .limit(range_limit(&range))
                 .offset(range_offset(range.start));
             async move { album_rows(library, library.catalog.album_groups(query).await?).await }
-        }),
-        load_rail(rail_step, |step| {
-            library.catalog.album_rail(&filter, sort, step)
-        }),
-    )?;
-    if let Some(rail) = rail {
-        window.metadata.rail = rail;
-    }
+        },
+        |step| library.catalog.album_rail(&filter, sort, step),
+    )
+    .await?;
     Ok(CatalogViewModel::Albums(AlbumsViewModel {
         window,
         library_is_empty,
@@ -617,13 +612,14 @@ async fn artist_list_view(
         known.as_ref(),
     )
     .await?;
-    let rail_step = needed_rail_step(&metadata);
     let cached = match cached_view(&known, version) {
         Some(CatalogViewModel::Artists(view)) => Some(&view.window),
         _ => None,
     };
-    let (mut window, rail) = tokio::try_join!(
-        load_window(metadata, cached, |range| {
+    let window = listing_window(
+        metadata,
+        cached,
+        |range| {
             let filter = filter.clone();
             async move {
                 let artists = library
@@ -646,14 +642,10 @@ async fn artist_list_view(
                     })
                     .collect())
             }
-        }),
-        load_rail(rail_step, |step| {
-            library.catalog.artist_rail(&filter, step)
-        }),
-    )?;
-    if let Some(rail) = rail {
-        window.metadata.rail = rail;
-    }
+        },
+        |step| library.catalog.artist_rail(&filter, step),
+    )
+    .await?;
     Ok(CatalogViewModel::Artists(ArtistsViewModel { window }))
 }
 

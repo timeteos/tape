@@ -178,10 +178,10 @@ async fn compute_catalog(
     files_current: bool,
 ) -> AppResult<()> {
     let projections = state.projections();
-    if shown.is_none() && state.catalog_state.read(|catalog| catalog.page.is_some()) {
+    if shown.is_none() && state.read_catalog_state(|catalog| catalog.page.is_some()) {
         catalog::close_gone_page(state).await?;
     }
-    let wanted = state.catalog_state.current();
+    let wanted = state.read_catalog_state(Clone::clone);
     let plays = projections.plays.load(Ordering::Acquire);
     let home_changed =
         wanted.shows_home() && shown.as_ref().is_some_and(|shown| shown.plays != plays);
