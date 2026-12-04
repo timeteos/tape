@@ -270,25 +270,12 @@ pub(crate) fn count_text(page: &Page, count: usize) -> String {
 }
 
 /// The ids of the track rows a view shows, and the place in the listing of
-/// the first one (`first`: a listing loads a window of its rows). A page's
-/// rows are numbered through its albums, discs and all.
+/// the first one (`first`: a listing loads a window of its rows).
 fn shown_tracks(view: &CatalogViewModel) -> (usize, Vec<TrackId>) {
     match view {
         CatalogViewModel::Tracks(data) => (
             data.window.metadata.visible_range.start,
             data.window.rows.iter().map(|row| row.id.clone()).collect(),
-        ),
-        CatalogViewModel::Album { album, .. } => {
-            (0, album.tracks.iter().map(|t| t.id.clone()).collect())
-        }
-        CatalogViewModel::Artist { artist, .. } => (
-            0,
-            artist
-                .albums
-                .iter()
-                .flat_map(|album| &album.tracks)
-                .map(|track| track.id.clone())
-                .collect(),
         ),
         CatalogViewModel::Home(_) | CatalogViewModel::Albums(_) | CatalogViewModel::Artists(_) => {
             (0, Vec::new())
@@ -365,12 +352,13 @@ impl TapeRoot {
         &mut self,
         index: usize,
         page: Page,
+        title: &str,
         modifiers: Modifiers,
         cx: &mut Context<Self>,
     ) {
         if !(modifiers.secondary() || modifiers.shift) {
             self.clear_selection();
-            self.open_detail(page, cx);
+            self.open_detail(page, title, cx);
             return;
         }
         let extend = modifiers.shift;

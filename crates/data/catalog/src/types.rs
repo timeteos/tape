@@ -230,7 +230,6 @@ pub struct TrackEdit {
 pub struct EditResult {
     pub written: usize,
     pub conflicts: Vec<(TrackId, tape_core::ops::TrackField)>,
-    pub albums: Vec<(TrackId, AlbumId)>,
 }
 impl Track {
     pub fn field(&self, field: tape_core::ops::TrackField) -> Option<tape_core::ops::TrackValue> {

@@ -121,28 +121,34 @@ pub enum CatalogViewModel {
     Home(HomeViewModel),
     Tracks(TracksViewModel),
     Albums(AlbumsViewModel),
-    Album {
-        version: crate::CatalogVersion,
-        album: AlbumViewModel,
-    },
     Artists(ArtistsViewModel),
-    Artist {
-        version: crate::CatalogVersion,
-        artist: ArtistViewModel,
-    },
+}
+
+/// The album or artist on top of the stack shown, loaded (ADR 0016).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detail {
+    pub entry: crate::EntryId,
+    pub item: DetailViewModel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PanelViewModel {
+pub enum DetailViewModel {
     Album(AlbumViewModel),
     Artist(ArtistViewModel),
 }
 
-impl PanelViewModel {
+impl DetailViewModel {
     pub fn page(&self) -> crate::Page {
         match self {
             Self::Album(album) => crate::Page::Album(album.id.clone()),
             Self::Artist(artist) => crate::Page::Artist(artist.id.clone()),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Album(album) => &album.name,
+            Self::Artist(artist) => &artist.name,
         }
     }
 
@@ -224,7 +230,6 @@ impl CatalogViewModel {
             Self::Tracks(view) => view.window.metadata.version,
             Self::Albums(view) => view.window.metadata.version,
             Self::Artists(view) => view.window.metadata.version,
-            Self::Album { version, .. } | Self::Artist { version, .. } => *version,
         }
     }
 
@@ -233,7 +238,7 @@ impl CatalogViewModel {
             Self::Tracks(view) => Some(&view.window.metadata),
             Self::Albums(view) => Some(&view.window.metadata),
             Self::Artists(view) => Some(&view.window.metadata),
-            Self::Home(_) | Self::Album { .. } | Self::Artist { .. } => None,
+            Self::Home(_) => None,
         }
     }
 }
@@ -360,6 +365,8 @@ pub struct AlbumViewModel {
     pub id: AlbumId,
     pub name: String,
     pub artist_name: String,
+    /// The artist's page; `None` for an album the catalog no longer has.
+    pub artist_id: Option<ArtistId>,
     pub year: Option<u32>,
     pub artwork_path: Option<PathBuf>,
     /// The blob `artwork_path` is the thumbnail of: its original is the cover.

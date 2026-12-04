@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { Image } from "expo-image";
 import {
   PixelRatio,
@@ -31,16 +31,14 @@ import {
   TrackFileIcon,
 } from "@/src/components/Downloads";
 import { tapeMobileClient } from "@/src/tape/client";
-import { sameTarget } from "@/src/navigation/catalog";
-import { usePageCovered, usePageReady } from "@/src/navigation/PageStack";
-import { useCatalogView } from "@/src/navigation/store";
-import type { CatalogPageTarget } from "@/src/navigation/routes";
+import { usePageReady } from "@/src/navigation/PageStack";
+import type { Entry, OpenPage, Route } from "@/src/navigation/routes";
 import { pressFile } from "@/src/tape/downloads";
 import { plural } from "@/src/tape/format";
 import { errorMessage, imageUri, useApp } from "@/src/tape/useAppSnapshot";
 import type {
   ArtistAlbumDto,
-  LibraryDataDto,
+  DetailDto,
   RailSideDto,
   TrackRowDto,
 } from "@/src/tape/types";
@@ -53,21 +51,13 @@ type Item =
   | { kind: "albums"; albums: ArtistAlbumDto[] }
   | { kind: "loose" };
 
-/** The catalog's data when it shows `target`, else `null`. */
-export function pageData(target: CatalogPageTarget, data: LibraryDataDto | undefined) {
-  if (target.kind === "album" && data?.kind === "albumDetail" && data.albumId === target.id) {
-    return data;
-  }
-  if (target.kind === "artist" && data?.kind === "artistDetail" && data.artistId === target.id) {
-    return data;
-  }
-  return null;
-}
+/** The album or artist the core loaded for a page. */
+type Loaded = DetailDto["item"];
 
 /** The tracks of the page, in order. */
-export function pageTracks(page: ReturnType<typeof pageData>): TrackRowDto[] {
+function pageTracks(page: Loaded | null): TrackRowDto[] {
   if (page == null) return [];
-  if (page.kind === "albumDetail") return page.tracks;
+  if (page.kind === "album") return page.tracks;
   return [
     ...page.sections.albums.flatMap((album) => album.tracks),
     ...page.sections.looseTracks,
@@ -76,53 +66,46 @@ export function pageTracks(page: ReturnType<typeof pageData>): TrackRowDto[] {
 
 /**
  * An album or artist page. An artist's lists its albums: a tap opens the
- * album's page over it. The catalog shows the page once the driver has put
- * it there (ADR 0016); until then, and while the page is covered, it shows
- * what it last showed.
+ * album's page over it. The core serves the page once its entry is on top
+ * (ADR 0016); until then, and while the page is covered, it shows what it
+ * last showed. A page whose subject is gone is the core's to remove.
  */
 export default function CatalogPage({
-  target,
+  entry,
+  route,
   backLabel,
   onBack,
   onOpen,
-  onGone,
   artistId,
 }: {
-  target: CatalogPageTarget;
+  entry: Entry;
+  route: Extract<Route, { kind: "album" | "artist" }>;
   /** Where the back button goes: "Search", "Library". */
   backLabel: string;
   onBack: () => void;
   /** Opens another page: an artist's album, a track's "Go to album" or "Go to artist". */
-  onOpen: (target: CatalogPageTarget) => void;
-  /** The page's subject is gone (removed by a sync): close it. */
-  onGone: () => void;
+  onOpen: OpenPage;
   /** The artist this album was opened from, for the Add music sheet: marking the artist marks it. */
   artistId?: string;
 }) {
   const styles = useStyles();
   const app = useApp();
-  const data = app?.library.data;
-  const covered = usePageCovered();
   const [playError, setPlayError] = useState<string | null>(null);
   const picking = usePicking() != null;
-  // A command the core refused (a tag renamed to nothing, a delete that
-  // failed) only shows in its status.
-  const error = playError ?? app?.status.lastError ?? null;
-  // The page as the catalog shows it; until the catalog shows it again (it
-  // turns back to it from another page, or the tab comes back to it), as it
-  // last was.
-  const current = pageData(target, data);
+  // The page as the core serves it; until it serves it again (the page comes
+  // back under another, or the tab comes back to it), as it last was.
+  const detail = app?.detail;
+  const current = detail != null && detail.entry === entry.id ? detail.item : null;
   const [last, setLast] = useState(current);
   if (current != null && current !== last) setLast(current);
-  const failed = current == null && data?.kind === "error" ? data : null;
-  const page = current ?? (failed == null ? last : null);
+  const page = current ?? last;
   const tracks = pageTracks(page);
   const playable = tracks.some((track) => track.file === "local");
   const player = app?.player ?? null;
   const play = (shuffled: boolean) => {
     setPlayError(null);
     tapeMobileClient
-      .playCollection(target.kind, target.id, shuffled)
+      .playCollection(route.kind, route.id, shuffled)
       .catch((failure) => setPlayError(errorMessage(failure)));
   };
   const playTrack = useCallback((track: TrackRowDto) => {
@@ -138,21 +121,23 @@ export default function CatalogPage({
   const tileWidth = PixelRatio.roundToNearestPixel((width - 2 * GRID_GUTTER - GRID_GAP) / GRID_COLUMNS);
   let items: Item[] = [];
   let artworkPath: string | null = null;
-  let title = target.title;
-  // The album's artist, over the facts.
+  let title = entry.title;
+  // The album's artist, over the facts, and the page of that artist if it has one.
   let lead: string | null = null;
+  let leadId: string | null = null;
   let subtitle = "";
   let files = null;
-  if (page?.kind === "albumDetail") {
+  if (page?.kind === "album") {
     items = page.tracks.map((track) => ({ kind: "track", track }));
-    artworkPath = page.album?.artworkPath ?? null;
-    title = page.album?.albumTitle || title;
-    files = page.album?.files ?? null;
-    lead = page.album?.artistName || null;
+    artworkPath = page.album.artworkPath;
+    title = page.album.albumTitle || title;
+    files = page.album.files;
+    lead = page.album.artistName || null;
+    leadId = page.artistId;
     subtitle = [page.year, plural(page.tracks.length, "track"), page.lengthLabel]
       .filter(Boolean)
       .join(" · ");
-  } else if (page?.kind === "artistDetail") {
+  } else if (page?.kind === "artist") {
     const loose = page.sections.looseTracks;
     const albums = page.sections.albums;
     const lines: Item[] = [];
@@ -164,43 +149,17 @@ export default function CatalogPage({
       ...(loose.length > 0 ? [{ kind: "loose" } as const] : []),
       ...loose.map((track): Item => ({ kind: "track", track })),
     ];
-    title = page.artist?.artistName || title;
-    files = page.artist?.files ?? null;
-    subtitle = [
-      plural(page.artist?.albumCount ?? 0, "album"),
-      plural(page.artist?.files.tracks ?? tracks.length, "track"),
-    ].join(" · ");
+    title = page.artist.artistName || title;
+    files = page.artist.files;
+    subtitle = [plural(page.artist.albumCount, "album"), plural(page.artist.files.tracks, "track")].join(" · ");
   }
 
-  usePageReady(page != null || failed != null || error != null);
-  const scope = { kind: target.kind, id: target.id } as const;
+  usePageReady(page != null);
+  const scope = { kind: route.kind, id: route.id } as const;
   // What the Add music sheet marks of the whole page.
-  const pagePick: PickItem = target.kind === "album"
-    ? { kind: "album", id: target.id, title, subtitle: lead ?? "", artworkPath, artistId: artistId ?? null }
-    : { kind: "artist", id: target.id, title, subtitle, artworkPath: null };
-
-  // A page whose subject the catalog serves without it, or that the catalog
-  // showed and that left its data for a listing (the core closes a page whose
-  // tracks are all gone), closes. Only while the catalog is driven to it: on
-  // another tab, under another page or under the Add music sheet, the catalog
-  // serves something else meanwhile, and shows this one again once it is the
-  // target (`seen` waits for that). Not while it turns from another page to
-  // it either.
-  const view = useCatalogView();
-  const driven = !covered && sameTarget(view.target, { kind: target.kind, id: target.id });
-  const [seen, setSeen] = useState(false);
-  if (!driven) {
-    if (seen) setSeen(false);
-  } else if (current != null && !seen) {
-    setSeen(true);
-  }
-  const turning = data?.kind === "albumDetail" || data?.kind === "artistDetail";
-  const subjectGone = current != null && (current.kind === "albumDetail" ? current.album == null : current.artist == null);
-  const leftForListing = seen && current == null && !turning && failed == null && error == null;
-  const gone = driven && (subjectGone || leftForListing);
-  useEffect(() => {
-    if (gone) onGone();
-  }, [gone, onGone]);
+  const pagePick: PickItem = route.kind === "album"
+    ? { kind: "album", id: route.id, title, subtitle: lead ?? "", artworkPath, artistId: artistId ?? null }
+    : { kind: "artist", id: route.id, title, subtitle, artworkPath: null };
 
   return (
     <View style={styles.screen}>
@@ -212,10 +171,10 @@ export default function CatalogPage({
           <>
             <DownloadsButton />
             {/* The album's menu, as a long press on it elsewhere. */}
-            {target.kind === "album" ? (
+            {route.kind === "album" ? (
               <MoreButton
                 label={`${title} actions`}
-                onPress={(event) => setMenu(menuAt(albumSubject(target.id, title, lead ?? "", artworkPath), event))}
+                onPress={(event) => setMenu(menuAt(albumSubject(route.id, title, lead ?? "", artworkPath), event))}
               />
             ) : null}
           </>
@@ -224,13 +183,8 @@ export default function CatalogPage({
 
       {page == null ? (
         <View style={styles.centered}>
-          {failed != null ? (
-            <>
-              <Text style={styles.errorTitle}>{failed.title}</Text>
-              <Text style={styles.muted}>{failed.message}</Text>
-            </>
-          ) : error != null ? (
-            <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
+          {playError != null ? (
+            <Text accessibilityRole="alert" style={styles.error}>{playError}</Text>
           ) : (
             <CatalogLoading />
           )}
@@ -247,20 +201,30 @@ export default function CatalogPage({
             // They scroll away with the list.
             <>
               <View style={styles.top}>
-                {target.kind === "album" ? (
+                {route.kind === "album" ? (
                   <Artwork path={artworkPath} size={Math.round(width * COVER_SHARE)} />
                 ) : null}
                 <View style={styles.facts}>
-                  {lead ? <Text numberOfLines={1} style={styles.lead}>{lead}</Text> : null}
+                  {lead && leadId != null ? (
+                    <Pressable
+                      accessibilityRole="link"
+                      accessibilityLabel={`Go to ${lead}`}
+                      onPress={() => onOpen({ kind: "artist", id: leadId }, lead)}
+                    >
+                      <Text numberOfLines={1} style={styles.lead}>{lead}</Text>
+                    </Pressable>
+                  ) : lead ? (
+                    <Text numberOfLines={1} style={styles.lead}>{lead}</Text>
+                  ) : null}
                   {subtitle ? <Text numberOfLines={1} style={styles.subtitle}>{subtitle}</Text> : null}
                 </View>
                 {/* An album's files are told; its menu (the "…") downloads them. */}
-                {files == null || picking ? null : target.kind === "album" ? (
+                {files == null || picking ? null : route.kind === "album" ? (
                   <CollectionSummary files={files} />
                 ) : (
                   <CollectionButton scope={scope} name={title} files={files} />
                 )}
-                {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+                {playError ? <Text accessibilityRole="alert" style={styles.error}>{playError}</Text> : null}
               </View>
               {picking ? <PickBar item={pagePick} /> : (
                 <PlayBar
@@ -283,10 +247,8 @@ export default function CatalogPage({
                     artworkPath={album.album.artworkPath}
                     files={album.album.files}
                     style={{ width: tileWidth }}
-                    pick={albumPick(album.album, target.id)}
-                    onPress={() =>
-                      onOpen({ kind: "album", id: album.album.albumId, title: album.album.albumTitle })
-                    }
+                    pick={albumPick(album.album, route.id)}
+                    onPress={() => onOpen({ kind: "album", id: album.album.albumId }, album.album.albumTitle)}
                     onLongPress={(event) =>
                       setMenu(menuAt(albumSubject(album.album.albumId, album.album.albumTitle, album.album.artistName, album.album.artworkPath), event))
                     }
@@ -301,9 +263,9 @@ export default function CatalogPage({
                 railSide={app?.railSide ?? "right"}
                 // An album's tracks go by their number, and name their artist
                 // only where it is not the album's.
-                number={target.kind === "album" ? item.track.trackNumber : undefined}
-                showArtist={target.kind !== "album" || item.track.artist !== lead}
-                highlighted={item.track.id === target.highlightTrackId}
+                number={route.kind === "album" ? item.track.trackNumber : undefined}
+                showArtist={route.kind !== "album" || item.track.artist !== lead}
+                highlighted={item.track.id === entry.track}
                 current={item.track.id === (player?.trackId ?? null)}
                 playing={player?.status === "playing"}
                 onPlay={playTrack}
@@ -420,7 +382,6 @@ const useStyles = makeStyles((colors) => ({
   muted: { color: colors.muted, fontSize: 13 },
   empty: { textAlign: "center", padding: 24 },
   error: { color: colors.error, fontSize: 13 },
-  errorTitle: { color: colors.text, fontSize: 16, fontWeight: "600" },
   artwork: { backgroundColor: colors.raised, borderRadius: 8 },
   // The Library's album grid, without its rail.
   albumLine: { flexDirection: "row", gap: GRID_GAP, paddingHorizontal: GRID_GUTTER, paddingTop: GRID_ROW_GAP },

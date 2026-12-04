@@ -2,14 +2,17 @@ import type {
   AlbumSortAttributeDto,
   CatalogVersion,
   LibraryGroupByDto,
+  NavigationVersion,
   PlayerVersion,
   RailSideDto,
   RepeatDto,
+  RouteDto,
+  StackDto,
   TracklistVersion,
   TrackSortAttributeDto,
 } from "tape-mobile-bridge";
 
-export type { RailSideDto } from "tape-mobile-bridge";
+export type { LibraryGroupByDto, RailSideDto, RouteDto, StackDto } from "tape-mobile-bridge";
 
 export type StatsPeriodDto = "week" | "month" | "year" | "allTime";
 
@@ -81,11 +84,6 @@ export type LibraryHeaderDto = {
   groups: LibraryGroupOptionDto[];
   durationSeconds: number;
   downloadedBytes: number;
-};
-
-export type LibraryErrorDto = {
-  title: string;
-  message: string;
 };
 
 /** A track's audio file on this device; the desktop's vocabulary. */
@@ -167,8 +165,10 @@ export type AlbumDataDto = {
 };
 
 export type AlbumDetailDto = {
-  albumId: string | null;
-  album: AlbumRowDto | null;
+  albumId: string;
+  album: AlbumRowDto;
+  /** The album's artist, where it has one: its credit opens their page. */
+  artistId: string | null;
   year: number | null;
   /** The tracks' length together, as "1 h 13 min" or "42 min". */
   lengthLabel: string;
@@ -201,19 +201,40 @@ export type ArtistSectionDto = {
 };
 
 export type ArtistDetailDto = {
-  artistId: string | null;
-  artist: ArtistRowDto | null;
+  artistId: string;
+  artist: ArtistRowDto;
   sections: ArtistSectionDto;
 };
 
 export type LibraryDataDto =
-  | ({ kind: "error" } & LibraryErrorDto)
   | ({ kind: "home" } & HomeDto)
   | ({ kind: "track" } & TrackDataDto)
   | ({ kind: "album" } & AlbumDataDto)
-  | ({ kind: "albumDetail" } & AlbumDetailDto)
-  | ({ kind: "artist" } & ArtistDataDto)
-  | ({ kind: "artistDetail" } & ArtistDetailDto);
+  | ({ kind: "artist" } & ArtistDataDto);
+
+/** A page of a stack (`EntryDto`, ADR 0016). */
+export type EntryDto = {
+  id: number;
+  route: RouteDto;
+  /** The page's name, from what opened it, then from what the core loaded. */
+  title: string;
+  /** The track a search result pointed at, shown highlighted. */
+  track: string | null;
+};
+
+/** Every stack, bottom entry first, and the one shown. */
+export type NavigationDto = {
+  stacks: Record<StackDto, EntryDto[]>;
+  /** Each stack's version, sent back by `push` on it: the core drops it if the stack's pages changed since. */
+  versions: Record<StackDto, NavigationVersion>;
+  shown: StackDto | null;
+};
+
+/** The album or artist of the stack shown's top entry, loaded (`DetailDto`). */
+export type DetailDto = {
+  entry: number;
+  item: ({ kind: "album" } & AlbumDetailDto) | ({ kind: "artist" } & ArtistDetailDto);
+};
 
 export type LibraryViewDto = {
   version: CatalogVersion;
@@ -224,7 +245,6 @@ export type LibraryViewDto = {
    * separately: for a moment it can differ from what `TagsDto` says.
    */
   listingTags: string[] | null;
-  selectedTrackId: string | null;
   localOnly: boolean;
   data: LibraryDataDto;
 };
@@ -470,6 +490,8 @@ export type AppDto = {
   railSide: RailSideDto;
   player: PlayerDto | null;
   library: LibraryViewDto;
+  navigation: NavigationDto;
+  detail: DetailDto | null;
   tracklist: TracklistDto;
   search: SearchDto;
   tags: TagsDto;

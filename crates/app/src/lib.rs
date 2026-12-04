@@ -11,6 +11,7 @@ mod error;
 mod files;
 mod home;
 mod metadata;
+mod navigation;
 mod notifications;
 #[cfg(feature = "online-lookup")]
 pub use metadata::{
@@ -46,6 +47,7 @@ pub use files::importer::{
     ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags, ExportTrack,
     ImportError, ImportPlan, Importer, Playlist, Prepared, PreparedFile, Source,
 };
+pub use navigation::{Entry, EntryId, Navigation, Route, StackId};
 pub use runtime::{CommandSender, CommandView, ViewNode};
 pub use settings::{
     DeviceSettings, DeviceSettingsChange, NotificationPreferences, RailSide, RowDensity, TextSize,
@@ -59,7 +61,8 @@ pub use tape::{
     PlayerFactory, Session, StateView, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
 };
 pub use version::{
-    Catalog, CatalogVersion, Player, PlayerVersion, Tracklist, TracklistVersion, Version,
+    Catalog, CatalogVersion, NavigationVersion, Player, PlayerVersion, Stacks, Tracklist,
+    TracklistVersion, Version,
 };
 pub use view_models::*;
 

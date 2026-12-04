@@ -84,9 +84,11 @@ pub(crate) fn grid_album_card(
         page.clone(),
         &album.title,
         album.files,
+        false,
         root.clone(),
     );
     let root = root.clone();
+    let title = album.title.clone();
     div()
         .id(("album-card", index))
         .size_full()
@@ -99,7 +101,7 @@ pub(crate) fn grid_album_card(
         })
         .on_click(move |event, _, cx| {
             root.update(cx, |this, cx| {
-                this.collection_clicked(index, page.clone(), event.modifiers(), cx);
+                this.collection_clicked(index, page.clone(), &title, event.modifiers(), cx);
             });
         })
         .child(GridAlbumCardContent {

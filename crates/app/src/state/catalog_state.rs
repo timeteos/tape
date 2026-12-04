@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use crate::catalog::FIRST_ROWS;
 use crate::{
-    AlbumSortSpec, CatalogVersion, GroupBy, Page, RequestType, TagSelection, TrackSortSpec,
+    AlbumSortSpec, CatalogVersion, GroupBy, Navigation, RequestType, TagSelection, TrackSortSpec,
     default_album_sort,
 };
 
@@ -54,16 +54,14 @@ impl Shown {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CatalogState {
     /// Monotonic token for the current catalog view.
-    /// Bumped whenever the shown listing, filter, sort, or open page changes;
-    /// unchanged by `set_range`, panel changes while no page is open, or data
-    /// refreshes (ADR 0015).
+    /// Bumped whenever the shown listing, filter or sort changes; unchanged
+    /// by `set_range`, by the stacks (unless the listing follows them) or by
+    /// data refreshes (ADR 0015).
     pub(crate) version: CatalogVersion,
-    /// What the library shows, and what a closed page returns to.
+    /// What the library lists.
     pub(crate) library: Listing,
-    /// An album or artist page opened over it.
-    pub(crate) page: Option<Page>,
-    /// An album or artist opened beside the listing.
-    pub(crate) panel: Option<Page>,
+    /// The pages opened over the screens (ADR 0016).
+    pub(crate) navigation: Navigation,
     /// Last window remembered when leaving each listing. Restored only when the
     /// view is reopened with the exact same `(shown, local_only)`.
     left: HashMap<RequestType, Listing>,
@@ -77,8 +75,7 @@ impl Default for CatalogState {
         Self {
             version: CatalogVersion::next(),
             library: Listing::default(),
-            page: None,
-            panel: None,
+            navigation: Navigation::default(),
             left: HashMap::new(),
             window_len: FIRST_ROWS.len(),
         }
@@ -130,29 +127,14 @@ impl Listing {
 }
 
 impl CatalogState {
-    pub(crate) fn show_in_panel(&mut self, page: Page) {
-        if self.page.take().is_some() {
-            self.version = CatalogVersion::next();
-        }
-        self.panel = Some(page);
-    }
-
-    pub(crate) fn hide_panel(&mut self) {
-        self.panel = None;
-    }
-
     pub(crate) fn shows_home(&self) -> bool {
-        self.page.is_none() && self.library.shown == Shown::Home
+        self.library.shown == Shown::Home
     }
 
     /// Show a base view, restoring a listing's last window when `(shown, local_only)`
     /// still matches.
     pub(crate) fn show(&mut self, shown: Shown, local_only: bool) {
-        let closed_page = self.page.take().is_some();
         if self.library.same_spec(&shown, local_only) {
-            if closed_page {
-                self.version = CatalogVersion::next();
-            }
             return;
         }
         self.version = CatalogVersion::next();
@@ -185,27 +167,35 @@ impl CatalogState {
         }
     }
 
-    /// `OpenAlbum`, `OpenArtist`.
-    pub(crate) fn open(&mut self, page: Page) {
-        self.hide_panel();
-        if self.page.as_ref() != Some(&page) {
-            self.page = Some(page);
-            self.version = CatalogVersion::next();
+    /// Make the listing the one the stack shown asks for, if it is not
+    /// already: `show` bumps the version only then. Without `restore`, the
+    /// listing starts at its top rows instead of the window it was left
+    /// with, even if it is the one already listed.
+    pub(crate) fn follow_stack(&mut self, restore: bool, shown: impl FnOnce(RequestType) -> Shown) {
+        let Some(request) = self.navigation.listing() else {
+            return;
+        };
+        if !restore {
+            self.left.remove(&request);
+            let top = 0..self.window_len;
+            if request == self.library.request() {
+                if self.library.range != top {
+                    self.library.range = top;
+                    self.version = CatalogVersion::next();
+                }
+                return;
+            }
+        }
+        if request != self.library.request() {
+            self.show(shown(request), self.library.local_only);
         }
     }
 
-    /// `ClosePage`: back to the base catalog view.
-    pub(crate) fn close_page(&mut self) {
-        if self.page.take().is_some() {
-            self.version = CatalogVersion::next();
-        }
-    }
-
-    /// `SetRange`: dropped unless `version` matches the current catalog state
-    /// with no page open, so a late request from an earlier view or order never
-    /// overwrites the current listing's window.
+    /// `SetRange`: dropped unless `version` matches the current catalog state,
+    /// so a late request from an earlier view or order never overwrites the
+    /// current listing's window.
     pub(crate) fn set_range(&mut self, version: CatalogVersion, range: Range<usize>) {
-        if self.page.is_none() && self.library.shown != Shown::Home && self.version == version {
+        if self.library.shown != Shown::Home && self.version == version {
             self.window_len = range.len().clamp(1, crate::MAX_ROWS);
             self.library.range = range;
         }

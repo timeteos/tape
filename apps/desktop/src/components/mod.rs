@@ -10,6 +10,7 @@ pub(crate) mod content;
 pub(crate) mod context_menu;
 pub(crate) mod cover_search;
 pub(crate) mod cover_viewer;
+mod detail_header;
 mod downloads;
 pub(crate) mod drag;
 mod empty_library;

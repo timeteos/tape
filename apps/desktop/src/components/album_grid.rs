@@ -175,9 +175,11 @@ pub(crate) fn album_card(
         page.clone(),
         &album.title,
         album.files,
+        false,
         root.clone(),
     );
     let root = root.clone();
+    let title = album.title.clone();
     picture_card(id, in_panel)
         .child(artwork(
             album.artwork_path.clone(),
@@ -196,7 +198,7 @@ pub(crate) fn album_card(
         })
         .on_click(move |_, _, cx| {
             root.update(cx, |this, cx| {
-                this.open_detail(page.clone(), cx);
+                this.open_detail(page.clone(), &title, cx);
             });
         })
 }

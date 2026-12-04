@@ -362,6 +362,7 @@ fn artist_card(
 ) -> gpui::AnyElement {
     let t = theme();
     let id = artist.id.clone();
+    let name = artist.name.clone();
     let frame = square(grid.item_width);
     let picture = match &artist.artwork_path {
         Some(path) => artwork(Some(path.clone()), gpui::ObjectFit::Cover, frame),
@@ -376,7 +377,7 @@ fn artist_card(
         .child(picture)
         .child(card_caption(artist.name.clone(), None, subtitle, Some(ago)))
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.open_detail(Page::Artist(id.clone()), cx);
+            this.open_detail(Page::Artist(id.clone()), &name, cx);
         }))
         .into_any_element()
 }

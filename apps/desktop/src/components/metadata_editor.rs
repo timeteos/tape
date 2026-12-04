@@ -10,11 +10,8 @@ use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, PathPromptOptions, Subscription,
     Task, Window,
 };
-use tape_app::{
-    AlbumYearCandidate, AppCommand, CatalogCommand, EditResult, Page, TrackDetails, TrackEdit,
-    TrackField, TrackValue,
-};
-use tape_core::{AlbumId, ArtistId, TrackId};
+use tape_app::{AlbumYearCandidate, EditResult, TrackDetails, TrackEdit, TrackField, TrackValue};
+use tape_core::TrackId;
 
 use crate::SaveEdit;
 use crate::components::cover_search::{CoverSearch, SearchOwner};
@@ -66,22 +63,13 @@ pub(crate) struct MetadataEditor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EditorOrigin {
     Library,
-    /// After a save, the album page or panel follows its tracks.
-    Album {
-        id: AlbumId,
-        in_panel: bool,
-    },
+    /// One album's tracks; the panel follows them after a save.
+    Album,
     Artist {
         name: String,
-        source: ArtistRenameOrigin,
     },
     /// A Library care finding (its key), marked done once saved.
     CareYear(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ArtistRenameOrigin {
-    Detail { id: ArtistId, in_panel: bool },
 }
 
 enum YearLookup {
@@ -168,8 +156,7 @@ impl MetadataEditor {
         let mut valid = true;
         let loaded = self.loaded.as_deref().unwrap_or_default();
         for field in &self.fields {
-            if field.field == TrackField::Title && matches!(self.origin, EditorOrigin::Album { .. })
-            {
+            if field.field == TrackField::Title && matches!(self.origin, EditorOrigin::Album) {
                 continue;
             }
             let result = change(
@@ -300,7 +287,7 @@ impl MetadataEditor {
                 input.set_read_only(
                     read_only
                         || (field.field == TrackField::Title
-                            && matches!(self.origin, EditorOrigin::Album { .. })),
+                            && matches!(self.origin, EditorOrigin::Album)),
                     cx,
                 )
             });
@@ -348,7 +335,7 @@ impl MetadataEditor {
             self.cover = CoverDraft::Keep;
         }
         let discs = match self.origin {
-            EditorOrigin::Album { .. } => discs(details.iter().map(|d| d.track.disc_number)),
+            EditorOrigin::Album => discs(details.iter().map(|d| d.track.disc_number)),
             _ => Vec::new(),
         };
         let mut old = std::mem::take(&mut self.disc_covers);
@@ -417,7 +404,7 @@ impl TapeRoot {
             TrackField::Artist
         } else if lookup_year {
             TrackField::Year
-        } else if tracks.len() == 1 && !matches!(origin, EditorOrigin::Album { .. }) {
+        } else if tracks.len() == 1 && !matches!(origin, EditorOrigin::Album) {
             TrackField::Title
         } else {
             TrackField::Album
@@ -642,7 +629,7 @@ impl TapeRoot {
                 Ok(outcome) if outcome.conflicts.is_empty() => {
                     let _ = this.update_in(cx, |this, window, cx| {
                         if this.editor().is_some_and(|e| e.id == id) {
-                            this.finish_edit(outcome, window, cx);
+                            this.finish_edit(window, cx);
                         }
                     });
                     return;
@@ -692,68 +679,18 @@ impl TapeRoot {
     }
 
     /// After a save without conflicts.
-    fn finish_edit(&mut self, outcome: EditResult, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor() else {
             return;
         };
         let origin = editor.origin.clone();
         self.close_overlay(window, cx);
         match origin {
-            EditorOrigin::Album {
-                id: old,
-                in_panel: false,
-            } => {
-                let mut albums: Vec<AlbumId> = Vec::new();
-                for (_, album) in outcome.albums {
-                    if !albums.contains(&album) {
-                        albums.push(album);
-                    }
-                }
-                let page_open = matches!(
-                    &self.catalog_view,
-                    tape_app::CatalogViewModel::Album { album: a, .. } if a.id == old
-                );
-                // The projection can already have closed the old page
-                // after the edit moved its tracks to the new album.
-                let still_open = page_open
-                    || !matches!(
-                        self.catalog_view,
-                        tape_app::CatalogViewModel::Album { .. }
-                            | tape_app::CatalogViewModel::Artist { .. }
-                    );
-                if still_open && !albums.is_empty() && !albums.contains(&old) {
-                    match albums.as_slice() {
-                        [new] => {
-                            self.dispatch(AppCommand::Catalog(CatalogCommand::OpenAlbum(
-                                new.clone(),
-                            )));
-                        }
-                        _ if page_open => {
-                            self.dispatch(AppCommand::Catalog(CatalogCommand::ClosePage));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            EditorOrigin::Artist {
-                source: ArtistRenameOrigin::Detail { id, in_panel },
-                ..
-            } => {
-                if in_panel {
-                    if self.side_panel_page() == Some(Page::Artist(id)) {
-                        self.close_side_panel(cx);
-                    }
-                } else if matches!(
-                    &self.catalog_view,
-                    tape_app::CatalogViewModel::Artist { artist, .. } if artist.id == id
-                ) {
-                    self.dispatch(AppCommand::Catalog(CatalogCommand::ClosePage));
-                }
-            }
             EditorOrigin::CareYear(key) => self.care_resolve(&key, window, cx),
             // The edit can move the rows selected: the selection is of rows.
-            EditorOrigin::Library => self.clear_selection(),
-            EditorOrigin::Album { in_panel: true, .. } => {}
+            EditorOrigin::Library | EditorOrigin::Album | EditorOrigin::Artist { .. } => {
+                self.clear_selection()
+            }
         }
     }
 

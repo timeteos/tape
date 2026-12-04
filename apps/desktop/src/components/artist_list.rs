@@ -73,6 +73,7 @@ impl TapeRoot {
                             page.clone(),
                             &artist.name,
                             artist.files,
+                            false,
                             entity.clone(),
                         );
                         let dragged = DraggedCollections::of(&selection, &page, &artist.name);
@@ -94,11 +95,13 @@ impl TapeRoot {
                             })
                             .on_click({
                                 let entity = entity.clone();
+                                let name = artist.name.clone();
                                 move |event, _, cx| {
                                     entity.update(cx, |this, cx| {
                                         this.collection_clicked(
                                             index,
                                             page.clone(),
+                                            &name,
                                             event.modifiers(),
                                             cx,
                                         );

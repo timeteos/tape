@@ -29,7 +29,7 @@ impl TapeRoot {
         let t = theme();
         let count = editor.tracks.len();
         let title = match (&editor.origin, count) {
-            (EditorOrigin::Album { .. }, _) => "Edit album".to_owned(),
+            (EditorOrigin::Album, _) => "Edit album".to_owned(),
             (EditorOrigin::Artist { .. }, _) => "Rename artist".to_owned(),
             (EditorOrigin::CareYear(_), _) => "Fill missing year".to_owned(),
             (_, 1) => "Edit track".to_owned(),
@@ -216,10 +216,9 @@ impl TapeRoot {
             .max_w_full()
             .min_w_0()
             .gap_2()
-            .when(
-                !matches!(editor.origin, EditorOrigin::Album { .. }),
-                |this| this.child(field(TrackField::Title, cx)),
-            )
+            .when(!matches!(editor.origin, EditorOrigin::Album), |this| {
+                this.child(field(TrackField::Title, cx))
+            })
             .child(row(vec![
                 field(TrackField::Artist, cx),
                 field(TrackField::AlbumArtist, cx),

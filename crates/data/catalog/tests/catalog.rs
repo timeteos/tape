@@ -2692,7 +2692,9 @@ async fn metadata_patch_is_atomic_replicated_and_regroups_albums() {
     let result = catalog.edit_tracks(edits).await.unwrap();
     assert_eq!(result.written, 2);
     assert!(result.conflicts.is_empty());
-    assert_eq!(result.albums[0].1, result.albums[1].1);
+    let first = catalog.track(&ids[0]).await.unwrap().unwrap();
+    let second = catalog.track(&ids[1]).await.unwrap().unwrap();
+    assert_eq!(first.album_id, second.album_id);
     assert!(
         catalog
             .album_groups(AlbumGroupQuery::new())
@@ -3434,14 +3436,11 @@ async fn virtual_albums_keep_loose_artwork_and_edit_navigation_correct() {
         }])
         .await
         .unwrap();
-    assert_eq!(
-        result.albums,
-        vec![(ids[2].clone(), row(0).album_id.clone())]
-    );
-    assert!(catalog.album(&result.albums[0].1).await.unwrap().is_some());
+    assert_eq!(result.written, 1);
     let raw = catalog.track(&ids[2]).await.unwrap().unwrap();
     assert_eq!(raw.album, None);
-    assert_eq!(raw.album_id, result.albums[0].1);
+    assert_eq!(raw.album_id, row(0).album_id);
+    assert!(catalog.album(&raw.album_id).await.unwrap().is_some());
 }
 
 #[tokio::test]

@@ -3,8 +3,8 @@ use crate::playback::PlaybackRequest;
 use crate::runtime::{RuntimeNode, SessionTasks, bounded_drain};
 use crate::state::catalog_state::CatalogState;
 use crate::{
-    AppCommand, CatalogViewModel, CommandSender, CommandView, DeviceSyncViewModel, DeviceViewModel,
-    DownloadsViewModel, FileCommand, Library, LibraryInfoViewModel, PanelViewModel,
+    AppCommand, CatalogViewModel, CommandSender, CommandView, Detail, DeviceSyncViewModel,
+    DeviceViewModel, DownloadsViewModel, FileCommand, Library, LibraryInfoViewModel, Navigation,
     PlayerViewModel, SearchPaletteViewModel, StatusViewModel, TagsViewModel, TrackTagsViewModel,
     TracklistViewModel, ViewNode,
 };
@@ -19,8 +19,10 @@ pub struct AppView {
     pub listening_stats: ViewNode<crate::ListeningStatsViewModel>,
     pub player: ViewNode<Option<PlayerViewModel>>,
     pub catalog: ViewNode<CatalogViewModel>,
-    /// The album or artist open beside the listing.
-    pub panel: ViewNode<Option<PanelViewModel>>,
+    /// The stacks and the one shown (ADR 0016).
+    pub navigation: ViewNode<Navigation>,
+    /// The album or artist on top of the stack shown, once loaded.
+    pub detail: ViewNode<Option<Detail>>,
     pub tracklist: ViewNode<TracklistViewModel>,
     pub search_palette: ViewNode<SearchPaletteViewModel>,
     pub tags: ViewNode<TagsViewModel>,
@@ -56,7 +58,8 @@ pub(crate) struct LibrarySession {
     catalog_state: Mutex<CatalogState>,
     player: RuntimeNode<Option<PlayerViewModel>>,
     pub(crate) catalog: RuntimeNode<CatalogViewModel>,
-    pub(crate) panel: RuntimeNode<Option<PanelViewModel>>,
+    navigation: RuntimeNode<Navigation>,
+    pub(crate) detail: RuntimeNode<Option<Detail>>,
     pub(crate) tracklist: RuntimeNode<TracklistViewModel>,
     pub(crate) search_palette: RuntimeNode<SearchPaletteViewModel>,
     pub(crate) tags: RuntimeNode<TagsViewModel>,
@@ -102,6 +105,7 @@ impl AppState {
     ) -> Self {
         let mut catalog_state = CatalogState::default();
         catalog_state.show(shown, false);
+        let navigation = catalog_state.navigation.clone();
         let library_info = LibraryInfoViewModel {
             device_name: device.name.current(),
             device_id: crate::tape::device_text(active_library.device_id()),
@@ -127,7 +131,8 @@ impl AppState {
             catalog_state: Mutex::new(catalog_state),
             player: RuntimeNode::named("app.player", None),
             catalog: RuntimeNode::named("app.catalog", CatalogViewModel::default()),
-            panel: RuntimeNode::named("app.panel", None),
+            navigation: RuntimeNode::named("app.navigation", navigation),
+            detail: RuntimeNode::named("app.detail", None),
             tracklist: RuntimeNode::named("app.tracklist", TracklistViewModel::default()),
             search_palette: RuntimeNode::named(
                 "app.search_palette",
@@ -279,7 +284,8 @@ impl AppState {
             settings: self.device.settings.view_node(),
             player: self.player.view_node(),
             catalog: self.catalog.view_node(),
-            panel: self.panel.view_node(),
+            navigation: self.navigation.view_node(),
+            detail: self.detail.view_node(),
             tracklist: self.tracklist.view_node(),
             search_palette: self.search_palette.view_node(),
             tags: self.tags.view_node(),
@@ -413,11 +419,8 @@ impl AppState {
     /// Change what the catalog shows; its view follows.
     pub(crate) fn update_catalog_state<T>(&self, f: impl FnOnce(&mut CatalogState) -> T) -> T {
         let mut catalog = self.catalog_state();
-        let had_panel = catalog.panel.is_some();
         let result = f(&mut catalog);
-        if had_panel && catalog.panel.is_none() {
-            self.panel.publish(None);
-        }
+        self.navigation.publish(catalog.navigation.clone());
         drop(catalog);
         self.projections.query_changed();
         result
@@ -458,19 +461,21 @@ impl AppState {
         self.spawn_session_task(runtime, crate::files::watch::watch_files(self.clone()));
     }
 
-    /// Publish the catalog, any recomputed panel, and the tag selection for
+    /// Publish the catalog, the detail and the navigation computed for
     /// `computed_for`, unless the catalog state has changed since.
     ///
     /// The check and the publish happen under the catalog state's lock,
     /// so a newer state cannot be installed in between: the view shown is
-    /// always one computed for the state shown with it. Returns the state
-    /// that was published, including any panel retarget or close.
-    /// A panel result of `Some(None)` clears the panel request and view.
+    /// always one computed for the state shown with it. `resolved` is
+    /// `computed_for` with the top of the stack resolved (entries removed,
+    /// an album followed) and the listing following; it becomes the state.
+    /// Returns it. A detail of `Some(None)` clears the detail.
     pub(crate) fn publish_catalog_for(
         &self,
-        mut computed_for: CatalogState,
+        computed_for: CatalogState,
+        resolved: CatalogState,
         view: Option<CatalogViewModel>,
-        panel: Option<Option<PanelViewModel>>,
+        detail: Option<Option<Detail>>,
     ) -> Option<CatalogState> {
         let mut current = self.catalog_state();
         if *current != computed_for {
@@ -480,16 +485,16 @@ impl AppState {
         if let Some(view) = view {
             self.catalog.publish(view);
             self.tags.update(|tags| {
-                tags.request = current.library.request();
-                tags.local_only = current.library.local_only;
+                tags.request = resolved.library.request();
+                tags.local_only = resolved.library.local_only;
             });
         }
-        if let Some(panel) = panel {
-            computed_for.panel = panel.as_ref().map(PanelViewModel::page);
-            current.panel.clone_from(&computed_for.panel);
-            self.panel.publish(panel);
+        if let Some(detail) = detail {
+            self.detail.publish(detail);
         }
-        Some(computed_for)
+        self.navigation.publish(resolved.navigation.clone());
+        current.clone_from(&resolved);
+        Some(resolved)
     }
 
     pub(crate) fn publish_player(&self, player: Option<PlayerViewModel>) {

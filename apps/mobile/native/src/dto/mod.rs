@@ -2,6 +2,7 @@ pub mod app;
 pub mod home;
 pub mod library;
 pub mod listening_stats;
+pub mod navigation;
 pub mod player;
 pub mod search;
 pub mod tags;
@@ -13,6 +14,7 @@ pub use app::{
 pub use home::*;
 pub use library::*;
 pub use listening_stats::*;
+pub use navigation::*;
 pub use player::*;
 pub use search::*;
 pub use tags::*;

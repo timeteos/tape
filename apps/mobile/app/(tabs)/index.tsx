@@ -6,7 +6,7 @@ import { useRouter } from "expo-router";
 import { albumSubject, CatalogMenu, menuAt, type MenuTarget } from "@/src/components/CatalogMenu";
 import ScreenHeader from "@/src/components/ScreenHeader";
 import SharedIcon from "@/src/components/SharedIcon";
-import { open } from "@/src/navigation/store";
+import { opener } from "@/src/navigation/navigation";
 import TabStack from "@/src/navigation/TabStack";
 import { tapeMobileClient } from "@/src/tape/client";
 import { plural, timeAgo } from "@/src/tape/format";
@@ -18,6 +18,8 @@ import type {
 } from "@/src/tape/types";
 import { errorMessage, imageUri, useAppSnapshot } from "@/src/tape/useAppSnapshot";
 import { fonts, makeStyles, useColors } from "@/src/components/theme";
+
+const open = opener("home");
 
 const CARD_WIDTH = 144;
 const CARD_GAP = 12;
@@ -64,7 +66,7 @@ export default function HomeScreen() {
   const [error, setError] = useState<string | null>(null);
   const openSubject = useCallback((subject: Subject) => {
     setError(null);
-    open(subject);
+    open({ kind: subject.kind, id: subject.id }, subject.title);
   }, []);
   const play = useCallback((subject: Subject) => {
     setError(null);
@@ -129,9 +131,9 @@ export default function HomeScreen() {
       )}
       <CatalogMenu
         target={menu}
-        onOpen={(next) => {
+        onOpen={(...page) => {
           setError(null);
-          open(next);
+          open(...page);
         }}
         onClose={() => setMenu(null)}
       />

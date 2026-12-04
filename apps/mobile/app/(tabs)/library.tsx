@@ -9,12 +9,14 @@ import ScreenHeader from "@/src/components/ScreenHeader";
 import SharedIcon from "@/src/components/SharedIcon";
 import { COVER_RADIUS, GRID_GAP } from "@/src/components/albumGrid";
 import { CatalogMenu, menuAt, NewTagMenu, tagSubject, type MenuTarget } from "@/src/components/CatalogMenu";
-import { open } from "@/src/navigation/store";
+import { openEditingTag, opener } from "@/src/navigation/navigation";
 import TabStack from "@/src/navigation/TabStack";
 import { tapeMobileClient } from "@/src/tape/client";
 import { plural } from "@/src/tape/format";
 import { errorMessage, imageUri, useAppSnapshot } from "@/src/tape/useAppSnapshot";
 import { fonts, makeStyles, useColors } from "@/src/components/theme";
+
+const open = opener("library");
 
 export default function LibraryScreen() {
   const colors = useColors();
@@ -48,7 +50,7 @@ export default function LibraryScreen() {
           <View>
             {GROUPS.map((group) => (
               <Pressable key={group.kind} accessibilityRole="button"
-                onPress={() => open({ kind: "listing", group: group.kind })}
+                onPress={() => open({ kind: "listing", group: group.kind }, group.label)}
                 style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
                 {/* The desktop sidebar's icons. */}
                 <SharedIcon name={group.icon} size={20} color={colors.secondary} />
@@ -78,7 +80,7 @@ export default function LibraryScreen() {
               return (
                 <Pressable key={tag.id} accessibilityRole="button"
                   accessibilityLabel={tag.name}
-                  onPress={() => open({ kind: "tag", id: tag.id, title: tag.name })}
+                  onPress={() => open({ kind: "tag", id: tag.id }, tag.name)}
                   onLongPress={(event) => setMenu(menuAt(tagSubject(tag), event))}
                   style={({ pressed }) => [{ width: tileWidth }, pressed && styles.pressed]}>
                   <View style={styles.square}>
@@ -101,7 +103,7 @@ export default function LibraryScreen() {
         // A tile's Edit opens the tag's page, already editing.
         onEditTag={(tagId) => {
           const tag = tags.find((known) => known.id === tagId);
-          if (tag != null) open({ kind: "tag", id: tag.id, title: tag.name, edit: Date.now() });
+          if (tag != null) openEditingTag("library", tag.id, tag.name);
         }}
         onClose={() => setMenu(null)}
       />

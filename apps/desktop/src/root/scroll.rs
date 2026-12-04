@@ -13,7 +13,6 @@ use std::rc::Rc;
 
 use gpui::{Pixels, Point, ScrollHandle, Size, point, px};
 use tape_app::{AlbumSortSpec, CatalogViewModel, GroupBy, RequestType, TrackSortSpec};
-use tape_core::{AlbumId, ArtistId};
 
 /// Logical position in a uniform list or grid: independent of column count,
 /// card height, row density and text size.
@@ -263,9 +262,7 @@ pub(crate) struct ListingScroll {
     pub tracks: AnchoredScrollHandle,
     pub albums: AnchoredScrollHandle,
     pub artists: AnchoredScrollHandle,
-    /// The album or artist page open over a listing.
-    pub page: ScrollHandle,
-    /// The home page: it keeps its place while a page is open over it.
+    /// The home page: it keeps its place while a detail is open beside it.
     pub home: ScrollHandle,
     shown: Option<Shown>,
     /// Where each listing was when it was left, with the structural key it had.
@@ -310,8 +307,6 @@ impl ScrollKey {
 enum Shown {
     Home,
     Listing(ScrollKey),
-    Album(AlbumId),
-    Artist(ArtistId),
 }
 
 impl Shown {
@@ -330,8 +325,6 @@ impl Shown {
             CatalogViewModel::Artists(v) => Self::Listing(ScrollKey::Artists {
                 local_only: v.window.metadata.local_only,
             }),
-            CatalogViewModel::Album { album, .. } => Self::Album(album.id.clone()),
-            CatalogViewModel::Artist { artist, .. } => Self::Artist(artist.id.clone()),
         }
     }
 }
@@ -339,8 +332,7 @@ impl Shown {
 impl ListingScroll {
     /// The catalog shows `view`. Another view than the one shown: the anchor of
     /// the listing left is remembered, and the new one goes back to its own if
-    /// its structural scroll key still matches, or to the top otherwise. Detail
-    /// pages open at the top and stay put across refreshes of the same page.
+    /// its structural scroll key still matches, or to the top otherwise.
     /// Returns whether the rows shown changed (another view, sort, or filter).
     pub(crate) fn show(&mut self, view: &CatalogViewModel) -> bool {
         let next = Shown::of(view);
@@ -360,9 +352,6 @@ impl ListingScroll {
                     _ => ScrollAnchor::default(),
                 };
                 self.listing_handle(key.group_by()).jump_to(anchor);
-            }
-            Shown::Album(_) | Shown::Artist(_) => {
-                self.page.set_offset(Point::default());
             }
             Shown::Home => {}
         }

@@ -23,7 +23,6 @@ use tape_app::CatalogViewModel;
 
 use super::TapeRoot;
 use crate::components::selectable_text::selectable_text;
-use crate::components::side_panel::DetailView;
 use crate::components::track_row::TrackListInput;
 use crate::components::ui::v_flex;
 use crate::theme::theme;
@@ -229,9 +228,7 @@ impl TapeRoot {
             .child(match &self.catalog_view {
                 _ if self.is_library_empty() => self.render_empty_library(cx),
                 // In place of the listing, which stays as it is.
-                _ if side_panel_full => self.render_side_panel_item(DetailView::FullPanel, cx),
-                CatalogViewModel::Album { .. } => self.render_album_detail(cx),
-                CatalogViewModel::Artist { .. } => self.render_artist_detail(cx),
+                _ if side_panel_full => self.render_side_panel_item(false, cx),
                 CatalogViewModel::Home(_) => self.render_home(cx),
                 CatalogViewModel::Albums(_) => self.render_album_grid(cx),
                 CatalogViewModel::Tracks(_) => self.render_track_list(tracks, cx),

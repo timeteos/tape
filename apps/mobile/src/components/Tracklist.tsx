@@ -20,7 +20,7 @@ import { tapeMobileClient } from "@/src/tape/client";
 import { formatTime } from "@/src/tape/format";
 import type { PlayerDto, TracklistDto, TracklistEntryDto } from "@/src/tape/types";
 import { imageUri } from "@/src/tape/useAppSnapshot";
-import type { CatalogPageTarget } from "@/src/navigation/routes";
+import type { OpenPage } from "@/src/navigation/routes";
 import PlayerClose, { PLAYER_TOP_HEIGHT } from "./PlayerClose";
 import Fade from "./Fade";
 import SharedIcon from "./SharedIcon";
@@ -298,7 +298,7 @@ export default function Tracklist({
   onBack: () => void;
   /** The down button: the player closes into the bar above the tab bar. */
   onMinimize: () => void;
-  onOpenPage: (page: CatalogPageTarget) => void;
+  onOpenPage: OpenPage;
 }) {
   const colors = useColors();
   const styles = useStyles();

@@ -1,45 +1,26 @@
-/** The three tabs, each with a stack of pages over its root. */
-export type Tab = "home" | "library" | "search";
+import type { EntryDto, LibraryGroupByDto, RouteDto, StackDto } from "@/src/tape/types";
+
+/** The three tabs, each with a stack of pages over its root (the core's `home`, `library` and `search` stacks). */
+export type Tab = Extract<StackDto, "home" | "library" | "search">;
 
 export const TAB_NAMES: Record<Tab, string> = { home: "Home", library: "Library", search: "Search" };
 
 /** The Library's listings (and the groups the Add music sheet browses). */
-export type Group = "track" | "album" | "artist";
+export type Group = LibraryGroupByDto;
 
 export const GROUP_LABELS: Record<Group, string> = { track: "Tracks", album: "Albums", artist: "Artists" };
 
-/** An album or artist page. */
-export type CatalogPageTarget = {
-  kind: "album" | "artist";
-  id: string;
-  title: string;
-  /** The track the search result pointed at, shown highlighted. */
-  highlightTrackId?: string;
-};
+/** What a page shows: an album, an artist, a tag or a listing. */
+export type Route = RouteDto;
 
-export type TagRoute = {
-  kind: "tag";
-  id: string;
-  /** The tag's name as the card that opened it showed it. */
-  title: string;
-  /** A request to edit the tag; a new value on the page on top starts its edit. */
-  edit?: number;
-};
+/** A page of a stack, as the core serves it: its entry id is unique per push. */
+export type Entry = EntryDto;
 
-export type ListingRoute = { kind: "listing"; group: Group };
-
-export type Route = CatalogPageTarget | TagRoute | ListingRoute;
-
-/** A page of a stack. The key is unique per push: the same album twice is two entries. */
-export type Entry = { key: string; route: Route };
+/** Opens a page. `title` is what the page is called until the core loads it; `track`, a search result's highlighted track. */
+export type OpenPage = (route: Route, title: string, track?: string) => void;
 
 /** Whether two routes are the same page: the same kind and id. */
-export function sameSubject(a: Route, b: Route): boolean {
+export function sameRoute(a: Route, b: Route): boolean {
   if (a.kind === "listing") return b.kind === "listing" && a.group === b.group;
   return a.kind === b.kind && "id" in b && a.id === b.id;
-}
-
-/** What a page is called where another page goes back to it. */
-export function routeTitle(route: Route): string {
-  return route.kind === "listing" ? GROUP_LABELS[route.group] : route.title;
 }

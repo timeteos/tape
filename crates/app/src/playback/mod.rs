@@ -171,8 +171,8 @@ impl PlaybackRequest {
 }
 
 /// What pressing Play or Shuffle in this view chooses to play (ADR 0001,
-/// `RecordPlayIntent`): an album or artist page, or the library with exactly
-/// one tag selected. Starting at a track chooses nothing.
+/// `RecordPlayIntent`): the library with exactly one tag selected (an album or
+/// artist is played by `PlayCollection`). Starting at a track chooses nothing.
 fn play_intent(
     state: &crate::state::catalog_state::CatalogState,
     order: &Order,
@@ -180,13 +180,9 @@ fn play_intent(
     if matches!(order, Order::StartingAt(_)) {
         return None;
     }
-    match (&state.page, state.library.selected_tags()) {
-        (Some(page), _) => Some(collection_intent(page)),
-        (None, Some(tags)) => match tags {
-            [tag] => tag_intent(tag),
-            _ => None,
-        },
-        (None, None) => None,
+    match state.library.selected_tags() {
+        Some([tag]) => tag_intent(tag),
+        _ => None,
     }
 }
 
@@ -827,7 +823,7 @@ async fn title(state: &AppState, track: ops::TrackId) -> String {
 mod intent_tests {
     use super::*;
     use crate::state::catalog_state::CatalogState;
-    use tape_core::{AlbumId, TagId};
+    use tape_core::TagId;
 
     fn tag(sequence: u32) -> TagId {
         ops::TagId(ops::OpId::new(ops::DeviceId(1), sequence)).into()
@@ -837,8 +833,7 @@ mod intent_tests {
     fn play_collection_captures_the_artists_tracks_and_intent() {
         let artist = tape_core::ArtistId::from("artist");
         let page = Page::Artist(artist.clone());
-        let mut state = CatalogState::default();
-        state.open(Page::Album(AlbumId::from("other")));
+        let state = CatalogState::default();
         let Some(PlaybackRequest::Play {
             source,
             order,
@@ -856,7 +851,7 @@ mod intent_tests {
     fn play_drops_when_catalog_version_is_stale() {
         let mut state = CatalogState::default();
         let stale = state.version;
-        state.open(Page::Album(AlbumId::from("album")));
+        state.show(crate::state::catalog_state::Shown::Artists, false);
         assert!(
             PlaybackRequest::capture(
                 &state,
@@ -897,9 +892,5 @@ mod intent_tests {
         assert_eq!(play_intent(&state, &Order::StartingAt("x".into())), None);
         state.show(tag_view(vec![TagId("not an id".into())]), false);
         assert_eq!(play_intent(&state, &Order::Canonic), None);
-        state.page = Some(Page::Album(AlbumId("a".into())));
-        let album = ops::PlaySource::Album(AlbumId("a".into()));
-        assert_eq!(play_intent(&state, &Order::Random), Some(album));
-        assert_eq!(play_intent(&state, &Order::StartingAt("x".into())), None);
     }
 }

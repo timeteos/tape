@@ -7,6 +7,8 @@ pub struct Album {
     pub id: AlbumId,
     pub title: String,
     pub artist_id: Option<ArtistId>,
+    /// The name `artist_id` is shown with: the album artist, else the artist.
+    pub artist: String,
     pub year: Option<i32>,
     pub cover_art: Option<BlobId>,
 }

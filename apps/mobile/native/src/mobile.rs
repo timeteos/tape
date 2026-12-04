@@ -99,13 +99,6 @@ pub fn native_dispatch_playback(json: String) -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
-pub fn native_close_page() -> MobileBridgeResult<()> {
-    run_catching("nativeClosePage", || {
-        with_bridge(|bridge| bridge.close_page())
-    })
-}
-
-#[uniffi::export]
 pub fn native_create_tag(
     name: String,
     content_kind: Option<String>,
@@ -234,27 +227,6 @@ pub fn native_record_search_history(kind: String, id: String) -> MobileBridgeRes
 pub fn native_clear_search_history() -> MobileBridgeResult<()> {
     run_catching("nativeClearSearchHistory", || {
         with_bridge(|bridge| bridge.clear_search_history())
-    })
-}
-
-#[uniffi::export]
-pub fn native_show_home() -> MobileBridgeResult<()> {
-    run_catching("nativeShowHome", || {
-        with_bridge(|bridge| bridge.show_home())
-    })
-}
-
-#[uniffi::export]
-pub fn native_show_album(album_id: String) -> MobileBridgeResult<()> {
-    run_catching("nativeShowAlbum", || {
-        with_bridge(|bridge| bridge.show_album(album_id))
-    })
-}
-
-#[uniffi::export]
-pub fn native_show_artist(artist_id: String) -> MobileBridgeResult<()> {
-    run_catching("nativeShowArtist", || {
-        with_bridge(|bridge| bridge.show_artist(artist_id))
     })
 }
 

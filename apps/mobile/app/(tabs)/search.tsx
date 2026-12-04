@@ -7,9 +7,9 @@ import { CatalogMenu, type MenuTarget } from "@/src/components/CatalogMenu";
 import SharedIcon from "@/src/components/SharedIcon";
 import ScreenHeader from "@/src/components/ScreenHeader";
 import SearchResultRow from "@/src/components/SearchResultRow";
-import { open, useStack } from "@/src/navigation/store";
+import { opener, useStack } from "@/src/navigation/navigation";
 import TabStack from "@/src/navigation/TabStack";
-import type { CatalogPageTarget } from "@/src/navigation/routes";
+import type { OpenPage } from "@/src/navigation/routes";
 import { tapeMobileClient } from "@/src/tape/client";
 import { useTabFocus } from "@/src/tape/useTabFocus";
 import type { SearchDto, SearchResultDto } from "@/src/tape/types";
@@ -17,6 +17,8 @@ import { errorMessage, useAppSnapshot } from "@/src/tape/useAppSnapshot";
 import { makeStyles, useColors } from "@/src/components/theme";
 
 const EMPTY_SEARCH: SearchDto = { query: "", results: [], history: [] };
+
+const openOnSearch = opener("search");
 
 export default function SearchScreen() {
   const colors = useColors();
@@ -101,9 +103,9 @@ export default function SearchScreen() {
     return focusInput();
   }, [entered]);
 
-  const openPage = (target: CatalogPageTarget) => {
+  const openPage: OpenPage = (route, title, track) => {
     Keyboard.dismiss();
-    open(target);
+    openOnSearch(route, title, track);
   };
 
   const activate = (item: SearchResultDto) => {
@@ -112,16 +114,14 @@ export default function SearchScreen() {
       .catch((error) => setSearchError(errorMessage(error)));
     switch (item.kind) {
       case "artist":
-        openPage({ kind: "artist", id: item.id, title: item.name });
+        openPage({ kind: "artist", id: item.id }, item.name);
         break;
       case "album":
-        openPage({ kind: "album", id: item.id, title: item.title });
+        openPage({ kind: "album", id: item.id }, item.title);
         break;
       case "track":
         // Every track opens its album, including the unknown-album group.
-        openPage(
-          { kind: "album", id: item.albumId, title: item.title, highlightTrackId: item.id },
-        );
+        openPage({ kind: "album", id: item.albumId }, item.album ?? "Unknown album", item.id);
         break;
     }
   };

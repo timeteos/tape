@@ -15,6 +15,7 @@ use gpui::{
 
 use crate::assets::MONO_FONT_FAMILY;
 use crate::components::selectable_text::selectable_text;
+use crate::components::tooltip::Tooltip;
 use crate::icons::Icon;
 use crate::theme::theme;
 
@@ -270,6 +271,7 @@ pub(crate) struct Key {
     primary: bool,
     led: bool,
     grow: bool,
+    tooltip: Option<SharedString>,
     on_click: Option<OnClick>,
 }
 
@@ -284,8 +286,15 @@ impl Key {
             primary: false,
             led: false,
             grow: false,
+            tooltip: None,
             on_click,
         }
+    }
+
+    /// Names the key on hover, for a key without a label.
+    pub(crate) fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
     }
 
     /// Shares the strip's width with the other growing keys, equally: give
@@ -378,6 +387,9 @@ impl Key {
                 .gap(px(3.))
                 .children(led.map(|led| led.absolute().top(px(6.)).right(px(6.)))),
         };
+        let this = this.when_some(self.tooltip, |this, tooltip| {
+            this.tooltip(Tooltip::builder(tooltip, Vec::new()))
+        });
         clickable(this, self.on_click, hover, None)
     }
 }

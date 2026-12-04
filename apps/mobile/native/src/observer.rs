@@ -13,17 +13,17 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tape_app::{
-    AppView, CatalogViewModel, DeviceSettings, DownloadsViewModel, JoiningViewModel,
-    LibraryInfoViewModel, PlayerViewModel, SearchPaletteViewModel, StateView, StatusViewModel,
-    TagsViewModel, TapeApp, TrackTagsViewModel, TracklistViewModel,
+    AppView, CatalogViewModel, Detail, DeviceSettings, DownloadsViewModel, JoiningViewModel,
+    LibraryInfoViewModel, Navigation, PlayerViewModel, SearchPaletteViewModel, StateView,
+    StatusViewModel, TagsViewModel, TapeApp, TrackTagsViewModel, TracklistViewModel,
 };
 use tape_core::LibraryId;
 use tokio::sync::watch;
 
 use crate::dto::{
-    AppStateDto, DownloadsDto, LibraryInfoDto, LibraryViewDto, NotificationSettingsDto, PlayerDto,
-    RailSideDto, SearchDto, StatusDto, TagsDto, ThemeDto, TrackTagsDto, TracklistDto,
-    WidgetPlayerDto,
+    AppStateDto, DetailDto, DownloadsDto, LibraryInfoDto, LibraryViewDto, NavigationDto,
+    NotificationSettingsDto, PlayerDto, RailSideDto, SearchDto, StatusDto, TagsDto, ThemeDto,
+    TrackTagsDto, TracklistDto, WidgetPlayerDto,
 };
 
 /// Called with each message, a JSON text.
@@ -252,6 +252,8 @@ enum Views {
 struct AppViews {
     library_id: LibraryId,
     catalog: watch::Receiver<CatalogViewModel>,
+    navigation: watch::Receiver<Navigation>,
+    detail: watch::Receiver<Option<Detail>>,
     player: watch::Receiver<Option<PlayerViewModel>>,
     tracklist: watch::Receiver<TracklistViewModel>,
     status: watch::Receiver<StatusViewModel>,
@@ -286,6 +288,8 @@ impl Views {
             },
             Self::App(app) => tokio::select! {
                 () = wait(&app.catalog) => {}
+                () = wait(&app.navigation) => {}
+                () = wait(&app.detail) => {}
                 () = wait(&app.player) => {}
                 () = wait(&app.tracklist) => {}
                 () = wait(&app.status) => {}
@@ -305,6 +309,8 @@ impl AppViews {
         Self {
             library_id: views.library_info.view.library_id.clone(),
             catalog: views.catalog.updates.clone(),
+            navigation: views.navigation.updates.clone(),
+            detail: views.detail.updates.clone(),
             player: views.player.updates.clone(),
             tracklist: views.tracklist.updates.clone(),
             status: views.status.updates.clone(),
@@ -332,6 +338,12 @@ impl AppViews {
                 .as_ref()
                 .map_or_else(|| self.tags.borrow().local_only, |tags| tags.local_only);
             fields.insert("library", json(LibraryViewDto::new(catalog, local_only)));
+        }
+        if let Some(navigation) = take(&mut self.navigation) {
+            fields.insert("navigation", json(Ok(NavigationDto::from(navigation))));
+        }
+        if let Some(detail) = take(&mut self.detail) {
+            fields.insert("detail", json(detail.map(DetailDto::try_from).transpose()));
         }
         if let Some(player) = take(&mut self.player) {
             fields.insert("player", json(Ok(player.map(PlayerDto::from))));

@@ -4,6 +4,7 @@ import { Platform, type ViewProps } from "react-native";
 import type {
   CatalogVersion,
   LibraryCommand,
+  NavigationVersion,
   PlaybackCommand,
   PlayerVersion,
   RailSideDto,
@@ -25,10 +26,13 @@ export async function getSnapshotJson(): Promise<string> {
 
 export type {
   CatalogVersion,
+  NavigationVersion,
   TracklistVersion,
   PlayerVersion,
   RepeatDto,
   LibraryGroupByDto,
+  StackDto,
+  RouteDto,
   RailSideDto,
   TrackSortAttributeDto,
   AlbumSortAttributeDto,
@@ -42,11 +46,6 @@ export async function dispatchLibrary(command: LibraryCommand): Promise<void> {
 
 export async function dispatchPlayback(command: PlaybackCommand): Promise<void> {
   await TapeMobileBridgeModule.dispatchPlayback(JSON.stringify(command));
-}
-
-/** Close the album or artist page open over the listing. */
-export async function closePage(): Promise<void> {
-  await TapeMobileBridgeModule.closePage();
 }
 
 /** What a new tag starts with: a track, or the tracks of an album in its order. */
@@ -132,19 +131,6 @@ export async function recordSearchHistory(
 /** Forget this device's recent search history. */
 export async function clearSearchHistory(): Promise<void> {
   await TapeMobileBridgeModule.clearSearchHistory();
-}
-
-/** Show Home in the catalog. */
-export async function showHome(): Promise<void> {
-  await TapeMobileBridgeModule.showHome();
-}
-
-export async function showAlbum(albumId: string): Promise<void> {
-  await TapeMobileBridgeModule.showAlbum(albumId);
-}
-
-export async function showArtist(artistId: string): Promise<void> {
-  await TapeMobileBridgeModule.showArtist(artistId);
 }
 
 /** Play a track now, right after the current one; the tracklist and queue stay. */

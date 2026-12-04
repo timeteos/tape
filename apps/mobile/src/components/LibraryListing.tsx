@@ -17,8 +17,7 @@ import { Text } from "./Text";
 import { makeStyles, useColors } from "./theme";
 import VirtualizedTrackList from "./VirtualizedTrackList";
 
-import type { CatalogPageTarget, Group } from "@/src/navigation/routes";
-import { retryCatalog, useCatalogFailure } from "@/src/navigation/store";
+import type { Group, OpenPage } from "@/src/navigation/routes";
 import { tapeMobileClient } from "@/src/tape/client";
 import { formatBytes } from "@/src/tape/downloads";
 import { plural } from "@/src/tape/format";
@@ -69,7 +68,7 @@ export default function LibraryListing({
   currentTrackId: string | null;
   onPlay: (track: TrackRowDto) => void;
   runAction: (action: () => Promise<void>) => void;
-  onOpen: (page: CatalogPageTarget) => void;
+  onOpen: OpenPage;
   /** A track's or an album's menu. */
   onMenu?: (menu: MenuTarget) => void;
   heading?: ReactNode;
@@ -128,11 +127,11 @@ export default function LibraryListing({
           onPlay={onPlay} onLongPress={(track, event) => onMenu?.(menuAt(trackSubject(track), event))} footer={footer} scrollToTop={scrollToTop} />
       ) : listing.kind === "album" ? (
         <AlbumsList {...common} albums={listing}
-          onOpen={(album) => onOpen({ kind: "album", id: album.albumId, title: album.albumTitle })}
+          onOpen={(album) => onOpen({ kind: "album", id: album.albumId }, album.albumTitle)}
           onLongPress={(album, event) => onMenu?.(menuAt(albumSubject(album.albumId, album.albumTitle, album.artistName, album.artworkPath), event))} />
       ) : (
         <ArtistsList {...common} artists={listing}
-          onOpen={(artist) => onOpen({ kind: "artist", id: artist.artistId, title: artist.artistName })}
+          onOpen={(artist) => onOpen({ kind: "artist", id: artist.artistId }, artist.artistName)}
           onLongPress={(artist, event) => onMenu?.(menuAt(artistSubject(artist.artistId, artist.artistName, artist.albumCount), event))} />
       )}
       <CollapsingCatalogTop offset={offset} height={height} onHeight={setHeight}>
@@ -154,26 +153,13 @@ export default function LibraryListing({
   );
 }
 
-/**
- * A page waiting for the catalog. A page waits only while the catalog is
- * driven to it: a failed command is this page's, shown with Try again.
- */
+/** A page waiting for the core. */
 export function CatalogLoading() {
   const colors = useColors();
   const styles = useStyles();
-  const failure = useCatalogFailure();
   return (
     <View style={styles.centered}>
-      {failure != null ? (
-        <>
-          <Text accessibilityRole="alert" style={styles.failure}>{failure.message}</Text>
-          <Pressable accessibilityRole="button" onPress={retryCatalog} style={styles.retry}>
-            <Text style={styles.retryLabel}>Try again</Text>
-          </Pressable>
-        </>
-      ) : (
-        <ActivityIndicator accessibilityLabel="Loading" color={colors.text} />
-      )}
+      <ActivityIndicator accessibilityLabel="Loading" color={colors.text} />
     </View>
   );
 }
@@ -367,9 +353,6 @@ const useStyles = makeStyles((colors) => ({
     justifyContent: "center",
     padding: 24,
   },
-  failure: { color: colors.error, fontSize: 13, textAlign: "center" },
-  retry: { marginTop: 12, paddingHorizontal: 16, paddingVertical: 10 },
-  retryLabel: { color: colors.muted },
   // Its rim on the gutter: the header leaves room for a borderless 44 button.
   roundButton: {
     marginRight: 10,

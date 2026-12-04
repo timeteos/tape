@@ -109,21 +109,32 @@ pub enum CatalogCommand {
     ClearSearchHistory,
 
     /// Show a catalog listing (with the current `local_only` filter and its
-    /// remembered sort) and close any detail page.
+    /// remembered sort): the desktop's rail. The stacks are left as they are.
     Show(RequestType),
-    /// Toggle the "only on this device" filter on the current listing, closing
-    /// any detail page.
+    /// Toggle the "only on this device" filter on the current listing.
     SetLocalOnly(bool),
-    /// Open an album or artist beside the listing.
-    ShowInPanel(Page),
-    /// Close the detail panel beside the listing.
-    HidePanel,
-    OpenAlbum(AlbumId),
-    OpenArtist(ArtistId),
-    /// Back to the listing under the page, as it was.
-    ClosePage,
+    /// Open a page on `stack`, unless it is the page on top: then that entry
+    /// takes the new track and keeps its title (ADR 0016). Dropped unless
+    /// `version` is the stack's (`Navigation::version`).
+    Push {
+        version: crate::NavigationVersion,
+        stack: crate::StackId,
+        route: crate::Route,
+        title: String,
+        track: Option<TrackId>,
+    },
+    /// Remove `entry` and the entries over it. Nothing if `entry` is not in
+    /// `stack`.
+    Close {
+        stack: crate::StackId,
+        entry: crate::EntryId,
+    },
+    /// Empty `stack`.
+    CloseAll(crate::StackId),
+    /// Show `stack`, as it was left.
+    ShowStack(crate::StackId),
     /// Other rows of the listing at `version`, at most `MAX_ROWS` of them.
-    /// Dropped unless `version` matches the active catalog state with no page open.
+    /// Dropped unless `version` matches the active catalog state.
     SetRange {
         version: crate::CatalogVersion,
         range: Range<usize>,
@@ -131,15 +142,14 @@ pub enum CatalogCommand {
     /// Sort the tracks of the listing at `version` by this key first, in this
     /// order; the two keys before it, without this one, break ties. Remembered
     /// for this view on this device; the listing restarts at the first row.
-    /// Dropped unless `version` matches the active catalog state with no page
-    /// open; `TagOrder` (always ascending) also requires exactly one tag selected.
+    /// Dropped unless `version` matches the active catalog state;
+    /// `TagOrder` (always ascending) also requires exactly one tag selected.
     SortTracks {
         version: crate::CatalogVersion,
         first: TrackSortOrder,
     },
     /// Sort the albums of the listing at `version` by this key first, as
-    /// `SortTracks`. Dropped unless `version` matches the active catalog state
-    /// with no page open.
+    /// `SortTracks`. Dropped unless `version` matches the active catalog state.
     SortAlbums {
         version: crate::CatalogVersion,
         first: AlbumSortOrder,

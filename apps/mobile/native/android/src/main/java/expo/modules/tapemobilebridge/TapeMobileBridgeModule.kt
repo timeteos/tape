@@ -47,7 +47,6 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("dispatchPlayback") { json: String ->
             bridge { ensureOpen(); nativeDispatchPlayback(json) }
         }
-        AsyncFunction("closePage") { bridge { ensureOpen(); nativeClosePage() } }
         AsyncFunction("createTag") { name: String, contentKind: String?, contentId: String? ->
             bridge { ensureOpen(); nativeCreateTag(name, contentKind, contentId) }
         }
@@ -89,9 +88,6 @@ class TapeMobileBridgeModule : Module() {
             bridge { ensureOpen(); nativeRecordSearchHistory(kind, id) }
         }
         AsyncFunction("clearSearchHistory") { bridge { ensureOpen(); nativeClearSearchHistory() } }
-        AsyncFunction("showHome") { bridge { ensureOpen(); nativeShowHome() } }
-        AsyncFunction("showAlbum") { albumId: String -> bridge { ensureOpen(); nativeShowAlbum(albumId) } }
-        AsyncFunction("showArtist") { artistId: String -> bridge { ensureOpen(); nativeShowArtist(artistId) } }
         AsyncFunction("playTrack") { trackId: String -> bridge { ensureOpen(); nativePlayTrack(trackId) } }
         AsyncFunction("queueSource") { kind: String, id: String, next: Boolean ->
             bridge { ensureOpen(); nativeQueueSource(kind, id, next) }

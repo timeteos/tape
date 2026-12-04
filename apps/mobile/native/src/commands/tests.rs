@@ -1,4 +1,5 @@
 use super::*;
+use crate::dto::LibraryGroupByDto;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -58,7 +59,13 @@ fn joining_with_an_invalid_code_exposes_the_app_error_in_the_onboarding_snapshot
             })
             .is_err()
     );
-    assert!(bridge.show_home().is_err());
+    assert!(
+        bridge
+            .dispatch_library(LibraryCommand::ShowStack {
+                stack: StackDto::Home
+            })
+            .is_err()
+    );
     assert!(bridge.next_track().is_err());
     assert!(bridge.previous_track().is_err());
     assert!(bridge.search("x").is_err());
@@ -277,14 +284,76 @@ fn first_artist_id(search: &crate::dto::SearchDto) -> Option<String> {
     })
 }
 
+fn navigation_version(bridge: &MobileBridge, stack: StackDto) -> NavigationVersion {
+    let AppStateDto::Home(app) = bridge.snapshot().unwrap() else {
+        panic!("expected a library");
+    };
+    app.navigation.versions[&stack]
+}
+
+/// Show `stack` and push `route` on it.
+fn push_page(bridge: &MobileBridge, stack: StackDto, route: RouteDto) {
+    dispatch_library(bridge, LibraryCommand::ShowStack { stack });
+    let version = navigation_version(bridge, stack);
+    let command = LibraryCommand::Push {
+        version,
+        stack,
+        route,
+        title: "title".to_owned(),
+        track: None,
+    };
+    dispatch_library(bridge, command);
+    // The next push is made for the entries this one made.
+    wait_for_snapshot(
+        bridge,
+        "the stack to change",
+        |s| matches!(s, AppStateDto::Home(app) if app.navigation.versions[&stack] != version),
+    );
+}
+
+fn push_album(bridge: &MobileBridge, stack: StackDto, id: String) {
+    push_page(bridge, stack, RouteDto::Album { id });
+}
+
+/// Close the top entry of the stack shown.
+fn close_top(bridge: &MobileBridge) {
+    let AppStateDto::Home(app) = bridge.snapshot().unwrap() else {
+        panic!("expected a library");
+    };
+    let stack = app.navigation.shown.unwrap();
+    let entry = app.navigation.stacks[&stack].last().unwrap().id;
+    dispatch_library(bridge, LibraryCommand::Close { stack, entry });
+}
+
+fn album_of(app: &crate::dto::AppDto) -> Option<&crate::dto::AlbumDetailDto> {
+    match &app.detail {
+        Some(crate::dto::DetailDto {
+            item: crate::dto::DetailItemDto::Album(album),
+            ..
+        }) => Some(album),
+        _ => None,
+    }
+}
+
+fn artist_of(app: &crate::dto::AppDto) -> Option<&crate::dto::ArtistDetailDto> {
+    match &app.detail {
+        Some(crate::dto::DetailDto {
+            item: crate::dto::DetailItemDto::Artist(artist),
+            ..
+        }) => Some(artist),
+        _ => None,
+    }
+}
+
 #[test]
 fn home_replaces_the_listing_and_its_cards_open_pages_and_play_tags() {
     use crate::dto::{LibraryDataDto, PlayedItemDto};
     let dir = tempfile::tempdir().unwrap();
     let bridge = import_large_artist(dir.path());
-    dispatch_library(
+    push_page(
         &bridge,
-        LibraryCommand::ShowGroup {
+        StackDto::Library,
+        RouteDto::Listing {
             group: LibraryGroupByDto::Track,
         },
     );
@@ -296,7 +365,12 @@ fn home_replaces_the_listing_and_its_cards_open_pages_and_play_tags() {
     let AppStateDto::Home(app) = result else {
         unreachable!()
     };
-    bridge.show_home().unwrap();
+    dispatch_library(
+        &bridge,
+        LibraryCommand::ShowStack {
+            stack: StackDto::Home,
+        },
+    );
     let before = wait_for_snapshot(&bridge, "recently imported albums", |s| {
         matches!(s, AppStateDto::Home(a)
             if matches!(&a.library.data, LibraryDataDto::Home(home) if !home.added.is_empty()))
@@ -318,17 +392,18 @@ fn home_replaces_the_listing_and_its_cards_open_pages_and_play_tags() {
     assert_eq!(album.album_title, "Large Album");
     assert_eq!(album.artist_name, "Large Artist");
     assert!(added.at_ms > 0);
-    bridge.show_album(album.album_id.clone()).unwrap();
-    let detail = wait_for_snapshot(&bridge, "complete album", |s| {
-        matches!(s, AppStateDto::Home(a)
-        if matches!(&a.library.data, LibraryDataDto::AlbumDetail(d) if d.tracks.len() == 201))
-    });
+    push_album(&bridge, StackDto::Home, album.album_id.clone());
+    let detail = wait_for_snapshot(
+        &bridge,
+        "complete album",
+        |s| matches!(s, AppStateDto::Home(a) if album_of(a).is_some_and(|d| d.tracks.len() == 201)),
+    );
     let AppStateDto::Home(detail) = detail else {
         unreachable!()
     };
-    let LibraryDataDto::AlbumDetail(detail) = detail.library.data else {
-        unreachable!()
-    };
+    // The page opened over Home leaves the listing as it is.
+    assert!(matches!(detail.library.data, LibraryDataDto::Home(_)));
+    let detail = album_of(&detail).unwrap().clone();
     // Put the later track first, so tag order differs from the album's order.
     let first = &detail.tracks[1];
     let second = &detail.tracks[0];
@@ -338,7 +413,7 @@ fn home_replaces_the_listing_and_its_cards_open_pages_and_play_tags() {
             with: Some(tape_app::NewTagContent::Track(first.id.clone().into())),
         }))
         .unwrap();
-    bridge.close_page().unwrap();
+    close_top(&bridge);
     let tagged = wait_for_snapshot(&bridge, "recent tag", |s| {
         matches!(s, AppStateDto::Home(a)
             if matches!(&a.library.data, LibraryDataDto::Home(home) if !home.tags.is_empty()))
@@ -357,22 +432,26 @@ fn home_replaces_the_listing_and_its_cards_open_pages_and_play_tags() {
         }))
         .unwrap();
 
-    bridge
-        .show_artist(first_artist_id(&app.search).unwrap())
-        .unwrap();
+    push_page(
+        &bridge,
+        StackDto::Home,
+        RouteDto::Artist {
+            id: first_artist_id(&app.search).unwrap(),
+        },
+    );
     wait_for_snapshot(&bridge, "album-less track beyond first 200", |s| {
         matches!(s, AppStateDto::Home(a)
-        if matches!(&a.library.data, LibraryDataDto::ArtistDetail(d)
-            if d.sections.albums.iter().flat_map(|album| &album.tracks)
+        if artist_of(a).is_some_and(|d|
+            d.sections.albums.iter().flat_map(|album| &album.tracks)
                 .chain(&d.sections.loose_tracks).any(|track| track.title == "Track 201")
                 && d.sections.albums.iter().map(|album| album.tracks.len()).sum::<usize>() + d.sections.loose_tracks.len() == 202))
     });
-    bridge.close_page().unwrap();
-    wait_for_snapshot(
-        &bridge,
-        "return to Home",
-        |s| matches!(s, AppStateDto::Home(a) if matches!(&a.library.data, LibraryDataDto::Home(_))),
-    );
+    close_top(&bridge);
+    wait_for_snapshot(&bridge, "return to Home", |s| {
+        matches!(s, AppStateDto::Home(a) if a.detail.is_none()
+            && a.navigation.stacks[&StackDto::Home].is_empty()
+            && matches!(&a.library.data, LibraryDataDto::Home(_)))
+    });
     assert!(
         bridge
             .play_collection("track", first.id.clone(), false)
@@ -392,12 +471,7 @@ fn home_replaces_the_listing_and_its_cards_open_pages_and_play_tags() {
     };
     assert!(!played.tags.has_active_filter);
 
-    dispatch_library(
-        &bridge,
-        LibraryCommand::ShowTag {
-            tag_id: tag.clone(),
-        },
-    );
+    push_page(&bridge, StackDto::Home, RouteDto::Tag { id: tag.clone() });
     wait_for_snapshot(&bridge, "tag listing after Home", |s| {
         matches!(s, AppStateDto::Home(a)
             if a.tags.tags.iter().any(|t| t.summary.id == tag && t.selected)
@@ -455,23 +529,21 @@ fn the_bridge_pages_and_edits_playback_by_absolute_tracklist_position() {
         unreachable!()
     };
     let album = first_album_id(&results.search).unwrap();
-    bridge.show_album(album.clone()).unwrap();
-    let AppStateDto::Home(detail_app) = wait_for_snapshot(&bridge, "album", |s| {
-        matches!(s, AppStateDto::Home(a)
-            if matches!(&a.library.data, crate::dto::LibraryDataDto::AlbumDetail(d) if d.tracks.len() == 201))
-    }) else {
+    push_album(&bridge, StackDto::Library, album.clone());
+    let AppStateDto::Home(detail_app) = wait_for_snapshot(
+        &bridge,
+        "album",
+        |s| matches!(s, AppStateDto::Home(a) if album_of(a).is_some_and(|d| d.tracks.len() == 201)),
+    ) else {
         unreachable!()
     };
-    let catalog_version = detail_app.library.version;
-    let crate::dto::LibraryDataDto::AlbumDetail(detail) = detail_app.library.data else {
-        unreachable!()
-    };
+    let detail = album_of(&detail_app).unwrap();
     let current = detail.tracks[60].id.clone();
     bridge
-        .dispatch_app(AppCommand::Playback(PlaybackCommand::Play {
-            version: catalog_version,
-            order: Order::StartingAt(current.clone().into()),
-        }))
+        .dispatch_app(AppCommand::Playback(PlaybackCommand::PlayCollection(
+            Page::Album(album.clone().into()),
+            Order::StartingAt(current.clone().into()),
+        )))
         .unwrap();
     let wait_for_tracklist = |what, done: &dyn Fn(&crate::dto::TracklistDto) -> bool| {
         let AppStateDto::Home(app) = wait_for_snapshot(
@@ -640,17 +712,15 @@ fn tag_management_changes_the_catalog() {
     };
     let previous_version = app.library.version;
     let album_id = first_album_id(&app.search).unwrap();
-    bridge.show_album(album_id.clone()).unwrap();
+    push_album(&bridge, StackDto::Library, album_id.clone());
     let AppStateDto::Home(app) = wait_for_snapshot(
         &bridge,
         "album page",
-        |s| matches!(s, AppStateDto::Home(a) if matches!(&a.library.data, LibraryDataDto::AlbumDetail(d) if d.tracks.len() == 3)),
+        |s| matches!(s, AppStateDto::Home(a) if album_of(a).is_some_and(|d| d.tracks.len() == 3)),
     ) else {
         unreachable!()
     };
-    let LibraryDataDto::AlbumDetail(album) = app.library.data else {
-        unreachable!()
-    };
+    let album = album_of(&app).unwrap();
     let first = album.tracks[0].id.clone();
     let second = album.tracks[1].id.clone();
     let third = album.tracks[2].id.clone();
@@ -713,11 +783,10 @@ fn tag_management_changes_the_catalog() {
     bridge
         .add_albums_to_tag(tag_id.clone(), vec![album_id.clone()])
         .unwrap();
-    dispatch_library(
+    push_page(
         &bridge,
-        LibraryCommand::ShowTag {
-            tag_id: tag_id.clone(),
-        },
+        StackDto::Library,
+        RouteDto::Tag { id: tag_id.clone() },
     );
     wait_for_snapshot(
         &bridge,
@@ -797,13 +866,14 @@ fn tag_management_changes_the_catalog() {
 
 #[test]
 fn deleting_tracks_removes_a_track_then_the_rest_of_its_album() {
-    use crate::dto::{LibraryDataDto, LibraryGroupByDto, TrackSortAttributeDto};
+    use crate::dto::{LibraryDataDto, TrackSortAttributeDto};
 
     let dir = tempfile::tempdir().unwrap();
     let bridge = import_tracks(dir.path(), 3);
-    dispatch_library(
+    push_page(
         &bridge,
-        LibraryCommand::ShowGroup {
+        StackDto::Library,
+        RouteDto::Listing {
             group: LibraryGroupByDto::Track,
         },
     );
@@ -908,7 +978,12 @@ fn the_observer_pushes_the_state_then_only_what_changed() {
     assert_eq!(tag["autoDownload"], false);
     let tag_id = tag["id"].as_str().unwrap();
 
-    bridge.show_home().unwrap();
+    dispatch_library(
+        &bridge,
+        LibraryCommand::ShowStack {
+            stack: StackDto::Home,
+        },
+    );
     let patch = received("the home view", &|m| {
         m["patch"]["library"]["data"]["kind"] == "home"
     });
@@ -1058,11 +1133,14 @@ fn mobile_command_types_are_current() {
     let mut types = String::from(
         "// Generated by the tape-mobile mobile_command_types_are_current test.\n\
          export type CatalogVersion = string & { readonly __brand: \"CatalogVersion\" };\n\
+         export type NavigationVersion = string & { readonly __brand: \"NavigationVersion\" };\n\
          export type TracklistVersion = string & { readonly __brand: \"TracklistVersion\" };\n\
          export type PlayerVersion = string & { readonly __brand: \"PlayerVersion\" };\n",
     );
     for declaration in [
         LibraryGroupByDto::decl(&config),
+        StackDto::decl(&config),
+        RouteDto::decl(&config),
         TrackSortAttributeDto::decl(&config),
         AlbumSortAttributeDto::decl(&config),
         RepeatDto::decl(&config),

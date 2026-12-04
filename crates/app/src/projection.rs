@@ -18,7 +18,7 @@ use crate::catalog::{self, search, tags};
 use crate::files::downloads::DownloadMarks;
 use crate::state::app::AppState;
 use crate::state::catalog_state::CatalogState;
-use crate::{AppResult, Page, PanelViewModel};
+use crate::{AppResult, Detail, DetailViewModel, Entry, EntryId, Navigation, Route};
 
 struct SearchWork {
     /// A new search query to run, until the search task takes it.
@@ -51,7 +51,7 @@ pub(crate) struct Projections {
     /// How many times the library's data changed.
     data: AtomicU64,
     files: AtomicU64,
-    /// What the catalog and panel views show.
+    /// What the catalog and detail views show.
     /// Only [`compute_library`] reads and writes it, one call at a time.
     shown: Mutex<Option<Shown>>,
     /// Data and file revisions for which the tag list succeeded.
@@ -178,47 +178,43 @@ async fn compute_catalog(
     files_current: bool,
 ) -> AppResult<()> {
     let projections = state.projections();
-    if shown.is_none() && state.read_catalog_state(|catalog| catalog.page.is_some()) {
-        catalog::close_gone_page(state).await?;
-    }
     let wanted = state.read_catalog_state(Clone::clone);
     let plays = projections.plays.load(Ordering::Acquire);
     let home_changed =
         wanted.shows_home() && shown.as_ref().is_some_and(|shown| shown.plays != plays);
-    let panel_request = wanted.panel.as_ref().filter(|page| {
-        shown
+    let top = |catalog: &CatalogState| catalog.navigation.top().map(|e| (e.id, e.route.clone()));
+    let top_changed = !files_current
+        || shown
             .as_ref()
-            .and_then(|shown| shown.catalog.panel.as_ref())
-            != Some(*page)
-            || !files_current
-            // An explicit close can clear the view before the projection
-            // sees the command, followed by a request for the same panel.
-            || state.panel.read(Option::is_none)
-    });
+            .is_none_or(|shown| top(&shown.catalog) != top(&wanted));
     if files_current
         && !home_changed
-        && panel_request.is_none()
+        && !top_changed
         && shown.as_ref().is_some_and(|shown| shown.catalog == wanted)
     {
         return Ok(());
     }
+    let marks = crate::files::downloads::download_marks(state);
+    let mut resolved = wanted.clone();
+    let (detail, error) = if top_changed {
+        resolve_top(state, &marks, &mut resolved.navigation).await
+    } else {
+        (None, None)
+    };
+    if resolved.navigation != wanted.navigation {
+        let settings = state.device.settings.current();
+        resolved.follow_stack(true, |request| catalog::shown(&settings, request));
+    }
     let catalog_changed = !files_current
         || home_changed
         || shown.as_ref().is_none_or(|shown| {
-            shown.catalog.version != wanted.version
-                || shown.catalog.page != wanted.page
-                || shown.catalog.library != wanted.library
+            shown.catalog.version != resolved.version || shown.catalog.library != resolved.library
         });
-    let marks = if (catalog_changed && !wanted.shows_home()) || panel_request.is_some() {
-        crate::files::downloads::download_marks(state)
-    } else {
-        Default::default()
-    };
     let view = if catalog_changed {
         let known = shown
             .as_ref()
-            .filter(|shown| catalog::same_listing(&shown.catalog, &wanted))
-            .filter(|_| files_current || !wanted.library.local_only)
+            .filter(|shown| catalog::same_listing(&shown.catalog, &resolved))
+            .filter(|_| files_current || !resolved.library.local_only)
             .and_then(|_| {
                 state.catalog.read(|view| {
                     view.listing().map(|_| catalog::Known {
@@ -227,27 +223,20 @@ async fn compute_catalog(
                     })
                 })
             });
-        Some(catalog::catalog_view(&state.library, &wanted, &marks, known).await?)
+        Some(catalog::catalog_view(&state.library, &resolved, &marks, known).await?)
     } else {
         None
     };
-    let (panel, panel_error) = match panel_request {
-        Some(page) => match panel_view(state, &marks, page).await {
-            Ok(item) => (Some(item), None),
-            Err(error) => (Some(None), Some(error)),
-        },
-        None => (None, None),
-    };
     if projections.data.load(Ordering::Acquire) != data
         || projections.files.load(Ordering::Acquire) != files
-        || (wanted.shows_home() && projections.plays.load(Ordering::Acquire) != plays)
+        || (resolved.shows_home() && projections.plays.load(Ordering::Acquire) != plays)
     {
         return Ok(());
     }
     // Not published if the state changed meanwhile: that change woke the
     // projection, which computes for it next.
-    if let Some(catalog) = state.publish_catalog_for(wanted, view, panel) {
-        if let Some(error) = panel_error {
+    if let Some(catalog) = state.publish_catalog_for(wanted, resolved, view, detail) {
+        if let Some(error) = error {
             state.publish_last_error(error);
         }
         *lock(&projections.shown) = Some(Shown {
@@ -260,33 +249,83 @@ async fn compute_catalog(
     Ok(())
 }
 
-async fn panel_view(
+/// Resolve the top of the stack shown (ADR 0016): an entry whose subject is
+/// gone is removed and the one under it is resolved in turn. The top found
+/// takes its loaded route and name. Returns the detail to publish (`Some(None)`
+/// clears it) and the error: an entry that fails to load stays as it is, with
+/// no detail (its own, if it was shown, is kept).
+async fn resolve_top(
     state: &AppState,
     marks: &DownloadMarks,
-    page: &Page,
-) -> AppResult<Option<PanelViewModel>> {
-    let item = match page {
-        Page::Album(id) => {
+    navigation: &mut Navigation,
+) -> (Option<Option<Detail>>, Option<crate::AppError>) {
+    while let Some(entry) = navigation.top().cloned() {
+        match load_top(state, marks, &entry).await {
+            Ok(Some((route, name, item))) => {
+                navigation.set_top(route, name);
+                let detail = item.map(|item| Detail {
+                    entry: entry.id,
+                    item,
+                });
+                return (Some(detail), None);
+            }
+            Ok(None) => navigation.pop_top(),
+            Err(error) => {
+                // A refresh of the page shown keeps it; another page's
+                // detail goes, since its entry is no longer on top.
+                let shown = state.detail.read(|detail| detail.as_ref().map(|d| d.entry));
+                let detail = (shown != Some(entry.id)).then_some(None);
+                return (detail, Some(error));
+            }
+        }
+    }
+    (Some(None), None)
+}
+
+/// The entry's page loaded: its route (an album renamed), its name and, for
+/// an album or artist, its detail. `None`: its subject is gone.
+async fn load_top(
+    state: &AppState,
+    marks: &DownloadMarks,
+    entry: &Entry,
+) -> AppResult<Option<(Route, String, Option<DetailViewModel>)>> {
+    let (route, item) = match &entry.route {
+        Route::Album(id) => {
             let mut album = catalog::album_view(&state.library, marks, id).await?;
+            let mut route = entry.route.clone();
             if album.tracks.is_empty()
-                && let Some(destination) = replacement_album(state, id).await?
+                && let Some(destination) = replacement_album(state, entry.id, id).await?
             {
                 album = catalog::album_view(&state.library, marks, &destination).await?;
+                route = Route::Album(destination);
             }
-            PanelViewModel::Album(album)
+            (route, DetailViewModel::Album(album))
         }
-        Page::Artist(id) => {
-            PanelViewModel::Artist(catalog::artist_view(&state.library, marks, id).await?)
+        Route::Artist(id) => {
+            let artist = catalog::artist_view(&state.library, marks, id).await?;
+            (entry.route.clone(), DetailViewModel::Artist(artist))
         }
+        Route::Tag(id) => {
+            let tag = state.library.catalog.tag(id).await?;
+            return Ok(tag.map(|tag| (entry.route.clone(), tag.name, None)));
+        }
+        Route::Listing(_) => return Ok(Some((entry.route.clone(), entry.title.clone(), None))),
     };
     let has_tracks = item.tracks().next().is_some();
-    Ok(has_tracks.then_some(item))
+    Ok(has_tracks.then(|| (route, item.name().to_owned(), Some(item))))
 }
 
 /// Follow a vanished album only if every track last shown moved together.
-async fn replacement_album(state: &AppState, id: &AlbumId) -> AppResult<Option<AlbumId>> {
-    let ids: Vec<_> = state.panel.read(|panel| match panel {
-        Some(PanelViewModel::Album(album)) if album.id == *id => {
+async fn replacement_album(
+    state: &AppState,
+    entry: EntryId,
+    id: &AlbumId,
+) -> AppResult<Option<AlbumId>> {
+    let ids: Vec<_> = state.detail.read(|detail| match detail {
+        Some(Detail {
+            entry: shown,
+            item: DetailViewModel::Album(album),
+        }) if *shown == entry && album.id == *id => {
             album.tracks.iter().map(|row| row.id.clone()).collect()
         }
         _ => Vec::new(),

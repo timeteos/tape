@@ -23,8 +23,9 @@ import { Text } from "./Text";
 import { makeStyles } from "./theme";
 
 import { usePageCovered, usePageReady, usePageSwipeBack } from "@/src/navigation/PageStack";
-import type { TagRoute } from "@/src/navigation/routes";
-import { open, registerLeaveGuard } from "@/src/navigation/store";
+import { registerLeaveGuard } from "@/src/navigation/guards";
+import { takeEditRequest } from "@/src/navigation/navigation";
+import type { Entry, OpenPage, Route } from "@/src/navigation/routes";
 import { tapeMobileClient } from "@/src/tape/client";
 import type { TrackRowDto } from "@/src/tape/types";
 import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
@@ -32,24 +33,25 @@ import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
 /**
  * A tag's page, the same wherever it opens: its tracks, with their sort, its
  * actions menu and its edit (picture, name, description, tracks to remove,
- * Add music), which a request in its route (`edit`) starts at once. While it
- * is edited its leave guard asks whether to drop the changes, and a swipe
- * back is off.
+ * Add music), which a request made when it was opened (`openEditingTag`)
+ * starts at once. While it is edited its leave guard asks whether to drop the
+ * changes, and a swipe back is off. A deleted tag's page is the core's to
+ * remove.
  */
 export default function TagPage({
+  entry,
   route,
-  entryKey,
   backLabel,
   onBack,
-  onGone,
+  onOpen,
 }: {
-  route: TagRoute;
-  /** The entry of the page in its stack: its leave guard is the entry's. */
-  entryKey: string;
+  /** The page in its stack: its leave guard is the entry's. */
+  entry: Entry;
+  route: Extract<Route, { kind: "tag" }>;
   backLabel: string;
   onBack: () => void;
-  /** The tag was deleted: close the page. */
-  onGone: () => void;
+  /** Opens a page on this page's tab. */
+  onOpen: OpenPage;
 }) {
   const styles = useStyles();
   const app = useApp();
@@ -60,16 +62,16 @@ export default function TagPage({
   // The tag being edited on this page, and whether Add music is open over it.
   const [edit, setEdit] = useState<TagEdit | null>(null);
   const [adding, setAdding] = useState(false);
-  // The edit request this page began with: a new one starts it again.
-  const [begun, setBegun] = useState<number | undefined>(undefined);
+  // Whether the page was opened to edit the tag, and has not started yet.
+  const [wantsEdit, setWantsEdit] = useState(() => takeEditRequest(route.id));
   const runAction = useCallback((action: () => Promise<void>) => {
     setActionError(null);
     action().catch((failure) => setActionError(errorMessage(failure)));
   }, []);
 
   const known = app?.tags.tags.find((candidate) => candidate.id === route.id);
-  if (route.edit != null && route.edit !== begun && known != null) {
-    setBegun(route.edit);
+  if (wantsEdit && known != null) {
+    setWantsEdit(false);
     setEdit(startTagEdit(known));
   }
   const editing = known != null ? edit : null;
@@ -89,7 +91,7 @@ export default function TagPage({
   // the player over it) first asks whether to drop the changes.
   useEffect(() => {
     if (editing == null || known == null) return;
-    return registerLeaveGuard(entryKey, (leave) => {
+    return registerLeaveGuard(entry.id, (leave) => {
       const finish = () => {
         endEdit();
         leave();
@@ -97,13 +99,9 @@ export default function TagPage({
       if (tagEditChanged(editing, known)) confirmDiscardTagEdit(finish);
       else finish();
     });
-  }, [editing, known, entryKey, endEdit]);
+  }, [editing, known, entry.id, endEdit]);
 
-  // A deleted tag closes its page once it is on top.
   const unavailable = app != null && known == null;
-  useEffect(() => {
-    if (unavailable && !covered) onGone();
-  }, [unavailable, covered, onGone]);
 
   const library = app?.library;
   const data = library?.data;
@@ -111,9 +109,8 @@ export default function TagPage({
   // Wait for the tag's own listing: Home and other listings can still be in the snapshot.
   const listing = data?.kind === "track" && listingTags?.length === 1 && listingTags[0] === route.id ? data : null;
   const { kept, live } = useKeptListing(`tag:${route.id}`, listing, library, !unavailable && actionError == null);
-  const error = actionError ?? app?.status.lastError ?? null;
   // The listing slides in once its rows are there.
-  usePageReady(kept != null || error != null || unavailable);
+  usePageReady(kept != null || unavailable);
 
   const cancelEdit = () => {
     if (editing == null || known == null) return;
@@ -143,7 +140,7 @@ export default function TagPage({
     }),
   }, [removed, updateEdit]);
 
-  const title = known?.name ?? route.title;
+  const title = known?.name ?? entry.title;
   return (
     <View style={styles.screen}>
       {editing != null ? (
@@ -191,7 +188,7 @@ export default function TagPage({
             currentTrackId={app?.player?.trackId ?? null}
             onPlay={(track: TrackRowDto) => runAction(() => tapeMobileClient.playTrack(track.id))}
             runAction={runAction}
-            onOpen={open}
+            onOpen={onOpen}
             onMenu={editing != null ? undefined : setMenu}
             heading={editing != null && known != null ? (
               <TagEditHeading tag={known} edit={editing} onUpdate={updateEdit} onAddMusic={() => setAdding(true)} />
@@ -200,17 +197,17 @@ export default function TagPage({
             scrollToTop={editing?.startedAt}
           />
         </RemovalProvider>
-      ) : error != null || unavailable ? (
+      ) : unavailable ? (
         <View style={styles.centered}>
-          <Text accessibilityRole="alert" style={styles.error}>{error ?? "This tag is no longer available."}</Text>
+          <Text accessibilityRole="alert" style={styles.error}>This tag is no longer available.</Text>
         </View>
       ) : (
         <CatalogLoading />
       )}
-      {kept != null && error != null ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+      {actionError != null ? <Text accessibilityRole="alert" style={styles.error}>{actionError}</Text> : null}
       <CatalogMenu
         target={menu}
-        onOpen={open}
+        onOpen={onOpen}
         onEditTag={() => known != null && setEdit(startTagEdit(known))}
         onClose={() => setMenu(null)}
       />

@@ -323,6 +323,7 @@ fn player_link(
     page: Option<Page>,
     cx: &mut Context<TapeRoot>,
 ) -> gpui::AnyElement {
+    let title = text.to_string();
     div()
         .id(id)
         .min_w_0()
@@ -332,7 +333,7 @@ fn player_link(
             this.cursor_pointer()
                 .hover(|style| style.text_color(theme().text_primary))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_detail(page.clone(), cx);
+                    this.open_detail(page.clone(), &title, cx);
                 }))
         })
         .into_any_element()

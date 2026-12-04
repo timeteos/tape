@@ -2,7 +2,9 @@
 //! header that edits the selected tag.
 
 use gpui::Pixels;
-use tape_app::{AppCommand, CatalogCommand, NewTagContent, RequestType, TagCommand, TagSelection};
+use tape_app::{
+    AppCommand, CatalogCommand, NewTagContent, RequestType, StackId, TagCommand, TagSelection,
+};
 use tape_core::ops::MAX_TAG_NAME_CHARS;
 use tape_core::{TagId, TrackId};
 
@@ -277,12 +279,24 @@ impl TapeRoot {
     }
 
     pub(crate) fn show_catalog(&mut self, request: RequestType) {
+        self.uncover_listing();
         if self.dispatch(AppCommand::Catalog(CatalogCommand::Show(request.clone()))) {
             self.pending_request = Some(request);
         }
     }
 
+    /// Before the listing changes: closes the detail if it is drawn over the
+    /// listing, or will be (without the side panel, one may be opening).
+    fn uncover_listing(&mut self) {
+        if !self.settings.side_panel || self.is_side_panel_full_view() {
+            self.dispatch(AppCommand::Catalog(CatalogCommand::CloseAll(
+                StackId::Desktop,
+            )));
+        }
+    }
+
     pub(crate) fn set_local_only(&mut self, local_only: bool) {
+        self.uncover_listing();
         if self.dispatch(AppCommand::Catalog(CatalogCommand::SetLocalOnly(
             local_only,
         ))) {

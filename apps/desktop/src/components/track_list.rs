@@ -15,7 +15,6 @@ use tape_core::{TagId, TrackId, TrackSort};
 use crate::components::drag::{DraggedTracks, TrackDrag};
 use crate::components::rail::{HIT_WIDTH, Rail};
 use crate::components::selectable_text::selectable_text;
-use crate::components::side_panel::DetailView;
 use crate::components::sort_header::TrackColumnsForFrame;
 use crate::components::track_row::{TrackListFrame, TrackListInput, TrackRowElement};
 use crate::components::ui::{anchored_menu, h_flex, icon, mono, v_flex};
@@ -175,36 +174,13 @@ impl TapeRoot {
         )
     }
 
-    /// Back from a page, or out of the panel's full view: it closes the panel.
-    pub(crate) fn detail_back_button(
-        id: &'static str,
-        view: DetailView,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        div()
-            .id(id)
-            .cursor_pointer()
-            .text_sm()
-            .text_color(theme().accent)
-            .hover(|style| style.text_color(theme().text_primary))
-            .child("← Back")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if view.in_panel() {
-                    this.close_side_panel(cx);
-                } else {
-                    this.dispatch(AppCommand::Catalog(CatalogCommand::ClosePage));
-                    cx.notify();
-                }
-            }))
-    }
-
     pub(crate) fn detail_track_row(
         &self,
         ids: [&'static str; 3],
         index: usize,
         track: &TrackRowViewModel,
         leading: gpui::AnyElement,
-        panel_page: Option<&Page>,
+        panel_page: &Page,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
@@ -246,7 +222,7 @@ impl TapeRoot {
                     .text_color(t.text_muted)
                     .child(duration),
             );
-        self.track_row_behaviour(row, index, track, panel_page, cx)
+        self.track_row_behaviour(row, index, track, Some(panel_page), cx)
             .into_any_element()
     }
 
@@ -538,9 +514,7 @@ impl LoadTimes {
             CatalogViewModel::Tracks(_) => 0,
             CatalogViewModel::Albums(_) => 1,
             CatalogViewModel::Artists(_) => 2,
-            CatalogViewModel::Home(_)
-            | CatalogViewModel::Album { .. }
-            | CatalogViewModel::Artist { .. } => return None,
+            CatalogViewModel::Home(_) => return None,
         };
         Some(&mut self.0[index])
     }

@@ -3,7 +3,10 @@
 use std::time::Duration;
 
 use gpui::Context;
-use tape_app::{AppError, AppView, JoiningViewModel, OnboardingView, Session, StateView, TapeMode};
+use tape_app::{
+    AppCommand, AppError, AppView, CatalogCommand, JoiningViewModel, OnboardingView, Session,
+    StackId, StateView, TapeMode,
+};
 use tokio::sync::watch;
 
 use super::scroll::ListingScroll;
@@ -58,12 +61,7 @@ impl TapeRoot {
         self.watch(
             settings,
             |this, next, cx| {
-                let close_panel =
-                    this.app_mode == TapeMode::App && this.settings.side_panel && !next.side_panel;
                 this.settings = next;
-                if close_panel {
-                    this.close_side_panel(cx);
-                }
                 cx.notify();
             },
             cx,
@@ -170,8 +168,14 @@ impl TapeRoot {
             cx,
         );
 
-        self.panel_arrived(app.panel.view, cx);
-        self.watch(app.panel.updates, Self::panel_arrived, cx);
+        // The desktop has one stack, shown for the whole session.
+        self.dispatch(AppCommand::Catalog(CatalogCommand::ShowStack(
+            StackId::Desktop,
+        )));
+        self.navigation_arrived(app.navigation.view, cx);
+        self.watch(app.navigation.updates, Self::navigation_arrived, cx);
+        self.detail_arrived(app.detail.view, cx);
+        self.watch(app.detail.updates, Self::detail_arrived, cx);
 
         self.watch(
             app.tracklist.updates,

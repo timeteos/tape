@@ -630,13 +630,11 @@ fn home_replaces_a_tag_listing_and_returns_directly_to_it() {
     let home_tags = wait_for(tags, |tags| tags.request == RequestType::Home);
     assert!(home_tags.request.selected_tags().is_none());
 
-    catalog_command(&view, CatalogCommand::OpenAlbum(album));
-    wait_for(catalog.clone(), |shown| {
-        matches!(shown, CatalogViewModel::Album { .. })
-    });
-    catalog_command(&view, CatalogCommand::ClosePage);
-    wait_for(catalog.clone(), |shown| {
-        matches!(shown, CatalogViewModel::Home(_))
+    // A page opened beside the listing leaves it as it is.
+    open_album(&view, &album);
+    close_top(&view, crate::StackId::Desktop);
+    wait_for(view.views.navigation.updates.clone(), |navigation| {
+        navigation.top().is_none()
     });
     assert!(matches!(
         *catalog.borrow_and_update(),
@@ -2972,13 +2970,7 @@ fn playing_a_panel_album_ignores_the_view_and_starts_at_the_track_asked() {
         unreachable!()
     };
     let album = albums.window.rows.last().unwrap().id.clone();
-    dispatch(
-        &view,
-        crate::AppCommand::Catalog(crate::CatalogCommand::ShowInPanel(crate::Page::Album(
-            album.clone(),
-        ))),
-    );
-    let open = wait_for(view.views.panel.updates.clone(), Option::is_some).unwrap();
+    let open = crate::DetailViewModel::Album(open_album(&view, &album));
     dispatch(
         &view,
         crate::AppCommand::Catalog(full_library(GroupBy::Track, false)),
@@ -4377,17 +4369,7 @@ fn the_album_listing_tells_an_empty_library_from_tracks_without_albums() {
     };
     assert_eq!(shown.window.rows[0].title, "Unknown album");
     let album_id = shown.window.rows[0].id.clone();
-    dispatch(
-        &view,
-        crate::AppCommand::Catalog(crate::CatalogCommand::OpenAlbum(album_id.clone())),
-    );
-    let shown = wait_for(
-        catalog,
-        |shown| matches!(shown, crate::CatalogViewModel::Album { album: page, .. } if page.id == album_id),
-    );
-    let crate::CatalogViewModel::Album { album: page, .. } = shown else {
-        unreachable!()
-    };
+    let page = open_album(&view, &album_id);
     assert_eq!(page.name, "Unknown album");
     assert_eq!(page.tracks.len(), 1);
     assert_eq!(page.tracks[0].title, "Track 1");
@@ -4425,7 +4407,6 @@ fn an_album_page_lists_its_discs() {
             with_cover(track(5, "One", Some(1)), cover_a),
         ]))
         .unwrap();
-    let catalog = view.views.catalog.updates.clone();
     let open = |title: &str| {
         let album = app
             .inner
@@ -4436,18 +4417,7 @@ fn an_album_page_lists_its_discs() {
             .find(|track| track.album.as_deref() == Some(title))
             .map(|track| track.album_id)
             .unwrap();
-        dispatch(
-            &view,
-            crate::AppCommand::Catalog(crate::CatalogCommand::OpenAlbum(album.clone())),
-        );
-        let shown = wait_for(
-            catalog.clone(),
-            |shown| matches!(shown, crate::CatalogViewModel::Album { album: page, .. } if page.id == album),
-        );
-        let crate::CatalogViewModel::Album { album: page, .. } = shown else {
-            unreachable!()
-        };
-        page
+        open_album(&view, &album)
     };
 
     let two = open("Two");
@@ -4501,17 +4471,7 @@ fn an_artist_page_sorts_albums_by_album_year() {
         .unwrap()[0]
         .artist_id
         .clone();
-    dispatch(
-        &view,
-        crate::AppCommand::Catalog(crate::CatalogCommand::OpenArtist(artist_id.clone())),
-    );
-    let shown = wait_for(
-        view.views.catalog.updates.clone(),
-        |shown| matches!(shown, crate::CatalogViewModel::Artist { artist: page, .. } if page.id == artist_id),
-    );
-    let crate::CatalogViewModel::Artist { artist: page, .. } = shown else {
-        unreachable!()
-    };
+    let page = open_artist(&view, &artist_id);
     let ordered: Vec<_> = page
         .albums
         .iter()
@@ -4581,33 +4541,13 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
         .find(|track| track.title == "Blue")
         .map(|track| track.album_id)
         .unwrap();
-    dispatch(
-        &view,
-        crate::AppCommand::Catalog(crate::CatalogCommand::OpenAlbum(disc.clone())),
-    );
-    let shown = wait_for(
-        catalog.clone(),
-        |shown| matches!(shown, crate::CatalogViewModel::Album { album: page, .. } if page.id == disc),
-    );
-    let crate::CatalogViewModel::Album { album: page, .. } = shown else {
-        unreachable!()
-    };
+    let page = open_album(&view, &disc);
     let mut page_titles: Vec<_> = page.tracks.iter().map(|row| row.title.clone()).collect();
     page_titles.sort();
     assert_eq!(page_titles, ["Blue", "Green"]);
 
     let other = tape_core::ArtistId::from("artist:Other");
-    dispatch(
-        &view,
-        crate::AppCommand::Catalog(crate::CatalogCommand::OpenArtist(other.clone())),
-    );
-    let shown = wait_for(
-        catalog.clone(),
-        |shown| matches!(shown, crate::CatalogViewModel::Artist { artist: page, .. } if page.id == other),
-    );
-    let crate::CatalogViewModel::Artist { artist: page, .. } = shown else {
-        unreachable!()
-    };
+    let page = open_artist(&view, &other);
     assert_eq!(
         page.albums
             .iter()
@@ -4616,10 +4556,10 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
         1
     );
 
-    // Back in the library the filter still holds; off, the lists grow.
+    // With the pages closed the filter still holds; off, the lists grow.
     dispatch(
         &view,
-        crate::AppCommand::Catalog(crate::CatalogCommand::ClosePage),
+        crate::AppCommand::Catalog(crate::CatalogCommand::CloseAll(crate::StackId::Desktop)),
     );
     wait_for(catalog.clone(), |shown| albums(shown) == Some(2));
     dispatch(
@@ -5713,17 +5653,17 @@ fn deleting_tracks_deletes_only_the_files_nothing_else_uses() {
 }
 
 #[test]
-fn an_artist_and_album_share_the_panel_beside_the_listing() {
-    use crate::{CatalogCommand::*, CatalogViewModel, Page};
+fn an_artist_and_album_share_the_desktop_stack_beside_the_listing() {
+    use crate::{CatalogCommand::*, CatalogViewModel, Route, StackId};
 
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());
     let view = app_with_library(&app);
     let (a, b) = two_albums(&app, &view);
-    let panel = view.views.panel.updates.clone();
+    let detail = view.views.detail.updates.clone();
     let send = |command| catalog_command(&view, command);
 
-    assert!(view.views.panel.view.is_none());
+    assert!(view.views.detail.view.is_none());
     send(full_library(GroupBy::Artist, false));
     let listing = wait_for(
         view.views.catalog.updates.clone(),
@@ -5732,56 +5672,55 @@ fn an_artist_and_album_share_the_panel_beside_the_listing() {
     let CatalogViewModel::Artists(artists) = &listing else {
         unreachable!()
     };
-    let artist = Page::Artist(artists.window.rows[0].id.clone());
-    send(ShowInPanel(artist.clone()));
-    let opened = wait_for(panel.clone(), |panel| {
-        panel.as_ref().is_some_and(|panel| panel.page() == artist)
+    let artist = crate::Page::Artist(artists.window.rows[0].id.clone());
+    let push = |route: Route| {
+        push_page(&view, route);
+    };
+    push(Route::Artist(artists.window.rows[0].id.clone()));
+    let opened = wait_for(detail.clone(), |detail| {
+        detail
+            .as_ref()
+            .is_some_and(|detail| detail.item.page() == artist)
     });
-    assert_eq!(opened.unwrap().tracks().count(), 3);
+    assert_eq!(opened.unwrap().item.tracks().count(), 3);
     assert_eq!(*view.views.catalog.updates.borrow(), listing);
 
-    for page in [
-        Page::Album(b.clone()),
-        artist.clone(),
-        Page::Album(a.clone()),
+    for route in [
+        Route::Album(b.clone()),
+        Route::Artist(artists.window.rows[0].id.clone()),
+        Route::Album(a.clone()),
     ] {
-        send(ShowInPanel(page.clone()));
-        wait_for(panel.clone(), |panel| {
-            panel.as_ref().is_some_and(|panel| panel.page() == page)
+        push(route.clone());
+        wait_for(detail.clone(), |detail| {
+            detail
+                .as_ref()
+                .is_some_and(|detail| match (&detail.item.page(), &route) {
+                    (crate::Page::Album(id), Route::Album(want)) => id == want,
+                    (crate::Page::Artist(id), Route::Artist(want)) => id == want,
+                    _ => false,
+                })
         });
         assert_eq!(*view.views.catalog.updates.borrow(), listing);
     }
 
+    // The rail changes the listing under the pages and leaves them.
     send(full_library(GroupBy::Album, false));
     wait_for(view.views.catalog.updates.clone(), |view| {
         matches!(view, CatalogViewModel::Albums(_))
     });
     assert_eq!(
-        panel.borrow().as_ref().unwrap().page(),
-        Page::Album(a.clone())
+        detail.borrow().as_ref().unwrap().item.page(),
+        crate::Page::Album(a.clone())
     );
-    send(HidePanel);
-    wait_for(panel.clone(), Option::is_none);
-
-    let album = Page::Album(a);
-    for command in [
-        OpenAlbum(b),
-        match artist {
-            Page::Artist(id) => OpenArtist(id),
-            _ => unreachable!(),
-        },
-    ] {
-        send(ShowInPanel(album.clone()));
-        wait_for(panel.clone(), |panel| {
-            panel.as_ref().is_some_and(|panel| panel.page() == album)
-        });
-        send(command);
-        wait_for(panel.clone(), Option::is_none);
-    }
+    let navigation = view.views.navigation.updates.clone();
+    assert_eq!(navigation.borrow().stack(StackId::Desktop).len(), 4);
+    send(CloseAll(StackId::Desktop));
+    wait_for(detail.clone(), Option::is_none);
+    assert!(navigation.borrow().stack(StackId::Desktop).is_empty());
 }
 
 #[test]
-fn the_panel_refreshes_after_album_edits_and_closes_when_the_album_is_deleted() {
+fn the_detail_refreshes_after_album_edits_and_is_removed_when_the_album_is_deleted() {
     use crate::{CatalogCommand::*, CatalogViewModel};
 
     let dir = tempfile::tempdir().unwrap();
@@ -5789,9 +5728,8 @@ fn the_panel_refreshes_after_album_edits_and_closes_when_the_album_is_deleted() 
     let view = app_with_library(&app);
     let (a, _) = two_albums(&app, &view);
     catalog_command(&view, full_library(GroupBy::Album, false));
-    catalog_command(&view, ShowInPanel(crate::Page::Album(a.clone())));
-    let panel = view.views.panel.updates.clone();
-    let opened = wait_for(panel.clone(), Option::is_some).unwrap();
+    let opened = crate::DetailViewModel::Album(open_album(&view, &a));
+    let panel = view.views.detail.updates.clone();
     let track = opened.tracks().next().unwrap();
     let result = app
         .inner
@@ -5805,15 +5743,21 @@ fn the_panel_refreshes_after_album_edits_and_closes_when_the_album_is_deleted() 
         .unwrap();
     assert_eq!(result.written, 1);
     wait_for(panel.clone(), |panel| {
-        panel
-            .as_ref()
-            .is_some_and(|album| album.tracks().any(|track| track.title == "Edited title"))
+        panel.as_ref().is_some_and(|panel| {
+            panel
+                .item
+                .tracks()
+                .any(|track| track.title == "Edited title")
+        })
     });
     catalog_command(
         &view,
         DeleteTracks(crate::DownloadScope::Albums(vec![a.clone()])),
     );
     wait_for(panel, Option::is_none);
+    wait_for(view.views.navigation.updates.clone(), |navigation| {
+        navigation.top().is_none()
+    });
     wait_for(view.views.catalog.updates, |view| {
         matches!(view, CatalogViewModel::Albums(view)
             if view.window.rows.len() == 1)
@@ -5821,19 +5765,16 @@ fn the_panel_refreshes_after_album_edits_and_closes_when_the_album_is_deleted() 
 }
 
 #[test]
-fn the_panel_follows_an_album_rename_without_closing() {
-    use crate::{CatalogCommand, PanelViewModel};
+fn the_top_album_follows_a_rename_keeping_its_entry() {
+    use crate::DetailViewModel;
 
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());
     let view = app_with_library(&app);
     let (old, _) = two_albums(&app, &view);
-    let panel = view.views.panel.updates.clone();
-    catalog_command(
-        &view,
-        CatalogCommand::ShowInPanel(crate::Page::Album(old.clone())),
-    );
-    let opened = wait_for(panel.clone(), Option::is_some).unwrap();
+    let panel = view.views.detail.updates.clone();
+    let opened = DetailViewModel::Album(open_album(&view, &old));
+    let entry = top_entry(&view);
     let edits = opened
         .tracks()
         .map(|track| move_album_track(track, "Renamed"))
@@ -5842,10 +5783,12 @@ fn the_panel_follows_an_album_rename_without_closing() {
     assert_eq!(result.written, 2);
 
     let renamed = wait_for(panel, |panel| {
-        let panel = panel.as_ref().expect("the panel closed during the rename");
-        matches!(panel, PanelViewModel::Album(album) if album.name == "Renamed")
+        let panel = panel.as_ref().expect("the detail went during the rename");
+        matches!(&panel.item, DetailViewModel::Album(album) if album.name == "Renamed")
     })
     .unwrap();
+    assert_eq!(renamed.entry, entry);
+    let renamed = renamed.item;
     assert!(
         renamed
             .tracks()
@@ -5853,25 +5796,29 @@ fn the_panel_follows_an_album_rename_without_closing() {
             .eq(opened.tracks().map(|track| &track.id))
     );
     assert_ne!(renamed.page(), crate::Page::Album(old));
+    let navigation = view.views.navigation.updates.clone();
+    let followed = wait_for(navigation, |navigation| {
+        navigation.top().is_some_and(|top| top.title == "Renamed")
+    });
+    let top = followed.top().unwrap();
+    assert_eq!(top.id, entry);
     assert_eq!(
-        app.app_state()
-            .unwrap()
-            .read_catalog_state(|catalog| catalog.panel.clone()),
-        Some(renamed.page())
+        top.route,
+        match renamed.page() {
+            crate::Page::Album(id) => crate::Route::Album(id),
+            crate::Page::Artist(_) => unreachable!(),
+        }
     );
 }
 
 #[test]
-fn the_panel_closes_when_an_albums_tracks_split_between_albums() {
-    use crate::CatalogCommand;
-
+fn the_top_album_is_removed_when_its_tracks_split_between_albums() {
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());
     let view = app_with_library(&app);
     let (old, _) = two_albums(&app, &view);
-    let panel = view.views.panel.updates.clone();
-    catalog_command(&view, CatalogCommand::ShowInPanel(crate::Page::Album(old)));
-    let opened = wait_for(panel.clone(), Option::is_some).unwrap();
+    let panel = view.views.detail.updates.clone();
+    let opened = crate::DetailViewModel::Album(open_album(&view, &old));
     let edits = opened
         .tracks()
         .zip(["B", "C"])
@@ -5881,11 +5828,71 @@ fn the_panel_closes_when_an_albums_tracks_split_between_albums() {
     assert_eq!(result.written, 2);
 
     wait_for(panel, Option::is_none);
-    assert!(
-        app.app_state()
-            .unwrap()
-            .read_catalog_state(|catalog| catalog.panel.is_none())
-    );
+    wait_for(view.views.navigation.updates.clone(), |navigation| {
+        navigation.top().is_none()
+    });
+}
+
+#[test]
+fn the_detail_is_the_top_of_the_stack_and_a_gone_top_shows_the_entry_under_it() {
+    use crate::CatalogCommand::*;
+    use crate::{Route, StackId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let (a, b) = two_albums(&app, &view);
+    let detail = view.views.detail.updates.clone();
+    let shows = |album: tape_core::AlbumId| {
+        move |detail: &Option<crate::Detail>| {
+            detail
+                .as_ref()
+                .is_some_and(|detail| detail.item.page() == crate::Page::Album(album.clone()))
+        }
+    };
+
+    push_page(&view, Route::Album(a.clone()));
+    push_page(&view, Route::Album(b.clone()));
+    wait_for(detail.clone(), shows(b.clone()));
+    close_top(&view, StackId::Desktop);
+    wait_for(detail.clone(), shows(a.clone()));
+    close_top(&view, StackId::Desktop);
+    wait_for(detail.clone(), Option::is_none);
+
+    // The top is gone: the one under it is shown.
+    push_page(&view, Route::Album(a.clone()));
+    push_page(&view, Route::Album(b.clone()));
+    wait_for(detail.clone(), shows(b.clone()));
+    catalog_command(&view, DeleteTracks(crate::DownloadScope::Albums(vec![b])));
+    wait_for(detail, shows(a));
+    let navigation = view.views.navigation.updates.clone();
+    wait_for(navigation, |navigation| {
+        navigation.stack(StackId::Desktop).len() == 1
+    });
+}
+
+#[test]
+fn an_item_gone_under_the_top_is_removed_when_uncovered() {
+    use crate::CatalogCommand::*;
+    use crate::{Route, StackId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let (a, b) = two_albums(&app, &view);
+    let detail = view.views.detail.updates.clone();
+    push_page(&view, Route::Album(a.clone()));
+    push_page(&view, Route::Album(b.clone()));
+    wait_for(view.views.navigation.updates.clone(), |navigation| {
+        navigation.stack(StackId::Desktop).len() == 2
+    });
+    wait_for(detail.clone(), |detail| detail.is_some());
+    catalog_command(&view, DeleteTracks(crate::DownloadScope::Albums(vec![a])));
+    close_top(&view, StackId::Desktop);
+    wait_for(detail, Option::is_none);
+    wait_for(view.views.navigation.updates.clone(), |navigation| {
+        navigation.stack(StackId::Desktop).is_empty()
+    });
 }
 
 fn move_album_track(track: &crate::TrackRowViewModel, album: &str) -> crate::TrackEdit {
@@ -5898,44 +5905,104 @@ fn move_album_track(track: &crate::TrackRowViewModel, album: &str) -> crate::Tra
 }
 
 #[test]
-fn panel_requests_close_detail_pages_even_when_the_requested_album_is_gone() {
-    use crate::{CatalogCommand::*, CatalogViewModel, Page};
+fn a_pushed_album_or_tag_that_does_not_exist_is_removed() {
+    use crate::{CatalogViewModel, Route, StackId};
 
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());
     let view = app_with_library(&app);
-    let (a, _) = two_albums(&app, &view);
-    catalog_command(&view, OpenAlbum(a));
-    let catalog = view.views.catalog.updates.clone();
-    wait_for(catalog.clone(), |catalog| {
-        matches!(catalog, CatalogViewModel::Album { .. })
-    });
-    let missing = Page::Album(tape_core::AlbumId::from("gone"));
-    catalog_command(&view, ShowInPanel(missing));
-    wait_for(catalog, |catalog| catalog.listing().is_some());
-    assert!(view.views.panel.updates.borrow().is_none());
-    assert!(
-        app.app_state()
-            .unwrap()
-            .read_catalog_state(|catalog| catalog.panel.is_none())
+    two_albums(&app, &view);
+    let navigation = view.views.navigation.updates.clone();
+    let emptied = |stack: StackId| {
+        move |navigation: &crate::Navigation| {
+            navigation.shown == Some(stack) && navigation.stack(stack).is_empty()
+        }
+    };
+
+    push_page(&view, Route::Album(tape_core::AlbumId::from("gone")));
+    wait_for(navigation.clone(), emptied(StackId::Desktop));
+    assert!(view.views.detail.updates.borrow().is_none());
+
+    // The Home stack lists Home; its page's tag is gone, so Home again.
+    push_on(
+        &view,
+        StackId::Home,
+        Route::Tag(tape_core::TagId::from("gone")),
     );
+    wait_for(navigation, emptied(StackId::Home));
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        matches!(catalog, CatalogViewModel::Home(_))
+    });
 }
 
 #[test]
-fn a_catalog_query_error_keeps_the_catalog_and_panel_publications() {
+fn a_push_made_for_older_entries_is_dropped_and_a_second_back_does_nothing() {
+    use crate::{CatalogCommand, Route, StackId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let (a, b) = two_albums(&app, &view);
+    let navigation = view.views.navigation.updates.clone();
+    open_album(&view, &a);
+    let first = top_entry(&view);
+    let version = navigation_version(&view, StackId::Desktop);
+    let push = |version, album: &tape_core::AlbumId| CatalogCommand::Push {
+        version,
+        stack: StackId::Desktop,
+        route: Route::Album(album.clone()),
+        title: "title".to_owned(),
+        track: None,
+    };
+    let close = |entry| CatalogCommand::Close {
+        stack: StackId::Desktop,
+        entry,
+    };
+
+    // Two pushes made for the same entries: the first applies, the second
+    // (made for the stack without the first) is dropped. Showing a stack
+    // does not make a push stale.
+    catalog_command(&view, CatalogCommand::ShowStack(StackId::Home));
+    catalog_command(&view, CatalogCommand::ShowStack(StackId::Desktop));
+    catalog_command(&view, push(version, &b));
+    catalog_command(&view, push(version, &a));
+    let stack = wait_for(navigation.clone(), |navigation| {
+        navigation.stack(StackId::Desktop).len() == 2
+    });
+    assert_ne!(stack.version(StackId::Desktop), version);
+
+    // A second Back for the same page does nothing.
+    let second = top_entry(&view);
+    catalog_command(&view, close(second));
+    catalog_command(&view, close(second));
+    let stack = wait_for(navigation.clone(), |navigation| {
+        navigation.stack(StackId::Desktop).len() == 1
+    });
+    assert_eq!(stack.top().unwrap().id, first);
+
+    // Nothing of the stale commands is applied later.
+    let version = navigation_version(&view, StackId::Desktop);
+    catalog_command(&view, push(version, &b));
+    let stack = wait_for(navigation, |navigation| {
+        navigation.stack(StackId::Desktop).len() == 2
+    });
+    assert_eq!(stack.stack(StackId::Desktop)[0].id, first);
+}
+
+#[test]
+fn a_catalog_query_error_keeps_the_catalog_and_detail_publications() {
     use crate::state::catalog_state::Shown;
-    use crate::{CatalogCommand::*, CatalogViewModel, Page};
+    use crate::{Route, StackId};
 
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());
     let view = app_with_library(&app);
     let (a, b) = two_albums(&app, &view);
     let catalog = view.views.catalog.updates.clone();
-    let panel = view.views.panel.updates.clone();
-    catalog_command(&view, OpenAlbum(a));
-    let opened = wait_for(catalog.clone(), |catalog| {
-        matches!(catalog, CatalogViewModel::Album { .. })
-    });
+    let panel = view.views.detail.updates.clone();
+    open_album(&view, &a);
+    let opened = panel.borrow().clone();
+    let listing = catalog.borrow().clone();
 
     let state = app.app_state().unwrap();
     app.inner.runtime.block_on(async {
@@ -5952,32 +6019,34 @@ fn a_catalog_query_error_keeps_the_catalog_and_panel_publications() {
             .await
             .unwrap();
     });
-    let requested = Page::Album(b);
+    let requested = crate::Page::Album(b.clone());
     state.update_catalog_state(|catalog| {
         catalog.show(Shown::Artists, false);
-        catalog.show_in_panel(requested.clone());
+        let navigation = &mut catalog.navigation;
+        let version = navigation.version(StackId::Desktop);
+        navigation.push(version, StackId::Desktop, Route::Album(b), "B".into(), None);
     });
     wait_for(view.views.status.updates.clone(), |status| {
         status.last_error.is_some()
     });
-    assert_eq!(*catalog.borrow(), opened);
-    assert!(panel.borrow().is_none());
+    assert_eq!(*catalog.borrow(), listing);
+    assert_eq!(*panel.borrow(), opened);
     assert_eq!(
-        state.read_catalog_state(|catalog| catalog.panel.clone()),
-        Some(requested.clone())
+        state.read_catalog_state(|catalog| catalog.navigation.stack(StackId::Desktop).len()),
+        2
     );
 
     catalog_command(&view, full_library(GroupBy::Album, false));
     wait_for(panel, |panel| {
         panel
             .as_ref()
-            .is_some_and(|panel| panel.page() == requested)
+            .is_some_and(|panel| panel.item.page() == requested)
     });
     assert!(catalog.borrow().listing().is_some());
 }
 
 #[test]
-fn deleting_the_tracks_of_the_album_open_closes_its_page() {
+fn deleting_the_tracks_of_the_album_open_removes_its_entry() {
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());
     let view = app_with_library(&app);
@@ -6011,16 +6080,15 @@ fn deleting_the_tracks_of_the_album_open_closes_its_page() {
         .iter()
         .find(|album| album.title == "Gone")
         .unwrap();
-    dispatch(crate::CatalogCommand::OpenAlbum(gone.id.clone()));
-    wait_for(
-        view.views.catalog.updates.clone(),
-        |catalog| matches!(catalog, crate::CatalogViewModel::Album { album, .. } if album.id == gone.id),
-    );
+    open_album(&view, &gone.id);
 
     dispatch(crate::CatalogCommand::DeleteTracks(
         crate::DownloadScope::Albums(vec![gone.id.clone()]),
     ));
-    // Back to the listing under it, without a command from the frontend.
+    // Its entry goes without a command from the frontend; the listing stays.
+    wait_for(view.views.navigation.updates.clone(), |navigation| {
+        navigation.top().is_none()
+    });
     wait_for(
         view.views.catalog.updates.clone(),
         |catalog| matches!(catalog, crate::CatalogViewModel::Albums(albums) if albums.window.rows.len() == 1),
@@ -7403,6 +7471,84 @@ fn sort_albums(view: &AppCommandView, first: tape_core::AlbumSortOrder) {
 
 fn catalog_command(view: &AppCommandView, command: crate::CatalogCommand) {
     dispatch(view, crate::AppCommand::Catalog(command));
+}
+
+/// Push a page on the desktop stack.
+fn push_page(view: &AppCommandView, route: crate::Route) {
+    push_on(view, crate::StackId::Desktop, route);
+}
+
+/// Show `stack` and push `route` on it.
+fn push_on(view: &AppCommandView, stack: crate::StackId, route: crate::Route) {
+    catalog_command(view, crate::CatalogCommand::ShowStack(stack));
+    let version = navigation_version(view, stack);
+    let command = crate::CatalogCommand::Push {
+        version,
+        stack,
+        route,
+        title: "title".to_owned(),
+        track: None,
+    };
+    catalog_command(view, command);
+    // The next push is made for the entries this one made.
+    wait_for(view.views.navigation.updates.clone(), |navigation| {
+        navigation.version(stack) != version
+    });
+}
+
+/// The version of `stack` last published.
+fn navigation_version(view: &AppCommandView, stack: crate::StackId) -> crate::NavigationVersion {
+    view.views.navigation.updates.borrow().version(stack)
+}
+
+/// The id of the top entry of the stack shown, once there is one.
+fn top_entry(view: &AppCommandView) -> crate::EntryId {
+    wait_for(view.views.navigation.updates.clone(), |navigation| {
+        navigation.top().is_some()
+    })
+    .top()
+    .unwrap()
+    .id
+}
+
+/// Close the top entry of the stack shown.
+fn close_top(view: &AppCommandView, stack: crate::StackId) {
+    let entry = top_entry(view);
+    catalog_command(view, crate::CatalogCommand::Close { stack, entry });
+}
+
+/// Open the album on the desktop stack and wait for its detail.
+fn open_album(view: &AppCommandView, id: &tape_core::AlbumId) -> crate::AlbumViewModel {
+    push_page(view, crate::Route::Album(id.clone()));
+    let detail = wait_for(
+        view.views.detail.updates.clone(),
+        |detail| matches!(detail, Some(crate::Detail { item: crate::DetailViewModel::Album(album), .. }) if album.id == *id),
+    );
+    let Some(crate::Detail {
+        item: crate::DetailViewModel::Album(album),
+        ..
+    }) = detail
+    else {
+        unreachable!()
+    };
+    album
+}
+
+/// Open the artist on the desktop stack and wait for its detail.
+fn open_artist(view: &AppCommandView, id: &tape_core::ArtistId) -> crate::ArtistViewModel {
+    push_page(view, crate::Route::Artist(id.clone()));
+    let detail = wait_for(
+        view.views.detail.updates.clone(),
+        |detail| matches!(detail, Some(crate::Detail { item: crate::DetailViewModel::Artist(artist), .. }) if artist.id == *id),
+    );
+    let Some(crate::Detail {
+        item: crate::DetailViewModel::Artist(artist),
+        ..
+    }) = detail
+    else {
+        unreachable!()
+    };
+    artist
 }
 
 /// Two tags, "x" on the first track and "y" on the second, of the four

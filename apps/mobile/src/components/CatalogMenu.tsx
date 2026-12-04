@@ -12,7 +12,7 @@ import {
 } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 
-import type { CatalogPageTarget } from "@/src/navigation/routes";
+import type { OpenPage } from "@/src/navigation/routes";
 import { act, Icon } from "./Downloads";
 import { Item, PopupMenu, Separator, usePopupMenuStyles, type PopupAnchor } from "./PopupMenu";
 import SharedIcon from "./SharedIcon";
@@ -152,7 +152,7 @@ export function CatalogMenu({
 }: {
   target: MenuTarget | null;
   page?: { kind: "album" | "artist"; id: string } | null;
-  onOpen: (page: CatalogPageTarget) => void;
+  onOpen: OpenPage;
   onEditTag?: (tagId: string) => void;
   onClose: () => void;
 }) {
@@ -230,7 +230,7 @@ function MenuPages({
   view: Page;
   onView: (view: Page) => void;
   choose: (action: () => void, whenGone?: boolean) => void;
-  onOpen: (page: CatalogPageTarget) => void;
+  onOpen: OpenPage;
   onEditTag?: (tagId: string) => void;
 }) {
   const app = useApp();
@@ -274,7 +274,7 @@ function Actions({
   counted: { plans: Plans | null; failure: string | null };
   page: { kind: "album" | "artist"; id: string } | null;
   choose: (action: () => void, whenGone?: boolean) => void;
-  onOpen: (page: CatalogPageTarget) => void;
+  onOpen: OpenPage;
   onEditTag?: (tagId: string) => void;
   onTags: () => void;
 }) {
@@ -340,11 +340,11 @@ function Actions({
       {albumId != null || artistId != null ? <Separator /> : null}
       {subject.kind === "track" && albumId != null ? (
         <Item icon={<SharedIcon name="library" size={18} />} text="Go to album"
-          onPress={() => choose(() => onOpen({ kind: "album", id: albumId, title: subject.album, highlightTrackId: subject.id }))} />
+          onPress={() => choose(() => onOpen({ kind: "album", id: albumId }, subject.album, subject.id))} />
       ) : null}
       {subject.kind === "track" && artistId != null ? (
         <Item icon={<SharedIcon name="person" size={18} />} text="Go to artist"
-          onPress={() => choose(() => onOpen({ kind: "artist", id: artistId, title: subject.artist }))} />
+          onPress={() => choose(() => onOpen({ kind: "artist", id: artistId }, subject.artist))} />
       ) : null}
       {ofTracks ? (
         <>

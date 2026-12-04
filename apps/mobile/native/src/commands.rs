@@ -4,15 +4,15 @@ use std::time::Duration;
 
 use tape_app::{
     AppCommand, AppView, CatalogCommand, CatalogVersion, CollectionKind, CommandView,
-    DeviceCommand, DeviceSettingsChange, DownloadScope, FileCommand, GroupBy, NewTagContent,
-    NotificationCommand, OnboardingCommand, Order, Page, PlaybackCommand, PlayerVersion,
-    RequestType, StateView, TagCommand, TagSelection, TapeApp, TracklistVersion,
+    DeviceCommand, DeviceSettingsChange, DownloadScope, EntryId, FileCommand, NavigationVersion,
+    NewTagContent, NotificationCommand, OnboardingCommand, Order, Page, PlaybackCommand,
+    PlayerVersion, StateView, TagCommand, TapeApp, TracklistVersion,
 };
 use tape_core::{AlbumSort, AlbumSortOrder, Placement, TagId, TrackId, TrackSort, TrackSortOrder};
 
 use crate::dto::{
-    AlbumSortAttributeDto, AppStateDto, DownloadPlanDto, LibraryGroupByDto, ListeningStatsDto,
-    RailSideDto, RemovalPlanDto, RepeatDto, StatsPeriodDto, StorageDto, ThemeDto,
+    AlbumSortAttributeDto, AppStateDto, DownloadPlanDto, ListeningStatsDto, RailSideDto,
+    RemovalPlanDto, RepeatDto, RouteDto, StackDto, StatsPeriodDto, StorageDto, ThemeDto,
     TrackSortAttributeDto, WidgetPlayerDto, WidgetTransport,
 };
 use crate::observer::{ObserverHandle, SnapshotCallback, WidgetPlayerCallback};
@@ -74,11 +74,25 @@ fn wait<T>(read: impl Future<Output = T>) -> MobileBridgeResult<T> {
     tag = "kind"
 )]
 pub enum LibraryCommand {
-    ShowGroup {
-        group: LibraryGroupByDto,
+    /// Open a page on `stack` (ADR 0016); `version` is the stack's.
+    Push {
+        #[cfg_attr(test, ts(type = "NavigationVersion"))]
+        version: NavigationVersion,
+        stack: StackDto,
+        route: RouteDto,
+        title: String,
+        track: Option<String>,
     },
-    ShowTag {
-        tag_id: String,
+    Close {
+        stack: StackDto,
+        #[cfg_attr(test, ts(type = "number"))]
+        entry: u64,
+    },
+    CloseAll {
+        stack: StackDto,
+    },
+    ShowStack {
+        stack: StackDto,
     },
     SetLocalOnly {
         local_only: bool,
@@ -260,14 +274,25 @@ impl MobileBridge {
         use LibraryCommand::*;
 
         let command = match command {
-            ShowGroup { group } => CatalogCommand::Show(RequestType::FullLibrary(match group {
-                LibraryGroupByDto::Track => GroupBy::Track,
-                LibraryGroupByDto::Album => GroupBy::Album,
-                LibraryGroupByDto::Artist => GroupBy::Artist,
-            })),
-            ShowTag { tag_id } => {
-                CatalogCommand::Show(RequestType::TagView(TagSelection::new(vec![tag_id.into()])))
-            }
+            Push {
+                version,
+                stack,
+                route,
+                title,
+                track,
+            } => CatalogCommand::Push {
+                version,
+                stack: stack.into(),
+                route: route.into(),
+                title,
+                track: track.map(TrackId::from),
+            },
+            Close { stack, entry } => CatalogCommand::Close {
+                stack: stack.into(),
+                entry: EntryId(entry),
+            },
+            CloseAll { stack } => CatalogCommand::CloseAll(stack.into()),
+            ShowStack { stack } => CatalogCommand::ShowStack(stack.into()),
             SetLocalOnly { local_only } => CatalogCommand::SetLocalOnly(local_only),
             SetRange {
                 version,
@@ -342,11 +367,6 @@ impl MobileBridge {
             SetRepeat { repeat } => PlaybackCommand::SetRepeat(repeat.into()),
         };
         self.dispatch_app(AppCommand::Playback(command))
-    }
-
-    /// Go back from an album or artist page to the listing.
-    pub fn close_page(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Catalog(CatalogCommand::ClosePage))
     }
 
     /// Create a tag with its first content in one command: `content_kind`
@@ -515,26 +535,6 @@ impl MobileBridge {
     /// Forget this device's search history.
     pub fn clear_search_history(&self) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::Catalog(CatalogCommand::ClearSearchHistory))
-    }
-
-    /// Show Home in the catalog.
-    pub fn show_home(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Catalog(CatalogCommand::Show(RequestType::Home)))
-    }
-
-    /// Show an album's page in the catalog, as the desktop does from search.
-    /// The tag selection is kept for when the library listing comes back.
-    pub fn show_album(&self, album_id: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Catalog(CatalogCommand::OpenAlbum(
-            album_id.into().into(),
-        )))
-    }
-
-    /// Show an artist's page in the catalog, as the desktop does from search.
-    pub fn show_artist(&self, artist_id: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Catalog(CatalogCommand::OpenArtist(
-            artist_id.into().into(),
-        )))
     }
 
     /// Onboarding: join a library shown on another device, with its code.

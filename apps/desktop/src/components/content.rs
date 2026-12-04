@@ -10,7 +10,7 @@ use tape_app::{
 };
 use tape_core::{TrackSort, TrackSortOrder};
 
-use crate::components::album_detail::ALBUM_ARTWORK_SIZE;
+use crate::components::detail_header::IMAGE_SIZE;
 use crate::components::home::empty_picture;
 use crate::components::rail::{HIT_WIDTH, catalog_gutters};
 use crate::components::sort_header::{
@@ -259,7 +259,7 @@ impl TapeRoot {
     fn tag_artwork_size(&self, window: &Window) -> f32 {
         let width = self.catalog_width(window) - self.side_panel_width(window).unwrap_or(px(0.));
         // Leave room for the pinned header's controls and for the tracks below it.
-        ALBUM_ARTWORK_SIZE
+        IMAGE_SIZE
             .min((width.as_f32() - 250.).max(96.))
             .min((window.viewport_size().height.as_f32() - 520.).max(96.))
     }

@@ -1,17 +1,17 @@
 import { useEffect, type ReactNode } from "react";
 import { BackHandler } from "react-native";
 
+import { back, close, toRoot, useStack } from "./navigation";
 import PageStack from "./PageStack";
 import RouteScreen from "./RouteScreen";
-import { routeTitle, TAB_NAMES, type Tab } from "./routes";
-import { back, close, toRoot, useStack } from "./store";
+import { TAB_NAMES, type Tab } from "./routes";
 
 import { useTabFocus, useTabRoot } from "@/src/tape/useTabFocus";
 
 /**
- * A tab: its root screen and the pages over it (ADR 0016). The system's Back
- * closes the page on top while the tab is shown; the tab's button, pressed
- * while it is shown, closes them all.
+ * A tab: its root screen and the pages of its stack over it (ADR 0016). The
+ * system's Back closes the page on top while the tab is shown; the tab's
+ * button, pressed while it is shown, closes them all.
  */
 export default function TabStack({ tab, root }: { tab: Tab; root: ReactNode }) {
   const entries = useStack(tab);
@@ -29,14 +29,14 @@ export default function TabStack({ tab, root }: { tab: Tab; root: ReactNode }) {
   }, [focus, hasPages, tab]);
 
   const items = entries.map((entry, at) => ({
-    key: entry.key,
+    key: String(entry.id),
     node: (
       <RouteScreen
         tab={tab}
         entry={entry}
-        backLabel={at === 0 ? TAB_NAMES[tab] : routeTitle(entries[at - 1].route)}
+        backLabel={at === 0 ? TAB_NAMES[tab] : entries[at - 1].title}
       />
     ),
   }));
-  return <PageStack root={root} items={items} onBack={(key) => close(tab, key)} />;
+  return <PageStack root={root} items={items} onBack={(key) => close(tab, Number(key))} />;
 }

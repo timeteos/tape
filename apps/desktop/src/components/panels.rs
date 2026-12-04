@@ -383,9 +383,7 @@ impl TapeRoot {
             CatalogViewModel::Tracks(_) => ("track", "tracks"),
             CatalogViewModel::Albums(_) => ("album", "albums"),
             CatalogViewModel::Artists(_) => ("artist", "artists"),
-            CatalogViewModel::Home(_)
-            | CatalogViewModel::Album { .. }
-            | CatalogViewModel::Artist { .. } => return None,
+            CatalogViewModel::Home(_) => return None,
         };
         let mut parts = vec![format!("{count} {}", if count == 1 { one } else { many })];
         if totals.duration_seconds > 0 {

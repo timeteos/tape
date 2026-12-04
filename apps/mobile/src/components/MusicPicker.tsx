@@ -24,18 +24,9 @@ import SharedIcon from "./SharedIcon";
 import { Text, TextInput } from "./Text";
 import { makeStyles, useColors } from "./theme";
 
-import { NO_TARGET, routeTarget } from "@/src/navigation/catalog";
+import { close, opener, showPicker, useStack } from "@/src/navigation/navigation";
 import PageStack, { usePageCovered, usePageReady } from "@/src/navigation/PageStack";
-import {
-  GROUP_LABELS,
-  routeTitle,
-  type CatalogPageTarget,
-  type Entry,
-  type Group,
-  type Route,
-} from "@/src/navigation/routes";
-import { setCatalogOverride } from "@/src/navigation/store";
-import { closeEntry, pushEntry, top } from "@/src/navigation/stacks";
+import { GROUP_LABELS, type Group, type OpenPage } from "@/src/navigation/routes";
 import { tapeMobileClient } from "@/src/tape/client";
 import type { SearchResultDto } from "@/src/tape/types";
 import { errorMessage, useApp, useAppSnapshot } from "@/src/tape/useAppSnapshot";
@@ -45,8 +36,8 @@ import { errorMessage, useApp, useAppSnapshot } from "@/src/tape/useAppSnapshot"
  * Artists, their pages and a search, where a ⊕ on each row marks it for the
  * tag. ✓ hands the marks back (`onDone`); ✕ drops what was marked here.
  *
- * It browses the shared catalog, as a tab does: whoever opened it shows its
- * own view again once it is closed.
+ * It browses the core's catalog, as a tab does: the stack that was shown
+ * comes back once it is closed.
  */
 export default function MusicPicker({
   tagName,
@@ -93,15 +84,14 @@ export default function MusicPicker({
   );
 }
 
-/** The owner of the catalog override while the sheet is open. */
-const OVERRIDE_OWNER = "music-picker";
+const openOnPicker = opener("picker");
 
 /**
- * The sheet's pages, in a stack of its own: the root (the groups, or the
- * search results), a group's listing over it, and an album's or an artist's
- * page over that (or over the results). The catalog shows the page on top:
- * the sheet decides it while it is open, and whoever opened it gets its own
- * view back once it is closed (ADR 0016).
+ * The sheet's pages, in the core's `picker` stack: the root (the groups, or
+ * the search results), a group's listing over it, and an album's or an
+ * artist's page over that (or over the results). The sheet shows that stack
+ * while it is open, and the stack that was shown comes back once it is closed
+ * (ADR 0016).
  */
 function Browser({
   tagName,
@@ -115,49 +105,37 @@ function Browser({
 }) {
   const snapshot = useAppSnapshot();
   const ready = snapshot.state?.state === "home";
-  const [pages, setPages] = useState<{ entries: Entry[]; next: number }>({ entries: [], next: 0 });
-  const { entries } = pages;
-  const openRoute = useCallback((route: Route) => {
+  const entries = useStack("picker");
+  useEffect(() => showPicker(), []);
+  const openRoute = useCallback<OpenPage>((route, title, track) => {
     Keyboard.dismiss();
-    setPages((current) => {
-      const next = pushEntry(current.entries, route, `p${current.next}`);
-      return { entries: next, next: next.length > current.entries.length ? current.next + 1 : current.next };
-    });
-  }, []);
-  const closePage = useCallback((key: string) => {
-    setPages((current) => ({ ...current, entries: closeEntry(current.entries, key) }));
+    openOnPicker(route, title, track);
   }, []);
 
-  const last = top(entries);
-  const target = useMemo(() => (last == null ? NO_TARGET : routeTarget(last.route)), [last]);
-  useEffect(() => {
-    setCatalogOverride(OVERRIDE_OWNER, target);
-  }, [target]);
-  useEffect(() => () => setCatalogOverride(OVERRIDE_OWNER, null), []);
-
+  const last = entries.at(-1);
   useEffect(() => {
     backRef.current = () => {
-      if (last != null) closePage(last.key);
+      if (last != null) close("picker", last.id);
       else onCancel();
     };
   });
 
   const items = entries.map((entry, at) => {
     const below = at > 0 ? entries[at - 1] : null;
-    const backLabel = below != null ? routeTitle(below.route) : "Add music";
-    const onBack = () => closePage(entry.key);
+    const backLabel = below != null ? below.title : "Add music";
+    const onBack = () => close("picker", entry.id);
     const { route } = entry;
     return {
-      key: entry.key,
+      key: String(entry.id),
       node: route.kind === "listing" ? (
         <PickerListing group={route.group} backLabel={backLabel} onBack={onBack} onOpen={openRoute} />
       ) : route.kind === "tag" ? null : (
         <CatalogPage
-          target={route}
+          entry={entry}
+          route={route}
           backLabel={backLabel}
           onBack={onBack}
           onOpen={openRoute}
-          onGone={onBack}
           artistId={route.kind === "album" && below?.route.kind === "artist" ? below.route.id : undefined}
         />
       ),
@@ -171,12 +149,12 @@ function Browser({
           tagName={tagName}
           ready={ready}
           onCancel={onCancel}
-          onGroup={(group) => openRoute({ kind: "listing", group })}
+          onGroup={(group) => openRoute({ kind: "listing", group }, GROUP_LABELS[group])}
           onOpen={openRoute}
         />
       }
       items={items}
-      onBack={closePage}
+      onBack={(key) => close("picker", Number(key))}
     />
   );
 }
@@ -191,7 +169,7 @@ function PickerListing({
   group: Group;
   backLabel: string;
   onBack: () => void;
-  onOpen: (page: CatalogPageTarget) => void;
+  onOpen: OpenPage;
 }) {
   const styles = useStyles();
   const app = useApp();
@@ -263,7 +241,7 @@ function Root({
   ready: boolean;
   onCancel: () => void;
   onGroup: (group: Group) => void;
-  onOpen: (page: CatalogPageTarget) => void;
+  onOpen: OpenPage;
 }) {
   const colors = useColors();
   const styles = useStyles();
@@ -290,10 +268,10 @@ function Root({
   const activate = (item: SearchResultDto) => {
     switch (item.kind) {
       case "artist":
-        onOpen({ kind: "artist", id: item.id, title: item.name });
+        onOpen({ kind: "artist", id: item.id }, item.name);
         break;
       case "album":
-        onOpen({ kind: "album", id: item.id, title: item.title });
+        onOpen({ kind: "album", id: item.id }, item.title);
         break;
       case "track":
         // A track is marked where it is found.

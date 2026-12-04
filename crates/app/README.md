@@ -104,7 +104,8 @@ App mode publishes granular nodes:
 
 - player
 - catalog
-- panel (`panel`): the album or artist open beside the listing, if any
+- navigation (`navigation`): every stack of pages and the stack shown
+- detail (`detail`): the album or artist on top of the stack shown, with the id of its entry
 - tracklist
 - search
 - tags
@@ -142,12 +143,12 @@ Home when its tab gains focus.
 The catalog, tags and search views are projections (`src/projection.rs`): a command never computes
 them. It changes what to show (`CatalogState`, the text searched) or the library's data, says so
 (`AppState::update_catalog_state`, `AppState::data_changed`, `Projections::search`), and returns.
-One task per session computes the catalog, panel and tags views, another the search, each for the latest
+One task per session computes the catalog, detail and tags views, another the search, each for the latest
 request only; a change made while one computes makes it compute again. So a slow query never holds
 up the next command, and the view published last is never older than the last change. Background
 work that changes the data (sync, downloads, imports, file reports) calls `data_changed` too.
 
-One function, `projection::compute_library`, computes the catalog, panel and tags views for the data and
+One function, `projection::compute_library`, computes the catalog, detail and tags views for the data and
 the `CatalogState` as they are, unless they already show them. Opening a library calls it once
 before the `App` state is installed, so the library first appears with its content; the session's
 task then calls it on each change. A failure of that first call is a failure to open the library.
@@ -158,39 +159,59 @@ Search and catalog are different projections:
 - The catalog commands change `CatalogState` (`src/state/catalog_state.rs`), which the catalog
   view projection follows.
 
-`CatalogState` holds the base view (Home or a listing) and the details opened as a page or in the side panel:
+`CatalogState` holds the listing and the stacks of pages opened over the screens
+([ADR 0016](../../docs/decisions/0016-navigation.md)):
 
 ```rust
-struct CatalogState { version: CatalogVersion, library: Listing, page: Option<Page>, panel: Option<Page> }
+struct CatalogState { version: CatalogVersion, library: Listing, navigation: Navigation }
 struct Listing { shown: Shown, local_only: bool, range: Range<usize> }
 enum Shown { Home, Tracks { selection: Option<TagSelection>, sort }, Albums { sort }, Artists }
-enum Page { Album(AlbumId), Artist(ArtistId) }
+struct Navigation { stacks: StackId -> (NavigationVersion, Vec<Entry> (top last)), shown: Option<StackId> }
+enum StackId { Home, Library, Search, Picker, Desktop }
+enum Route { Album(AlbumId), Artist(ArtistId), Tag(TagId), Listing(GroupBy) }
+struct Entry { id: EntryId, route: Route, title: String, track: Option<TrackId> }
 ```
 
-Opening a detail in the panel closes the full-page detail, and opening a full-page detail
-closes the panel. Panel-only changes reuse the published catalog listing. The panel keeps
-its previous view while a new detail loads. When an album disappears and all of its last shown
-tracks belong to a single other album, the panel switches directly to that album. Hiding the panel,
-losing the open item without a replacement, or failing to load it clears the panel view. A failed
-catalog query leaves the current projections in place. Query errors are reported through app status.
+The listing follows the stack shown: its topmost `Tag` or `Listing` route, else Home for the Home
+stack, else it stays as it is (`CatalogState::follow_stack`). The version is bumped only when that
+choice changes, so an album pushed over a tag, and Back from it, compute nothing for the listing,
+or when a `Push` adds the listing already listed away from its first rows: it starts there again.
+The projection resolves the top entry of the stack shown (`projection::resolve_top`) and publishes
+`AppView::navigation` (every stack, the one shown) and `AppView::detail` (`Detail { entry, item }`,
+the album or artist on top). `Navigation::version(stack)` changes when an entry is added to that
+stack or removed from it, the projection's removals included, and only then. A top album or artist with no tracks left, and a tag that no
+longer exists, is removed, and the entry under it is resolved in turn, so an entry gone while
+covered is removed when uncovered. A top entry that fails to load stays: the error is published and
+the detail is cleared, unless it was that entry's (a failed refresh keeps it). When the top album disappears and all of its last shown
+tracks belong to a single other album, the entry takes that album's route (same `EntryId`). The
+top entry's title becomes the loaded name. The resolved stacks are written back to the state under
+the lock that checks it is the one computed for. A failed catalog query leaves the current
+projections in place. Query errors are reported through app status.
 
 Every listing comes by ranges of rows ([ADR 0012](../../docs/decisions/0012-paged-listings-and-rail.md)):
 the view holds the `range` the UI asked for, at most `MAX_ROWS` rows whatever range is asked, with
 the listing's `total_count` and `totals`; covers and file counts are looked up for those rows only.
-A page opens over the base view, which it leaves untouched. Each listing's view also has a `rail`
+Each listing's view also has a `rail`
 (`ListingRail { step, ticks }`): the value of the first sort key (`SortValue`: text, year, duration)
 at rows `0, step, 2*step, ...`, at most `RAIL_TICKS` of them, for a navigation rail
 (`Catalog::track_rail`, `album_rail`, `artist_rail`; none for a track number or a tag's order). It
 is kept, like the count and totals, while only the range changes, and read again when the sort (any of its
 keys) does (`catalog::Known`). Every catalog view publishes a `CatalogVersion` token
-([ADR 0015](../../docs/decisions/0015-state-versioned-commands.md)), bumped on view, filter, sort,
-or page changes and preserved across paging and data refreshes.
+([ADR 0015](../../docs/decisions/0015-state-versioned-commands.md)), bumped on view, filter or sort
+changes and preserved across paging and data refreshes.
 
 - `Show(RequestType)` selects Home, an All Music grouping, or a tag track list, keeping the current
-  `local_only` flag. It closes any detail page and restores the view's last window if its
-  `(shown, local_only)` spec still matches. Deleting the last selected tag returns to the last All Music grouping.
-- `SetLocalOnly(bool)` toggles the "only on this device" filter on the current listing and closes
-  any detail page.
+  `local_only` flag (the desktop's rail; the stacks are left as they are). It restores the view's
+  last window if its `(shown, local_only)` spec still matches. Deleting the last selected tag returns
+  to the last All Music grouping.
+- `SetLocalOnly(bool)` toggles the "only on this device" filter on the current listing.
+- `Push { version, stack, route, title, track }` pushes the page on `stack` (it does not show it);
+  if the top has the same route, that entry takes the new track and keeps its title instead. It is
+  dropped unless `version` is the stack's. A listing or tag it adds on the stack shown starts at its
+  first rows. `Close { stack, entry }` removes the entry and those over it (nothing if it is not in
+  the stack). `CloseAll(stack)` empties the stack, `ShowStack(stack)` shows it. Only `Push` carries
+  a version. Album and artist pages ignore tag selection and `local_only` and show the whole album
+  or artist.
 - `SetRange { version, range }` asks for other rows of the current listing. Applied only when
   `version` matches `CatalogState::version` and a listing is shown.
 - `SortTracks { version, first }`, `SortAlbums { version, first }` put a key, in the
@@ -200,7 +221,7 @@ or page changes and preserved across paging and data refreshes.
   have four distinct keys and album sorts have three. The default track sort is artist,
   album year, album title, then disc and track number. The default album sort is artist
   sort name, album year, then album artist name. Dropped unless `version` matches
-  `CatalogState::version` with no page open.
+  `CatalogState::version`.
 - `TrackSort::TagOrder` is the order of a tag's tracks
   ([ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md), "Positions in a tag"),
   for a selection of exactly one tag. It has no direction: a reversed playlist means nothing to
@@ -228,10 +249,6 @@ or page changes and preserved across paging and data refreshes.
 - `TagCommand::MoveTracks { tag_id, track_ids, placement }` moves tracks of a tag (keeping
   their order relative to each other) just before or after a track of it (`Placement`); the
   listing follows.
-- `OpenAlbum`, `OpenArtist` open a page. `ClosePage` restores Home or the listing as it was. Album and
-  artist pages ignore tag selection and `local_only` and show the whole album or artist.
-- `ShowInPanel(Page)` and `HidePanel` open and close an album or artist beside the listing.
-  The library projection publishes the detail in `AppView::panel` and refreshes it when data changes.
 - `PlaybackCommand::PlayCollection(page, order)` plays the specified album or artist
   independently of the listing.
 - `PlaybackCommand::PlayTag(tag_id, order)` plays a tag in its track order (or shuffled)
@@ -259,6 +276,7 @@ device.rs     Device and Network: what exists once per device
 state/        TapeState's modes: app.rs (AppState), onboarding.rs, catalog_state.rs
 store/        config_store.rs (the device database), library.rs, library_storage.rs
 catalog/      the catalog views (mod.rs), search.rs, tags.rs
+navigation.rs the page stacks (ADR 0016)
 playback/     commands to tape-player's Playback, the player and tracklist views,
               and listen accounting (mod.rs), listens.rs, source.rs
 devices/      members and invitations (mod.rs), sync.rs, replication.rs, create_library.rs,

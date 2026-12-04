@@ -14,7 +14,7 @@ Several commands depend on the state the UI was showing when the user acted:
 
 - **Catalog views** (`SetRange`, `SortTracks`, `SortAlbums`, `Play`): row
   ranges and sort toggles apply to the listing on screen; `Play` starts playback
-  of the current catalog view (listing or detail page) without making the UI
+  of the current catalog view (a listing) without making the UI
   reconstruct the query or track list.
 - **Tracklist** (`ActivateTracklistEntry`, `SwapTracklistEntries`,
   `RemoveTracklistEntry`): all reference zero-based positions on the unified
@@ -48,10 +48,12 @@ pub struct Version<S> {
 pub enum Catalog {}
 pub enum Tracklist {}
 pub enum Player {}
+pub enum Stacks {}
 
 pub type CatalogVersion = Version<Catalog>;
 pub type TracklistVersion = Version<Tracklist>;
 pub type PlayerVersion = Version<Player>;
+pub type NavigationVersion = Version<Stacks>;
 ```
 
 - **One process-wide monotonic counter.** A single `AtomicU64` starting at `1`
@@ -65,7 +67,7 @@ pub type PlayerVersion = Version<Player>;
   models can never match a live state. `Version<S>` serializes as a decimal
   string (avoiding 53-bit precision loss in JavaScript) and is exported to
   mobile TypeScript as distinct branded types (`CatalogVersion`,
-  `TracklistVersion`, `PlayerVersion`) via `ts-rs`, preventing accidental
+  `TracklistVersion`, `PlayerVersion`, `NavigationVersion`) via `ts-rs`, preventing accidental
   omission or cross-domain mix-ups at compile time.
 
 ### 2. Published views and version bump rules
@@ -74,9 +76,13 @@ Each domain publishes its current token in its view model:
 
 | Domain | Published in | Bumps when | Does **not** bump when |
 |---|---|---|---|
-| `CatalogVersion` | `HomeViewModel::version`, `ListingMetadata::version`, `CatalogViewModel::Album { version, .. }`, `CatalogViewModel::Artist { version, .. }` (`CatalogViewModel::version()`) | Base view (Home or a listing), tag selection, `local_only`, sort order, or open detail page changes (including `Show`, `SetLocalOnly`, `SortTracks`, `SortAlbums`, `OpenAlbum`, `OpenArtist`, `ClosePage`, and `ShowInPanel` when it closes an open page) | `SetRange` paging, panel open/close while no page was open, background data/download/cover refreshes |
+| `CatalogVersion` | `HomeViewModel::version`, `ListingMetadata::version` (`CatalogViewModel::version()`) | The listing changes: Home or a listing, tag selection, `local_only`, sort order (including `Show`, `SetLocalOnly`, `SortTracks`, `SortAlbums`, a `Push`, `Close`, `CloseAll` or `ShowStack` after which the stack shown names another listing, and a `Push` adding the listing already listed, which starts again at its first rows) | `SetRange` paging, any change of the albums and artists opened over a listing (the stacks, the detail), background data/download/cover refreshes |
+| `NavigationVersion` (one per stack) | `Navigation::version(stack)` (`AppView::navigation`) | An entry is added to or removed from that stack: `Push` (a page added), `Close` (entries removed), `CloseAll` (a non-empty stack emptied), the projection removing an entry whose subject is gone | Another stack changing, `ShowStack`, `Push` of the page on top (a new track), a loaded title, a route replaced by a rename follow (the same entry), detail refreshes, background data/download/cover refreshes |
 | `TracklistVersion` | `TracklistViewModel::version` | Tracklist structure changes (head advances, play source, insert, remove, swap, clear) | `ReadTracklistPage` paging, file-status or track-metadata refreshes |
 | `PlayerVersion` | `PlayerViewModel::version` | Loaded track `Occurrence` changes (different track, or a different occurrence of the same track, or cleared to `None`) | Position ticks, `Seek`, `Pause`/`Resume`, or queueing tracks after the current track |
+
+The catalog's version describes the listing only: albums and artists opened over
+it (ADR 0016) do not bump it.
 
 Scroll restoration is decoupled from `CatalogVersion`: `CatalogState` still
 remembers the last window per view using its internal structural spec
@@ -91,11 +97,17 @@ A command requires a `Version<S>` if and only if its meaning depends on the
 state currently shown on screen:
 
 - **Requires `CatalogVersion`:**
-  - `CatalogCommand::SetRange { version, range }` (requires a listing, so it is dropped on Home or a detail page)
-  - `CatalogCommand::SortTracks { version, first }` (also requires no page open)
-  - `CatalogCommand::SortAlbums { version, first }` (also requires no page open)
+  - `CatalogCommand::SetRange { version, range }` (requires a listing, so it is dropped on Home)
+  - `CatalogCommand::SortTracks { version, first }` (also requires a track listing)
+  - `CatalogCommand::SortAlbums { version, first }` (also requires an album listing)
   - `PlaybackCommand::Play { version, order }` (dropped on Home, checked when the controller
     captures the view's query before queueing to the playback worker)
+- **Requires `NavigationVersion`** (the version of the stack it names):
+  - `CatalogCommand::Push { version, stack, route, title, track }`
+
+  `Close { stack, entry }` names its entry (unique in the session), so a
+  second one for the same page does nothing; `CloseAll(stack)` and
+  `ShowStack(stack)` are absolute. None of them carries a version.
 - **Requires `TracklistVersion`:**
   - `PlaybackCommand::ActivateTracklistEntry { version, position, play }`
   - `PlaybackCommand::SwapTracklistEntries { version, first, second }`
@@ -107,18 +119,21 @@ Commands that name their target explicitly or express an idempotent/relative
 user intent remain unversioned:
 
 - Explicit-ID and navigation commands: `Show(RequestType)`,
-  `SetLocalOnly(bool)`, `OpenAlbum`, `OpenArtist`, `ClosePage`, `ShowInPanel`,
-  `HidePanel`, `PlayCollection`, `PlayTag`, `PlayTrackNow`, `PlayNext`,
+  `SetLocalOnly(bool)`, `Close`, `CloseAll`, `ShowStack`, `PlayCollection`, `PlayTag`,
+  `PlayTrackNow`, `PlayNext`,
   `AddToQueue`, `ReadTracklistPage`, `ConfirmTracklistReplacement` (already
   carries its one-shot `request_id`), `TagCommand::*`, `FileCommand::*`,
   `DeviceCommand::*`, `ImportCommand::*`.
 - Relative transport controls: `Resume`, `Pause`, `Stop`, `TogglePlayback`,
   `Previous`, `Skip`, `SetRepeat`, `ClearTracklist`, `ClearQueue`.
 
-`ClosePage` is intentionally unversioned: on mobile, opening an album or artist
-page and immediately tapping Back before the page snapshot arrives sends
-`OpenAlbum` then `ClosePage`. Requiring the not-yet-received page version would
-drop fast Back taps.
+`Push` carries the version of its stack the UI showed, so a push made for
+pages that have changed since is dropped: a second tap before the first page
+arrives does not stack a second page, and a push from a session that ended
+does nothing. The version is per stack and counts entries only, so what does
+not change the pages under the user's finger (showing another tab or the Add
+music sheet, a page's title loading) never drops a tap. Every app sends the
+version it last received for that stack, captured when the user acted.
 
 `ReadTracklistPage` is likewise intentionally unversioned: it is a non-mutating
 viewport read on the single tracklist (unlike `SetRange`, which selects a slice
@@ -137,6 +152,9 @@ replacement occur).
 - **Catalog:** `catalog_state` owns `CatalogVersion`. `SetRange`, `SortTracks`,
   `SortAlbums`, and `PlaybackRequest::capture` check `catalog.version == version`
   directly under the catalog state's lock.
+- **Navigation:** each stack of the catalog state's `Navigation` owns its
+  `NavigationVersion`. `Push` checks it under the same lock, before changing
+  the stack.
 - **Tracklist & Player:** `tape-player` owns the audio-thread-mutated tracklist
   and current `Occurrence`. `PlaybackState` publishes both `version: u64` and a
   monotonic `current_occurrence: Option<u64>` revision that advances on every

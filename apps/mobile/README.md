@@ -48,12 +48,10 @@ apps/mobile/
       library.tsx         # Library root: the browse menu and the tag tiles
       search.tsx          # Search root: the text and its results
   src/
-    navigation/           # One page stack per tab (ADR 0016)
-      routes.ts           # Tab, Route (album, artist, tag, listing), Entry
-      stacks.ts           # Pure operations on the stacks: push, close, back, toRoot, reset
-      store.ts            # The stacks, the shown tab, leave guards and the catalog override, read with useSyncExternalStore; open, close, back, toRoot, openFromPlayer
-      catalog.ts          # The pure planner of the catalog's commands: target of the screen on top, latest target only
-      useCatalogDriver.ts # The one driver, mounted in the tabs layout: sends the planner's commands to the core
+    navigation/           # One page stack per tab, kept by the core (ADR 0016)
+      routes.ts           # Tab, Route (album, artist, tag, listing), Entry, OpenPage: the core's types
+      navigation.ts       # Reads the stacks from the snapshot (useStack); opener(stack), close, back, toRoot, setShown, showPicker, openFromPlayer send the core's commands, in order (a push with its stack's version), asking the leave guards first
+      guards.ts           # The leave guards, by entry id (a tag being edited)
       PageStack.tsx       # A root and its pages as flat siblings: slide in once ready, the one under moves aside and freezes, swipe back from the left edge
       TabStack.tsx        # A tab's root and its stack; the system's Back and the tab's button
       RouteScreen.tsx     # The screen of a route: CatalogPage, TagPage or ListingPage
@@ -278,9 +276,18 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    desktop's. Each tab has a stack of pages over its root (albums, artists,
    tags, Library listings; ADR 0016) that stays while another tab is shown;
    its button brings it back there, and pressed on the tab shown, brings it
-   back to its root (Home, the Library's menu, Search's results). The core has
-   one catalog view for all tabs: the catalog driver puts it on the page on top
-   of the tab shown. **Settings → Library** lists devices and their sync status. **Leave library**
+   back to its root (Home, the Library's menu, Search's results). The stacks
+   live in the core (`snapshot.navigation`): the app sends push, close,
+   close all and show stack, and the core derives the catalog view and the
+   album or artist page (`snapshot.detail`) from the stack shown. A push
+   carries its stack's version (`snapshot.navigation.versions`), read when the
+   user acted, and the core drops it if that stack's pages changed since (a
+   second tap before the first page arrives); a close names its entry, so a
+   second Back for the same page does nothing. The app sends these commands
+   one after the other, so they arrive in order. A screen pushes on its own
+   stack (a route screen on its tab's, the Add music sheet on `picker`); the
+   player pushes on the stack shown, unless another one is shown once it has
+   shrunk. **Settings → Library** lists devices and their sync status. **Leave library**
    returns the app to setup.
 3. **Home** is the first tab. It shows rows of cards: recently played (albums,
    artists and tags), recently imported albums, albums not played in a while,
@@ -355,7 +362,7 @@ on this device are shown under "Recent" (with "Clear"). An artist or album opens
 its page; a track opens the page of its album (also the album-less group), with
 that track highlighted, and every tap records the item in local search history.
 Pages open on the Search tab's stack; the player opens its pages on the tab
-shown under it. Pages play only downloaded tracks and offer
+shown under it. An album page's artist credit opens the artist's page. Pages play only downloaded tracks and offer
 download for the others.
 
 The setup and home DTOs include app status; the downloads DTO carries the

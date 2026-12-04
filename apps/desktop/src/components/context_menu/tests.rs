@@ -26,7 +26,9 @@ fn track_menu(ids: &[&str], playable: bool) -> TrackContextMenuContext {
         track_id: tracks[0].clone(),
         row_page: None,
         album_id: None,
+        album_name: "Blue".to_owned(),
         artist_id: None,
+        artist_name: "Joni".to_owned(),
         track_title: "Sing".to_owned(),
         tracks,
         playable,
@@ -122,6 +124,7 @@ fn the_menu_of_an_album_queues_tags_edits_downloads_and_deletes() {
     let menu = CollectionContextMenu {
         collections: Collections::Albums(vec![AlbumId("m".to_owned())]),
         name: "\"Moon Safari\"".to_owned(),
+        title: Some("Moon Safari".to_owned()),
         files: Some(files(10, 4)),
         position: point(px(0.), px(0.)),
     };
@@ -165,6 +168,7 @@ fn the_menu_of_selected_artists_acts_on_them_all() {
     let menu = CollectionContextMenu {
         collections: Collections::Artists(artists.clone()),
         name: "2 artists".to_owned(),
+        title: None,
         files: None,
         position: point(px(0.), px(0.)),
     };
@@ -192,6 +196,29 @@ fn the_menu_of_selected_artists_acts_on_them_all() {
             name: "2 artists".to_owned(),
         },
     )));
+}
+
+#[test]
+fn the_menu_of_one_artist_renames_it_unless_it_is_the_unknown_artist() {
+    let menu = |id: &str, title: &str| CollectionContextMenu {
+        collections: Collections::Artists(vec![ArtistId(id.to_owned())]),
+        name: format!("\"{title}\""),
+        title: Some(title.to_owned()),
+        files: Some(files(3, 3)),
+        position: point(px(0.), px(0.)),
+    };
+    let entries = collection_entries(&menu("artist:Air", "Air"), true, true);
+    assert_eq!(
+        lines(&entries)[3..6],
+        ["Add to tag…", "Edit metadata…", "Rename artist…"]
+    );
+    assert!(entries.contains(&Entry::item(
+        "Rename artist…",
+        true,
+        MenuAction::RenameArtist("Air".to_owned()),
+    )));
+    let unknown = collection_entries(&menu("unknown-artist", "Unknown artist"), true, true);
+    assert!(!lines(&unknown).contains(&"Rename artist…".to_owned()));
 }
 
 #[test]
@@ -301,7 +328,7 @@ fn track_navigation_skips_the_rows_current_detail() {
             entries.contains(&Entry::item(
                 "Go to album",
                 true,
-                MenuAction::OpenDetail(album.clone())
+                MenuAction::OpenDetail(album.clone(), "Blue".to_owned())
             )),
             page != album
         );
@@ -309,7 +336,7 @@ fn track_navigation_skips_the_rows_current_detail() {
             entries.contains(&Entry::item(
                 "Go to artist",
                 true,
-                MenuAction::OpenDetail(artist.clone())
+                MenuAction::OpenDetail(artist.clone(), "Joni".to_owned())
             )),
             page != artist
         );

@@ -5,8 +5,8 @@ use gpui::{
     App, Context, Entity, MouseDownEvent, Pixels, Point, SharedString, Window, div, px, rems,
 };
 use tape_app::{
-    AppCommand, CatalogViewModel, CollectionFiles, DownloadPlan, DownloadScope, FileStatus, Page,
-    PlaybackCommand, QueueSource, RemovalPlan, TagViewModel, TrackRowViewModel,
+    AppCommand, CollectionFiles, DownloadPlan, DownloadScope, FileStatus, Page, PlaybackCommand,
+    QueueSource, RemovalPlan, TagViewModel, TrackRowViewModel,
 };
 use tape_core::{TagId, TrackId};
 
@@ -23,7 +23,8 @@ use crate::theme::theme;
 /// What a menu item does when clicked.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum MenuAction {
-    OpenDetail(Page),
+    /// Open the album or artist, named for now `.1`.
+    OpenDetail(Page, String),
     Queue {
         source: QueueSource,
         next: bool,
@@ -37,6 +38,8 @@ pub(crate) enum MenuAction {
     Edit(Vec<TrackId>),
     /// Edit the tracks of these albums or artists.
     EditCollections(Collections),
+    /// Rename the artist called `name`.
+    RenameArtist(String),
     PickTag {
         target: TagTarget,
         position: Point<Pixels>,
@@ -263,13 +266,22 @@ fn track_entries(menu: &TrackContextMenuContext, can_queue: bool, has_queue: boo
             entries.push(queue("Add to queue", false));
         }
         let navigation = [
-            ("Go to album", menu.album_id.clone().map(Page::Album)),
-            ("Go to artist", menu.artist_id.clone().map(Page::Artist)),
+            (
+                "Go to album",
+                menu.album_id.clone().map(Page::Album),
+                &menu.album_name,
+            ),
+            (
+                "Go to artist",
+                menu.artist_id.clone().map(Page::Artist),
+                &menu.artist_name,
+            ),
         ]
         .into_iter()
-        .filter_map(|(label, page)| {
+        .filter_map(|(label, page, title)| {
             let page = page.filter(|page| Some(page) != menu.row_page.as_ref())?;
-            Some(Entry::item(label, true, MenuAction::OpenDetail(page)))
+            let action = MenuAction::OpenDetail(page, title.clone());
+            Some(Entry::item(label, true, action))
         });
         entries.push(Entry::Separator);
         let before_navigation = entries.len();
@@ -377,8 +389,18 @@ fn collection_entries(
             },
         ),
         Entry::item(edit, true, MenuAction::EditCollections(collections.clone())),
-        Entry::Separator,
     ]);
+    if let (Collections::Artists(ids), Some(title)) = (collections, &menu.title)
+        && let [id] = ids.as_slice()
+        && id.0 != "unknown-artist"
+    {
+        entries.push(Entry::item(
+            "Rename artist…",
+            true,
+            MenuAction::RenameArtist(title.clone()),
+        ));
+    }
+    entries.push(Entry::Separator);
     entries.extend(collection_file_entries(
         files,
         scope.clone(),
@@ -458,7 +480,9 @@ impl TapeRoot {
             track_id: track.id.clone(),
             row_page: None,
             album_id: track.album_id.clone(),
+            album_name: track.album.clone().unwrap_or_default(),
             artist_id: track.artist_id.clone(),
+            artist_name: track.artist.clone(),
             track_title: track.title.clone(),
             tracks: Vec::new(),
             playable: matches!(track.file, FileStatus::Local(_)),
@@ -487,11 +511,7 @@ impl TapeRoot {
         };
         menu.tracks = tracks.clone();
         menu.position = event.position;
-        menu.row_page = panel_page.cloned().or_else(|| match &self.catalog_view {
-            CatalogViewModel::Album { album, .. } => Some(Page::Album(album.id.clone())),
-            CatalogViewModel::Artist { artist, .. } => Some(Page::Artist(artist.id.clone())),
-            _ => None,
-        });
+        menu.row_page = panel_page.cloned();
         self.open_overlay(Overlay::TrackMenu(menu), window, cx);
         self.count_menu_tracks(tracks, cx);
         cx.stop_propagation();
@@ -515,43 +535,88 @@ impl TapeRoot {
         .detach();
     }
 
-    /// The right-click handler of an album card or an artist row, `page`
-    /// its album or artist and `title` its name: opens the menu at the
-    /// pointer, for the selection if it is part of it, else for it alone.
+    /// The right-click handler of an album card or an artist row (or, with
+    /// `alone`, of a detail's cover), `page` its album or artist and `title`
+    /// its name: opens the menu at the pointer (see `open_collection_menu`).
     /// The cards and rows are built outside the root's context, so it takes
     /// the root.
     pub(crate) fn collection_context_menu_opener(
         page: Page,
         title: &str,
         files: CollectionFiles,
+        alone: bool,
         root: Entity<Self>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-        let name = format!("\"{title}\"");
+        let title = title.to_owned();
         move |event, window, cx| {
             root.update(cx, |this, cx| {
-                if !this.selection.contains(&page) {
-                    this.clear_selection();
-                }
-                let collections = this.selection.collections_with(&page);
-                let menu = if collections.len() > 1 {
-                    CollectionContextMenu {
-                        name: collections.count_text(),
+                if alone {
+                    let collections = Collections::of(&page);
+                    this.open_collections_menu(
                         collections,
-                        files: None,
-                        position: event.position,
-                    }
+                        &title,
+                        files,
+                        event.position,
+                        window,
+                        cx,
+                    );
                 } else {
-                    CollectionContextMenu {
-                        collections,
-                        name: name.clone(),
-                        files: Some(files),
-                        position: event.position,
-                    }
-                };
-                this.open_overlay(Overlay::CollectionMenu(menu), window, cx);
+                    this.open_collection_menu(&page, &title, files, event.position, window, cx);
+                }
             });
             cx.stop_propagation();
         }
+    }
+
+    /// Opens the menu of a card or row of a listing (`page`, called `title`,
+    /// with its `files`) at `position`: for the selection if it is part of
+    /// it, else for it alone.
+    pub(crate) fn open_collection_menu(
+        &mut self,
+        page: &Page,
+        title: &str,
+        files: CollectionFiles,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.selection.contains(page) {
+            self.clear_selection();
+        }
+        let collections = self.selection.collections_with(page);
+        self.open_collections_menu(collections, title, files, position, window, cx);
+    }
+
+    /// Opens the menu of `collections`: several, named by their count, or
+    /// one, called `title`, with its `files`. A detail's is for its album or
+    /// artist alone, whatever the listing selects.
+    pub(crate) fn open_collections_menu(
+        &mut self,
+        collections: Collections,
+        title: &str,
+        files: CollectionFiles,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let menu = if collections.len() > 1 {
+            CollectionContextMenu {
+                name: collections.count_text(),
+                collections,
+                title: None,
+                files: None,
+                position,
+            }
+        } else {
+            CollectionContextMenu {
+                collections,
+                name: format!("\"{title}\""),
+                title: Some(title.to_owned()),
+                files: Some(files),
+                position,
+            }
+        };
+        self.open_overlay(Overlay::CollectionMenu(menu), window, cx);
     }
 
     /// Opens the editor on the tracks of these albums or artists, once the
@@ -575,7 +640,11 @@ impl TapeRoot {
                 }
                 match tracks {
                     Ok(tracks) => {
-                        this.open_metadata_editor(tracks, EditorOrigin::Library, window, cx)
+                        let origin = match collections {
+                            Collections::Albums(ids) if ids.len() == 1 => EditorOrigin::Album,
+                            _ => EditorOrigin::Library,
+                        };
+                        this.open_metadata_editor(tracks, origin, window, cx)
                     }
                     Err(error) => {
                         this.local_error = Some(error.to_string());
@@ -625,7 +694,7 @@ impl TapeRoot {
 
     fn run_menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            MenuAction::OpenDetail(page) => self.open_detail(page, cx),
+            MenuAction::OpenDetail(page, title) => self.open_detail(page, title, cx),
             MenuAction::Queue { source, next } => {
                 self.dispatch(AppCommand::Playback(if next {
                     PlaybackCommand::PlayNext(source)
@@ -640,6 +709,9 @@ impl TapeRoot {
             }
             MenuAction::EditCollections(collections) => {
                 self.edit_collections(collections, window, cx);
+            }
+            MenuAction::RenameArtist(name) => {
+                self.open_metadata_editor(Vec::new(), EditorOrigin::Artist { name }, window, cx);
             }
             MenuAction::PickTag { target, position } => {
                 self.open_tag_picker(target, position, window, cx)

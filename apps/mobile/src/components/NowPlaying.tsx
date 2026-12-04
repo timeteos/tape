@@ -20,7 +20,7 @@ import { scheduleOnRN } from "react-native-worklets";
 
 import type { RepeatDto, TracklistVersion } from "tape-mobile-bridge";
 import { act } from "@/src/components/Downloads";
-import type { CatalogPageTarget } from "@/src/navigation/routes";
+import type { OpenPage } from "@/src/navigation/routes";
 import { tapeMobileClient } from "@/src/tape/client";
 import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
 import PlayerBar, { type PlayerBarFrame } from "./PlayerBar";
@@ -111,7 +111,7 @@ export default function NowPlaying({
   /** The page has grown to its place: what waited for it can come. */
   onLanded: () => void;
   onOpenTracklist: () => void;
-  onOpenPage: (page: CatalogPageTarget) => void;
+  onOpenPage: OpenPage;
 }) {
   const styles = useStyles();
   const colors = useColors();
@@ -498,7 +498,7 @@ export default function NowPlaying({
                   label="Go to artist"
                   onPress={
                     player.artistId != null
-                      ? () => onOpenPage({ kind: "artist", id: player.artistId!, title: player.artist })
+                      ? () => onOpenPage({ kind: "artist", id: player.artistId! }, player.artist)
                       : null
                   }
                 />
@@ -512,12 +512,11 @@ export default function NowPlaying({
                       onPress={
                         player.albumId != null
                           ? () =>
-                              onOpenPage({
-                                kind: "album",
-                                id: player.albumId!,
-                                title: player.album!,
-                                highlightTrackId: player.trackId ?? undefined,
-                              })
+                              onOpenPage(
+                                { kind: "album", id: player.albumId! },
+                                player.album!,
+                                player.trackId ?? undefined,
+                              )
                           : null
                       }
                     />

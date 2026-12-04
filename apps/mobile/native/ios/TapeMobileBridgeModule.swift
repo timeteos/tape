@@ -48,9 +48,6 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("dispatchPlayback") { (json: String) throws in
       try self.bridge { try nativeDispatchPlayback(json: json) }
     }
-    AsyncFunction("closePage") { () throws in
-      try self.bridge { try nativeClosePage() }
-    }
     AsyncFunction("createTag") { (name: String, contentKind: String?, contentId: String?) throws in
       try self.bridge {
         try nativeCreateTag(name: name, contentKind: contentKind, contentId: contentId)
@@ -97,15 +94,6 @@ public class TapeMobileBridgeModule: Module {
     }
     AsyncFunction("clearSearchHistory") { () throws in
       try self.bridge { try nativeClearSearchHistory() }
-    }
-    AsyncFunction("showHome") { () throws in
-      try self.bridge { try nativeShowHome() }
-    }
-    AsyncFunction("showAlbum") { (albumId: String) throws in
-      try self.bridge { try nativeShowAlbum(albumId: albumId) }
-    }
-    AsyncFunction("showArtist") { (artistId: String) throws in
-      try self.bridge { try nativeShowArtist(artistId: artistId) }
     }
     AsyncFunction("playTrack") { (trackId: String) throws in
       try self.bridge { try nativePlayTrack(trackId: trackId) }

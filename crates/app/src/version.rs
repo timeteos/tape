@@ -24,6 +24,10 @@ pub enum Tracklist {}
 /// Marker for the currently loaded track occurrence in the player.
 pub enum Player {}
 
+/// Marker for one page stack's entries.
+pub enum Stacks {}
+
+pub type NavigationVersion = Version<Stacks>;
 pub type CatalogVersion = Version<Catalog>;
 pub type TracklistVersion = Version<Tracklist>;
 pub type PlayerVersion = Version<Player>;

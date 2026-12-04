@@ -1,5 +1,4 @@
 use super::*;
-use tape_app::{AlbumViewModel, ArtistViewModel, CollectionFiles, TrackRowViewModel};
 use tape_core::{AlbumId, ArtistId};
 
 fn rows(count: usize) -> Vec<TrackId> {
@@ -71,64 +70,6 @@ fn a_selection_across_windows_keeps_the_listing_order() {
     selection.click(&late, 1024, 1500, false);
     selection.click(&early, 0, 100, false);
     assert_eq!(selection.ids(), ids(&["100", "1500"]));
-}
-
-fn track(id: &str) -> TrackRowViewModel {
-    TrackRowViewModel {
-        id: TrackId(id.to_owned()),
-        title: String::new(),
-        artist: String::new(),
-        artist_id: None,
-        album: None,
-        album_id: None,
-        track_number: None,
-        disc_number: None,
-        year: None,
-        artwork_path: None,
-        cover_path: None,
-        duration_ms: None,
-        blob: None,
-        file: tape_app::FileStatus::Remote,
-        reported_on: Vec::new(),
-    }
-}
-
-fn album(tracks: &[&str]) -> AlbumViewModel {
-    AlbumViewModel {
-        id: AlbumId("a".to_owned()),
-        name: String::new(),
-        artist_name: String::new(),
-        year: None,
-        artwork_path: None,
-        cover: None,
-        files: CollectionFiles::default(),
-        tracks: tracks.iter().map(|id| track(id)).collect(),
-        discs: Vec::new(),
-    }
-}
-
-#[test]
-fn a_page_numbers_its_rows_through_its_albums() {
-    let artist = ArtistViewModel {
-        id: ArtistId("x".to_owned()),
-        name: String::new(),
-        files: CollectionFiles::default(),
-        albums: vec![album(&["a", "b"]), album(&["c"])],
-    };
-    assert_eq!(
-        shown_tracks(&CatalogViewModel::Artist {
-            version: Default::default(),
-            artist,
-        }),
-        (0, ids(&["a", "b", "c"]))
-    );
-    assert_eq!(
-        shown_tracks(&CatalogViewModel::Album {
-            version: Default::default(),
-            album: album(&["d"]),
-        }),
-        (0, ids(&["d"]))
-    );
 }
 
 #[test]

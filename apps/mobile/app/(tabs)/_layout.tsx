@@ -2,8 +2,7 @@ import { useEffect } from "react";
 import { BottomTabBar, Tabs, type BottomTabBarProps } from "expo-router/js-tabs";
 import { View } from "react-native";
 import type { Tab } from "@/src/navigation/routes";
-import { reset, setShown } from "@/src/navigation/store";
-import { useCatalogDriver } from "@/src/navigation/useCatalogDriver";
+import { setShown } from "@/src/navigation/navigation";
 import { useApp } from "@/src/tape/useAppSnapshot";
 import type { ColorValue } from "react-native";
 import Svg, { Path } from "react-native-svg";
@@ -34,7 +33,11 @@ function shownTab(props: BottomTabBarProps): Tab {
 /** The tab bar, with the player above it on every tab. */
 function TabBar(props: BottomTabBarProps) {
   const tab = shownTab(props);
-  useEffect(() => setShown(tab), [tab]);
+  // The library session is part of it: a session that ends forgets the stack shown.
+  const session = useApp()?.libraryInfo.databasePath ?? null;
+  useEffect(() => {
+    if (session != null) setShown(tab);
+  }, [tab, session]);
   return (
     <View>
       <PlayerBar />
@@ -48,11 +51,6 @@ export const unstable_settings = { initialRouteName: "index" };
 export default function TabLayout() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const app = useApp();
-  // One library session: leaving or changing library empties every stack.
-  const session = app?.libraryInfo.databasePath ?? null;
-  useEffect(() => () => reset(), [session]);
-  useCatalogDriver(session);
   return (
     <Tabs
       tabBar={(props) => <TabBar {...props} />}

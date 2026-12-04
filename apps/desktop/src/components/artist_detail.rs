@@ -1,64 +1,47 @@
 //! Artist detail with selectable artist and album headings.
 
 use gpui::prelude::*;
-use gpui::{ClickEvent, Context, div, px};
-use tape_app::{
-    AlbumViewModel, ArtistViewModel, CatalogViewModel, DownloadScope, Page, TrackRowViewModel,
-};
+use gpui::{Context, MouseButton, ScrollHandle, div, px};
+use tape_app::{AlbumViewModel, ArtistViewModel, DownloadScope, Page, TrackRowViewModel};
 
-use crate::components::metadata_editor::{ArtistRenameOrigin, EditorOrigin};
+use crate::components::detail_header::{detail_header, header_image, title_text};
 use crate::components::rail::catalog_gutters;
 use crate::components::selectable_text::selectable_text;
-use crate::components::side_panel::DetailView;
 use crate::components::track_list::artwork;
-use crate::components::ui::{h_flex, link_button, secondary_button, v_flex};
+use crate::components::ui::{h_flex, link_button, v_flex};
 use crate::helpers::with_year;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
 impl TapeRoot {
-    pub(crate) fn render_artist_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let artist = match &self.catalog_view {
-            CatalogViewModel::Artist { artist, .. } => artist,
-            _ => return div().into_any_element(),
-        };
-
-        self.render_artist(artist, DetailView::Page, cx)
-    }
-
+    /// The artist drawn in the side panel, `compact` beside the listing.
     pub(crate) fn render_artist(
         &self,
         artist: &ArtistViewModel,
-        view: DetailView,
+        scroll: &ScrollHandle,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let in_panel = view.in_panel();
-        let compact = view.is_compact();
-        let panel_page = in_panel.then(|| Page::Artist(artist.id.clone()));
-        let scroll = if in_panel {
-            &self.side_panel.scroll
-        } else {
-            &self.scroll.page
-        };
+        let page = Page::Artist(artist.id.clone());
         let track_count: usize = artist.albums.iter().map(|album| album.tracks.len()).sum();
 
-        let name = artist.name.clone();
-        let id = artist.id.clone();
-        let header = v_flex()
-            .w_full()
-            .gap_3()
+        // No image yet: the one of an album without cover.
+        let image = header_image("artist-image", None, compact).on_mouse_down(
+            MouseButton::Right,
+            Self::collection_context_menu_opener(
+                page.clone(),
+                &artist.name,
+                artist.files,
+                true,
+                cx.entity(),
+            ),
+        );
+        let text = v_flex()
             .child(
                 v_flex()
                     .gap(px(2.))
-                    .child(
-                        div()
-                            .when(compact, |name| name.pr(px(28.)))
-                            .text_2xl()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.text_primary)
-                            .child(selectable_text("artist-name", artist.name.clone())),
-                    )
+                    .child(title_text("artist-name", artist.name.clone(), compact))
                     .child(
                         div()
                             .text_sm()
@@ -76,34 +59,13 @@ impl TapeRoot {
                 &artist.files,
                 cx,
             ))
-            .child(self.render_play_buttons(
-                "artist-play",
-                artist.files.local > 0,
-                panel_page.as_ref(),
+            .child(self.render_detail_actions(
+                "artist-actions",
+                page.clone(),
+                artist.name.clone(),
+                artist.files,
                 cx,
-            ))
-            .child(h_flex().when(id.0 != "unknown-artist", |this| {
-                this.child(secondary_button(
-                    "artist-rename",
-                    "Rename artist…",
-                    Some(Box::new(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
-                            this.open_metadata_editor(
-                                Vec::new(),
-                                EditorOrigin::Artist {
-                                    source: ArtistRenameOrigin::Detail {
-                                        id: id.clone(),
-                                        in_panel,
-                                    },
-                                    name: name.clone(),
-                                },
-                                window,
-                                cx,
-                            );
-                        },
-                    ))),
-                ))
-            }));
+            ));
 
         v_flex()
             .flex_1()
@@ -118,24 +80,18 @@ impl TapeRoot {
                         v_flex()
                             .w_full()
                             .when(!compact, catalog_gutters)
-                            .when(compact, |body| body.px(px(12.)))
-                            .py(px(24.))
+                            .when(compact, |body| body.pb(px(12.)))
+                            .when(!compact, |body| body.py(px(12.)))
                             .gap_4()
-                            .when(!compact, |body| {
-                                body.child(Self::detail_back_button("artist-detail-back", view, cx))
-                            })
-                            .child(header)
+                            .child(detail_header(compact, image, text))
                             .children(artist.albums.iter().enumerate().map(|(index, album)| {
                                 let first_row = artist.albums[..index]
                                     .iter()
                                     .map(|before| before.tracks.len())
                                     .sum();
-                                self.render_artist_album(
-                                    index,
-                                    first_row,
-                                    album,
-                                    panel_page.as_ref(),
-                                    cx,
+                                // In the panel, the image spans the width; the albums keep a margin.
+                                div().when(compact, |album| album.px(px(12.))).child(
+                                    self.render_artist_album(index, first_row, album, &page, cx),
                                 )
                             })),
                     ),
@@ -149,7 +105,7 @@ impl TapeRoot {
         index: usize,
         first_row: usize,
         album: &AlbumViewModel,
-        panel_page: Option<&Page>,
+        page: &Page,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
@@ -158,6 +114,7 @@ impl TapeRoot {
         });
 
         let album_id = album.id.clone();
+        let album_name = album.name.clone();
         v_flex()
             .id(("artist-album", index))
             .w_full()
@@ -186,18 +143,16 @@ impl TapeRoot {
                                     with_year(format!("{} tracks", album.tracks.len()), album.year),
                                 )),
                         )
-                        .when(panel_page.is_some(), |header| {
-                            header.child(link_button(
-                                ("artist-open-album", index),
-                                "Open album",
-                                Some(Box::new(cx.listener(move |this, _, _, cx| {
-                                    this.open_detail(Page::Album(album_id.clone()), cx);
-                                }))),
-                            ))
-                        }),
+                        .child(link_button(
+                            ("artist-open-album", index),
+                            "Open album",
+                            Some(Box::new(cx.listener(move |this, _, _, cx| {
+                                this.open_detail(Page::Album(album_id.clone()), &album_name, cx);
+                            }))),
+                        )),
                 ),
             )
-            .child(self.render_artist_track_rows(first_row, &album.tracks, panel_page, cx))
+            .child(self.render_artist_track_rows(first_row, &album.tracks, page, cx))
             .into_any_element()
     }
 
@@ -207,7 +162,7 @@ impl TapeRoot {
         &self,
         first_row: usize,
         tracks: &[TrackRowViewModel],
-        panel_page: Option<&Page>,
+        page: &Page,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         v_flex()
@@ -222,7 +177,7 @@ impl TapeRoot {
                     first_row + index,
                     track,
                     self.track_row_artwork(track),
-                    panel_page,
+                    page,
                     cx,
                 )
             }))

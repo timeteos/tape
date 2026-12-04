@@ -161,7 +161,7 @@ impl TapeRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (page, item) = {
+        let (page, title, item) = {
             let Some(search) = self.search() else {
                 return;
             };
@@ -169,14 +169,17 @@ impl TapeRoot {
             match self.visible_search_items(search, input_empty).get(row) {
                 Some(SearchResultViewModel::Artist(artist)) => (
                     Page::Artist(artist.id.clone()),
+                    artist.name.clone(),
                     SearchItem::Artist(artist.id.clone()),
                 ),
                 Some(SearchResultViewModel::Album(album)) => (
                     Page::Album(album.id.clone()),
+                    album.title.clone(),
                     SearchItem::Album(album.id.clone()),
                 ),
                 Some(SearchResultViewModel::Track(track)) => (
                     Page::Album(track.album_id.clone()),
+                    track.album.clone().unwrap_or_default(),
                     SearchItem::Track(track.id.clone()),
                 ),
                 None => return,
@@ -185,7 +188,7 @@ impl TapeRoot {
         self.dispatch(AppCommand::Catalog(CatalogCommand::RecordSearchHistory(
             item,
         )));
-        self.open_detail(page, cx);
+        self.open_detail(page, title, cx);
         self.close_overlay(window, cx);
     }
 

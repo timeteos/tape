@@ -31,6 +31,7 @@ icons! {
     CircleAlert => "circle_alert",
     Close => "close",
     Disconnected => "disconnected",
+    Ellipsis => "ellipsis",
     FolderOpen => "folder_open",
     FolderPlus => "folder_plus",
     GenericClose => "generic_close",

@@ -1,15 +1,21 @@
 //! The detail view beside the catalog, with its own scroll and resize state.
 
+use std::collections::HashMap;
+
 use gpui::prelude::*;
 use gpui::{
-    Context, CursorStyle, MouseButton, MouseDownEvent, Pixels, ScrollHandle, Window, div, px,
+    Context, CursorStyle, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString, Window,
+    div, px,
 };
-use tape_app::{AppCommand, CatalogCommand, CatalogViewModel, Page, PanelViewModel};
+use tape_app::{
+    AppCommand, CatalogCommand, Detail, DetailViewModel, Entry, EntryId, Navigation,
+    NavigationVersion, Page, StackId,
+};
 
 use crate::components::album_grid::{CARD_GAP, MIN_CARD_SIZE};
 use crate::components::rail::HIT_WIDTH;
 use crate::components::tooltip::Tooltip;
-use crate::components::ui::{WindowCorners, ghost_icon_button, v_flex};
+use crate::components::ui::{WindowCorners, ghost_icon_button, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -25,90 +31,163 @@ fn listing_space() -> f32 {
 /// resized around `MIN_WIDTH` does not flicker between the two.
 const FULL_VIEW_LEAVE_WIDTH: f32 = 340.;
 
-/// Where a catalog item is drawn.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DetailView {
-    /// The page, in place of the listing.
-    Page,
-    /// The side panel beside the listing.
-    Panel,
-    /// The panel's item with the page layout, in place of the listing: the
-    /// window is too narrow for the panel beside it.
-    FullPanel,
-}
-
-impl DetailView {
-    /// The item is the panel's: its scroll, selection and editor are.
-    pub(crate) fn in_panel(self) -> bool {
-        self != Self::Page
-    }
-
-    /// The narrow layout, without the page's gutters and Back button.
-    pub(crate) fn is_compact(self) -> bool {
-        self == Self::Panel
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct SidePanel {
-    published: Option<PanelViewModel>,
+    /// The Desktop stack's version last published: sent with Push.
+    version: NavigationVersion,
+    /// The Desktop stack, as published, bottom first.
+    stack: Vec<Entry>,
+    /// The entry Back just closed, until the stack changes again: its detail
+    /// stays drawn until the uncovered entry's arrives.
+    popped: Option<EntryId>,
+    /// The last detail published: it stays until the next one arrives.
+    published: Option<Detail>,
+    /// One per entry whose detail arrived, kept while it is on the stack or
+    /// drawn, so that Back finds the page as it was.
+    scrolls: HashMap<EntryId, ScrollHandle>,
     pub(crate) width: Option<Pixels>,
     pub(crate) resize: Option<(Pixels, Pixels)>,
-    pub(crate) scroll: ScrollHandle,
     /// The panel is drawn over the whole content, not beside the listing.
     full_view: bool,
 }
 
-impl TapeRoot {
-    pub(crate) fn open_detail(&mut self, page: Page, cx: &mut Context<Self>) {
-        let command = if self.settings.side_panel {
-            CatalogCommand::ShowInPanel(page)
-        } else {
-            match page {
-                Page::Album(id) => CatalogCommand::OpenAlbum(id),
-                Page::Artist(id) => CatalogCommand::OpenArtist(id),
-            }
+impl SidePanel {
+    /// The detail being drawn: the last published, while its entry is on the
+    /// stack or was just closed (a closed panel, or one reopened on another
+    /// page, never draws the old one).
+    fn drawn(&self) -> Option<&Detail> {
+        let detail = self.published.as_ref()?;
+        let live = self.stack.iter().any(|entry| entry.id == detail.entry)
+            || self.popped == Some(detail.entry);
+        (!self.stack.is_empty() && live).then_some(detail)
+    }
+
+    /// The entries under the one drawn: those below it in the stack, or all
+    /// of them if it was just closed; with none drawn, those under the top.
+    fn under_drawn(&self) -> &[Entry] {
+        let Some(detail) = self.drawn() else {
+            return &self.stack[..self.stack.len().saturating_sub(1)];
         };
-        self.dispatch(AppCommand::Catalog(command));
+        match self.stack.iter().position(|entry| entry.id == detail.entry) {
+            Some(drawn) => &self.stack[..drawn],
+            None => &self.stack,
+        }
+    }
+
+    /// The title of the entry Back goes to, from the one drawn.
+    fn under_title(&self) -> Option<SharedString> {
+        Some(self.under_drawn().last()?.title.clone().into())
+    }
+
+    /// The entry Back closes: the one drawn (one just closed stays drawn
+    /// while the entry it uncovered loads, so a second Back does nothing),
+    /// else the top (loading, or failed to load).
+    fn back_entry(&self) -> Option<EntryId> {
+        let drawn = self.drawn().map(|detail| detail.entry);
+        drawn.or_else(|| self.stack.last().map(|entry| entry.id))
+    }
+
+    fn prune_scrolls(&mut self) {
+        let drawn = self.drawn().map(|detail| detail.entry);
+        let stack = &self.stack;
+        self.scrolls
+            .retain(|id, _| Some(*id) == drawn || stack.iter().any(|entry| entry.id == *id));
+    }
+}
+
+impl TapeRoot {
+    /// Opens the album or artist, named `title`, on top of the panel.
+    pub(crate) fn open_detail(
+        &mut self,
+        page: Page,
+        title: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.dispatch(AppCommand::Catalog(CatalogCommand::Push {
+            version: self.side_panel.version,
+            stack: StackId::Desktop,
+            route: page.into(),
+            title: title.into(),
+            track: None,
+        }));
+        cx.notify();
+    }
+
+    /// Closes the entry drawn, which the user sees: the one under it shows
+    /// again, or the panel closes. A second Back for the same page does
+    /// nothing: the entry is gone.
+    pub(crate) fn panel_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(entry) = self.side_panel.back_entry() {
+            self.dispatch(AppCommand::Catalog(CatalogCommand::Close {
+                stack: StackId::Desktop,
+                entry,
+            }));
+        }
         cx.notify();
     }
 
     pub(crate) fn close_side_panel(&mut self, cx: &mut Context<Self>) {
-        self.dispatch(AppCommand::Catalog(CatalogCommand::HidePanel));
+        self.dispatch(AppCommand::Catalog(CatalogCommand::CloseAll(
+            StackId::Desktop,
+        )));
         cx.notify();
     }
 
     pub(crate) fn side_panel_page(&self) -> Option<Page> {
-        self.published_side_panel().map(PanelViewModel::page)
+        self.published_side_panel().map(DetailViewModel::page)
     }
 
-    pub(crate) fn published_side_panel(&self) -> Option<&PanelViewModel> {
-        self.side_panel.published.as_ref()
+    /// The album or artist drawn, if the panel is.
+    pub(crate) fn published_side_panel(&self) -> Option<&DetailViewModel> {
+        self.side_panel.drawn().map(|detail| &detail.item)
     }
 
-    pub(crate) fn panel_arrived(&mut self, panel: Option<PanelViewModel>, cx: &mut Context<Self>) {
-        let item_changed = self.side_panel_page() != panel.as_ref().map(PanelViewModel::page);
-        if item_changed {
-            self.side_panel.scroll = ScrollHandle::new();
-            if panel.is_none() {
-                self.side_panel.resize = None;
-            }
+    pub(crate) fn navigation_arrived(&mut self, navigation: Navigation, cx: &mut Context<Self>) {
+        let panel = &mut self.side_panel;
+        panel.version = navigation.version(StackId::Desktop);
+        let stack = navigation.stack(StackId::Desktop);
+        let same = stack
+            .iter()
+            .map(|entry| entry.id)
+            .eq(panel.stack.iter().map(|entry| entry.id));
+        if !same {
+            // Back: the entry now on top was already there; the detail drawn
+            // stays if its entry was closed.
+            let covered = |top: &Entry| panel.stack.iter().any(|entry| entry.id == top.id);
+            let gone = |id: &EntryId| stack.iter().all(|entry| entry.id != *id);
+            panel.popped = match stack.last() {
+                Some(top) if covered(top) => panel.drawn().map(|d| d.entry).filter(gone),
+                _ => None,
+            };
+        }
+        panel.stack = stack.to_vec();
+        panel.prune_scrolls();
+        cx.notify();
+    }
+
+    pub(crate) fn detail_arrived(&mut self, detail: Option<Detail>, cx: &mut Context<Self>) {
+        let shown = self.side_panel.published.as_ref();
+        let item_changed = shown.map(|d| d.item.page()) != detail.as_ref().map(|d| d.item.page());
+        if item_changed && detail.is_none() {
+            self.side_panel.resize = None;
         }
         if item_changed
-            || !self
-                .side_panel
-                .published
-                .iter()
-                .flat_map(PanelViewModel::tracks)
+            || !shown
+                .into_iter()
+                .flat_map(|detail| detail.item.tracks())
                 .map(|row| &row.id)
-                .eq(panel
+                .eq(detail
                     .iter()
-                    .flat_map(PanelViewModel::tracks)
+                    .flat_map(|detail| detail.item.tracks())
                     .map(|row| &row.id))
         {
             self.leave_selection_surface(true);
         }
-        self.side_panel.published = panel;
+        if let Some(detail) = &detail {
+            self.side_panel.scrolls.entry(detail.entry).or_default();
+        }
+        self.side_panel.published = detail;
+        self.side_panel.prune_scrolls();
         cx.notify();
     }
 
@@ -126,14 +205,15 @@ impl TapeRoot {
             })
     }
 
-    /// The panel is shown, beside Home or the listing, or over it; not
-    /// beside an album or artist page.
+    /// The panel is drawn, beside Home or the listing, or over it: a detail
+    /// of the Desktop stack (or the one just closed) is there to draw.
     pub(crate) fn has_side_panel(&self) -> bool {
-        self.published_side_panel().is_some()
-            && !matches!(
-                self.catalog_view,
-                CatalogViewModel::Album { .. } | CatalogViewModel::Artist { .. }
-            )
+        self.side_panel.drawn().is_some()
+    }
+
+    /// The Desktop stack has an entry, loaded or not: Back closes it.
+    pub(crate) fn has_panel_pages(&self) -> bool {
+        !self.side_panel.stack.is_empty()
     }
 
     pub(crate) fn is_side_panel_full_view(&self) -> bool {
@@ -153,7 +233,7 @@ impl TapeRoot {
 
     /// What the panel can take, once the listing has its space.
     fn side_panel_room(&self, window: &Window) -> Option<f32> {
-        if !self.has_side_panel() {
+        if !self.has_panel_pages() {
             return None;
         }
         Some(self.catalog_width(window).as_f32() - listing_space())
@@ -175,33 +255,125 @@ impl TapeRoot {
     }
 
     /// Chooses between the panel beside the listing and the full view, once
-    /// per render, before anything reads the width.
+    /// per render, before anything reads the width. Without the side panel
+    /// setting, the panel is always in full view. It follows the stack, not
+    /// the detail: a page waiting for its detail already covers the listing
+    /// in full view.
     pub(crate) fn update_side_panel_layout(&mut self, window: &Window) {
-        self.side_panel.full_view = self
-            .side_panel_room(window)
-            .is_some_and(|room| is_full_view(self.side_panel.full_view, room));
+        self.side_panel.full_view = self.has_panel_pages()
+            && (!self.settings.side_panel
+                || self
+                    .side_panel_room(window)
+                    .is_some_and(|room| is_full_view(self.side_panel.full_view, room)));
     }
 
     /// The width of the panel beside the listing, if it is drawn there.
     pub(crate) fn side_panel_width(&self, window: &Window) -> Option<Pixels> {
-        if self.side_panel.full_view {
+        if self.side_panel.full_view || !self.has_side_panel() {
             return None;
         }
         let room = self.side_panel_room(window)?;
         Some(panel_width(room, self.preferred_side_panel_width()))
     }
 
-    /// The panel's item, drawn as `view`.
+    /// The panel's item: `compact` beside the listing (its controls float
+    /// over it, see `render_panel_controls`), else in full view under a bar,
+    /// which is there even while the top has no detail (loading, or failed
+    /// to load).
     pub(crate) fn render_side_panel_item(
         &self,
-        view: DetailView,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        match self.published_side_panel() {
-            Some(PanelViewModel::Album(album)) => self.render_album(album, view, cx),
-            Some(PanelViewModel::Artist(artist)) => self.render_artist(artist, view, cx),
-            None => div().into_any_element(),
+        let item = self.side_panel.drawn().map(|detail| {
+            let scroll = (self.side_panel.scrolls.get(&detail.entry))
+                .cloned()
+                .unwrap_or_default();
+            match &detail.item {
+                DetailViewModel::Album(album) => self.render_album(album, &scroll, compact, cx),
+                DetailViewModel::Artist(artist) => self.render_artist(artist, &scroll, compact, cx),
+            }
+        });
+        if compact {
+            return item.unwrap_or_else(|| div().into_any_element());
         }
+        v_flex()
+            .flex_1()
+            .overflow_hidden()
+            .child(self.render_panel_bar(cx))
+            .children(item)
+            .into_any_element()
+    }
+
+    /// The full view's bar: Back (the title of the item under the top, or
+    /// out of the panel) at the left, Close at the right.
+    fn render_panel_bar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = theme();
+        let label = match self.side_panel.under_title() {
+            Some(title) => format!("← {title}"),
+            None => "← Back".to_owned(),
+        };
+        let back = div()
+            .id("side-panel-back")
+            .min_w_0()
+            .truncate()
+            .cursor_pointer()
+            .text_sm()
+            .text_color(t.accent)
+            .hover(|style| style.text_color(theme().text_primary))
+            .child(label)
+            .on_click(cx.listener(|this, _, _, cx| this.panel_back(cx)));
+        h_flex()
+            .w_full()
+            .flex_none()
+            .h(px(36.))
+            .gap_2()
+            .px(HIT_WIDTH + px(12.))
+            .child(back)
+            .child(div().ml_auto().child(self.close_panel_button(cx)))
+            .into_any_element()
+    }
+
+    /// Back (when an item is under the top) and Close, together at the top
+    /// right of the panel beside the listing, so that the cover has the top
+    /// left corner.
+    fn render_panel_controls(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let back = (!self.side_panel.under_drawn().is_empty()).then(|| {
+            let tooltip = match self.side_panel.under_title() {
+                Some(title) => format!("Back to {title}"),
+                None => "Back".to_owned(),
+            };
+            div()
+                .id("side-panel-back-control")
+                .tooltip(Tooltip::builder(tooltip.into(), Vec::new()))
+                .child(ghost_icon_button(
+                    "side-panel-back",
+                    Icon::ChevronLeft,
+                    cx.listener(|this, _, _, cx| this.panel_back(cx)),
+                ))
+        });
+        h_flex()
+            .absolute()
+            .top(px(8.))
+            .right(px(8.))
+            .gap(px(2.))
+            .rounded_sm()
+            .bg(theme().bg_panel)
+            .children(back)
+            .child(self.close_panel_button(cx))
+            .into_any_element()
+    }
+
+    fn close_panel_button(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        div()
+            .id("side-panel-close-control")
+            .tooltip(Tooltip::builder("Close".into(), Vec::new()))
+            .child(ghost_icon_button(
+                "close-side-panel",
+                Icon::Close,
+                cx.listener(|this, _, _, cx| this.close_side_panel(cx)),
+            ))
+            .into_any_element()
     }
 
     pub(crate) fn render_side_panel(
@@ -210,19 +382,6 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let close = div()
-            .id("side-panel-close-control")
-            .absolute()
-            .top(px(8.))
-            .right(px(8.))
-            .rounded_sm()
-            .bg(t.bg_panel)
-            .tooltip(Tooltip::builder("Close side panel".into(), Vec::new()))
-            .child(ghost_icon_button(
-                "close-side-panel",
-                Icon::Close,
-                cx.listener(|this, _, _, cx| this.close_side_panel(cx)),
-            ));
         let resize_edge = div()
             .id("side-panel-resize")
             .absolute()
@@ -262,8 +421,8 @@ impl TapeRoot {
                     cx.notify();
                 }
             }))
-            .child(self.render_side_panel_item(DetailView::Panel, cx))
-            .child(close)
+            .child(self.render_side_panel_item(true, cx))
+            .child(self.render_panel_controls(cx))
             .child(resize_edge)
             .into_any_element()
     }

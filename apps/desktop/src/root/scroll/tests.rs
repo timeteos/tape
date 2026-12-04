@@ -1,9 +1,6 @@
 use super::*;
 use gpui::{point, px, size};
-use tape_app::{
-    AlbumViewModel, AlbumsViewModel, CatalogVersion, ListingMetadata, ListingWindow, TagSelection,
-    TracksViewModel, default_album_sort, default_track_sort,
-};
+use tape_app::{ListingMetadata, ListingWindow, TagSelection, TracksViewModel, default_track_sort};
 use tape_core::TagId;
 
 fn at(y: f32) -> Point<Pixels> {
@@ -29,39 +26,6 @@ fn tracks(tags: Option<&[&str]>, local_only: bool) -> CatalogViewModel {
         },
         sort,
     })
-}
-
-fn albums(local_only: bool) -> CatalogViewModel {
-    let sort = default_album_sort();
-    CatalogViewModel::Albums(AlbumsViewModel {
-        window: ListingWindow {
-            metadata: ListingMetadata {
-                request: RequestType::FullLibrary(GroupBy::Album),
-                local_only,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-        sort,
-        ..Default::default()
-    })
-}
-
-fn album_page() -> CatalogViewModel {
-    CatalogViewModel::Album {
-        version: CatalogVersion::default(),
-        album: AlbumViewModel {
-            id: AlbumId::from("album"),
-            name: String::new(),
-            artist_name: String::new(),
-            year: None,
-            artwork_path: None,
-            cover: None,
-            files: Default::default(),
-            tracks: Vec::new(),
-            discs: Vec::new(),
-        },
-    }
 }
 
 fn list_geometry(row_height: f32) -> ScrollGeometry {
@@ -150,24 +114,6 @@ fn another_listing_key_goes_to_the_top_and_new_rows_stay() {
 }
 
 #[test]
-fn a_page_leaves_the_listing_where_it_was() {
-    let mut scroll = ListingScroll::default();
-    let geometry = grid_geometry(4, 240., 12.);
-    scroll.show(&albums(false));
-    sync_grid(&scroll.albums, 0., geometry, 200, 600.);
-    sync_grid(&scroll.albums, -300., geometry, 200, 600.);
-
-    scroll.show(&album_page());
-    assert_eq!(scroll.page.offset(), at(0.));
-
-    scroll.show(&albums(false));
-    assert_eq!(
-        sync_grid(&scroll.albums, -300., geometry, 200, 600.),
-        px(-300.)
-    );
-}
-
-#[test]
 fn a_dormant_position_under_another_listing_key_is_dropped() {
     let mut scroll = ListingScroll::default();
     let geometry = list_geometry(40.);
@@ -191,8 +137,6 @@ fn show_says_whether_the_rows_shown_changed() {
     assert!(!scroll.show(&library));
     assert!(scroll.show(&tracks(None, true)));
     assert!(scroll.show(&tracks(Some(&["1"]), true)));
-    assert!(scroll.show(&album_page()));
-    assert!(!scroll.show(&album_page()));
 }
 
 #[test]

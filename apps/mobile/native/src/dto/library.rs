@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use tape_app::{
     AlbumRowViewModel, AlbumViewModel, ArtistRowViewModel, ArtistViewModel, CatalogVersion,
-    CatalogViewModel, CollectionAvailability, CollectionState, DevicePlatform, FileStatus,
+    CatalogViewModel, CollectionAvailability, CollectionState, DevicePlatform, FileStatus, GroupBy,
     LibraryInfoViewModel, ListingRail, Repeat, RequestType, SortValue, StatusViewModel,
     TrackRowViewModel, TracklistVersion, TracklistViewModel,
 };
@@ -17,6 +17,26 @@ pub enum LibraryGroupByDto {
     Track,
     Album,
     Artist,
+}
+
+impl From<LibraryGroupByDto> for GroupBy {
+    fn from(value: LibraryGroupByDto) -> Self {
+        match value {
+            LibraryGroupByDto::Track => Self::Track,
+            LibraryGroupByDto::Album => Self::Album,
+            LibraryGroupByDto::Artist => Self::Artist,
+        }
+    }
+}
+
+impl From<GroupBy> for LibraryGroupByDto {
+    fn from(value: GroupBy) -> Self {
+        match value {
+            GroupBy::Track => Self::Track,
+            GroupBy::Album => Self::Album,
+            GroupBy::Artist => Self::Artist,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,13 +58,10 @@ pub struct LibraryHeaderDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum LibraryDataDto {
-    Error { title: String, message: String },
     Home(HomeDto),
     Track(TrackDataDto),
     Album(AlbumDataDto),
-    AlbumDetail(AlbumDetailDto),
     Artist(ArtistDataDto),
-    ArtistDetail(ArtistDetailDto),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,13 +69,12 @@ pub enum LibraryDataDto {
 pub struct LibraryViewDto {
     pub version: CatalogVersion,
     /// Canonical scroll-restoration key for listings (view, full sort spec,
-    /// and `local_only`), absent on Home and detail pages.
+    /// and `local_only`), absent on Home.
     pub scroll_key: Option<String>,
     pub header: LibraryHeaderDto,
     /// The tag selection the listing was read under. It can differ for a
     /// moment from `TagsDto`'s, which is patched separately.
     pub listing_tags: Option<Vec<String>>,
-    pub selected_track_id: Option<String>,
     pub local_only: bool,
     pub data: LibraryDataDto,
 }
@@ -270,8 +286,10 @@ pub struct AlbumDataDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumDetailDto {
-    pub album_id: Option<String>,
-    pub album: Option<AlbumRowDto>,
+    pub album_id: String,
+    pub album: AlbumRowDto,
+    /// The album's artist, where it has one: its credit opens their page.
+    pub artist_id: Option<String>,
     pub year: Option<u32>,
     /// The tracks' length together, as "1 h 13 min" or "42 min".
     pub length_label: String,
@@ -315,8 +333,8 @@ pub struct ArtistSectionDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistDetailDto {
-    pub artist_id: Option<String>,
-    pub artist: Option<ArtistRowDto>,
+    pub artist_id: String,
+    pub artist: ArtistRowDto,
     pub sections: ArtistSectionDto,
 }
 
@@ -686,9 +704,7 @@ fn listing_scroll_key(value: &CatalogViewModel) -> Option<String> {
             format!("albums|{local}|{sort}")
         }
         CatalogViewModel::Artists(_) => format!("artists|{local}"),
-        CatalogViewModel::Home(_)
-        | CatalogViewModel::Album { .. }
-        | CatalogViewModel::Artist { .. } => return None,
+        CatalogViewModel::Home(_) => return None,
     })
 }
 
@@ -711,7 +727,6 @@ impl LibraryViewDto {
             scroll_key,
             header,
             listing_tags,
-            selected_track_id: None,
             local_only,
             data: value.try_into()?,
         })
@@ -726,9 +741,7 @@ impl TryFrom<CatalogViewModel> for LibraryDataDto {
             CatalogViewModel::Home(value) => Self::Home(value.into()),
             CatalogViewModel::Tracks(value) => Self::Track(value.try_into()?),
             CatalogViewModel::Albums(value) => Self::Album(value.try_into()?),
-            CatalogViewModel::Album { album, .. } => Self::AlbumDetail(album.try_into()?),
             CatalogViewModel::Artists(value) => Self::Artist(value.try_into()?),
-            CatalogViewModel::Artist { artist, .. } => Self::ArtistDetail(artist.try_into()?),
         })
     }
 }
@@ -872,13 +885,15 @@ impl TryFrom<AlbumViewModel> for AlbumDetailDto {
 
     fn try_from(value: AlbumViewModel) -> MobileBridgeResult<Self> {
         let year = value.year;
+        let artist_id = value.artist_id.clone().map(|id| id.0);
         let length_ms = (value.tracks.iter())
             .filter_map(|track| track.duration_ms)
             .sum();
         let (album, tracks) = album_and_tracks(value);
         Ok(Self {
-            album_id: Some(album.album_id.clone()),
-            album: Some(album),
+            album_id: album.album_id.clone(),
+            album,
+            artist_id,
             year,
             length_label: length_label(length_ms),
             tracks,
@@ -960,8 +975,8 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
             .collect();
 
         Ok(Self {
-            artist_id: Some(value.id.0),
-            artist: Some(artist),
+            artist_id: artist.artist_id.clone(),
+            artist,
             sections: ArtistSectionDto {
                 albums,
                 loose_tracks: Vec::new(),
@@ -1067,8 +1082,8 @@ fn catalog_group(value: &CatalogViewModel) -> Option<LibraryGroupByDto> {
     Some(match value {
         CatalogViewModel::Home(_) => return None,
         CatalogViewModel::Tracks(_) => LibraryGroupByDto::Track,
-        CatalogViewModel::Albums(_) | CatalogViewModel::Album { .. } => LibraryGroupByDto::Album,
-        CatalogViewModel::Artists(_) | CatalogViewModel::Artist { .. } => LibraryGroupByDto::Artist,
+        CatalogViewModel::Albums(_) => LibraryGroupByDto::Album,
+        CatalogViewModel::Artists(_) => LibraryGroupByDto::Artist,
     })
 }
 

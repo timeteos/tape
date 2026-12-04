@@ -6,9 +6,9 @@ use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, CursorStyle, FocusHandle, Focusable, HitboxBehavior, MouseButton, Pixels,
-    Render, ResizeEdge, Subscription, Task, Tiling, UniformListScrollHandle, Window, canvas, div,
-    point, px, relative, transparent_black,
+    App, Bounds, Context, CursorStyle, FocusHandle, Focusable, HitboxBehavior, MouseButton,
+    NavigationDirection, Pixels, Render, ResizeEdge, Subscription, Task, Tiling,
+    UniformListScrollHandle, Window, canvas, div, point, px, relative, transparent_black,
 };
 use tape_app::{
     AppCommand, CatalogViewModel, CollectionFiles, CommandSender, DeviceSettings, DownloadPlan,
@@ -219,7 +219,10 @@ pub(crate) struct TrackContextMenuContext {
     pub(crate) track_id: TrackId,
     pub(crate) row_page: Option<Page>,
     pub(crate) album_id: Option<AlbumId>,
+    /// The names the pages opened from the menu are given until they load.
+    pub(crate) album_name: String,
     pub(crate) artist_id: Option<ArtistId>,
+    pub(crate) artist_name: String,
     pub(crate) track_title: String,
     /// What downloading and removing act on: the selection, if the row is
     /// in it, else the track.
@@ -239,6 +242,8 @@ pub(crate) struct CollectionContextMenu {
     pub(crate) collections: Collections,
     /// How a title names them: `"Title"`, `3 albums`.
     pub(crate) name: String,
+    /// The name of the one album or artist, as it is; none for a selection.
+    pub(crate) title: Option<String>,
     /// The files of the one album or artist; none for a selection, whose
     /// rows may not all be loaded.
     pub(crate) files: Option<CollectionFiles>,
@@ -543,6 +548,17 @@ impl Render for TapeRoot {
             .map(|this| frame_overlay_actions(this, cx))
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_move(cx.listener(Self::handle_global_mouse_move))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, _, cx| {
+                    if this.app_mode == TapeMode::App
+                        && this.overlays.is_empty()
+                        && this.has_panel_pages()
+                    {
+                        this.panel_back(cx);
+                    }
+                }),
+            )
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_global_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::handle_global_mouse_up))
             .size_full()

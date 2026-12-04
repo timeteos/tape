@@ -5,7 +5,7 @@ import { act } from "@/src/components/Downloads";
 import { tapeMobileClient } from "@/src/tape/client";
 import type { PlayerDto } from "@/src/tape/types";
 import { CatalogMenu, menuAt, type MenuTarget } from "./CatalogMenu";
-import type { CatalogPageTarget } from "@/src/navigation/routes";
+import type { OpenPage } from "@/src/navigation/routes";
 import Fade from "./Fade";
 import SharedIcon from "./SharedIcon";
 import OutputButton from "./OutputButton";
@@ -29,7 +29,7 @@ export default function Transport({
   player: PlayerDto;
   onTracklist: () => void;
   tracklistShown: boolean;
-  onOpenPage: (page: CatalogPageTarget) => void;
+  onOpenPage: OpenPage;
 }) {
   const colors = useColors();
   const styles = useStyles();

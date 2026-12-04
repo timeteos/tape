@@ -379,7 +379,7 @@ impl Catalog {
             .into_iter()
             .collect();
         let tracks = self
-            .tracks(TrackQuery::new().filter(TrackFilter::Ids(ids.clone())))
+            .tracks(TrackQuery::new().filter(TrackFilter::Ids(ids)))
             .await?;
         let tracks: HashMap<_, _> = tracks.into_iter().map(|t| (t.id.clone(), t)).collect();
         for edit in &edits {
@@ -411,21 +411,6 @@ impl Catalog {
         if !kinds.is_empty() {
             self.write_locked(&mut author, Timestamp(now_ms()), kinds)
                 .await?;
-        }
-        let query = query_sql::tracks_where(
-            "SELECT tracks.id, tracks.album_id FROM tracks",
-            &TrackFilter::Ids(ids),
-            &[],
-        )?;
-        let mut rows = self
-            .inner
-            .readers
-            .query(&query.sql, params_from_iter(query.params))
-            .await?;
-        while let Some(row) = rows.next().await? {
-            result
-                .albums
-                .push((TrackId(row.get(0)?), AlbumId(row.get(1)?)));
         }
         Ok(result)
     }
@@ -1716,7 +1701,7 @@ impl Catalog {
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<Vec<Album>, CatalogError> {
-        let mut sql = String::from("SELECT id, title, artist_id, year FROM albums");
+        let mut sql = String::from("SELECT id, title, artist_id, artist, year FROM albums");
         let mut values = Vec::new();
         if let Some(id) = id {
             sql.push_str(" WHERE id = ?");
@@ -1735,7 +1720,8 @@ impl Catalog {
                 id: AlbumId(row.get(0)?),
                 title: row.get(1)?,
                 artist_id: option_id(row.get::<Option<String>>(2)?),
-                year: row.get::<Option<i64>>(3)?.map(|year| year as i32),
+                artist: row.get::<Option<String>>(3)?.unwrap_or_default(),
+                year: row.get::<Option<i64>>(4)?.map(|year| year as i32),
                 cover_art: None,
             });
         }

@@ -4,8 +4,8 @@ use tape_app::{AppView, JoiningViewModel, NotificationPreferences, StateView, St
 use crate::{
     MobileBridgeResult,
     dto::{
-        DownloadsDto, LibraryInfoDto, LibraryViewDto, PlayerDto, SearchDto, StatusDto, TagsDto,
-        TrackTagsDto, TracklistDto,
+        DetailDto, DownloadsDto, LibraryInfoDto, LibraryViewDto, NavigationDto, PlayerDto,
+        SearchDto, StatusDto, TagsDto, TrackTagsDto, TracklistDto,
     },
 };
 
@@ -156,6 +156,10 @@ pub struct AppDto {
     pub rail_side: RailSideDto,
     pub player: Option<PlayerDto>,
     pub library: LibraryViewDto,
+    /// Every stack of pages and the one shown (ADR 0016).
+    pub navigation: NavigationDto,
+    /// The album or artist on top of the stack shown, once loaded.
+    pub detail: Option<DetailDto>,
     pub tracklist: TracklistDto,
     pub search: SearchDto,
     pub tags: TagsDto,
@@ -230,6 +234,8 @@ impl TryFrom<AppView> for AppDto {
             rail_side: settings.rail_side.into(),
             player: value.player.view.map(PlayerDto::from),
             library: LibraryViewDto::new(value.catalog.view, value.tags.view.local_only)?,
+            navigation: value.navigation.view.into(),
+            detail: value.detail.view.map(DetailDto::try_from).transpose()?,
             tracklist: value.tracklist.view.try_into()?,
             search: value.search_palette.view.into(),
             tags: TagsDto::new(

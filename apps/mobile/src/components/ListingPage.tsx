@@ -10,8 +10,7 @@ import { Text } from "./Text";
 import { makeStyles } from "./theme";
 
 import { usePageCovered, usePageReady } from "@/src/navigation/PageStack";
-import { GROUP_LABELS, type Group } from "@/src/navigation/routes";
-import { open } from "@/src/navigation/store";
+import { GROUP_LABELS, type Group, type OpenPage } from "@/src/navigation/routes";
 import { tapeMobileClient } from "@/src/tape/client";
 import type { TrackRowDto } from "@/src/tape/types";
 import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
@@ -26,10 +25,13 @@ export default function ListingPage({
   group,
   backLabel,
   onBack,
+  onOpen,
 }: {
   group: Group;
   backLabel: string;
   onBack: () => void;
+  /** Opens a page on this page's tab. */
+  onOpen: OpenPage;
 }) {
   const styles = useStyles();
   const app = useApp();
@@ -44,12 +46,11 @@ export default function ListingPage({
 
   const library = app?.library;
   const data = library?.data;
-  // The listing itself: Home, a tag's tracks and detail pages can still be in the snapshot.
+  // The listing itself: Home and a tag's tracks can still be in the snapshot.
   const listing = library?.listingTags === null && data?.kind === group ? data : null;
-  const { kept, live } = useKeptListing(group, listing, library, app != null && actionError == null);
-  const error = actionError ?? app?.status.lastError ?? null;
+  const { kept, live } = useKeptListing(group, listing, library, app != null);
   // The listing slides in once its rows are there.
-  usePageReady(kept != null || error != null);
+  usePageReady(kept != null);
 
   return (
     <View style={styles.screen}>
@@ -86,24 +87,19 @@ export default function ListingPage({
           currentTrackId={app?.player?.trackId ?? null}
           onPlay={(track: TrackRowDto) => runAction(() => tapeMobileClient.playTrack(track.id))}
           runAction={runAction}
-          onOpen={open}
+          onOpen={onOpen}
           onMenu={setMenu}
         />
-      ) : error != null ? (
-        <View style={styles.centered}>
-          <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
-        </View>
       ) : (
         <CatalogLoading />
       )}
-      {kept != null && error != null ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-      <CatalogMenu target={menu} onOpen={open} onClose={() => setMenu(null)} />
+      {actionError != null ? <Text accessibilityRole="alert" style={styles.error}>{actionError}</Text> : null}
+      <CatalogMenu target={menu} onOpen={onOpen} onClose={() => setMenu(null)} />
     </View>
   );
 }
 
 const useStyles = makeStyles((colors) => ({
   screen: { ...StyleSheet.absoluteFill, backgroundColor: colors.background },
-  centered: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
   error: { color: colors.error, fontSize: 12, padding: 10 },
 }));
