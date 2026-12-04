@@ -2,6 +2,7 @@ package expo.modules.tapemobilebridge
 
 import android.content.Context
 import android.provider.Settings
+import android.system.Os
 import expo.modules.kotlin.AppContext
 import uniffi.tapemobile.WidgetPlayerDto
 import uniffi.tapemobile.WidgetPlayerObserver
@@ -43,6 +44,8 @@ object TapeMobileRuntime {
         if (!cacheDir.exists() && !cacheDir.mkdirs()) {
             throw IllegalStateException("Could not create Tape cache directory: ${cacheDir.absolutePath}")
         }
+        // Turso's disk spill files use the standard temporary directory.
+        Os.setenv("TMPDIR", cacheDir.absolutePath, true)
 
         val androidId = Settings.Secure.getString(app.contentResolver, Settings.Secure.ANDROID_ID)
         val deviceId = "android-${androidId ?: "unknown"}"
