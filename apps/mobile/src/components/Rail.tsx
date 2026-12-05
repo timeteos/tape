@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { Text } from "./Text";
 import {
@@ -71,7 +71,7 @@ function magnification(distance: number) {
  * and goes sideways belongs to the pager (or the system's back gesture), and
  * moves nothing here.
  */
-export default function Rail({
+export default memo(function Rail({
   rail,
   side,
   total,
@@ -133,7 +133,8 @@ export default function Rail({
   useAnimatedReaction(
     () => placeOf(scrollY.get()),
     (next) => {
-      if (!held.get()) place.set(next);
+      const previous = place.get();
+      if (!held.get() && (next.top !== previous.top || next.length !== previous.length)) place.set(next);
     },
   );
 
@@ -320,7 +321,7 @@ export default function Rail({
       )}
     </View>
   );
-}
+});
 
 /** The ticks that can grow: those within `SPREAD` of the one nearest the finger. */
 const MAGNIFIED = Array.from({ length: 2 * SPREAD + 1 }, (_, i) => i - SPREAD);

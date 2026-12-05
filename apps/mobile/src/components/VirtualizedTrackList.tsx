@@ -3,17 +3,20 @@ import React, {
   useCallback,
   useContext,
   useMemo,
+  useState,
 } from "react";
-import { Image, Pressable, StyleSheet, View, type GestureResponderEvent } from "react-native";
-import { Image as ScrubImage } from "expo-image";
+import { Platform, Pressable, StyleSheet, View } from "react-native";
+import { Image } from "expo-image";
 import { Text } from "./Text";
 import { TrackSwipe } from "./SwipeRow";
 import SharedIcon from "./SharedIcon";
 import type { SharedValue } from "react-native-reanimated";
 import type { ScrollMemory } from "./scrollMemory";
+import type { MenuPress } from "./CatalogMenu";
+import TrackPages, { type TrackTouch } from "./TrackPages";
 import CatalogViewport from "./CatalogViewport";
 import { railPadding, RAIL_WIDTH } from "./Rail";
-import { act, fileLabel, TrackFileIcon } from "@/src/components/Downloads";
+import { act, fileLabel, fileMark, TrackFileIcon } from "@/src/components/Downloads";
 import { pressFile } from "@/src/tape/downloads";
 import { imageUri, useRailSide } from "@/src/tape/useAppSnapshot";
 import type { RailRowDto, RailSideDto, TrackDataDto, TrackRowDto } from "@/src/tape/types";
@@ -23,6 +26,11 @@ import { RemoveButton, useRemoval } from "./TagEdit";
 
 const TRACK_ROW_HEIGHT = 64;
 
+function pressTrack(track: TrackRowDto, onPlay: (track: TrackRowDto) => void) {
+  if (track.file === "local") onPlay(track);
+  else act(() => pressFile(track));
+}
+
 type VirtualizedTrackListProps = {
   trackData: TrackDataDto;
   /** Whether only what is on this phone is listed: it changes the empty text, and the core starts the listing anew. */
@@ -30,7 +38,7 @@ type VirtualizedTrackListProps = {
   currentTrackId: string | null;
   onPlay: (track: TrackRowDto) => void;
   /** A long press: the track's menu opens where it was. */
-  onLongPress: (track: TrackRowDto, event: GestureResponderEvent) => void;
+  onLongPress: (track: TrackRowDto, event: MenuPress) => void;
   /** Under the rows: what an edited tag adds. */
   footer?: React.ReactElement | null;
   /** A new value scrolls the list to its top: a tag's edit starts with its fields in sight. */
@@ -48,7 +56,7 @@ type VirtualizedTrackListProps = {
 // --- Track list context: the rows' actions (stable callbacks) ---
 type TrackListContextValue = {
   onPlay: (track: TrackRowDto) => void;
-  onLongPress: (track: TrackRowDto, event: GestureResponderEvent) => void;
+  onLongPress: (track: TrackRowDto, event: MenuPress) => void;
 };
 
 const TrackListContext = createContext<TrackListContextValue | null>(null);
@@ -69,23 +77,27 @@ const PlaceholderRow = React.memo<{ index: number }>(({ index }) => {
 PlaceholderRow.displayName = "PlaceholderRow";
 
 // --- ScrubTrackRow: what a rail drag shows, its props changing in place ---
-const ScrubTrackRow = React.memo<{ track: RailRowDto | undefined; index: number; railSide: RailSideDto }>(
-  ({ track, index, railSide }) => {
+const ScrubTrackRow = React.memo<{ track: RailRowDto | undefined; index: number; railSide: RailSideDto; live?: TrackRowDto }>(
+  ({ track, index, railSide, live }) => {
     const styles = useStyles();
     if (track === undefined) return <PlaceholderRow index={index} />;
+    const status = <View style={styles.fileIcon}>{live ? <TrackFileIcon track={live} />
+      : <Text style={styles.trackSubtitle}>{track.file && fileMark[track.file]}</Text>}</View>;
     return (
-      <View style={[styles.trackRow, styles.scrubRow, railPadding[railSide]]}>
+      <View style={[styles.trackRow, railPadding[railSide]]}>
+        {railSide === "right" && status}
         <View style={styles.rowBody}>
           <View style={styles.artwork}>
-            <ScrubImage
+            <Image
               source={track.artworkPath ? { uri: imageUri(track.artworkPath) } : null}
-              recyclingKey={String(track.index)}
+              cachePolicy="memory-disk"
+              recyclingKey={track.artworkPath ?? undefined}
               transition={0}
               style={styles.artworkImage}
             />
           </View>
           <View style={styles.trackInfo}>
-            <Text style={[styles.trackTitle, track.remote && styles.remoteText]} numberOfLines={1}>
+            <Text style={[styles.trackTitle, track.file !== "local" && styles.remoteText]} numberOfLines={1}>
               {track.title || "Unknown Title"}
             </Text>
             <Text style={styles.trackSubtitle} numberOfLines={1}>
@@ -94,6 +106,7 @@ const ScrubTrackRow = React.memo<{ track: RailRowDto | undefined; index: number;
           </View>
           <Text style={styles.trackDuration}>{track.detail}</Text>
         </View>
+        {railSide === "left" && status}
       </View>
     );
   },
@@ -108,6 +121,9 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
     const ctx = useContext(TrackListContext)!;
     const picking = usePicking();
     const removal = useRemoval();
+    const nativePage = Platform.OS === "android" && picking == null && removal == null;
+    const [displayedCover, setDisplayedCover] = useState<string | null>(null);
+    const coverReady = nativePage && track.artworkPath != null ? () => setDisplayedCover(track.artworkPath) : undefined;
     const removed = removal?.removed.has(track.id) ?? false;
     const local = track.file === "local";
     const pick = trackPick(track);
@@ -119,7 +135,7 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
       </View>
     );
 
-    return (
+    const row = (
       <TrackSwipe trackId={track.id} enabled={picking == null && removal == null && local}>
       <Pressable
         style={[styles.trackRow, railPadding[railSide], current && styles.trackRowCurrent]}
@@ -131,7 +147,7 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
           : `${track.title}. ${local ? "Play" : fileLabel(track)}`}
         onPress={() => picking != null ? picking.toggle(pick)
           : removal != null ? removal.toggle(track.id)
-          : local ? ctx.onPlay(track) : act(() => pressFile(track))}
+          : pressTrack(track, ctx.onPlay)}
         onLongPress={picking != null || removal != null ? undefined : (event) => ctx.onLongPress(track, event)}
       >
         {railSide === "right" && fileSlot}
@@ -146,9 +162,16 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
         ) : null}
         <View style={[styles.rowBody, removed && styles.removed]}>
         <View style={styles.artwork}>
-          {track.artworkPath ? (
-            <Image source={{ uri: imageUri(track.artworkPath) }} style={styles.artworkImage} />
-          ) : null}
+          {/* As the rail's rows show it: no fade, so a cover they loaded shows at once. */}
+          <Image
+            source={track.artworkPath ? { uri: imageUri(track.artworkPath) } : null}
+            onDisplay={coverReady}
+            onError={coverReady}
+            cachePolicy="memory-disk"
+            recyclingKey={track.artworkPath ?? undefined}
+            transition={0}
+            style={styles.artworkImage}
+          />
           {current ? (
             <View style={styles.artworkOverlay}>
               <SharedIcon name="pause" size={16} color={colors.accent} />
@@ -179,6 +202,10 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
       </Pressable>
       </TrackSwipe>
     );
+    if (!nativePage) return row;
+    // Keep the native page visible while the interactive row decodes its cover.
+    return <View style={[styles.rowBacking, track.artworkPath !== null && displayedCover !== track.artworkPath && styles.awaitingCover]}>{row}</View>;
+
   },
   (prev, next) =>
     prev.current === next.current &&
@@ -228,6 +255,15 @@ function VirtualizedTrackList({
 }: VirtualizedTrackListProps) {
   const styles = useStyles();
   const railSide = useRailSide();
+  const picking = usePicking();
+  const removal = useRemoval();
+  const showTrackPages = Platform.OS === "android" && picking == null && removal == null;
+  const handleTrackTouch = useCallback(({ nativeEvent }: TrackTouch) => {
+    const track = trackData.rows.find(row => row.id === nativeEvent.id);
+    if (!track) return;
+    if (nativeEvent.longPress) onLongPress(track, { nativeEvent });
+    else pressTrack(track, onPlay);
+  }, [trackData.rows, onLongPress, onPlay]);
   const contextValue = useMemo(() => ({ onPlay, onLongPress }), [onPlay, onLongPress]);
   const renderRow = useCallback((track: TrackRowDto | undefined, index: number) => (
     track === undefined ? <PlaceholderRow index={index} /> :
@@ -237,6 +273,10 @@ function VirtualizedTrackList({
     <ScrubTrackRow track={track} index={index} railSide={railSide} />
   ), [railSide]);
 
+  const renderSettledScrubRow = useCallback((track: RailRowDto | undefined, index: number) => (
+    <ScrubTrackRow track={track} index={index} railSide={railSide} live={trackData.rows[index - trackData.visibleStart]} />
+  ), [railSide, trackData.rows, trackData.visibleStart]);
+
   return (
     <TrackListContext.Provider value={contextValue}>
       <CatalogViewport
@@ -245,8 +285,11 @@ function VirtualizedTrackList({
         window={trackData}
         rail={trackData.rail}
         renderRow={renderRow}
+        backdrop={showTrackPages ? (
+          <TrackPages statusOnLeft={railSide === "right"} data={trackData} rowHeight={TRACK_ROW_HEIGHT} currentId={currentTrackId} onTrackTouch={handleTrackTouch} />
+        ) : undefined}
         renderScrubRow={renderScrubRow}
-        rowKey={(track) => track.id}
+        renderSettledScrubRow={renderSettledScrubRow}
         rowHeight={TRACK_ROW_HEIGHT}
         scrollKey={scrollKey}
         scrollMemory={scrollMemory}
@@ -270,8 +313,8 @@ const useStyles = makeStyles((colors) => ({
     height: TRACK_ROW_HEIGHT,
   },
   placeholderRow: { paddingHorizontal: RAIL_WIDTH },
-  // The file icon's room, on the side away from the rail.
-  scrubRow: { paddingHorizontal: RAIL_WIDTH },
+  rowBacking: { backgroundColor: colors.background },
+  awaitingCover: { opacity: 0 },
   trackRowCurrent: { backgroundColor: colors.accentTint },
   artwork: {
     width: 44,

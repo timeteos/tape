@@ -68,7 +68,6 @@ export default function ArtistsList({
       window={artists}
       rail={artists.rail}
       rowHeight={ARTIST_HEIGHT}
-      rowKey={(artist) => artist.artistId}
       scrollKey={scrollKey}
       scrollMemory={scrollMemory}
       scrollY={scrollY}

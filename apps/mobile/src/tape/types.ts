@@ -149,8 +149,8 @@ export type RailRowDto = {
   /** A track's duration. */
   detail: string | null;
   artworkPath: string | null;
-  /** A track whose file is not on this phone: drawn muted. */
-  remote: boolean;
+  /** Last known file status for a track; collections have none. */
+  file: FileStatusDto | null;
 };
 
 export type TrackDataDto = {

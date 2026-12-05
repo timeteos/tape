@@ -3,6 +3,7 @@ import { View, type LayoutChangeEvent } from "react-native";
 import Animated, {
   useAnimatedScrollHandler,
   useAnimatedStyle,
+  useDerivedValue,
   type SharedValue,
 } from "react-native-reanimated";
 import { makeStyles } from "./theme";
@@ -17,8 +18,9 @@ export function CollapsingCatalogTop({
   children: ReactNode;
 }) {
   const styles = useStyles();
+  const hiddenHeight = useDerivedValue(() => Math.min(Math.max(offset.get(), 0), height));
   const style = useAnimatedStyle(() => ({
-    transform: [{ translateY: -Math.min(Math.max(offset.get(), 0), height) }],
+    transform: [{ translateY: -hiddenHeight.get() }],
   }));
   const measure = (event: LayoutChangeEvent) => onHeight(Math.ceil(event.nativeEvent.layout.height));
   return (

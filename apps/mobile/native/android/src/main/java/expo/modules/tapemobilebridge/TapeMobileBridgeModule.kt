@@ -23,6 +23,12 @@ class TapeMobileBridgeModule : Module() {
     override fun definition() = ModuleDefinition {
         Name("TapeMobileBridge")
 
+        View(TrackPage::class) {
+            Events("onTrackTouch")
+            Prop("labels") { view: TrackPage, value: List<TrackLabel> -> view.labels = value }
+            Prop("palette") { view: TrackPage, value: TrackPageColors -> view.palette = value }
+        }
+
         Events("onSnapshotChanged")
 
         OnStartObserving {

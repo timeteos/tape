@@ -53,7 +53,7 @@ const AlbumTile = React.memo(function AlbumTile({
     >
       <View>
         {artworkPath ? (
-          <Image source={{ uri: imageUri(artworkPath) }} transition={120} style={styles.cover} />
+          <Image source={{ uri: imageUri(artworkPath) }} transition={0} style={styles.cover} />
         ) : (
           <View style={styles.cover}>
             <SharedIcon name="waveform" size={28} color={colors.faint} />

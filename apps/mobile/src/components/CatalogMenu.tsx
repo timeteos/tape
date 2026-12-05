@@ -52,8 +52,10 @@ export type MenuSubject =
  */
 export type MenuTarget = { subject: MenuSubject; x: number; y: number; start?: "tags" };
 
+export type MenuPress = { nativeEvent: Pick<GestureResponderEvent["nativeEvent"], "pageX" | "pageY"> };
+
 /** The menu target of a long press on `subject`. */
-export function menuAt(subject: MenuSubject, event: GestureResponderEvent): MenuTarget {
+export function menuAt(subject: MenuSubject, event: MenuPress): MenuTarget {
   return { subject, x: event.nativeEvent.pageX, y: event.nativeEvent.pageY };
 }
 
