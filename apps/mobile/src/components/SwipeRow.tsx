@@ -14,7 +14,6 @@ import Animated, {
 import { scheduleOnRN } from "react-native-worklets";
 
 import { act } from "./Downloads";
-import { BACK_EDGE } from "@/src/navigation/PageStack";
 import SharedIcon, { type SharedIconName } from "./SharedIcon";
 import { tapeMobileClient } from "@/src/tape/client";
 import { useQueueState } from "@/src/tape/useAppSnapshot";
@@ -71,8 +70,8 @@ export function closeSwipedRow(list: string) {
  * To the left it uncovers Remove (`onRemove`): let go past half of it, it
  * stays; past `REMOVE_RATIO` the row slides out and is removed.
  *
- * Only a drag that starts on the row, off the screen's left edge, moves it:
- * the page's swipe back starts there. `resetKey` names what the row shows; a list that
+ * A drag that starts on the row moves it, and the page's swipe back does not
+ * take it (the row activates sooner). `resetKey` names what the row shows; a list that
  * reuses the row for another one, or new actions, put it back in place, and
  * what the swipe of the one before asked is dropped.
  */
@@ -207,7 +206,7 @@ export default function SwipeRow({
   }, [shape, shown, x, past, stretch, closed]);
 
   // Always on: with nothing to uncover the row stays, but a sideways drag is
-  // never a tap on it. A drag from the screen's left edge is the page's swipe back.
+  // never a tap on it.
   // Gone: it is no longer the open row, and what its last swipe asked is dropped.
   useEffect(
     () => () => {
@@ -218,7 +217,6 @@ export default function SwipeRow({
   );
 
   const gesture = usePanGesture({
-    hitSlop: { left: -BACK_EDGE },
     activeOffsetX: [-10, 10],
     failOffsetY: [-12, 12],
     onActivate: () => {

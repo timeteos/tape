@@ -40,8 +40,6 @@ const BACK_RATIO = 0.33;
 const BACK_VELOCITY = 600;
 /** Critically damped & clamped spring when a back-swipe is released without closing. */
 const BACK_CANCEL_SPRING = { damping: 34, stiffness: 300, mass: 1, overshootClamping: true };
-/** The strip at the screen's left edge a swipe back starts on, as the system's. */
-export const BACK_EDGE = 24;
 
 const ROOT_KEY = "root";
 
@@ -88,7 +86,7 @@ export function usePageSwipeBack(enabled: boolean) {
  * entries: a push or a pop never remounts a screen under it. The page on top
  * comes in from the right once it has its content, while the one under it
  * moves a little to the left and darkens; closing does the opposite. A swipe
- * to the right from the screen's left edge takes the top page back with the
+ * to the right, anywhere on it, takes the top page back with the
  * finger: past a third of the width, or quick enough, it calls `onBack`.
  *
  * A page that closes stays drawn as it last was until it is out. When several
@@ -289,37 +287,27 @@ function StackLayer({
     [covered, layerKey, onReady, onSwipeBack],
   );
 
-  // The swipe started at the screen's left edge: it takes the page back.
-  const fromEdge = useSharedValue(false);
   const dragStart = useSharedValue(0);
   const back = () => onBack(layerKey);
   const swipe = usePanGesture({
     enabled: swipeBack,
-    // A vertical drag scrolls the page. A sideways one is the page's, so that
-    // it is never a tap on what is under the finger; it goes back only from
-    // the screen's left edge, as the system's does (a track's row takes the
-    // swipes that start on it, see `SwipeRow`).
+    // A vertical drag scrolls the page. A sideways one takes the page back from
+    // anywhere on it: a track's row takes the swipes that start on it first, as
+    // it activates sooner (see `SwipeRow`).
     activeOffsetX: [-16, 16],
     failOffsetY: [-12, 12],
-    onBegin: (event) => {
-      "worklet";
-      fromEdge.set(event.absoluteX < BACK_EDGE);
-    },
     onActivate: () => {
       "worklet";
-      if (!fromEdge.get()) return;
       dragging.set(true);
       cancelAnimation(pos);
       dragStart.set(Math.min(index, Math.max(index - 1, pos.get())));
     },
     onUpdate: (event) => {
       "worklet";
-      if (!fromEdge.get()) return;
       pos.set(Math.min(index, Math.max(index - 1, dragStart.get() - event.translationX / width)));
     },
     onDeactivate: (event) => {
       "worklet";
-      if (!fromEdge.get()) return;
       dragging.set(false);
       const goBack =
         !event.canceled &&

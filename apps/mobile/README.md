@@ -52,7 +52,7 @@ apps/mobile/
       routes.ts           # Tab, Route (album, artist, tag, listing), Entry, OpenPage: the core's types
       navigation.ts       # Reads the stacks from the snapshot (useStack); opener(stack), close, back, toRoot, setShown, showPicker, openFromPlayer send the core's commands, in order (a push with its stack's version), asking the leave guards first
       guards.ts           # The leave guards, by entry id (a tag being edited)
-      PageStack.tsx       # A root and its pages as flat siblings: slide in once ready, the one under moves aside and freezes, swipe back from the left edge
+      PageStack.tsx       # A root and its pages as flat siblings: slide in once ready, the one under moves aside and freezes, swipe back from anywhere on the page (a track's row takes its own swipes first)
       TabStack.tsx        # A tab's root and its stack; the system's Back and the tab's button
       RouteScreen.tsx     # The screen of a route: CatalogPage, TagPage or ListingPage
     components/
