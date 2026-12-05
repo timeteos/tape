@@ -59,7 +59,6 @@ export default function LibraryScreen() {
           window={{ visibleStart: 0, rows: tags }}
           columns={GRID_COLUMNS}
           rowHeight={tileWidth + CAPTION_HEIGHT + GRID_GAP}
-          rowKey={(tag) => tag.id}
           scrollKey="library-tags"
           scrollMemory={scrollMemory}
           scrollY={scrollY}

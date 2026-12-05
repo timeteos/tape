@@ -44,6 +44,7 @@ android {
 dependencies {
   implementation 'net.java.dev.jna:jna:5.19.1@aar'
   implementation project(':expo-modules-core')
+  implementation 'com.github.bumptech.glide:glide:5.0.5'
   // React's root view, to cancel the touch JavaScript holds.
   implementation 'com.facebook.react:react-android'
   implementation 'androidx.mediarouter:mediarouter:1.9.0'

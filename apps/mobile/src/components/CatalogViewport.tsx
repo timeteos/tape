@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useEffectEvent, useRef, useState, type ComponentRef, type ReactElement } from "react";
-import { StyleSheet, useWindowDimensions, View, type ScrollView, type StyleProp, type ViewStyle } from "react-native";
+import { memo, useCallback, useEffect, useLayoutEffect, useEffectEvent, useRef, useState, type ComponentRef, type ReactElement } from "react";
+import { StyleSheet, useWindowDimensions, View, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollView, type StyleProp, type ViewStyle } from "react-native";
 import Animated, { useAnimatedReaction, useSharedValue, type SharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import type { RailDto, RailRowDto } from "@/src/tape/types";
@@ -32,7 +32,6 @@ const BUFFER_LINES = 8;
 const INITIAL_BUFFER_LINES = 2;
 /** Header + player bar + tab bar chrome subtracted when estimating viewport before `onLayout`. */
 const ESTIMATED_CHROME = 200;
-
 function firstLineAt(offset: number, top: number, rowHeight: number) {
   "worklet";
   return Math.max(0, Math.floor((offset - top) / (LINE_STEP * rowHeight))) * LINE_STEP;
@@ -54,7 +53,8 @@ export default function CatalogViewport<Row>({
   rail,
   renderRow,
   renderScrubRow,
-  rowKey,
+  renderSettledScrubRow,
+  backdrop,
   rowHeight,
   columns = 1,
   topInset = 0,
@@ -74,9 +74,10 @@ export default function CatalogViewport<Row>({
   window: CatalogWindow<Row>;
   rail?: RailDto;
   renderRow: (row: Row | undefined, index: number) => ReactElement;
+  backdrop?: ReactElement;
   /** A row as a rail drag shows it: display only, no gestures, menus or subscriptions. */
   renderScrubRow?: (row: RailRowDto | undefined, index: number) => ReactElement;
-  rowKey: (row: Row) => string;
+  renderSettledScrubRow?: (row: RailRowDto | undefined, index: number) => ReactElement;
   rowHeight: number;
   columns?: number;
   topInset?: number;
@@ -113,7 +114,10 @@ export default function CatalogViewport<Row>({
   const [scrub, setScrub] = useState<Scrub | null>(null);
   // While a rail drag moves `scrollY` without the list, no line is mounted for it.
   const scrubbing = useSharedValue(false);
+
   const scrubFrame = useRef<number | null>(null);
+  // The line each slot showed when last drawn.
+  const [shownSlots, setShownSlots] = useState<readonly (number | null)[]>([]);
   // The overlay is mounted once the list is up and the JS thread idle, not
   // with the list's first rows.
   const [overlayMounted, setOverlayMounted] = useState(false);
@@ -164,18 +168,52 @@ export default function CatalogViewport<Row>({
   const estimatedViewport = viewport > 0 ? viewport : Math.max(rowHeight, windowHeight - ESTIMATED_CHROME);
   const visibleLines = Math.max(1, Math.ceil(estimatedViewport / rowHeight));
 
-  // A native fling only updates React when it crosses a group of lines.
-  useAnimatedReaction(
-    () => scrubbing.get() ? -1 : firstLineAt(scrollY.get(), contentTop, rowHeight),
-    (line, previous) => {
-      if (line >= 0 && line !== previous) scheduleOnRN(setFirstLine, line);
-    },
-  );
-
+  const hasBackdrop = backdrop != null;
   const reportRange = (first: number, last: number) => {
     const start = Math.max(0, Math.floor(first * columns / PAGE_SIZE) - 1);
     const end = Math.ceil(last * columns / PAGE_SIZE) + 1;
     onVisibleRangeChange?.(start * PAGE_SIZE, Math.min(total, end * PAGE_SIZE));
+  };
+  // The Android track backdrop already contains the loaded window. Only cross
+  // to JS to prefetch a page or bind the interactive rows where scrolling ends.
+  const prefetch = useRef((line: number) => {});
+  useLayoutEffect(() => {
+    prefetch.current = (line) => reportRange(line, line + visibleLines + LINE_STEP);
+  });
+  const requestPage = useCallback((line: number) => prefetch.current(line), []);
+  useAnimatedReaction(
+    () => {
+      if (scrubbing.get()) return -1;
+      const line = firstLineAt(scrollY.get(), contentTop, rowHeight);
+      return hasBackdrop ? Math.floor(line / (PAGE_SIZE / 2)) * (PAGE_SIZE / 2) : line;
+    },
+    (line, previous) => {
+      if (line < 0 || line === previous) return;
+      if (hasBackdrop) scheduleOnRN(requestPage, line);
+      else scheduleOnRN(setFirstLine, line);
+    },
+  );
+
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelSettle = useCallback(() => {
+    if (settleTimer.current != null) clearTimeout(settleTimer.current);
+    settleTimer.current = null;
+  }, []);
+  useEffect(() => cancelSettle, [cancelSettle]);
+  type ScrollEnd = NativeSyntheticEvent<NativeScrollEvent>;
+  const endDrag = (event: ScrollEnd) => {
+    scrollProps.onScrollEndDrag(event);
+    if (!hasBackdrop) return;
+    const line = firstLineAt(event.nativeEvent.contentOffset.y, contentTop, rowHeight);
+    cancelSettle();
+    settleTimer.current = setTimeout(() => setFirstLine(line), 60);
+  };
+  const endMomentum = (event: ScrollEnd) => {
+    scrollProps.onMomentumScrollEnd(event);
+    if (hasBackdrop) {
+      cancelSettle();
+      setFirstLine(firstLineAt(event.nativeEvent.contentOffset.y, contentTop, rowHeight));
+    }
   };
   const reportVisible = useEffectEvent(() => {
     if (viewport > 0 && railOffset.current == null && preparing.current == null && nextOffset.current == null) {
@@ -194,11 +232,26 @@ export default function CatalogViewport<Row>({
     return { first, end: Math.min(lineCount, Math.ceil((offset + viewport - contentTop) / rowHeight)) };
   };
 
+  const [idleScrub, setIdleScrub] = useState<Scrub | null>(null);
+  const loadScrubRange = useEffectEvent((offset: number) => {
+    const { first, end } = linesAt(offset);
+    reportRange(first, end);
+  });
+  const refreshScrub = renderSettledScrubRow != null;
+  useEffect(() => {
+    if (!refreshScrub || !scrub || scrub.landed) return;
+    const timer = setTimeout(() => {
+      loadScrubRange(scrub.offset);
+      setIdleScrub(scrub);
+    }, 160);
+    return () => clearTimeout(timer);
+  }, [refreshScrub, scrub]);
+
   // At most one overlay update a frame: the latest tick wins.
   // Before `railRows` finish loading, keep the list untouched while the rail
   // tracks the finger and shows its tick label card; release jumps directly.
   const hasRailRows = railRows.length > 0;
-  const onRailSelect = (offset: number) => {
+  const selectOnRail = (offset: number) => {
     railOffset.current = offset;
     if (!hasRailRows) return;
     scrubbing.set(true);
@@ -211,7 +264,7 @@ export default function CatalogViewport<Row>({
       scrollY.set(latest);
     });
   };
-  const onRailRelease = () => {
+  const releaseRail = () => {
     const offset = railOffset.current;
     if (offset == null) return;
     railOffset.current = null;
@@ -225,6 +278,13 @@ export default function CatalogViewport<Row>({
     const { first, end } = linesAt(offset);
     reportRange(first, end);
   };
+  // The rail's handlers stay the same, so that a scroll does not render the rail again.
+  const railHandlers = useRef({ select: selectOnRail, release: releaseRail });
+  useLayoutEffect(() => {
+    railHandlers.current = { select: selectOnRail, release: releaseRail };
+  });
+  const onRailSelect = useCallback((offset: number) => railHandlers.current.select(offset), []);
+  const onRailRelease = useCallback(() => railHandlers.current.release(), []);
 
   const showJump = (target: Jump) => {
     if (preparing.current !== target) return;
@@ -232,6 +292,7 @@ export default function CatalogViewport<Row>({
     // the native viewport, then let React remove the previous cells.
     list.current?.scrollTo({ y: target.offset, animated: false });
     scrollY.set(target.offset);
+    cancelSettle();
     setFirstLine(firstLineAt(target.offset, contentTop, rowHeight));
     preparing.current = null;
     setJump(null);
@@ -245,10 +306,18 @@ export default function CatalogViewport<Row>({
   // The overlay goes once the list is under it with its rows loaded, or as
   // soon as the list itself is touched.
   const landed = scrub != null && scrub.landed && windowCovers(window, linesAt(scrub.offset), columns, total);
-  if (landed) setScrub(null);
-  const scrubShown = scrub != null && !landed;
+  // Keep the destination covered while its first native frame is drawn.
+  useEffect(() => {
+    if (!landed) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setScrub((current) => current === scrub ? null : current));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [landed, scrub]);
+  const scrubShown = scrub != null;
   const onScrollBeginDrag = scrollProps.onScrollBeginDrag;
   const onListDrag = useCallback(() => {
+    cancelSettle();
     if (frame.current != null) {
       cancelAnimationFrame(frame.current);
       frame.current = null;
@@ -259,28 +328,35 @@ export default function CatalogViewport<Row>({
     scrubbing.set(false);
     setScrub(null);
     onScrollBeginDrag();
-  }, [onScrollBeginDrag, scrubbing]);
+  }, [cancelSettle, onScrollBeginDrag, scrubbing]);
 
   const lines = new Set<number>();
   const settled = overlayMounted || firstLine > 0;
-  const buffer = settled ? BUFFER_LINES : INITIAL_BUFFER_LINES;
+  const buffer = hasBackdrop ? 1 : settled ? BUFFER_LINES : INITIAL_BUFFER_LINES;
   const step = settled ? LINE_STEP : 0;
-  const include = (first: number, pad: number) => {
-    const end = Math.min(lineCount, first + visibleLines + step + pad);
-    for (let line = Math.max(0, first - pad); line < end; line++) lines.add(line);
+  const include = (first: number, before: number, after: number) => {
+    const end = Math.min(lineCount, first + visibleLines + step + after);
+    for (let line = Math.max(0, first - before); line < end; line++) lines.add(line);
   };
-  include(firstLine, buffer);
-  if (jump) include(firstLineAt(jump.offset, contentTop, rowHeight), 0);
+  include(firstLine, buffer, buffer);
+  if (jump) include(firstLineAt(jump.offset, contentTop, rowHeight), 0, 0);
+  const slots = slotsOf(lines, shownSlots);
+  if (slots !== shownSlots) setShownSlots(slots);
 
   const rowAt = useCallback((index: number) => window.rows[index - window.visibleStart], [window]);
   const railRowAt = useCallback((index: number) => findRailRow(railRows, index), [railRows]);
 
+  const renderLightRow = useCallback((index: number) => renderScrubRow?.(railRowAt(index), index), [railRowAt, renderScrubRow]);
   return (
     <View style={styles.viewport} onLayout={onLayout}>
       <Animated.ScrollView
         ref={list}
         {...scrollProps}
         onScrollBeginDrag={onListDrag}
+        onScrollEndDrag={endDrag}
+        onMomentumScrollBegin={() => { cancelSettle(); scrollProps.onMomentumScrollBegin(); }}
+        onMomentumScrollEnd={endMomentum}
+        decelerationRate={hasBackdrop ? "normal" : "fast"}
         removeClippedSubviews={false}
         keyboardShouldPersistTaps="handled"
         scrollEventThrottle={16}
@@ -289,17 +365,18 @@ export default function CatalogViewport<Row>({
         {header && <View onLayout={(event) => setHeaderHeight(event.nativeEvent.layout.height)}>{header}</View>}
         {lineCount === 0 ? empty : (
           <View style={{ height: lineCount * rowHeight }}>
-            {Array.from(lines).sort((a, b) => a - b).map((line) => (
+            {backdrop}
+            {slots.map((line, slot) => line == null ? null : (
               <MemoizedLine
-                key={line}
+                key={slot}
                 line={line}
                 total={total}
                 columns={columns}
                 rowHeight={rowHeight}
                 lineStyle={lineStyle}
                 rowAt={rowAt}
-                rowKey={rowKey}
                 renderRow={renderRow}
+                lightRow={hasRailRows && renderScrubRow ? renderLightRow : undefined}
               />
             ))}
           </View>
@@ -321,12 +398,29 @@ export default function CatalogViewport<Row>({
           lineStyle={lineStyle}
           background={colors.background}
           rowAt={railRowAt}
-          renderRow={renderScrubRow}
+          renderRow={idleScrub === scrub && scrub && renderSettledScrubRow ? renderSettledScrubRow : renderScrubRow}
         />
       )}
       {rail && <Rail rail={rail} side={side} {...railProps} onScrollTo={onRailSelect} onRelease={onRailRelease} />}
     </View>
   );
+}
+
+/**
+ * The line each slot shows. A line still shown keeps its slot; one coming in
+ * takes the slot of one that left, which React updates in place instead of
+ * mounting a line (on a slow phone, mounting rows cannot keep up with a fling).
+ */
+function slotsOf(lines: ReadonlySet<number>, shown: readonly (number | null)[]) {
+  const slots = shown.map((line) => line != null && lines.has(line) ? line : null);
+  const kept = new Set(slots);
+  let free = 0;
+  for (const line of lines) {
+    if (kept.has(line)) continue;
+    while (slots[free] != null) free++;
+    slots[free++] = line;
+  }
+  return slots.length === shown.length && slots.every((line, i) => line === shown[i]) ? shown : slots;
 }
 
 function windowCovers<Row>(
@@ -341,15 +435,15 @@ function windowCovers<Row>(
 }
 
 function CatalogLine<Row>({
-  line, total, columns, rowHeight, lineStyle, rowAt, rowKey, renderRow,
+  line, total, columns, rowHeight, lineStyle, rowAt, renderRow, lightRow,
 }: {
   line: number;
   total: number;
   columns: number;
   rowHeight: number;
   lineStyle: StyleProp<ViewStyle>;
+  lightRow?: (index: number) => ReactElement | undefined;
   rowAt: (index: number) => Row | undefined;
-  rowKey: (row: Row) => string;
   renderRow: (row: Row | undefined, index: number) => ReactElement;
 }) {
   const first = line * columns;
@@ -359,8 +453,8 @@ function CatalogLine<Row>({
         const index = first + column;
         const row = rowAt(index);
         return (
-          <View style={columns === 1 ? styles.single : undefined} key={row === undefined ? index : rowKey(row)}>
-            {renderRow(row, index)}
+          <View style={columns === 1 ? styles.single : undefined} key={column}>
+            {row === undefined && lightRow ? lightRow(index) : renderRow(row, index)}
           </View>
         );
       })}
@@ -375,7 +469,7 @@ const MemoizedLine = memo(CatalogLine) as typeof CatalogLine;
  * and kept, each showing the line under it at `offset`. A new tick changes
  * the slots' rows in place; hidden, not unmounted, without an `offset`.
  */
-function ScrubOverlay({
+const ScrubOverlay = memo(function ScrubOverlay({
   offset, blocking, slots, lineCount, total, columns, rowHeight, contentTop, lineStyle, background, rowAt, renderRow,
 }: {
   offset: number | null;
@@ -416,7 +510,7 @@ function ScrubOverlay({
       })}
     </View>
   );
-}
+});
 
 const MemoizedScrubLine = memo(function ScrubLine({
   line, top, total, columns, rowHeight, lineStyle, rowAt, renderRow,

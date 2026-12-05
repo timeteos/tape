@@ -80,7 +80,6 @@ export default function AlbumsList({
       rail={albums.rail}
       rowHeight={rowHeight}
       columns={GRID_COLUMNS}
-      rowKey={(album) => album.albumId}
       scrollKey={scrollKey}
       scrollMemory={scrollMemory}
       scrollY={scrollY}

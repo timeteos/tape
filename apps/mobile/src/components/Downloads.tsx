@@ -153,6 +153,11 @@ export function ProgressRing({
 
 // --- A track's file -------------------------------------------------------
 
+/** Static marks for scrolling rows, before the live transfer indicator takes over. */
+export const fileMark = {
+  local: "✓", remote: "↓", pending: "◷", downloading: "◌", failed: "!", missing: "!",
+} as const;
+
 /**
  * Where a track's file is: a small check when here; to download; a spinner while
  * starting or waiting for its first byte, then a ring per byte; failed;

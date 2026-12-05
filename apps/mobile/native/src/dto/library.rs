@@ -205,8 +205,8 @@ pub struct RailRowDto {
     /// A track's duration.
     pub detail: Option<String>,
     pub artwork_path: Option<String>,
-    /// A track whose file is not on this phone: drawn muted.
-    pub remote: bool,
+    /// Last known file status for a track; collections have none.
+    pub file: Option<FileStatusDto>,
 }
 
 impl RailRowDto {
@@ -235,7 +235,7 @@ impl RailRowDto {
                     .join(" · "),
                 detail: Some(duration_label(track.duration_ms)),
                 artwork_path: artwork(&track.artwork_path),
-                remote: !matches!(track.file, FileStatus::Local(_)),
+                file: Some((&track.file).into()),
             }),
             CatalogViewModel::Albums(view) => rows(&view.window.rail_rows, |index, album| Self {
                 index,
@@ -243,7 +243,7 @@ impl RailRowDto {
                 subtitle: album.artist.clone(),
                 detail: None,
                 artwork_path: artwork(&album.artwork_path),
-                remote: false,
+                file: None,
             }),
             CatalogViewModel::Artists(view) => rows(&view.window.rail_rows, |index, artist| Self {
                 index,
@@ -254,7 +254,7 @@ impl RailRowDto {
                 },
                 detail: None,
                 artwork_path: None,
-                remote: false,
+                file: None,
             }),
             _ => Ok(Vec::new()),
         }
