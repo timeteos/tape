@@ -8,7 +8,7 @@ use tape_app::{
 };
 use tape_core::AlbumSort;
 
-use crate::components::album_card::{AlbumCardStyles, grid_album_card};
+use crate::components::album_card::{AlbumCardStyles, grid_album_card, scrub_album_card};
 use crate::components::downloads::collection_badge;
 use crate::components::drag::{DragPreview, DraggedCollections};
 use crate::components::rail::{HIT_WIDTH, Rail, catalog_gutters};
@@ -84,14 +84,14 @@ impl TapeRoot {
                 .into_any_element();
         }
 
-        let albums = album_data.window.rows.clone();
-        let loaded_from = album_data.window.metadata.visible_range.start;
+        let albums = album_data.window.clone();
         let entity = cx.entity().clone();
         let window_entity = entity.clone();
         let panel_page = self.side_panel_page();
         let selection = self.selection.clone();
         let styles: std::cell::OnceCell<std::sync::Arc<AlbumCardStyles>> =
             std::cell::OnceCell::new();
+        let scrubbing = self.rails.albums.is_scrubbing();
         let grid = uniform_grid(
             "album-grid",
             album_data.window.metadata.total_count,
@@ -99,8 +99,7 @@ impl TapeRoot {
             move |index, window, _cx| {
                 let t = theme();
                 // A card whose album is not loaded yet is an empty one.
-                let Some(album) = index.checked_sub(loaded_from).and_then(|at| albums.get(at))
-                else {
+                let Some(album) = albums.row_at(index) else {
                     return v_flex()
                         .id(("album-card", index))
                         .size_full()
@@ -108,16 +107,19 @@ impl TapeRoot {
                         .rounded_sm()
                         .into_any_element();
                 };
-                let page = Page::Album(album.id.clone());
-                let selected = panel_page.as_ref() == Some(&page) || selection.contains(&page);
                 let styles = styles
                     .get_or_init(|| std::sync::Arc::new(AlbumCardStyles::new(window)))
                     .clone();
+                if scrubbing {
+                    return scrub_album_card(album, styles);
+                }
+                let page = Page::Album(album.id.clone());
+                let selected = panel_page.as_ref() == Some(&page) || selection.contains(&page);
                 grid_album_card(index, album, selected, &selection, styles, &entity)
             },
         )
         .on_visible_range(move |visible, _window, cx| {
-            window_entity.update(cx, |this, _| this.request_rows(visible));
+            window_entity.update(cx, |this, cx| this.request_rows(visible, cx));
         })
         .min_item_width(px(MIN_CARD_SIZE))
         .max_item_width(px(MAX_CARD_SIZE))

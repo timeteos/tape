@@ -4,7 +4,7 @@ import type { EventSubscription } from "expo";
 import { TapeMobileBridgeNativeModule } from "tape-mobile-bridge";
 
 import { tapeMobileClient } from "./client";
-import type { AppDto, AppStateDto, DeviceDto, DownloadsDto, RailSideDto } from "./types";
+import type { AppDto, AppStateDto, DeviceDto, DownloadsDto, RailRowDto, RailSideDto } from "./types";
 
 /**
  * The app's state, one copy for every screen. Rust pushes it as it changes
@@ -138,6 +138,13 @@ export function useQueueState(): QueueState {
 /** The catalog rail's side; the phone's default, the right, until the app is there. */
 export function useRailSide(): RailSideDto {
   return useSyncExternalStore(subscribe, () => currentApp()?.railSide ?? "right");
+}
+
+const NO_RAIL_ROWS: RailRowDto[] = [];
+
+/** The rows a rail drag shows in the listing shown (ADR 0012). */
+export function useRailRows(): readonly RailRowDto[] {
+  return useSyncExternalStore(subscribe, () => currentApp()?.railRows ?? NO_RAIL_ROWS);
 }
 
 const NO_DOWNLOADS: DownloadsDto = {

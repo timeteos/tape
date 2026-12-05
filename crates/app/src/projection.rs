@@ -246,6 +246,42 @@ async fn compute_catalog(
             catalog,
         });
     }
+    publish_rail(state, data, files).await
+}
+
+/// The rail of the listing shown, once its first rows are published: a
+/// listing comes up without waiting for it (ADR 0012).
+async fn publish_rail(state: &AppState, data: u64, files: u64) -> AppResult<()> {
+    let Some(view) = state
+        .catalog
+        .read(|view| catalog::needs_rail(view).then(|| view.clone()))
+    else {
+        return Ok(());
+    };
+    let wanted = state.read_catalog_state(Clone::clone);
+    let marks = crate::files::downloads::download_marks(state);
+    let Some(with_rail) =
+        catalog::with_rail(&state.library, &wanted, &marks, view, state.rail_rows).await?
+    else {
+        return Ok(());
+    };
+    let projections = state.projections();
+    if projections.data.load(Ordering::Acquire) != data
+        || projections.files.load(Ordering::Acquire) != files
+    {
+        return Ok(());
+    }
+    // This loop is the view's only writer: unless a newer state was
+    // published meanwhile, `view` is still the one shown.
+    state.catalog.update(|view| {
+        if view.version() == with_rail.version()
+            && catalog::needs_rail(view)
+            && view.listing().map(|shown| &shown.request)
+                == with_rail.listing().map(|loaded| &loaded.request)
+        {
+            *view = with_rail;
+        }
+    });
     Ok(())
 }
 

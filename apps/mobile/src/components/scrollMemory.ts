@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   LayoutChangeEvent,
   NativeScrollEvent,
@@ -42,10 +42,6 @@ export class ScrollMemory {
   }
 }
 
-type Scrollable = {
-  scrollToOffset(params: { offset: number; animated?: boolean }): void;
-};
-
 /**
  * The scroll of one of the Library's lists, of rows of one height (`rowHeight`,
  * `columns` to a line) from `contentTop`, with `bottom` after the last one:
@@ -65,7 +61,7 @@ type Scrollable = {
  * came up, whatever offset was kept: a tag's edit starts with its fields in sight.
  */
 export function useCatalogListScroll({
-  list,
+  moveTo,
   scrollKey,
   memory,
   scrollY,
@@ -77,7 +73,7 @@ export function useCatalogListScroll({
   total,
   toTop,
 }: {
-  list: RefObject<Scrollable | null>;
+  moveTo: (offset: number) => void;
   scrollKey: string;
   memory: ScrollMemory;
   scrollY: SharedValue<number>;
@@ -126,7 +122,7 @@ export function useCatalogListScroll({
         const offset = scrollY.get();
         if (offset > restoredInset.current) {
           const next = offset + topInset - restoredInset.current;
-          list.current?.scrollToOffset({ offset: next, animated: false });
+          moveTo(next);
           memory.set(scrollKey, next, topInset);
         }
       }
@@ -136,9 +132,9 @@ export function useCatalogListScroll({
     const saved = memory.get(scrollKey, topInset);
     const offset = maxOffset == null ? saved : Math.min(saved, maxOffset);
     wanted.current = offset;
-    list.current?.scrollToOffset({ offset, animated: false });
+    moveTo(offset);
     if (maxOffset != null) pending.current = false;
-  }, [list, memory, scrollKey, scrollY, maxOffset, topInset]);
+  }, [moveTo, memory, scrollKey, scrollY, maxOffset, topInset]);
 
   // After the effect above, which puts back the kept offset as the list comes
   // up: the top wins, and holds while the heading takes its new height.
@@ -149,7 +145,7 @@ export function useCatalogListScroll({
     pending.current = true;
     wanted.current = 0;
     scrollY.set(0);
-    list.current?.scrollToOffset({ offset: 0, animated: false });
+    moveTo(0);
     // Only a new `toTop` sends the list to its top, not a new listing or inset.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [toTop]);
@@ -179,17 +175,18 @@ export function useCatalogListScroll({
   // before that was held within the old size, so it is put back again.
   const onContentSizeChange = useCallback(() => {
     if (wanted.current != null && !touched.current) {
-      list.current?.scrollToOffset({ offset: wanted.current, animated: false });
+      moveTo(wanted.current);
     }
-  }, [list]);
+  }, [moveTo]);
   const onScrollTo = useCallback(
     (offset: number) => {
       touched.current = true;
       wanted.current = null;
+      scrolling.current = null;
       remember(offset);
-      list.current?.scrollToOffset({ offset, animated: false });
+      moveTo(offset);
     },
-    [list, remember],
+    [moveTo, remember],
   );
 
   return {

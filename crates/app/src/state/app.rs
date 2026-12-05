@@ -53,6 +53,8 @@ pub(crate) struct LibrarySession {
     pub(crate) tracklist_page: watch::Sender<Option<usize>>,
     pub(crate) play_confirmation: Mutex<crate::playback::PlayConfirmation>,
     pub(crate) notifications: crate::notifications::AppNotifications,
+    /// `TapeAppConfig::rail_rows`.
+    pub(crate) rail_rows: usize,
     /// What the catalog should show. Source of truth for the catalog query
     /// and the tag selection; never exposed directly to frontends.
     catalog_state: Mutex<CatalogState>,
@@ -102,6 +104,7 @@ impl AppState {
         device: Arc<Device>,
         notifications: crate::notifications::AppNotifications,
         shown: crate::state::catalog_state::Shown,
+        rail_rows: usize,
     ) -> Self {
         let mut catalog_state = CatalogState::default();
         catalog_state.show(shown, false);
@@ -142,6 +145,7 @@ impl AppState {
             track_tags: RuntimeNode::named("app.track_tags", TrackTagsViewModel::default()),
             status: RuntimeNode::named("app.status", StatusViewModel::default()),
             notifications,
+            rail_rows,
             library_info: RuntimeNode::named("app.library_info", library_info),
             listening_stats: RuntimeNode::named(
                 "app.listening_stats",

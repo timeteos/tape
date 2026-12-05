@@ -137,6 +137,22 @@ export type RailDto = {
   ticks: (string | null)[];
 };
 
+/**
+ * A row of the listing shown as a rail drag shows it (ADR 0012): what it
+ * reads, nothing to act on. They follow a listing's first rows, with its rail.
+ */
+export type RailRowDto = {
+  /** Its index in the listing. */
+  index: number;
+  title: string;
+  subtitle: string;
+  /** A track's duration. */
+  detail: string | null;
+  artworkPath: string | null;
+  /** A track whose file is not on this phone: drawn muted. */
+  remote: boolean;
+};
+
 export type TrackDataDto = {
   totalCount: number;
   visibleStart: number;
@@ -492,6 +508,8 @@ export type AppDto = {
   library: LibraryViewDto;
   navigation: NavigationDto;
   detail: DetailDto | null;
+  /** The rail rows of `library`'s listing, in their order; none outside a listing. */
+  railRows: RailRowDto[];
   tracklist: TracklistDto;
   search: SearchDto;
   tags: TagsDto;

@@ -51,7 +51,7 @@ pub fn default_album_sort() -> AlbumSortSpec {
 pub const MAX_ROWS: usize = 1024;
 
 /// The most ticks a rail has.
-pub const RAIL_TICKS: usize = 64;
+pub const RAIL_TICKS: usize = 50;
 
 /// `sort`, with `first` ahead of it: its key leaves the place it had, or the
 /// last key goes. The previous order breaks ties.
@@ -276,10 +276,32 @@ pub struct ListingMetadata {
     pub visible_range: Range<usize>,
 }
 
+/// A preloaded row at its absolute index in the current listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RailRow<Row> {
+    pub index: usize,
+    pub row: Row,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListingWindow<Row> {
     pub metadata: ListingMetadata,
     pub rows: Arc<[Row]>,
+    pub rail_rows: Arc<[RailRow<Row>]>,
+}
+
+impl<Row> ListingWindow<Row> {
+    pub fn row_at(&self, index: usize) -> Option<&Row> {
+        index
+            .checked_sub(self.metadata.visible_range.start)
+            .and_then(|offset| self.rows.get(offset))
+            .or_else(|| {
+                self.rail_rows
+                    .binary_search_by_key(&index, |sample| sample.index)
+                    .ok()
+                    .map(|offset| &self.rail_rows[offset].row)
+            })
+    }
 }
 
 impl<Row> Default for ListingWindow<Row> {
@@ -287,6 +309,7 @@ impl<Row> Default for ListingWindow<Row> {
         Self {
             metadata: ListingMetadata::default(),
             rows: Arc::default(),
+            rail_rows: Arc::default(),
         }
     }
 }

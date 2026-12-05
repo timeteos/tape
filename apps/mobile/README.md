@@ -73,11 +73,11 @@ apps/mobile/
       MusicPicker.tsx     # Add music, over a tag being edited: the Library's Tracks, Albums, Artists, their pages and a search, in pick mode
       pick.tsx            # Pick mode: the ⊕/✓ the Library's rows show in the Add music sheet, and the marks
       scrollMemory.ts     # The scroll of a Library list: its offset for the top of the Library, kept per tag selection and sort
-      Rail.tsx            # The rail of the Songs, Albums and Artists lists (ADR 0012): ticks along the listing, a touch jumps
+      Rail.tsx            # The catalog rail (ADR 0012): ticks and touch gestures
       CatalogHeading.tsx  # The Library's heading: a tag's picture, description and download button, or the counts
       CollapsingCatalog.tsx  # The measured heading and Play bar scroll away with the listing
       LibraryListing.tsx  # A Library listing under its heading, its sort and filter button; shared by the Library and Add music
-      AlbumsList.tsx, ArtistsList.tsx, VirtualizedTrackList.tsx, useWindowedRows.ts
+      CatalogViewport.tsx, AlbumsList.tsx, ArtistsList.tsx, VirtualizedTrackList.tsx
                           # The Library's lists
       SearchResultRow.tsx # A search result's row, shared by Search and Add music
       albumGrid.ts        # The size of an album's cover in the grid, which the tag tiles share

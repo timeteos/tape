@@ -155,6 +155,7 @@ impl TapeRoot {
                     this.rails.reset();
                     this.row_motion = Default::default();
                     this.requested_rows = None;
+                    this.scrub_settle = None;
                 }
                 this.catalog_view = next_view;
                 if !this.selection.holds(&this.catalog_view) {
@@ -358,6 +359,7 @@ impl TapeRoot {
         self.scroll = ListingScroll::default();
         self.scroll.show(&self.catalog_view);
         self.requested_rows = None;
+        self.scrub_settle = None;
         self.row_motion = Default::default();
         self.is_filter_panel_open = true;
         self.is_tracklist_panel_open = false;

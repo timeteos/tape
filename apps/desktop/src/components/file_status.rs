@@ -34,6 +34,35 @@ pub(crate) enum FileStatus {
     Unavailable { holders: Vec<String> },
 }
 
+/// Static status icon for a track row during rail scrubbing: no tooltip strings,
+/// animated spinners, or running-download scans.
+pub(crate) fn scrub_indicator(
+    track: &TrackRowViewModel,
+    providing_devices: &[String],
+) -> (AnyElement, f32) {
+    let t = theme();
+    let symbol = match &track.file {
+        TrackFile::Local(_) => (Icon::Check, t.icon_muted),
+        TrackFile::Remote => {
+            let downloadable = track
+                .reported_on
+                .iter()
+                .any(|holder| providing_devices.iter().any(|id| *id == holder.device_id));
+            if downloadable {
+                (Icon::TrayDown, t.text_primary)
+            } else {
+                (Icon::Disconnected, t.icon_disabled)
+            }
+        }
+        TrackFile::Pending | TrackFile::Downloading => {
+            return (progress_ring(13., None, t.accent).into_any_element(), 13.);
+        }
+        TrackFile::Failed(_) => (Icon::Warning, t.danger_text),
+        TrackFile::Missing => (Icon::CircleAlert, t.warning),
+    };
+    (icon(symbol.0, 14., symbol.1), 14.)
+}
+
 pub(crate) fn file_status(
     track: &TrackRowViewModel,
     devices: &[DeviceViewModel],

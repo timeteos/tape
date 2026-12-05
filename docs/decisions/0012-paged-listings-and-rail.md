@@ -32,9 +32,10 @@ answers with one view (`TracksViewModel`, `AlbumsViewModel`,
   view also carries the listing's total number of rows (`total_count`), the
   rows' place in it (`visible_range`) and its totals (duration, bytes on
   this device).
-- **The rail** (`ListingRail`). At most 64 ticks (`RAIL_TICKS`) evenly
+- **The rail** (`ListingRail`). At most 50 ticks (`RAIL_TICKS`) evenly
   spaced over the whole listing. Each tick is the value of the first sort
-  key at one row.
+  key at one row. With it come the rail rows: the rows around each tick, so
+  that a drag along the rail shows rows at once.
 
 ```mermaid
 sequenceDiagram
@@ -44,8 +45,10 @@ sequenceDiagram
 
     U->>A: Show(RequestType) / SortAlbums
     A->>C: count rows ∥ totals (reuses totals on sort)
-    A->>C: window query (LIMIT 1024 OFFSET 0) ∥ rail query
-    A-->>U: view: total, totals, rail, rows 0..1024
+    A->>C: window query (LIMIT 1024 OFFSET 0)
+    A-->>U: view: total, totals, rows 0..1024 (no rail yet)
+    A->>C: rail query, then the rail rows' display rows
+    A-->>U: same view with its rail and rail rows
     U->>U: scrolls to row 5,000
     U->>A: SetRange(4,488..5,512)
     A->>C: window query for uncovered slice only (reuses overlap)
@@ -79,19 +82,19 @@ sequenceDiagram
 ### The rail
 
 - **Spacing.** For a listing of `total` rows, the step is
-  `ceil(total / 64)` (1 for an empty listing). The ticks are rows
+  `ceil(total / 50)` (1 for an empty listing). The ticks are rows
   `0, step, 2·step, …`, so there are `ceil(total / step)` of them, never
-  more than 64. A listing of 64 rows or fewer has one tick per row. A tick
+  more than 50. A listing of 50 rows or fewer has one tick per row. A tick
   sits at `row / total` of the rail's height, which spaces the ticks evenly.
 - **Query.** `Catalog::track_rail`, `album_rail` and `artist_rail` run one
   SQL query each:
 
   ```sql
-  SELECT value FROM (
-    SELECT <first sort key's value> AS value,
-           row_number() OVER (ORDER BY <the listing's order>) AS n
+  SELECT value, id, rank FROM (
+    SELECT <first sort key's value> AS value, id,
+           row_number() OVER (ORDER BY <the listing's order>) - 1 AS rank
     FROM <the listing's FROM, JOIN and WHERE>
-  ) WHERE (n - 1) % :step = 0 ORDER BY n
+  ) WHERE <rank is near a tick or the end> ORDER BY rank
   ```
 
   The order is built by the same function as the window query's
@@ -100,6 +103,12 @@ sequenceDiagram
   `i` is therefore exactly the row the window query returns at offset
   `i·step`. A filtered album listing numbers its group rows
   (`albums JOIN tracks … GROUP BY albums.id`) the same way.
+  The same pass samples the ids of the rail rows: 8 rows before each tick
+  (the start of its line in a grid), `TapeAppConfig::rail_rows` from each
+  tick on, and as many at the end. The app then loads their display rows
+  and keeps them by rank (`ListingWindow::rail_rows`). `rail_rows` is what
+  a screen of the app's longest listing shows: 48 on the desktop, 24 on a
+  phone.
 - **What a tick says.** The value of the first sort key at that row, typed
   (`SortValue`: text, year, duration), so each UI formats it:
 
@@ -115,8 +124,12 @@ sequenceDiagram
 
   A row with no value (no year) has a tick without a label.
 - **When it is read.** When the filter, the sort (any of its keys) or the
-  library's data changes. Paging the same listing keeps the rail, as it
-  keeps the totals (`catalog::Known`).
+  library's data changes. Paging the same listing keeps the rail and its
+  rows, as it keeps the totals (`catalog::Known`). It is read after the
+  listing's first rows are published, by the same projection
+  (`projection::publish_rail`), which publishes it into that view if it is
+  still shown: a listing comes up without waiting for its rail, which
+  appears a moment later.
 - **What the UI does with it.** The UI places the ticks and finds the
   current one itself: the tick of the first row on screen, `row / step`. The
   app cannot: the range it receives is the loaded window, wider than what
@@ -134,7 +147,8 @@ sequenceDiagram
   tick (none for a tick without a label). Durations read `mm:ss` (`h:mm:ss` from an hour).
 - A click puts the nearest tick's row at the top (its line, in the album
   grid, after the grid's top padding). Pressing and dragging keeps jumping to the tick nearest to the
-  pointer until the button is released.
+  pointer until the button is released. During a drag, the list draws the
+  rail rows and asks for no window until release.
 
 The play queue panel is not a catalog listing: it has a plain scrollbar
 (`components/scrollbar.rs`).
@@ -143,13 +157,19 @@ The play queue panel is not a catalog listing: it has a plain scrollbar
 
 `apps/mobile/src/components/Rail.tsx` draws the same rail on the edge selected
 in Appearance → Catalog scrollbar (`RailSide`: by default on the right on a
-phone, on the left on desktop). The Songs, Albums and Artists
-lists hide the native scroll indicator:
+phone, on the left on desktop). Tracks, Albums and Artists use
+`CatalogViewport`, which virtualizes from a logical line count and looks
+up data only at rendered indices. The Library landing screen uses the same
+viewport with plain scrolling and reads tag tiles from the session's tag
+snapshot. The lists hide the native scroll indicator:
 
 - **Data.** The bridge sends `ListingRail` with each of the three listings
   (`RailDto`: `step`, and one label or `null` per tick). The labels are
   formatted in Rust, as the desktop's card does: durations `mm:ss` (`h:mm:ss`
-  from an hour), years, text.
+  from an hour), years, text. The rail rows go in their own field
+  (`railRows`), reduced to what a drag shows (`RailRowDto`: title,
+  subtitle, duration, cover, whether the file is here); like every field,
+  it is sent only when it changes, so paging does not send it again.
 - **Place.** The Library's heading, Play bar and tab row cover the top of
   every list until it scrolls (the heading and the Play bar scroll away with
   it). On the phone the heading's height depends on the selection (a tag's
@@ -168,8 +188,16 @@ lists hide the native scroll indicator:
   list). A vertical drag keeps doing so. A sideways swipe belongs to the
   pager. Ticks grow inward near the finger, and a card on the list side of
   the rail shows the nearest tick's label, with a light haptic when it
-  changes. A jump scrolls the list, which asks the core for the rows there
-  through its viewability callback and draws placeholders meanwhile.
+  changes. A drag does not move the list: an overlay of light rows (no
+  gestures, menus or subscriptions), one per line of the screen, mounted
+  once the list is up, shows the rail rows at the tick under the finger,
+  at most once a frame; a new tick changes their props in place and mounts
+  nothing. On release the list jumps once under the overlay and asks for
+  its window there; the overlay goes once the list's rows are loaded, or as
+  soon as the list is dragged. Measured on a Galaxy S9 (6,641 tracks, six
+  fast sweeps): p95 frame time 81–101 ms → 40–46 ms, no row missing during a
+  drag; on a Galaxy A3 (6,884 tracks): p95 101–250 ms → 69–73 ms, rows
+  missing for 0.2 s → never.
 
 - **To do: the rail held by a finger.** A drag that starts with the heading
   and Play bar shown keeps the rail where it was, under them, while the jumps

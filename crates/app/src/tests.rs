@@ -6002,6 +6002,8 @@ fn a_catalog_query_error_keeps_the_catalog_and_detail_publications() {
     let panel = view.views.detail.updates.clone();
     open_album(&view, &a);
     let opened = panel.borrow().clone();
+    // The rail comes after the first rows (ADR 0012): keep the whole listing.
+    wait_for(catalog.clone(), |view| !crate::catalog::needs_rail(view));
     let listing = catalog.borrow().clone();
 
     let state = app.app_state().unwrap();
@@ -7219,6 +7221,14 @@ fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
         all.metadata.rail.ticks,
         titles(&["Artist", "Artist", "Artist"])
     );
+    // The rows around the ticks come with the rail, at their indices.
+    assert_eq!(
+        all.rail_rows
+            .iter()
+            .map(|sample| (sample.index, &sample.row))
+            .collect::<Vec<_>>(),
+        all.rows.iter().enumerate().collect::<Vec<_>>()
+    );
 
     // Paging reads the rows asked for, and the rail and version stay.
     let albums_version = all.metadata.version;
@@ -7239,6 +7249,7 @@ fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
         (paged.metadata.total_count, paged.metadata.rail),
         (3, all.metadata.rail)
     );
+    assert!(std::sync::Arc::ptr_eq(&paged.rail_rows, &all.rail_rows));
     catalog_command(
         &view,
         CatalogCommand::SetRange {

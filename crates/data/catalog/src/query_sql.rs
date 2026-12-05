@@ -216,26 +216,33 @@ pub fn artist_count_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogError
     Ok(SqlQuery { sql, params })
 }
 
-/// A rail query (ADR 0012): the value of one row in `step` of a listing,
-/// in the listing's order. `n` numbers the rows as the listing's
-/// `ORDER BY` puts them, so tick `i` is the row at offset `i * step`.
-/// `params` are those of `from_where`, in order.
+/// Sample row IDs and labels in the listing's order. Use zero-based ranks
+/// so a tick and its preloaded viewport share the ordinary window's indices.
 fn rail_query(
     value: &str,
+    id: &str,
     from_where: &str,
     order_fields: &str,
-    mut params: Vec<Value>,
-    step: usize,
+    params: Vec<Value>,
+    sample: crate::RailSampling,
 ) -> SqlQuery {
-    params.push(Value::Integer(step.max(1) as i64));
+    let predicate = rail_sample_predicate("rank", sample);
     SqlQuery {
         sql: format!(
-            "SELECT value FROM (SELECT {value} AS value, \
-             row_number() OVER (ORDER BY {order_fields}) AS n FROM {from_where}) \
-             WHERE (n - 1) % ? = 0 ORDER BY n"
+            "SELECT value, id, rank FROM (SELECT {value} AS value, {id} AS id, \
+             row_number() OVER (ORDER BY {order_fields}) - 1 AS rank FROM {from_where}) \
+             WHERE {predicate} ORDER BY rank"
         ),
         params,
     }
+}
+
+fn rail_sample_predicate(rank: &str, sample: crate::RailSampling) -> String {
+    let step = sample.step.max(1);
+    let next_tick = step.saturating_sub(sample.before);
+    let after = sample.after.max(1);
+    let tail = sample.tail_start;
+    format!("{rank} % {step} < {after} OR {rank} % {step} >= {next_tick} OR {rank} >= {tail}")
 }
 
 /// How a rail query's integer values become ticks; text values are
@@ -260,7 +267,7 @@ fn text(value: i64) -> SortValue {
 pub fn track_rail_query(
     filter: &TrackFilter,
     sort: &[TrackSortOrder],
-    step: usize,
+    sample: crate::RailSampling,
 ) -> Result<(SqlQuery, TickNumber), CatalogError> {
     let mut builder = SqlBuilder::new();
     let from = tracks_from(filter, sort, &mut builder)?;
@@ -286,23 +293,23 @@ pub fn track_rail_query(
         TrackSort::TrackNumber,
     ];
     let late_lookup = *filter == TrackFilter::All
-        && step > 1
+        && sample.step > 1
         && sort
             .iter()
             .copied()
             .eq(default_sort.map(|sort| TrackSortOrder::new(sort, true)));
     let sql = if late_lookup {
-        builder.params.push(Value::Integer(step as i64));
+        let predicate = rail_sample_predicate("r.rank", sample);
         SqlQuery {
             sql: format!(
-                "SELECT {value} FROM
-                   (SELECT id, row_number() OVER (ORDER BY {order}) AS n FROM {from}) AS r
-                 CROSS JOIN tracks ON r.id = tracks.id WHERE (r.n - 1) % ? = 0 ORDER BY r.n"
+                "SELECT {value}, r.id, r.rank FROM
+                   (SELECT id, row_number() OVER (ORDER BY {order}) - 1 AS rank FROM {from}) AS r
+                 CROSS JOIN tracks ON r.id = tracks.id WHERE {predicate} ORDER BY r.rank"
             ),
             params: builder.params,
         }
     } else {
-        rail_query(value, &from, &order, builder.params, step)
+        rail_query(value, "tracks.id", &from, &order, builder.params, sample)
     };
     Ok((sql, number))
 }
@@ -311,7 +318,7 @@ pub fn track_rail_query(
 pub fn album_rail_query(
     filter: &TrackFilter,
     sort: &[AlbumSortOrder],
-    step: usize,
+    sample: crate::RailSampling,
 ) -> Result<(SqlQuery, TickNumber), CatalogError> {
     let mut builder = SqlBuilder::new();
     let from_where = match builder.track_filter(filter, "tracks")? {
@@ -329,7 +336,14 @@ pub fn album_rail_query(
         };
     let order = album_order_fields(sort);
     Ok((
-        rail_query(value, &from_where, &order, builder.params, step),
+        rail_query(
+            value,
+            "albums.id",
+            &from_where,
+            &order,
+            builder.params,
+            sample,
+        ),
         number,
     ))
 }
@@ -337,7 +351,7 @@ pub fn album_rail_query(
 /// The rail of the artists listing: the artist's name.
 pub fn artist_rail_query(
     filter: &TrackFilter,
-    step: usize,
+    sample: crate::RailSampling,
 ) -> Result<(SqlQuery, TickNumber), CatalogError> {
     let mut from_where = String::from("artists");
     let mut params = Vec::new();
@@ -346,7 +360,14 @@ pub fn artist_rail_query(
         from_where.push_str(&matching.sql);
         params = matching.params;
     }
-    let query = rail_query("name", &from_where, ARTIST_ORDER_FIELDS, params, step);
+    let query = rail_query(
+        "name",
+        "id",
+        &from_where,
+        ARTIST_ORDER_FIELDS,
+        params,
+        sample,
+    );
     Ok((query, text))
 }
 

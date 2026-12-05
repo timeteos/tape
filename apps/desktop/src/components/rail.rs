@@ -74,6 +74,10 @@ struct RailCells {
 pub(crate) struct RailState(Rc<RailCells>);
 
 impl RailState {
+    pub(crate) fn is_scrubbing(&self) -> bool {
+        self.0.scrubbing.get()
+    }
+
     pub(crate) fn clear(&self) {
         self.0.hover.set(None);
         self.0.scrubbing.set(false);
@@ -391,13 +395,20 @@ fn listeners(
             if phase != DispatchPhase::Bubble {
                 return;
             }
-            let scrubbing = state_move.0.scrubbing.get();
-            if scrubbing && event.dragging() {
-                jump_move.to(
-                    event.position.y - bounds.origin.y,
-                    bounds.size.height,
-                    &state_move,
-                );
+            let mut scrubbing = state_move.0.scrubbing.get();
+            if scrubbing {
+                if event.dragging() {
+                    jump_move.to(
+                        event.position.y - bounds.origin.y,
+                        bounds.size.height,
+                        &state_move,
+                    );
+                } else {
+                    // Button released outside the window without a MouseUpEvent.
+                    state_move.0.scrubbing.set(false);
+                    state_move.0.last_scrub_tick.set(None);
+                    scrubbing = false;
+                }
             }
             let hover = (scrubbing || hitbox_move.is_hovered(window)).then_some(event.position.y);
             if hover.is_some() || state_move.0.hover.get().is_some() {

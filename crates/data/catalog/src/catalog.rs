@@ -102,6 +102,23 @@ fn tag_op_id(id: &TagId) -> Result<ops::TagId, CatalogError> {
     ops::TagId::try_from(id).map_err(invalid_id)
 }
 
+/// Zero-based ranks to retain around the rail's evenly spaced ticks.
+#[derive(Debug, Clone, Copy)]
+pub struct RailSampling {
+    pub step: usize,
+    pub before: usize,
+    /// Includes the tick itself.
+    pub after: usize,
+    pub tail_start: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RailSample {
+    pub index: usize,
+    pub id: String,
+    pub label: Option<SortValue>,
+}
+
 impl Catalog {
     /// Open an existing catalog. It keeps the device id it was created
     /// with: a device id belongs to one membership of the library
@@ -1592,16 +1609,14 @@ impl Catalog {
         self.count(query_sql::artist_count_query(filter)?).await
     }
 
-    /// The rail of the tracks listing (ADR 0012): the value of its first
-    /// sort key at rows `0, step, 2 * step, ...` of the listing `tracks`
-    /// reads in this order. `None` for a row without a value.
+    /// Rail ticks and neighbouring rows from the tracks listing (ADR 0012).
     pub async fn track_rail(
         &self,
         filter: &TrackFilter,
         sort: &[TrackSortOrder],
-        step: usize,
-    ) -> Result<Vec<Option<SortValue>>, CatalogError> {
-        let (query, number) = query_sql::track_rail_query(filter, sort, step)?;
+        sample: RailSampling,
+    ) -> Result<Vec<RailSample>, CatalogError> {
+        let (query, number) = query_sql::track_rail_query(filter, sort, sample)?;
         self.rail(query, number).await
     }
 
@@ -1610,9 +1625,9 @@ impl Catalog {
         &self,
         filter: &TrackFilter,
         sort: &[AlbumSortOrder],
-        step: usize,
-    ) -> Result<Vec<Option<SortValue>>, CatalogError> {
-        let (query, number) = query_sql::album_rail_query(filter, sort, step)?;
+        sample: RailSampling,
+    ) -> Result<Vec<RailSample>, CatalogError> {
+        let (query, number) = query_sql::album_rail_query(filter, sort, sample)?;
         self.rail(query, number).await
     }
 
@@ -1620,9 +1635,9 @@ impl Catalog {
     pub async fn artist_rail(
         &self,
         filter: &TrackFilter,
-        step: usize,
-    ) -> Result<Vec<Option<SortValue>>, CatalogError> {
-        let (query, number) = query_sql::artist_rail_query(filter, step)?;
+        sample: RailSampling,
+    ) -> Result<Vec<RailSample>, CatalogError> {
+        let (query, number) = query_sql::artist_rail_query(filter, sample)?;
         self.rail(query, number).await
     }
 
@@ -1630,21 +1645,25 @@ impl Catalog {
         &self,
         query: query_sql::SqlQuery,
         number: query_sql::TickNumber,
-    ) -> Result<Vec<Option<SortValue>>, CatalogError> {
+    ) -> Result<Vec<RailSample>, CatalogError> {
         let mut rows = self
             .inner
             .readers
             .query(&query.sql, params_from_iter(query.params))
             .await?;
-        let mut ticks = Vec::new();
+        let mut samples = Vec::new();
         while let Some(row) = rows.next().await? {
-            ticks.push(match row.get_value(0)? {
-                turso::Value::Text(text) => Some(SortValue::Text(text)),
-                turso::Value::Integer(value) => Some(number(value)),
-                _ => None,
+            samples.push(RailSample {
+                index: row.get::<i64>(2)? as usize,
+                id: row.get(1)?,
+                label: match row.get_value(0)? {
+                    turso::Value::Text(text) => Some(SortValue::Text(text)),
+                    turso::Value::Integer(value) => Some(number(value)),
+                    _ => None,
+                },
             });
         }
-        Ok(ticks)
+        Ok(samples)
     }
 
     /// Total known duration and local audio bytes of tracks matching `filter`.

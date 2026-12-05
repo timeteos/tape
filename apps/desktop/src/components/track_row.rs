@@ -18,10 +18,10 @@ use gpui::{
     img, linear_color_stop, linear_gradient, point, px, relative, rems, size,
 };
 use smallvec::SmallVec;
-use tape_app::{FileStatus as TrackFile, TrackRowViewModel};
+use tape_app::{FileStatus as TrackFile, ListingWindow, TrackRowViewModel};
 
 use super::{
-    file_status::{FileStatus, file_status},
+    file_status::{FileStatus, file_status, scrub_indicator},
     sort_header::{ARTWORK_WIDTH, COLUMN_GAP, STATUS_WIDTH, TrackColumnLayout},
     ui::icon,
 };
@@ -71,8 +71,7 @@ impl RowHit {
 }
 
 pub(crate) struct TrackListFrame {
-    rows: Arc<[TrackRowViewModel]>,
-    loaded_from: usize,
+    window: ListingWindow<TrackRowViewModel>,
     height: Pixels,
     input: Rc<TrackListInput>,
     notify: EntityId,
@@ -84,15 +83,13 @@ pub(crate) struct TrackListFrame {
 
 impl TrackListFrame {
     pub(crate) fn new(
-        rows: Arc<[TrackRowViewModel]>,
-        loaded_from: usize,
+        window: ListingWindow<TrackRowViewModel>,
         height: Pixels,
         input: Rc<TrackListInput>,
         notify: EntityId,
     ) -> Self {
         Self {
-            rows,
-            loaded_from,
+            window,
             height,
             input,
             notify,
@@ -103,9 +100,188 @@ impl TrackListFrame {
     }
 
     pub(crate) fn track(&self, index: usize) -> Option<&TrackRowViewModel> {
-        let offset = index.checked_sub(self.loaded_from)?;
-        self.rows.get(offset)
+        self.window.row_at(index)
     }
+}
+
+pub(crate) struct ScrubTrackRowElement {
+    frame: Rc<TrackListFrame>,
+    index: usize,
+    columns: TrackColumnLayout,
+    providing_devices: Rc<[String]>,
+}
+
+pub(crate) struct ScrubRowPaint {
+    cells: [Option<TextCell>; 6],
+    artwork_bounds: Bounds<Pixels>,
+    artwork: Option<AnyElement>,
+    indicator: AnyElement,
+}
+
+impl ScrubTrackRowElement {
+    pub(crate) fn new(
+        frame: Rc<TrackListFrame>,
+        index: usize,
+        columns: TrackColumnLayout,
+        providing_devices: Rc<[String]>,
+    ) -> Self {
+        Self {
+            frame,
+            index,
+            columns,
+            providing_devices,
+        }
+    }
+}
+
+impl IntoElement for ScrubTrackRowElement {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for ScrubTrackRowElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<ScrubRowPaint>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = self.frame.height.into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<ScrubRowPaint> {
+        let visible = window.content_mask().bounds.intersect(&bounds);
+        if visible.is_empty() {
+            return None;
+        }
+        let track = self.frame.track(self.index)?;
+        let text_style = self.frame.text.get_or_init(|| RowTextStyles::new(window));
+        let layout = self.columns;
+        let inner = Bounds::new(
+            bounds.origin,
+            size(bounds.size.width, bounds.size.height - px(1.)),
+        );
+        let status_bounds = centered_square(inner, bounds.left() + layout.leading.x, STATUS_WIDTH);
+        let artwork_size = ARTWORK_WIDTH.min((bounds.size.height - px(8.)).max(px(0.)));
+        let artwork_bounds = centered_square(
+            inner,
+            status_bounds.right() + COLUMN_GAP + (ARTWORK_WIDTH - artwork_size) / 2.,
+            artwork_size,
+        );
+        let mut artwork =
+            track_artwork_element(track.artwork_path.as_ref(), artwork_size, &text_style.note);
+        if let Some(artwork) = &mut artwork {
+            prepaint_at(artwork, artwork_bounds, window, cx);
+        }
+        let (mut indicator, indicator_size) = scrub_indicator(track, &self.providing_devices);
+        prepaint_at(
+            &mut indicator,
+            centered_icon(status_bounds, px(indicator_size)),
+            window,
+            cx,
+        );
+        let cells = shape_cells(track, layout, inner, text_style, window);
+        Some(ScrubRowPaint {
+            cells,
+            artwork_bounds,
+            artwork,
+            indicator,
+        })
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        state: &mut Option<ScrubRowPaint>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(row) = state else { return };
+        let t = theme();
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            window.paint_layer(bounds, |window| {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.left(), bounds.bottom() - px(1.)),
+                        size(bounds.size.width, px(1.)),
+                    ),
+                    t.border,
+                ));
+                if row.artwork.is_none() {
+                    paint_note_bg(row.artwork_bounds, window);
+                }
+            });
+            window.paint_layer(bounds, |window| {
+                let text = self.frame.text.get().expect("prepaint set the text style");
+                for (index, cell) in row.cells.iter().enumerate() {
+                    if let Some(cell) = cell {
+                        cell.paint(&text.ellipsis[usize::from(index >= 3)], window);
+                    }
+                }
+                if let Some(artwork) = &mut row.artwork {
+                    artwork.paint(window, cx);
+                } else {
+                    paint_note_glyph(row.artwork_bounds, &text.note, window);
+                }
+                row.indicator.paint(window, cx);
+            });
+        });
+    }
+}
+
+fn track_artwork_element(
+    path: Option<&std::path::PathBuf>,
+    artwork_size: Pixels,
+    note: &Arc<LineLayout>,
+) -> Option<AnyElement> {
+    path.map(|path| {
+        let note = note.clone();
+        img(path.clone())
+            .size(artwork_size)
+            .rounded_sm()
+            .object_fit(ObjectFit::Cover)
+            .with_fallback(move || {
+                let note = note.clone();
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, _| {
+                        paint_note(bounds, &note, window);
+                    },
+                )
+                .size(artwork_size)
+                .into_any_element()
+            })
+            .into_any_element()
+    })
 }
 
 pub(crate) struct TrackRowElement {
@@ -228,7 +404,7 @@ impl Element for TrackRowElement {
             point(row_x + layout.tags.x, inner.center().y - tag_size / 2.),
             size(layout.tags.width, tag_size),
         );
-        let cells = self.shape_cells(track, layout, inner, text_style, window);
+        let cells = shape_cells(track, layout, inner, text_style, window);
         let reveal = std::array::from_fn(|i| {
             cells[i]
                 .as_ref()
@@ -262,25 +438,8 @@ impl Element for TrackRowElement {
             );
         }
 
-        let mut artwork = track.artwork_path.as_ref().map(|path| {
-            let note = text_style.note.clone();
-            img(path.clone())
-                .size(artwork_size)
-                .rounded_sm()
-                .object_fit(ObjectFit::Cover)
-                .with_fallback(move || {
-                    let note = note.clone();
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, (), window, _| {
-                            paint_note(bounds, &note, window);
-                        },
-                    )
-                    .size(artwork_size)
-                    .into_any_element()
-                })
-                .into_any_element()
-        });
+        let mut artwork =
+            track_artwork_element(track.artwork_path.as_ref(), artwork_size, &text_style.note);
         if let Some(artwork) = &mut artwork {
             prepaint_at(artwork, artwork_bounds, window, cx);
         }
@@ -414,6 +573,7 @@ impl Element for TrackRowElement {
                 } else {
                     paint_note_glyph(row.artwork_bounds, &text.note, window);
                 }
+                row.indicator.paint(window, cx);
                 if let Some(cancel) = row.cancel.as_mut().filter(|_| status_hovered) {
                     cancel.paint(window, cx);
                 } else {
@@ -466,61 +626,58 @@ pub(crate) fn shape(text: &str, style: &TextStyle, window: &Window) -> Arc<LineL
     )
 }
 
-impl TrackRowElement {
-    fn shape_cells(
-        &self,
-        track: &TrackRowViewModel,
-        layout: TrackColumnLayout,
-        row: Bounds<Pixels>,
-        styles: &RowTextStyles,
-        window: &Window,
-    ) -> [Option<TextCell>; 6] {
-        let t = theme();
-        let main_color = if matches!(track.file, TrackFile::Local(_)) {
-            styles.sans.color
-        } else {
-            t.text_muted.into()
+fn shape_cells(
+    track: &TrackRowViewModel,
+    layout: TrackColumnLayout,
+    row: Bounds<Pixels>,
+    styles: &RowTextStyles,
+    window: &Window,
+) -> [Option<TextCell>; 6] {
+    let t = theme();
+    let main_color = if matches!(track.file, TrackFile::Local(_)) {
+        styles.sans.color
+    } else {
+        t.text_muted.into()
+    };
+    std::array::from_fn(|index| {
+        let col = layout.text[index]?;
+        let mut buffer = [0; 32];
+        let text = match index {
+            0 => track.title.as_str(),
+            1 => track.album.as_deref()?,
+            2 => track.artist.as_str(),
+            3 => format_number(&mut buffer, format_args!("{}", track.year?)),
+            4 => format_number(&mut buffer, format_args!("{}", track.track_number?)),
+            _ => match track.duration_ms {
+                Some(duration) => {
+                    let (minutes, seconds) = duration_parts(duration / 1_000);
+                    format_number(&mut buffer, format_args!("{minutes:02}:{seconds:02}"))
+                }
+                None => "--:--",
+            },
         };
-        std::array::from_fn(|index| {
-            let col = layout.text[index]?;
-            let mut buffer = [0; 32];
-            let text = match index {
-                0 => track.title.as_str(),
-                1 => track.album.as_deref()?,
-                2 => track.artist.as_str(),
-                3 => format_number(&mut buffer, format_args!("{}", track.year?)),
-                4 => format_number(&mut buffer, format_args!("{}", track.track_number?)),
-                _ => match track.duration_ms {
-                    Some(duration) => {
-                        let (minutes, seconds) = duration_parts(duration / 1_000);
-                        format_number(&mut buffer, format_args!("{minutes:02}:{seconds:02}"))
-                    }
-                    None => "--:--",
-                },
-            };
-            if text.is_empty() || col.width <= px(0.) {
-                return None;
-            }
-            let style = if index < 3 {
-                &styles.sans
-            } else {
-                &styles.mono
-            };
-            let color = if matches!(index, 3 | 4) {
-                t.text_muted.into()
-            } else {
-                main_color
-            };
-            Some(TextCell {
-                bounds: Bounds::new(
-                    point(row.left() + col.x, row.top()),
-                    size(col.width, row.size.height),
-                ),
-                line: shape(text, style, window),
-                color,
-            })
+        if text.is_empty() || col.width <= px(0.) {
+            return None;
+        }
+        let style = if index < 3 {
+            &styles.sans
+        } else {
+            &styles.mono
+        };
+        let color = if matches!(index, 3 | 4) {
+            t.text_muted.into()
+        } else {
+            main_color
+        };
+        Some(TextCell {
+            bounds: Bounds::new(
+                point(row.left() + col.x, row.top()),
+                size(col.width, row.size.height),
+            ),
+            line: shape(text, style, window),
+            color,
         })
-    }
+    })
 }
 
 fn format_number<'a>(buffer: &'a mut [u8; 32], args: Arguments<'_>) -> &'a str {

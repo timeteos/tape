@@ -54,6 +54,8 @@ pub fn native_open(
             config.device_name = device_name;
             config.files_path = files_path;
             config.sync = true;
+            // A phone shows about 12 rows of 64 dp, or 4 lines of 2 albums.
+            config.rail_rows = 24;
             // The platform's transport (ADR 0004): mdns-sd on Android, which
             // needs the Wi-Fi multicast lock held by the Kotlin side on most
             // phones; Bonjour on iOS.

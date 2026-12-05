@@ -1804,7 +1804,11 @@ async fn download_sources_are_the_other_members_with_files_to_download() {
     assert_eq!(sources(TrackFilter::All).await, ["My phone"]);
     // Nobody reported "Three".
     assert!(sources(in_other).await.is_empty());
-    assert!(sources(TrackFilter::album(AlbumId("none".into()))).await.is_empty());
+    assert!(
+        sources(TrackFilter::album(AlbumId("none".into())))
+            .await
+            .is_empty()
+    );
     // "Two" coming: nothing left to download from the phone.
     laptop.mark_downloading(&blob(2), true).await.unwrap();
     assert!(sources(in_album.clone()).await.is_empty());
@@ -3845,6 +3849,15 @@ async fn album_year_tracks_membership_edits_deletes_and_rebuild() {
     assert_eq!(years().await, expected);
 }
 
+fn rail_ticks(step: usize) -> tape_catalog::RailSampling {
+    tape_catalog::RailSampling {
+        step,
+        before: 0,
+        after: 1,
+        tail_start: i64::MAX,
+    }
+}
+
 #[tokio::test]
 async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
     use tape_catalog::SortValue::{Seconds, Text, Year};
@@ -3875,7 +3888,10 @@ async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
             2,
         ),
     ] {
-        let ticks = catalog.track_rail(&filter, &sort, step).await.unwrap();
+        let ticks = catalog
+            .track_rail(&filter, &sort, rail_ticks(step))
+            .await
+            .unwrap();
         let rows = catalog
             .tracks(TrackQuery::new().filter(filter).sort_orders(sort.clone()))
             .await
@@ -3883,6 +3899,8 @@ async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
         assert_eq!(ticks.len(), rows.len().div_ceil(step));
         for (i, tick) in ticks.iter().enumerate() {
             let row = &rows[i * step];
+            assert_eq!(tick.index, i * step);
+            assert_eq!(tick.id, row.id.0);
             let value = match sort[0].sort {
                 TrackSort::Title => Some(Text(row.title.clone())),
                 TrackSort::Artist => Some(Text(row.artist.clone())),
@@ -3898,27 +3916,64 @@ async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
                 TrackSort::TagOrder => None,
                 TrackSort::TrackNumber => unreachable!(),
             };
-            assert_eq!(tick, &value, "tick {i} of {sort:?}");
+            assert_eq!(tick.label, value, "tick {i} of {sort:?}");
         }
     }
     // A key without a value gives ticks without one; an empty listing, none.
     let no_value = catalog
-        .track_rail(&TrackFilter::All, &[up(TrackSort::TrackNumber)], 4)
+        .track_rail(
+            &TrackFilter::All,
+            &[up(TrackSort::TrackNumber)],
+            rail_ticks(4),
+        )
         .await
         .unwrap();
-    assert_eq!(no_value, vec![None, None]);
+    assert_eq!(no_value.len(), 2);
+    assert!(no_value.iter().all(|sample| sample.label.is_none()));
     let none = catalog
-        .track_rail(&TrackFilter::has_tag(tag), &[], 1)
+        .track_rail(&TrackFilter::has_tag(tag), &[], rail_ticks(1))
         .await
         .unwrap();
     assert_eq!(none.len(), 3);
     assert!(
         catalog
-            .track_rail(&TrackFilter::has_tag(ops_tag("none")), &[], 1)
+            .track_rail(&TrackFilter::has_tag(ops_tag("none")), &[], rail_ticks(1))
             .await
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn rail_preloads_neighbouring_rows_and_the_end_in_listing_order() {
+    let (catalog, _) = catalog_to_rail().await;
+    let sort = [tape_core::TrackSortOrder::new(TrackSort::Title, false)];
+    let rows = catalog
+        .tracks(TrackQuery::new().sort_orders(sort.to_vec()))
+        .await
+        .unwrap();
+    let samples = catalog
+        .track_rail(
+            &TrackFilter::All,
+            &sort,
+            tape_catalog::RailSampling {
+                step: 4,
+                before: 1,
+                after: 2,
+                tail_start: i64::try_from(rows.len() - 1).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let indices: Vec<_> = samples.iter().map(|sample| sample.index).collect();
+    let expected: Vec<_> = (0..rows.len())
+        .filter(|&index| index % 4 < 2 || index % 4 == 3 || index == rows.len() - 1)
+        .collect();
+    assert_eq!(indices, expected);
+    for sample in samples {
+        assert_eq!(sample.id, rows[sample.index].id.0);
+    }
 }
 
 fn ops_tag(id: &str) -> tape_core::TagId {
@@ -3945,7 +4000,10 @@ async fn album_and_artist_rail_ticks_are_the_rows_at_multiples_of_the_step() {
             vec![AlbumSortOrder::new(AlbumSort::Title, true)],
         ] {
             for step in [1, 2] {
-                let ticks = catalog.album_rail(&filter, &sort, step).await.unwrap();
+                let ticks = catalog
+                    .album_rail(&filter, &sort, rail_ticks(step))
+                    .await
+                    .unwrap();
                 let rows = catalog
                     .album_groups(AlbumGroupQuery {
                         track_filter: filter.clone(),
@@ -3961,6 +4019,8 @@ async fn album_and_artist_rail_ticks_are_the_rows_at_multiples_of_the_step() {
                 );
                 for (i, tick) in ticks.iter().enumerate() {
                     let row = &rows[i * step];
+                    assert_eq!(tick.index, i * step);
+                    assert_eq!(tick.id, row.album_id.0);
                     let value = match sort[0].sort {
                         AlbumSort::Artist | AlbumSort::ArtistName => {
                             row.artist_name.clone().map(Text)
@@ -3968,11 +4028,11 @@ async fn album_and_artist_rail_ticks_are_the_rows_at_multiples_of_the_step() {
                         AlbumSort::Year => row.year.map(|year| Year(year as u32)),
                         AlbumSort::Title => Some(Text(row.title.clone())),
                     };
-                    assert_eq!(tick, &value, "tick {i} of {sort:?} under {filter:?}");
+                    assert_eq!(tick.label, value, "tick {i} of {sort:?} under {filter:?}");
                 }
             }
         }
-        let ticks = catalog.artist_rail(&filter, 2).await.unwrap();
+        let ticks = catalog.artist_rail(&filter, rail_ticks(2)).await.unwrap();
         let rows = catalog
             .artists(ArtistQuery {
                 filter: filter.clone(),
@@ -3983,7 +4043,9 @@ async fn album_and_artist_rail_ticks_are_the_rows_at_multiples_of_the_step() {
         assert_eq!(rows.len(), catalog.count_artists(&filter).await.unwrap());
         assert_eq!(ticks.len(), rows.len().div_ceil(2));
         for (i, tick) in ticks.iter().enumerate() {
-            assert_eq!(tick, &Some(Text(rows[i * 2].name.clone())));
+            assert_eq!(tick.index, i * 2);
+            assert_eq!(tick.id, rows[i * 2].id.0);
+            assert_eq!(tick.label, Some(Text(rows[i * 2].name.clone())));
         }
     }
 }

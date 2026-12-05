@@ -3,36 +3,25 @@ import React, {
   useCallback,
   useContext,
   useMemo,
-  useRef,
 } from "react";
 import { Image, Pressable, StyleSheet, View, type GestureResponderEvent } from "react-native";
+import { Image as ScrubImage } from "expo-image";
 import { Text } from "./Text";
 import { TrackSwipe } from "./SwipeRow";
 import SharedIcon from "./SharedIcon";
-import { FlashList, type FlashListRef } from "@shopify/flash-list";
-import Animated, { type SharedValue } from "react-native-reanimated";
-import { TopInset } from "./CollapsingCatalog";
-import { useCatalogListScroll, type ScrollMemory } from "./scrollMemory";
-import Rail, { railPadding, RAIL_WIDTH } from "./Rail";
+import type { SharedValue } from "react-native-reanimated";
+import type { ScrollMemory } from "./scrollMemory";
+import CatalogViewport from "./CatalogViewport";
+import { railPadding, RAIL_WIDTH } from "./Rail";
 import { act, fileLabel, TrackFileIcon } from "@/src/components/Downloads";
 import { pressFile } from "@/src/tape/downloads";
 import { imageUri, useRailSide } from "@/src/tape/useAppSnapshot";
-import type { RailSideDto, TrackDataDto, TrackRowDto } from "@/src/tape/types";
-import {
-  isPlaceholder,
-  useViewableRange,
-  useWindowedRows,
-  type PlaceholderItem,
-} from "./useWindowedRows";
+import type { RailRowDto, RailSideDto, TrackDataDto, TrackRowDto } from "@/src/tape/types";
 import { fonts, makeStyles, useColors } from "./theme";
 import { pickRowAccessibility, PickSlot, usePicking, type PickItem } from "./pick";
 import { RemoveButton, useRemoval } from "./TagEdit";
 
 const TRACK_ROW_HEIGHT = 64;
-
-const AnimatedFlashList = Animated.createAnimatedComponent(FlashList<ListItem>);
-
-type ListItem = TrackRowDto | PlaceholderItem;
 
 type VirtualizedTrackListProps = {
   trackData: TrackDataDto;
@@ -78,6 +67,38 @@ const PlaceholderRow = React.memo<{ index: number }>(({ index }) => {
   );
 });
 PlaceholderRow.displayName = "PlaceholderRow";
+
+// --- ScrubTrackRow: what a rail drag shows, its props changing in place ---
+const ScrubTrackRow = React.memo<{ track: RailRowDto | undefined; index: number; railSide: RailSideDto }>(
+  ({ track, index, railSide }) => {
+    const styles = useStyles();
+    if (track === undefined) return <PlaceholderRow index={index} />;
+    return (
+      <View style={[styles.trackRow, styles.scrubRow, railPadding[railSide]]}>
+        <View style={styles.rowBody}>
+          <View style={styles.artwork}>
+            <ScrubImage
+              source={track.artworkPath ? { uri: imageUri(track.artworkPath) } : null}
+              recyclingKey={String(track.index)}
+              transition={0}
+              style={styles.artworkImage}
+            />
+          </View>
+          <View style={styles.trackInfo}>
+            <Text style={[styles.trackTitle, track.remote && styles.remoteText]} numberOfLines={1}>
+              {track.title || "Unknown Title"}
+            </Text>
+            <Text style={styles.trackSubtitle} numberOfLines={1}>
+              {track.subtitle || "Unknown Artist"}
+            </Text>
+          </View>
+          <Text style={styles.trackDuration}>{track.detail}</Text>
+        </View>
+      </View>
+    );
+  },
+);
+ScrubTrackRow.displayName = "ScrubTrackRow";
 
 // --- MemoizedTrackRow ---
 const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; railSide: RailSideDto }>(
@@ -207,77 +228,50 @@ function VirtualizedTrackList({
 }: VirtualizedTrackListProps) {
   const styles = useStyles();
   const railSide = useRailSide();
-  const list = useRef<FlashListRef<ListItem>>(null);
-  const { onLayout, scrollProps, railProps } = useCatalogListScroll({
-    list,
-    scrollKey,
-    memory: scrollMemory,
-    scrollY,
-    topInset,
-    contentTop: topInset,
-    rowHeight: TRACK_ROW_HEIGHT,
-    columns: 1,
-    bottom: 0,
-    total: trackData.totalCount,
-    toTop: scrollToTop,
-  });
-
-  const listData = useWindowedRows(trackData);
-
-  const renderItem = useCallback(({ item }: { item: ListItem }) => {
-    if (isPlaceholder(item)) {
-      return <PlaceholderRow index={item.index} />;
-    }
-    return <MemoizedTrackRow track={item} current={item.id === currentTrackId} railSide={railSide} />;
-  }, [currentTrackId, railSide]);
-
-  const keyExtractor = useCallback((item: ListItem) => item.id, []);
-  const getItemType = useCallback((item: ListItem) => (isPlaceholder(item) ? "placeholder" : "track"), []);
-
-  const onViewableItemsChanged = useViewableRange(onVisibleRangeChange);
-
   const contextValue = useMemo(() => ({ onPlay, onLongPress }), [onPlay, onLongPress]);
+  const renderRow = useCallback((track: TrackRowDto | undefined, index: number) => (
+    track === undefined ? <PlaceholderRow index={index} /> :
+      <MemoizedTrackRow track={track} current={track.id === currentTrackId} railSide={railSide} />
+  ), [currentTrackId, railSide]);
+  const renderScrubRow = useCallback((track: RailRowDto | undefined, index: number) => (
+    <ScrubTrackRow track={track} index={index} railSide={railSide} />
+  ), [railSide]);
 
   return (
     <TrackListContext.Provider value={contextValue}>
-      <View style={styles.list} onLayout={onLayout}>
-      <AnimatedFlashList
-        ref={list}
-        {...scrollProps}
-        ListHeaderComponent={<TopInset height={topInset} />}
-        ListFooterComponent={footer}
-        // A tap on a row acts even while a tag's field has the keyboard.
-        keyboardShouldPersistTaps="handled"
-        data={listData}
-        renderItem={renderItem}
-        keyExtractor={keyExtractor}
-        getItemType={getItemType}
-        drawDistance={TRACK_ROW_HEIGHT * 4}
-        ListEmptyComponent={
-          <Text style={styles.empty}>
-            {localOnly ? "Nothing on this phone yet." : "No songs match this selection."}
-          </Text>
-        }
-        onViewableItemsChanged={onViewableItemsChanged}
-        viewabilityConfig={{
-          minimumViewTime: 200,
-          itemVisiblePercentThreshold: 50,
-        }}
+      <CatalogViewport
+        key={scrollKey}
+        total={trackData.totalCount}
+        window={trackData}
+        rail={trackData.rail}
+        renderRow={renderRow}
+        renderScrubRow={renderScrubRow}
+        rowKey={(track) => track.id}
+        rowHeight={TRACK_ROW_HEIGHT}
+        scrollKey={scrollKey}
+        scrollMemory={scrollMemory}
+        scrollY={scrollY}
+        topInset={topInset}
+        scrollToTop={scrollToTop}
+        onVisibleRangeChange={onVisibleRangeChange}
+        footer={footer}
+        empty={<Text style={styles.empty}>
+          {localOnly ? "Nothing on this phone yet." : "No songs match this selection."}
+        </Text>}
       />
-      <Rail rail={trackData.rail} side={railSide} {...railProps} />
-      </View>
     </TrackListContext.Provider>
   );
 }
 
 const useStyles = makeStyles((colors) => ({
-  list: { flex: 1 },
   trackRow: {
     flexDirection: "row",
     alignItems: "center",
     height: TRACK_ROW_HEIGHT,
   },
   placeholderRow: { paddingHorizontal: RAIL_WIDTH },
+  // The file icon's room, on the side away from the rail.
+  scrubRow: { paddingHorizontal: RAIL_WIDTH },
   trackRowCurrent: { backgroundColor: colors.accentTint },
   artwork: {
     width: 44,

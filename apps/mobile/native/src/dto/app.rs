@@ -5,7 +5,7 @@ use crate::{
     MobileBridgeResult,
     dto::{
         DetailDto, DownloadsDto, LibraryInfoDto, LibraryViewDto, NavigationDto, PlayerDto,
-        SearchDto, StatusDto, TagsDto, TrackTagsDto, TracklistDto,
+        RailRowDto, SearchDto, StatusDto, TagsDto, TrackTagsDto, TracklistDto,
     },
 };
 
@@ -160,6 +160,7 @@ pub struct AppDto {
     pub navigation: NavigationDto,
     /// The album or artist on top of the stack shown, once loaded.
     pub detail: Option<DetailDto>,
+    pub rail_rows: Vec<RailRowDto>,
     pub tracklist: TracklistDto,
     pub search: SearchDto,
     pub tags: TagsDto,
@@ -233,6 +234,7 @@ impl TryFrom<AppView> for AppDto {
             theme: settings.theme.into(),
             rail_side: settings.rail_side.into(),
             player: value.player.view.map(PlayerDto::from),
+            rail_rows: RailRowDto::of(&value.catalog.view)?,
             library: LibraryViewDto::new(value.catalog.view, value.tags.view.local_only)?,
             navigation: value.navigation.view.into(),
             detail: value.detail.view.map(DetailDto::try_from).transpose()?,

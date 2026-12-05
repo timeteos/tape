@@ -192,6 +192,75 @@ pub struct TrackRowDto {
     pub reported_on: Vec<String>,
 }
 
+/// A row of the listing shown as a rail drag shows it (ADR 0012): what it
+/// reads, nothing to act on. A listing's first publication has none: they
+/// follow with its rail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RailRowDto {
+    /// Its index in the listing.
+    pub index: u32,
+    pub title: String,
+    pub subtitle: String,
+    /// A track's duration.
+    pub detail: Option<String>,
+    pub artwork_path: Option<String>,
+    /// A track whose file is not on this phone: drawn muted.
+    pub remote: bool,
+}
+
+impl RailRowDto {
+    /// The rail rows of `view`: none outside a listing.
+    pub fn of(view: &CatalogViewModel) -> MobileBridgeResult<Vec<Self>> {
+        fn rows<Row>(
+            rows: &[tape_app::RailRow<Row>],
+            to_dto: impl Fn(u32, &Row) -> RailRowDto,
+        ) -> MobileBridgeResult<Vec<RailRowDto>> {
+            rows.iter()
+                .map(|entry| Ok(to_dto(u32::try_from(entry.index)?, &entry.row)))
+                .collect()
+        }
+        let artwork = |path: &Option<std::path::PathBuf>| {
+            path.as_ref().map(|path| path.display().to_string())
+        };
+        match view {
+            CatalogViewModel::Tracks(view) => rows(&view.window.rail_rows, |index, track| Self {
+                index,
+                title: track.title.clone(),
+                subtitle: [Some(track.artist.as_str()), track.album.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+                detail: Some(duration_label(track.duration_ms)),
+                artwork_path: artwork(&track.artwork_path),
+                remote: !matches!(track.file, FileStatus::Local(_)),
+            }),
+            CatalogViewModel::Albums(view) => rows(&view.window.rail_rows, |index, album| Self {
+                index,
+                title: album.title.clone(),
+                subtitle: album.artist.clone(),
+                detail: None,
+                artwork_path: artwork(&album.artwork_path),
+                remote: false,
+            }),
+            CatalogViewModel::Artists(view) => rows(&view.window.rail_rows, |index, artist| Self {
+                index,
+                title: artist.name.clone(),
+                subtitle: match artist.files.tracks {
+                    1 => "1 song".to_owned(),
+                    count => format!("{count} songs"),
+                },
+                detail: None,
+                artwork_path: None,
+                remote: false,
+            }),
+            _ => Ok(Vec::new()),
+        }
+    }
+}
+
 /// `tape_app::ListingRail` (ADR 0012): tick `i` stands for row `i * step`
 /// of the listing, whose first sort key it reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

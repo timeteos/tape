@@ -1,5 +1,8 @@
 import { useCallback, useRef, useState, type ComponentRef } from "react";
-import { Image, PixelRatio, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { Image, PixelRatio, Pressable, StyleSheet, View } from "react-native";
+import { useSharedValue } from "react-native-reanimated";
+import CatalogViewport from "@/src/components/CatalogViewport";
+import { ScrollMemory } from "@/src/components/scrollMemory";
 import { Text } from "@/src/components/Text";
 
 import { DownloadsButton } from "@/src/components/Downloads";
@@ -7,16 +10,19 @@ import { CatalogLoading, GROUPS } from "@/src/components/LibraryListing";
 import type { PopupAnchor } from "@/src/components/PopupMenu";
 import ScreenHeader from "@/src/components/ScreenHeader";
 import SharedIcon from "@/src/components/SharedIcon";
-import { COVER_RADIUS, GRID_GAP } from "@/src/components/albumGrid";
+import { CAPTION_HEIGHT, COVER_RADIUS, GRID_COLUMNS, GRID_GAP, SUBTITLE_LINE, TITLE_LINE } from "@/src/components/albumGrid";
 import { CatalogMenu, menuAt, NewTagMenu, tagSubject, type MenuTarget } from "@/src/components/CatalogMenu";
 import { openEditingTag, opener } from "@/src/navigation/navigation";
 import TabStack from "@/src/navigation/TabStack";
 import { tapeMobileClient } from "@/src/tape/client";
 import { plural } from "@/src/tape/format";
+import type { TagDto } from "@/src/tape/types";
 import { errorMessage, imageUri, useAppSnapshot } from "@/src/tape/useAppSnapshot";
 import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
 const open = opener("library");
+const NO_TAGS: TagDto[] = [];
+const HOME_GUTTER = 19;
 
 export default function LibraryScreen() {
   const colors = useColors();
@@ -27,9 +33,11 @@ export default function LibraryScreen() {
   const newTagButton = useRef<ComponentRef<typeof Pressable>>(null);
   const [newTagAnchor, setNewTagAnchor] = useState<PopupAnchor | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [gridWidth, setGridWidth] = useState(0);
+  const [width, setWidth] = useState(0);
   const density = PixelRatio.get();
-  const tileWidth = Math.max(0, Math.floor((gridWidth - GRID_GAP) * density / 2) / density);
+  const tileWidth = Math.max(0, Math.floor((width - 2 * HOME_GUTTER - GRID_GAP) * density / GRID_COLUMNS) / density);
+  const scrollY = useSharedValue(0);
+  const [scrollMemory] = useState(() => new ScrollMemory());
   const runAction = useCallback((action: () => Promise<void>) => {
     setActionError(null);
     action().catch((error) => setActionError(errorMessage(error)));
@@ -39,15 +47,25 @@ export default function LibraryScreen() {
     if (menu != null) setMenu(null);
     if (newTagAnchor != null) setNewTagAnchor(null);
   }
-  const tags = snapshot?.tags.tags ?? [];
+  const tags = snapshot?.tags.tags ?? NO_TAGS;
   const error = actionError ?? snapshot?.status.lastError ?? app.error;
 
   const root = (
-    <View style={styles.screen}>
+    <View style={styles.screen} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
       <ScreenHeader title="Library" trailing={<DownloadsButton />} />
       {snapshot ? (
-        <ScrollView contentContainerStyle={styles.home}>
-          <View>
+        <CatalogViewport
+          total={tags.length}
+          window={{ visibleStart: 0, rows: tags }}
+          columns={GRID_COLUMNS}
+          rowHeight={tileWidth + CAPTION_HEIGHT + GRID_GAP}
+          rowKey={(tag) => tag.id}
+          scrollKey="library-tags"
+          scrollMemory={scrollMemory}
+          scrollY={scrollY}
+          bottomPadding={24}
+          lineStyle={styles.line}
+          header={<View style={styles.home}>
             {GROUPS.map((group) => (
               <Pressable key={group.kind} accessibilityRole="button"
                 onPress={() => open({ kind: "listing", group: group.kind }, group.label)}
@@ -58,42 +76,41 @@ export default function LibraryScreen() {
                 <SharedIcon name="chevron" size={18} color={colors.faint} />
               </Pressable>
             ))}
-          </View>
-          <View style={styles.section}>
-            <Text accessibilityRole="header" style={styles.rowLabel}>Tags</Text>
-            <Pressable
-              ref={newTagButton}
-              accessibilityRole="button"
-              onPress={() =>
-                newTagButton.current?.measureInWindow((x, y, width, height) =>
-                  setNewTagAnchor({ x: x + width / 2, y: y + height }),
-                )
-              }
-              style={({ pressed }) => pressed && styles.pressed}
-            >
-              <Text style={styles.text}>New tag</Text>
-            </Pressable>
-          </View>
-          <View style={styles.grid} onLayout={(event) => setGridWidth(event.nativeEvent.layout.width)}>
-            {tileWidth > 0 && tags.map((tag) => {
-              const uri = tag.imageUri ? imageUri(tag.imageUri) : null;
-              return (
-                <Pressable key={tag.id} accessibilityRole="button"
-                  accessibilityLabel={tag.name}
-                  onPress={() => open({ kind: "tag", id: tag.id }, tag.name)}
-                  onLongPress={(event) => setMenu(menuAt(tagSubject(tag), event))}
-                  style={({ pressed }) => [{ width: tileWidth }, pressed && styles.pressed]}>
-                  <View style={styles.square}>
-                    {uri ? <Image source={{ uri }} style={StyleSheet.absoluteFill} /> :
-                      <Text style={styles.hash}>#</Text>}
-                  </View>
-                  <Text numberOfLines={1} style={styles.tileName}>{tag.name}</Text>
-                  <Text numberOfLines={1} style={styles.tileDetail}>{plural(tag.files.tracks, "track")}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </ScrollView>
+            <View style={styles.section}>
+              <Text accessibilityRole="header" style={styles.rowLabel}>Tags</Text>
+              <Pressable
+                ref={newTagButton}
+                accessibilityRole="button"
+                onPress={() =>
+                  newTagButton.current?.measureInWindow((x, y, width, height) =>
+                    setNewTagAnchor({ x: x + width / 2, y: y + height }),
+                  )
+                }
+                style={({ pressed }) => pressed && styles.pressed}
+              >
+                <Text style={styles.text}>New tag</Text>
+              </Pressable>
+            </View>
+          </View>}
+          renderRow={(tag) => {
+            if (tag === undefined) return <View style={{ width: tileWidth }} />;
+            const uri = tag.imageUri ? imageUri(tag.imageUri) : null;
+            return (
+              <Pressable accessibilityRole="button"
+                accessibilityLabel={tag.name}
+                onPress={() => open({ kind: "tag", id: tag.id }, tag.name)}
+                onLongPress={(event) => setMenu(menuAt(tagSubject(tag), event))}
+                style={({ pressed }) => [{ width: tileWidth }, pressed && styles.pressed]}>
+                <View style={styles.square}>
+                  {uri ? <Image source={{ uri }} style={StyleSheet.absoluteFill} /> :
+                    <Text style={styles.hash}>#</Text>}
+                </View>
+                <Text numberOfLines={1} style={styles.tileName}>{tag.name}</Text>
+                <Text numberOfLines={1} style={styles.tileDetail}>{plural(tag.files.tracks, "track")}</Text>
+              </Pressable>
+            );
+          }}
+        />
       ) : error ? (
         <Pressable onPress={app.refresh}><Text accessibilityRole="alert" style={styles.error}>{error}</Text></Pressable>
       ) : <CatalogLoading />}
@@ -122,9 +139,8 @@ export default function LibraryScreen() {
 const useStyles = makeStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
   text: { color: colors.text },
-  // No rail here: the same margin on both sides, about 3 mm (19 pt at the
-  // ~160 pt per inch of phones).
-  home: { paddingHorizontal: 19, paddingBottom: 24, gap: 12 },
+  home: { paddingHorizontal: HOME_GUTTER, paddingBottom: 12 },
+  line: { paddingHorizontal: HOME_GUTTER, justifyContent: "space-between" },
   row: { flexDirection: "row", alignItems: "center", gap: 12,
     minHeight: 52, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
   rowLabel: { color: colors.text, fontSize: 18, fontWeight: "600" },
@@ -132,11 +148,10 @@ const useStyles = makeStyles((colors) => ({
   // A tag without a picture: the desktop's "#", in its mono font.
   hash: { color: colors.faint, fontFamily: fonts.mono, fontSize: 28 },
   section: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 12 },
-  grid: { flexDirection: "row", flexWrap: "wrap", gap: GRID_GAP },
   square: { aspectRatio: 1, borderRadius: COVER_RADIUS, backgroundColor: colors.raised,
     overflow: "hidden", alignItems: "center", justifyContent: "center" },
-  tileName: { color: colors.text, fontWeight: "600", marginTop: 5 },
-  tileDetail: { color: colors.secondary, marginTop: 2 },
+  tileName: { color: colors.text, fontWeight: "600", marginTop: 8, lineHeight: TITLE_LINE },
+  tileDetail: { color: colors.secondary, marginTop: 2, lineHeight: SUBTITLE_LINE },
   pressed: { opacity: 0.65 },
   error: { color: colors.error, fontSize: 12, padding: 10 },
 }));

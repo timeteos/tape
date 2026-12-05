@@ -22,8 +22,8 @@ use tokio::sync::watch;
 
 use crate::dto::{
     AppStateDto, DetailDto, DownloadsDto, LibraryInfoDto, LibraryViewDto, NavigationDto,
-    NotificationSettingsDto, PlayerDto, RailSideDto, SearchDto, StatusDto, TagsDto, ThemeDto,
-    TrackTagsDto, TracklistDto, WidgetPlayerDto,
+    NotificationSettingsDto, PlayerDto, RailRowDto, RailSideDto, SearchDto, StatusDto, TagsDto,
+    ThemeDto, TrackTagsDto, TracklistDto, WidgetPlayerDto,
 };
 
 /// Called with each message, a JSON text.
@@ -249,9 +249,44 @@ enum Views {
     App(Box<AppViews>),
 }
 
+enum RailRowsRef {
+    Empty,
+    Tracks(Arc<[tape_app::RailRow<tape_app::TrackRowViewModel>]>),
+    Albums(Arc<[tape_app::RailRow<tape_app::AlbumRowViewModel>]>),
+    Artists(Arc<[tape_app::RailRow<tape_app::ArtistRowViewModel>]>),
+}
+
+impl RailRowsRef {
+    fn of(view: &CatalogViewModel) -> Self {
+        match view {
+            CatalogViewModel::Tracks(v) if !v.window.rail_rows.is_empty() => {
+                Self::Tracks(Arc::clone(&v.window.rail_rows))
+            }
+            CatalogViewModel::Albums(v) if !v.window.rail_rows.is_empty() => {
+                Self::Albums(Arc::clone(&v.window.rail_rows))
+            }
+            CatalogViewModel::Artists(v) if !v.window.rail_rows.is_empty() => {
+                Self::Artists(Arc::clone(&v.window.rail_rows))
+            }
+            _ => Self::Empty,
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Empty, Self::Empty) => true,
+            (Self::Tracks(a), Self::Tracks(b)) => Arc::ptr_eq(a, b),
+            (Self::Albums(a), Self::Albums(b)) => Arc::ptr_eq(a, b),
+            (Self::Artists(a), Self::Artists(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
 struct AppViews {
     library_id: LibraryId,
     catalog: watch::Receiver<CatalogViewModel>,
+    last_rail_rows: RailRowsRef,
     navigation: watch::Receiver<Navigation>,
     detail: watch::Receiver<Option<Detail>>,
     player: watch::Receiver<Option<PlayerViewModel>>,
@@ -309,6 +344,7 @@ impl AppViews {
         Self {
             library_id: views.library_info.view.library_id.clone(),
             catalog: views.catalog.updates.clone(),
+            last_rail_rows: RailRowsRef::of(&views.catalog.view),
             navigation: views.navigation.updates.clone(),
             detail: views.detail.updates.clone(),
             player: views.player.updates.clone(),
@@ -337,6 +373,14 @@ impl AppViews {
             let local_only = tags
                 .as_ref()
                 .map_or_else(|| self.tags.borrow().local_only, |tags| tags.local_only);
+            // Skip DTO conversion and JSON encoding while paging keeps the same Arc.
+            let next_rail_rows = RailRowsRef::of(&catalog);
+            if !self.last_rail_rows.same(&next_rail_rows)
+                && let Some(value) = json(RailRowDto::of(&catalog))
+            {
+                self.last_rail_rows = next_rail_rows;
+                fields.insert("railRows", Some(value));
+            }
             fields.insert("library", json(LibraryViewDto::new(catalog, local_only)));
         }
         if let Some(navigation) = take(&mut self.navigation) {

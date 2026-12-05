@@ -1,28 +1,17 @@
-import React, { useCallback, useRef } from "react";
+import React from "react";
 import { Pressable, View, type GestureResponderEvent } from "react-native";
 import { Text } from "./Text";
-import { FlashList, type FlashListRef } from "@shopify/flash-list";
-import Animated, { type SharedValue } from "react-native-reanimated";
-import { TopInset } from "./CollapsingCatalog";
-import { useCatalogListScroll, type ScrollMemory } from "./scrollMemory";
-import Rail, { railPadding } from "./Rail";
+import type { SharedValue } from "react-native-reanimated";
+import type { ScrollMemory } from "./scrollMemory";
+import CatalogViewport from "./CatalogViewport";
+import { railPadding } from "./Rail";
 import { useRailSide } from "@/src/tape/useAppSnapshot";
 import SharedIcon from "./SharedIcon";
 import { CollectionBadge } from "./Downloads";
 import { plural } from "@/src/tape/format";
 import type { ArtistDataDto, ArtistRowDto, RailSideDto } from "@/src/tape/types";
-import {
-  isPlaceholder,
-  useViewableRange,
-  useWindowedRows,
-  type PlaceholderItem,
-} from "./useWindowedRows";
 import { makeStyles, useColors } from "./theme";
 import { PickSlot, usePickAction, usePicking, type PickItem } from "./pick";
-
-type ArtistListItem = ArtistRowDto | PlaceholderItem;
-
-const AnimatedFlashList = Animated.createAnimatedComponent(FlashList<ArtistListItem>);
 
 /** An artist as the Add music sheet marks it. */
 export function artistPick(artist: ArtistRowDto): PickItem {
@@ -39,7 +28,6 @@ export function artistPick(artist: ArtistRowDto): PickItem {
 const ARTIST_HEIGHT = 64;
 const LIST_PADDING_TOP = 6;
 const LIST_PADDING_BOTTOM = 24;
-const VIEWABILITY = { minimumViewTime: 200, itemVisiblePercentThreshold: 50 };
 
 /**
  * The artists, one row each, with a placeholder for each artist not loaded.
@@ -73,52 +61,40 @@ export default function ArtistsList({
 }) {
   const styles = useStyles();
   const railSide = useRailSide();
-  const list = useRef<FlashListRef<ArtistListItem>>(null);
-  const { onLayout, scrollProps, railProps } = useCatalogListScroll({
-    list,
-    scrollKey,
-    memory: scrollMemory,
-    scrollY,
-    topInset,
-    contentTop: topInset + LIST_PADDING_TOP,
-    rowHeight: ARTIST_HEIGHT,
-    columns: 1,
-    bottom: LIST_PADDING_BOTTOM,
-    total: artists.totalCount,
-  });
-  const data = useWindowedRows(artists);
-  const onViewableItemsChanged = useViewableRange(onVisibleRangeChange);
-  const keyExtractor = useCallback((a: ArtistListItem) => (isPlaceholder(a) ? a.id : a.artistId), []);
-  const getItemType = useCallback((a: ArtistListItem) => (isPlaceholder(a) ? "placeholder" : "artist"), []);
   return (
-    <View style={styles.page} onLayout={onLayout}>
-    <AnimatedFlashList
-      ref={list}
-      {...scrollProps}
-      data={data}
-      drawDistance={ARTIST_HEIGHT * 4}
-      ListHeaderComponent={<TopInset height={topInset} />}
-      keyExtractor={keyExtractor}
-      getItemType={getItemType}
-      onViewableItemsChanged={onViewableItemsChanged}
-      viewabilityConfig={VIEWABILITY}
-      contentContainerStyle={styles.list}
-      renderItem={({ item: artist }) =>
-        isPlaceholder(artist) ? (
-          <View style={[styles.artist, railPadding[railSide]]}>
-            <View style={styles.avatar} />
-            <View style={styles.info}>
-              <View style={styles.skeleton} />
-            </View>
-          </View>
-        ) : (
+    <CatalogViewport
+      key={scrollKey}
+      total={artists.totalCount}
+      window={artists}
+      rail={artists.rail}
+      rowHeight={ARTIST_HEIGHT}
+      rowKey={(artist) => artist.artistId}
+      scrollKey={scrollKey}
+      scrollMemory={scrollMemory}
+      scrollY={scrollY}
+      topInset={topInset}
+      topPadding={LIST_PADDING_TOP}
+      bottomPadding={LIST_PADDING_BOTTOM}
+      onVisibleRangeChange={onVisibleRangeChange}
+      renderRow={(artist) => artist === undefined ? (
+        <View style={[styles.artist, railPadding[railSide]]}>
+          <View style={styles.avatar} />
+          <View style={styles.info}><View style={styles.skeleton} /></View>
+        </View>
+      ) : (
         <ArtistRow artist={artist} railSide={railSide} onOpen={onOpen} onLongPress={onLongPress} />
-        )
-      }
-      ListEmptyComponent={<Text style={styles.empty}>{localOnly ? "Nothing on this phone yet." : "No artists match this selection."}</Text>}
+      )}
+      renderScrubRow={(artist) => (
+        <View style={[styles.artist, railPadding[railSide]]}>
+          <View style={styles.avatar} />
+          <View style={styles.info}>
+            <Text numberOfLines={1} style={styles.name}>{artist ? artist.title || "Unknown artist" : ""}</Text>
+            <Text numberOfLines={1} style={[styles.subtitle, styles.scrubSubtitle]}>{artist?.subtitle ?? ""}</Text>
+          </View>
+        </View>
+      )}
+      empty={<Text style={styles.empty}>{localOnly ? "Nothing on this phone yet." : "No artists match this selection."}</Text>}
     />
-    <Rail rail={artists.rail} side={railSide} {...railProps} />
-    </View>
   );
 }
 
@@ -168,8 +144,6 @@ const ArtistRow = React.memo(function ArtistRow({
 });
 
 const useStyles = makeStyles((colors) => ({
-  page: { flex: 1 },
-  list: { paddingTop: LIST_PADDING_TOP, paddingBottom: LIST_PADDING_BOTTOM },
   artist: {
     flexDirection: "row",
     alignItems: "center",
@@ -189,6 +163,7 @@ const useStyles = makeStyles((colors) => ({
   name: { color: colors.text, fontSize: 15, fontWeight: "500" },
   meta: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 },
   subtitle: { color: colors.muted, fontSize: 12, flexShrink: 1 },
+  scrubSubtitle: { marginTop: 2 },
   empty: { color: colors.secondary, paddingVertical: 24, textAlign: "center" },
   skeleton: { height: 10, width: "50%", borderRadius: 5, backgroundColor: colors.surface },
   pressed: { opacity: 0.65 },

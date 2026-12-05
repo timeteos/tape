@@ -165,6 +165,9 @@ pub(crate) struct TapeRoot {
     /// when the listing changes, when the library changes, and after
     /// `PendingRows::PATIENCE`.
     pub(crate) requested_rows: Option<crate::components::track_list::PendingRows>,
+    /// Debounced row request while scrubbing the rail: fires once the visible
+    /// range stays still long enough to mean the user paused on a tick.
+    pub(crate) scrub_settle: Option<crate::components::track_list::ScrubSettle>,
     /// How fast the listing shown scrolls, to ask for the rows it reaches
     /// before it reaches them.
     pub(crate) row_motion: crate::components::track_list::ScrollMotion,
@@ -349,6 +352,7 @@ impl TapeRoot {
             local_error: None,
             scroll: Default::default(),
             requested_rows: None,
+            scrub_settle: None,
             row_motion: Default::default(),
             row_load_times: Default::default(),
             tracklist_scroll_handle: UniformListScrollHandle::default(),

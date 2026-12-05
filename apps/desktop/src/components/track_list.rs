@@ -5,10 +5,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{Context, Div, ObjectFit, Pixels, Stateful, div, img, px, rems};
+use gpui::{Context, Div, ObjectFit, Pixels, Stateful, Task, div, img, px, rems};
 use tape_app::{
-    AppCommand, CatalogCommand, CatalogViewModel, MAX_ROWS, Page, PlaybackCommand, QueueSource,
-    TrackRowViewModel, TracksViewModel,
+    AppCommand, CatalogCommand, CatalogVersion, CatalogViewModel, MAX_ROWS, Page, PlaybackCommand,
+    QueueSource, TrackRowViewModel, TracksViewModel,
 };
 use tape_core::{TagId, TrackId, TrackSort};
 
@@ -16,7 +16,9 @@ use crate::components::drag::{DraggedTracks, TrackDrag};
 use crate::components::rail::{HIT_WIDTH, Rail};
 use crate::components::selectable_text::selectable_text;
 use crate::components::sort_header::TrackColumnsForFrame;
-use crate::components::track_row::{TrackListFrame, TrackListInput, TrackRowElement};
+use crate::components::track_row::{
+    ScrubTrackRowElement, TrackListFrame, TrackListInput, TrackRowElement,
+};
 use crate::components::ui::{anchored_menu, h_flex, icon, mono, v_flex};
 use crate::components::uniform_list::uniform_list;
 use crate::helpers::format_millis;
@@ -258,14 +260,24 @@ impl TapeRoot {
             t.duration_column_width,
         ));
         let frame = Rc::new(TrackListFrame::new(
-            window.rows.clone(),
-            window.metadata.visible_range.start,
+            window.clone(),
             row_height,
             input,
             notify_id,
         ));
         let item_frame = frame.clone();
         let item_columns = columns.clone();
+        let scrubbing = self.rails.tracks.is_scrubbing();
+        let providing_devices: Rc<[String]> = if scrubbing {
+            self.library_info_view
+                .devices
+                .iter()
+                .filter(|device| device.sync.can_provide_files())
+                .map(|device| device.id.clone())
+                .collect()
+        } else {
+            Rc::from([])
+        };
         let list = uniform_list(
             "track-scroll",
             row_count,
@@ -273,15 +285,25 @@ impl TapeRoot {
             self.scroll.tracks.clone(),
             move |index, width, _window, cx| {
                 if let Some(track) = item_frame.track(index) {
-                    let root = entity.read(cx);
-                    TrackRowElement::new(
-                        item_frame.clone(),
-                        index,
-                        item_columns.at_width(width),
-                        track,
-                        root,
-                    )
-                    .into_any_element()
+                    if scrubbing {
+                        ScrubTrackRowElement::new(
+                            item_frame.clone(),
+                            index,
+                            item_columns.at_width(width),
+                            providing_devices.clone(),
+                        )
+                        .into_any_element()
+                    } else {
+                        let root = entity.read(cx);
+                        TrackRowElement::new(
+                            item_frame.clone(),
+                            index,
+                            item_columns.at_width(width),
+                            track,
+                            root,
+                        )
+                        .into_any_element()
+                    }
                 } else {
                     track_placeholder(index, row_height)
                 }
@@ -289,9 +311,13 @@ impl TapeRoot {
         )
         .inset(HIT_WIDTH)
         .on_visible_range(move |visible, _window, cx| {
-            window_entity.update(cx, |this, _| this.request_rows(visible));
+            window_entity.update(cx, |this, cx| this.request_rows(visible, cx));
         });
-        let list = frame.configure_list(list, self.reorderable_tag().is_some(), cx.entity());
+        let list = if scrubbing {
+            list
+        } else {
+            frame.configure_list(list, self.reorderable_tag().is_some(), cx.entity())
+        };
 
         v_flex()
             .flex_1()
@@ -533,16 +559,29 @@ impl PendingRows {
     const PATIENCE: Duration = Duration::from_secs(1);
 }
 
+/// Debounced row fetch while scrubbing the rail: waits for `visible` to stop
+/// changing before asking the app for its full window, so fast sweeps send
+/// nothing while pausing on a tick loads its true rows and fills any holes.
+pub(crate) struct ScrubSettle {
+    version: CatalogVersion,
+    visible: Range<usize>,
+    _task: Task<()>,
+}
+
+/// Slightly longer than one 60 Hz frame (~16.7 ms) so continuous drags on
+/// vsync-paced pointer streams keep resetting the timer without firing.
+const SCRUB_SETTLE_DELAY: Duration = Duration::from_millis(24);
+
 /// The rows of the listing to ask for, so that the rows on screen until a
 /// window asked now arrives are loaded.
 ///
 /// - A window `requested` that has the `visible` rows is waited for: asking
 ///   for another meanwhile would make the app drop its answer, and doing so
 ///   on each frame would starve the list.
-/// - A jump, with none of the visible rows `loaded`: only them and a screen
-///   on each side, which the app answers in a few milliseconds; the full
-///   window is asked once they are there, unless the list moves on faster
-///   than it would load.
+/// - A jump, with none of the visible rows `loaded` and not `preloaded` by
+///   rail rows: only them and a screen on each side, which the app answers in
+///   a few milliseconds; when rail rows already cover the screen, ask for the
+///   full window in one round trip.
 /// - Otherwise the rows needed are the visible ones and those the list
 ///   reaches in `travel` rows (negative upwards: its move until a window
 ///   asked now arrives), plus one screen ahead while it moves. When the
@@ -557,6 +596,7 @@ fn window_to_request(
     total: usize,
     requested: Option<&Range<usize>>,
     travel: isize,
+    preloaded: bool,
 ) -> Option<Range<usize>> {
     let holds = |window: &Range<usize>, rows: &Range<usize>| {
         window.start <= rows.start && rows.end <= window.end
@@ -565,7 +605,7 @@ fn window_to_request(
         return None;
     }
     let screen = visible.len();
-    if loaded.end <= visible.start || visible.end <= loaded.start {
+    if !preloaded && (loaded.end <= visible.start || visible.end <= loaded.start) {
         return Some(visible.start.saturating_sub(screen)..(visible.end + screen).min(total));
     }
     // The rows needed fit in a window with its rows behind: past that, a
@@ -611,10 +651,82 @@ fn window_to_request(
 }
 
 impl TapeRoot {
+    pub(crate) fn is_rail_scrubbing(&self) -> bool {
+        match &self.catalog_view {
+            CatalogViewModel::Tracks(_) => self.rails.tracks.is_scrubbing(),
+            CatalogViewModel::Albums(_) => self.rails.albums.is_scrubbing(),
+            CatalogViewModel::Artists(_) => self.rails.artists.is_scrubbing(),
+            _ => false,
+        }
+    }
+
+    fn visible_rows_available(&self, visible: &Range<usize>) -> bool {
+        match &self.catalog_view {
+            CatalogViewModel::Tracks(v) => visible.clone().all(|i| v.window.row_at(i).is_some()),
+            CatalogViewModel::Albums(v) => visible.clone().all(|i| v.window.row_at(i).is_some()),
+            CatalogViewModel::Artists(v) => visible.clone().all(|i| v.window.row_at(i).is_some()),
+            CatalogViewModel::Home(_) => false,
+        }
+    }
+
     /// A listing shows these rows: ask for others if they are not loaded.
-    pub(crate) fn request_rows(&mut self, visible: Range<usize>) {
+    /// While scrubbing the rail, wait until the visible range settles before
+    /// requesting so fast sweeps send nothing, while pausing loads the true rows.
+    pub(crate) fn request_rows(&mut self, visible: Range<usize>, cx: &mut Context<Self>) {
+        if self.is_rail_scrubbing() {
+            let Some(listing) = self.catalog_view.listing() else {
+                self.scrub_settle = None;
+                return;
+            };
+            let version = listing.version;
+            let loaded = &listing.visible_range;
+            if loaded.start <= visible.start && visible.end <= loaded.end {
+                self.scrub_settle = None;
+                return;
+            }
+            if self.requested_rows.as_ref().is_some_and(|pending| {
+                pending.rows.start <= visible.start && visible.end <= pending.rows.end
+            }) {
+                self.scrub_settle = None;
+                return;
+            }
+            if self
+                .scrub_settle
+                .as_ref()
+                .is_some_and(|pending| pending.version == version && pending.visible == visible)
+            {
+                return;
+            }
+            let target = visible.clone();
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SCRUB_SETTLE_DELAY).await;
+                let _ = this.update(cx, |this, _| {
+                    if this.scrub_settle.as_ref().is_some_and(|pending| {
+                        pending.version == version && pending.visible == target
+                    }) {
+                        this.scrub_settle = None;
+                        this.request_rows_now(target, true);
+                    }
+                });
+            });
+            self.scrub_settle = Some(ScrubSettle {
+                version,
+                visible,
+                _task: task,
+            });
+            return;
+        }
+        self.scrub_settle = None;
+        self.request_rows_now(visible, false);
+    }
+
+    fn request_rows_now(&mut self, visible: Range<usize>, settled: bool) {
         let now = Instant::now();
-        self.row_motion.observe(now, visible.start);
+        if settled {
+            self.row_motion = ScrollMotion::default();
+        } else {
+            self.row_motion.observe(now, visible.start);
+        }
         let horizon = (self.row_load_times.of(&self.catalog_view))
             .map(|time| time.horizon())
             .unwrap_or_default();
@@ -624,6 +736,7 @@ impl TapeRoot {
         {
             self.requested_rows = None;
         }
+        let preloaded = self.visible_rows_available(&visible);
         let Some(listing) = self.catalog_view.listing() else {
             return;
         };
@@ -634,7 +747,7 @@ impl TapeRoot {
             log::debug!("rows {visible:?} on screen, loaded {loaded:?}");
         }
         let requested = self.requested_rows.as_ref().map(|pending| &pending.rows);
-        let window = window_to_request(&visible, loaded, total, requested, travel);
+        let window = window_to_request(&visible, loaded, total, requested, travel, preloaded);
         if let Some(window) = window {
             log::info!("asking for rows {window:?} (rows {visible:?} on screen)");
             // Recorded once sent: a window that was not sent is asked again.

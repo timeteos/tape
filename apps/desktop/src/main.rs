@@ -55,6 +55,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     config.files_path = files_dir.current.clone();
     config.sync = !args.offline;
     config.opens_on_home = true;
+    // Tall desktop windows with compact rows can show 50+ tracks at once.
+    config.rail_rows = 64;
     config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
     let files_path = config.files_path.clone();
     let outputs = OutputSelection::default();

@@ -70,6 +70,20 @@ impl AlbumCardStyles {
     }
 }
 
+/// Display-only album card while scrubbing the rail: keeps the cover artwork
+/// and download badge, skipping interactive wrappers and drag/menu closures.
+pub(crate) fn scrub_album_card(
+    album: &AlbumRowViewModel,
+    styles: Arc<AlbumCardStyles>,
+) -> AnyElement {
+    GridAlbumCardContent {
+        album: album.clone(),
+        selected: false,
+        styles,
+    }
+    .into_any_element()
+}
+
 pub(crate) fn grid_album_card(
     index: usize,
     album: &AlbumRowViewModel,

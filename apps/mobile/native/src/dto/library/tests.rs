@@ -37,3 +37,36 @@ fn a_listing_view_sends_its_rail() {
         serde_json::json!({ "step": 2, "ticks": ["A"] })
     );
 }
+
+#[test]
+fn rail_rows_carry_what_a_rail_drag_shows() {
+    let mut view = tape_app::ArtistsViewModel::default();
+    let mut artist = ArtistRowViewModel {
+        id: tape_core::ArtistId("artist:a".into()),
+        name: "Abba".into(),
+        files: Default::default(),
+    };
+    artist.files.tracks = 2;
+    view.window.rail_rows = vec![tape_app::RailRow {
+        index: 7,
+        row: artist,
+    }]
+    .into();
+    let rows = RailRowDto::of(&CatalogViewModel::Artists(view)).unwrap();
+    assert_eq!(
+        serde_json::to_value(rows).unwrap(),
+        serde_json::json!([{
+            "index": 7,
+            "title": "Abba",
+            "subtitle": "2 songs",
+            "detail": null,
+            "artworkPath": null,
+            "remote": false,
+        }])
+    );
+    assert!(
+        RailRowDto::of(&CatalogViewModel::default())
+            .unwrap()
+            .is_empty()
+    );
+}

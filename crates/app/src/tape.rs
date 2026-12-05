@@ -50,6 +50,9 @@ pub struct TapeAppConfig {
     pub discovery: Option<tape_network::discovery::DiscoveryConfig>,
     /// Use Home as the initial catalog view.
     pub opens_on_home: bool,
+    /// The rows preloaded from each rail tick on (ADR 0012): what a screen of
+    /// the app's longest listing shows, so that a rail drag has rows to show.
+    pub rail_rows: usize,
 }
 
 #[derive(Clone)]
@@ -104,6 +107,7 @@ impl TapeAppConfig {
             sync: false,
             discovery: None,
             opens_on_home: false,
+            rail_rows: 48,
         }
     }
 }
@@ -490,7 +494,14 @@ impl TapeApp {
             crate::RequestType::FullLibrary(settings.all_music_group_by)
         };
         let shown = crate::catalog::shown(&settings, request);
-        let state = AppState::new(library, playback, device, notifications, shown);
+        let state = AppState::new(
+            library,
+            playback,
+            device,
+            notifications,
+            shown,
+            self.inner.config.rail_rows,
+        );
         let (computed, name, initial_last_synced) = tokio::join!(
             crate::projection::compute_library(&state),
             crate::devices::refresh_name(&state),

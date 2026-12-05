@@ -83,6 +83,7 @@ export default function Rail({
   inset,
   viewport,
   onScrollTo,
+  onRelease,
 }: {
   rail: RailDto;
   side: RailSideDto;
@@ -94,21 +95,22 @@ export default function Rail({
   rowHeight: number;
   columns: number;
   bottom: number;
-  inset: number;
   /** What stays over the top of the list when it is scrolled: the first row is the one under it. */
+  inset: number;
   /** The height of the list. */
   viewport: number;
   /** Puts `offset` at the top of the list. */
   onScrollTo: (offset: number) => void;
-  /** Told when a drag along the rail starts and ends. */
+  onRelease: () => void;
 }) {
   const colors = useColors();
   const styles = useStyles();
   const height = viewport;
   const [touched, setTouched] = useState<number | null>(null);
-  const [touching, setTouching] = useState(false);
   const pointer = useSharedValue(-1);
   const lastTick = useSharedValue(-1);
+  // The touched tick, kept after release while its card goes.
+  const cardTick = useSharedValue(0);
 
   const step = Math.max(rail.step, 1);
   const ticks = rail.ticks.length;
@@ -158,38 +160,37 @@ export default function Rail({
       tick === 0 ? 0 : top + Math.floor((tick * step) / columns) * rowHeight;
     onScrollTo(Math.max(0, Math.min(offset, contentHeight - height)));
   };
-  const beginTouch = () => setTouching(true);
   const select = (tick: number) => {
     setTouched(tick);
     scrollToTick(tick);
     void Haptics.selectionAsync().catch(() => {});
   };
   const release = () => {
-    setTouching(false);
     setTouched(null);
+    onRelease();
   };
-  // The finger at `y`: the ticks near it grow; `jump` goes to the nearest tick.
-  const touch = (y: number, jump: boolean) => {
+  // The losing gesture can finalize before the winning gesture releases.
+  const gestureOwner = useSharedValue(0);
+  const touch = (y: number) => {
     "worklet";
     const length = place.get().length;
     // Not seen yet (the top of the Library still covers the list): not touched.
     if (length < MIN_LENGTH) return;
-    if (!held.get()) {
-      held.set(true);
-      scheduleOnRN(beginTouch);
-    }
+    held.set(true);
     const clamped = Math.min(Math.max(y, 0), length);
     pointer.set(clamped);
-    if (!jump) return;
     const row = (clamped / Math.max(length, 1)) * total;
     const tick = Math.min(Math.round(row / step), ticks - 1);
     if (tick !== lastTick.get()) {
       lastTick.set(tick);
+      cardTick.set(tick);
       scheduleOnRN(select, tick);
     }
   };
-  const end = () => {
+  const end = (owner: number) => {
     "worklet";
+    if (gestureOwner.get() !== owner) return;
+    gestureOwner.set(0);
     held.set(false);
     place.set(placeOf(scrollY.get()));
     pointer.set(-1);
@@ -200,37 +201,31 @@ export default function Rail({
     enabled: visible,
     activeOffsetY: [-4, 4],
     failOffsetX: [-12, 12],
-    onBegin: (event) => {
-      "worklet";
-      touch(event.y, false);
-    },
     onActivate: (event) => {
       "worklet";
-      touch(event.y, true);
+      gestureOwner.set(1);
+      touch(event.y);
     },
     onUpdate: (event) => {
       "worklet";
-      touch(event.y, true);
+      touch(event.y);
     },
     onFinalize: () => {
       "worklet";
-      end();
+      end(1);
     },
   });
   const tap = useTapGesture({
     enabled: visible,
     maxDistance: 10,
-    onBegin: (event) => {
-      "worklet";
-      touch(event.y, false);
-    },
     onActivate: (event) => {
       "worklet";
-      touch(event.y, true);
+      gestureOwner.set(2);
+      touch(event.y);
     },
     onFinalize: () => {
       "worklet";
-      end();
+      end(2);
     },
   });
   const gesture = useCompetingGestures(pan, tap);
@@ -245,9 +240,8 @@ export default function Rail({
     };
   });
   // The card beside the touched tick: its share of the rail.
-  const touchedShare = touched == null ? 0 : (touched * step) / total;
   const cardStyle = useAnimatedStyle(() => ({
-    top: place.get().length * touchedShare - CARD_HEIGHT / 2,
+    top: place.get().length * ((cardTick.get() * step) / Math.max(total, 1)) - CARD_HEIGHT / 2,
   }));
   // One animated tick tracks the current row without mounting 64 worklets.
   const currentTickStyle = useAnimatedStyle(() => {
@@ -288,28 +282,23 @@ export default function Rail({
             pointerEvents={visible ? "auto" : "none"}
             style={[styles.rail, { [side]: 0 }, railStyle]}
           >
-            {touching
-              ? rail.ticks.map((_, i) => (
-                  <Tick
-                    key={i}
-                    index={i}
-                    side={side}
-                    share={(i * step) / total}
-                    spacingShare={step / total}
-                    place={place}
-                    pointer={pointer}
-                    current={current}
-                  />
-                ))
-              : (
-                  <>
-                    {staticTicks}
-                    <Animated.View
-                      pointerEvents="none"
-                      style={[styles.tick, { [side]: 4 }, currentTickStyle]}
-                    />
-                  </>
-                )}
+            {staticTicks}
+            <Animated.View
+              pointerEvents="none"
+              style={[styles.tick, { [side]: 4 }, currentTickStyle]}
+            />
+            {MAGNIFIED.map((offset) => (
+              <MagnifiedTick
+                key={offset}
+                offset={offset}
+                ticks={ticks}
+                side={side}
+                spacingShare={step / Math.max(total, 1)}
+                place={place}
+                pointer={pointer}
+                current={current}
+              />
+            ))}
             {label != null && touched != null && (
               <Animated.View
                 pointerEvents="none"
@@ -333,19 +322,27 @@ export default function Rail({
   );
 }
 
-/** A tick, at `share` of the rail's length; ticks are `spacingShare` of it apart. */
-function Tick({
-  index,
+/** The ticks that can grow: those within `SPREAD` of the one nearest the finger. */
+const MAGNIFIED = Array.from({ length: 2 * SPREAD + 1 }, (_, i) => i - SPREAD);
+
+/**
+ * The tick `offset` ticks from the one nearest the finger, drawn over its
+ * static tick as it grows; nothing without a finger. Ticks are `spacingShare`
+ * of the rail's length apart. All of it on the UI thread: the 7 views are
+ * mounted once, whatever the number of ticks.
+ */
+function MagnifiedTick({
+  offset,
+  ticks,
   side,
-  share,
   spacingShare,
   place,
   pointer,
   current,
 }: {
-  index: number;
+  offset: number;
+  ticks: number;
   side: RailSideDto;
-  share: number;
   spacingShare: number;
   place: SharedValue<{ top: number; length: number }>;
   pointer: SharedValue<number>;
@@ -354,15 +351,16 @@ function Tick({
   const colors = useColors();
   const styles = useStyles();
   const style = useAnimatedStyle(() => {
-    const length = place.get().length;
-    const y = length * share;
-    const spacing = length * spacingShare;
-    const isCurrent = current.get() === index;
     const finger = pointer.get();
-    const growth = finger < 0 || spacing <= 0 ? 0 : magnification((y - finger) / spacing);
+    const spacing = place.get().length * spacingShare;
+    const index = finger < 0 || spacing <= 0 ? -1 : Math.round(finger / spacing) + offset;
+    if (index < 0 || index >= ticks) return { opacity: 0, top: 0, width: 0 };
+    const y = spacing * index;
+    const isCurrent = current.get() === index;
     return {
+      opacity: 1,
       top: y - TICK_HEIGHT / 2,
-      width: (isCurrent ? CURRENT_TICK_WIDTH : TICK_WIDTH) + MAX_GROWTH * growth,
+      width: (isCurrent ? CURRENT_TICK_WIDTH : TICK_WIDTH) + MAX_GROWTH * magnification((y - finger) / spacing),
       backgroundColor: isCurrent ? colors.secondary : colors.faint,
     };
   });
