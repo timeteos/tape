@@ -1,6 +1,6 @@
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ActivityIndicator, Keyboard, Pressable, View } from "react-native";
-import { FlashList } from "@shopify/flash-list";
+import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import { Text, TextInput } from "@/src/components/Text";
 
 import { CatalogMenu, type MenuTarget } from "@/src/components/CatalogMenu";
@@ -36,6 +36,7 @@ export default function SearchScreen() {
   const focus = useTabFocus();
   const focused = focus === "here";
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const listRef = useRef<FlashListRef<SearchResultDto>>(null);
 
   // The app answers the text typed last; an answer to another text is stale.
   const answer = app?.search ?? EMPTY_SEARCH;
@@ -43,6 +44,12 @@ export default function SearchScreen() {
   const pending = !showingHistory && answer.query !== text;
   const results = showingHistory ? answer.history : answer.results;
   const hasResults = results.length > 0;
+
+  // Each new answer is shown from its best result.
+  const shownQuery = showingHistory ? "" : answer.query;
+  useEffect(() => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [shownQuery]);
 
   // The status error when a search was sent: a new one appearing while the
   // answer is awaited is that search's failure.
@@ -208,11 +215,15 @@ export default function SearchScreen() {
 
             {hasResults ? (
               <FlashList
+                ref={listRef}
                 data={results}
                 keyExtractor={rowKey}
                 getItemType={(item) => item.kind}
                 keyboardShouldPersistTaps="handled"
                 keyboardDismissMode="on-drag"
+                // On by default: it would follow the first visible row into
+                // the new results, scrolling past the best ones above it.
+                maintainVisibleContentPosition={{ disabled: true }}
                 contentContainerStyle={styles.listContent}
                 style={pending ? styles.stale : null}
                 ListHeaderComponent={

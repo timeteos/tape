@@ -48,17 +48,17 @@ fn cover_box(
             ))
             .into_any_element()
     };
+    // The image rounds its own corners. A rounded `overflow_hidden` wrapper
+    // here would nest a clip inside the scrolling list, and for rows scrolled
+    // out of the list gpui snaps the empty intersection to a 1px strip that
+    // leaks a line of the cover below the palette.
     match path {
-        Some(path) => div()
+        Some(path) => img(path.clone())
+            .flex_none()
             .size(px(size))
             .rounded(px(radius))
-            .overflow_hidden()
-            .child(
-                img(path.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .with_fallback(fallback),
-            )
+            .object_fit(ObjectFit::Cover)
+            .with_fallback(fallback)
             .into_any_element(),
         None => fallback(),
     }
