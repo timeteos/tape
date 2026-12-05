@@ -573,7 +573,6 @@ impl Element for TrackRowElement {
                 } else {
                     paint_note_glyph(row.artwork_bounds, &text.note, window);
                 }
-                row.indicator.paint(window, cx);
                 if let Some(cancel) = row.cancel.as_mut().filter(|_| status_hovered) {
                     cancel.paint(window, cx);
                 } else {
