@@ -13,17 +13,18 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tape_app::{
-    AppView, CatalogViewModel, Detail, DeviceSettings, DownloadsViewModel, JoiningViewModel,
-    LibraryInfoViewModel, Navigation, PlayerViewModel, SearchPaletteViewModel, StateView,
-    StatusViewModel, TagsViewModel, TapeApp, TrackTagsViewModel, TracklistViewModel,
+    AppView, CatalogVersion, CatalogViewModel, Detail, DeviceSettings, DownloadsViewModel,
+    JoiningViewModel, LibraryInfoViewModel, ListingRail, ListingTotals, Navigation,
+    PlayerViewModel, SearchPaletteViewModel, StateView, StatusViewModel, TagsViewModel, TapeApp,
+    TrackTagsViewModel, TracklistViewModel,
 };
 use tape_core::LibraryId;
 use tokio::sync::watch;
 
 use crate::dto::{
     AppStateDto, DetailDto, DownloadsDto, LibraryInfoDto, LibraryViewDto, NavigationDto,
-    NotificationSettingsDto, PlayerDto, RailRowDto, RailSideDto, SearchDto, StatusDto, TagsDto,
-    ThemeDto, TrackTagsDto, TracklistDto, WidgetPlayerDto,
+    NotificationSettingsDto, PlayerDto, RailDto, RailRowDto, RailSideDto, SearchDto, StatusDto,
+    TagsDto, ThemeDto, TrackTagsDto, TracklistDto, WidgetPlayerDto,
 };
 
 /// Called with each message, a JSON text.
@@ -249,6 +250,135 @@ enum Views {
     App(Box<AppViews>),
 }
 
+/// Identity of the last serialized `LibraryViewDto` excluding `rail` and
+/// `rail_rows`, so rail-only updates never re-encode the listing's rows.
+enum CatalogRowsRef {
+    Home,
+    Tracks {
+        version: CatalogVersion,
+        local_only: bool,
+        total_count: usize,
+        totals: ListingTotals,
+        visible_range: std::ops::Range<usize>,
+        rows: Arc<[tape_app::TrackRowViewModel]>,
+    },
+    Albums {
+        version: CatalogVersion,
+        local_only: bool,
+        total_count: usize,
+        totals: ListingTotals,
+        visible_range: std::ops::Range<usize>,
+        rows: Arc<[tape_app::AlbumRowViewModel]>,
+    },
+    Artists {
+        version: CatalogVersion,
+        local_only: bool,
+        total_count: usize,
+        totals: ListingTotals,
+        visible_range: std::ops::Range<usize>,
+        rows: Arc<[tape_app::ArtistRowViewModel]>,
+    },
+}
+
+impl CatalogRowsRef {
+    fn of(view: &CatalogViewModel, local_only: bool) -> Self {
+        match view {
+            CatalogViewModel::Home(_) => Self::Home,
+            CatalogViewModel::Tracks(v) => Self::Tracks {
+                version: v.window.metadata.version,
+                local_only,
+                total_count: v.window.metadata.total_count,
+                totals: v.window.metadata.totals,
+                visible_range: v.window.metadata.visible_range.clone(),
+                rows: Arc::clone(&v.window.rows),
+            },
+            CatalogViewModel::Albums(v) => Self::Albums {
+                version: v.window.metadata.version,
+                local_only,
+                total_count: v.window.metadata.total_count,
+                totals: v.window.metadata.totals,
+                visible_range: v.window.metadata.visible_range.clone(),
+                rows: Arc::clone(&v.window.rows),
+            },
+            CatalogViewModel::Artists(v) => Self::Artists {
+                version: v.window.metadata.version,
+                local_only,
+                total_count: v.window.metadata.total_count,
+                totals: v.window.metadata.totals,
+                visible_range: v.window.metadata.visible_range.clone(),
+                rows: Arc::clone(&v.window.rows),
+            },
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Tracks {
+                    version: va,
+                    local_only: la,
+                    total_count: ca,
+                    totals: ta,
+                    visible_range: ra,
+                    rows: sa,
+                },
+                Self::Tracks {
+                    version: vb,
+                    local_only: lb,
+                    total_count: cb,
+                    totals: tb,
+                    visible_range: rb,
+                    rows: sb,
+                },
+            ) => va == vb && la == lb && ca == cb && ta == tb && ra == rb && Arc::ptr_eq(sa, sb),
+            (
+                Self::Albums {
+                    version: va,
+                    local_only: la,
+                    total_count: ca,
+                    totals: ta,
+                    visible_range: ra,
+                    rows: sa,
+                },
+                Self::Albums {
+                    version: vb,
+                    local_only: lb,
+                    total_count: cb,
+                    totals: tb,
+                    visible_range: rb,
+                    rows: sb,
+                },
+            ) => va == vb && la == lb && ca == cb && ta == tb && ra == rb && Arc::ptr_eq(sa, sb),
+            (
+                Self::Artists {
+                    version: va,
+                    local_only: la,
+                    total_count: ca,
+                    totals: ta,
+                    visible_range: ra,
+                    rows: sa,
+                },
+                Self::Artists {
+                    version: vb,
+                    local_only: lb,
+                    total_count: cb,
+                    totals: tb,
+                    visible_range: rb,
+                    rows: sb,
+                },
+            ) => va == vb && la == lb && ca == cb && ta == tb && ra == rb && Arc::ptr_eq(sa, sb),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryRailPatch {
+    version: CatalogVersion,
+    rail: RailDto,
+}
+
 enum RailRowsRef {
     Empty,
     Tracks(Arc<[tape_app::RailRow<tape_app::TrackRowViewModel>]>),
@@ -286,6 +416,8 @@ impl RailRowsRef {
 struct AppViews {
     library_id: LibraryId,
     catalog: watch::Receiver<CatalogViewModel>,
+    last_rows: CatalogRowsRef,
+    last_rail: Option<ListingRail>,
     last_rail_rows: RailRowsRef,
     navigation: watch::Receiver<Navigation>,
     detail: watch::Receiver<Option<Detail>>,
@@ -344,6 +476,8 @@ impl AppViews {
         Self {
             library_id: views.library_info.view.library_id.clone(),
             catalog: views.catalog.updates.clone(),
+            last_rows: CatalogRowsRef::of(&views.catalog.view, views.tags.view.local_only),
+            last_rail: views.catalog.view.listing().map(|m| m.rail.clone()),
             last_rail_rows: RailRowsRef::of(&views.catalog.view),
             navigation: views.navigation.updates.clone(),
             detail: views.detail.updates.clone(),
@@ -381,7 +515,21 @@ impl AppViews {
                 self.last_rail_rows = next_rail_rows;
                 fields.insert("railRows", Some(value));
             }
-            fields.insert("library", json(LibraryViewDto::new(catalog, local_only)));
+            let next_rows = CatalogRowsRef::of(&catalog, local_only);
+            let next_rail = catalog.listing().map(|m| m.rail.clone());
+            if !self.last_rows.same(&next_rows) {
+                self.last_rows = next_rows;
+                self.last_rail = next_rail;
+                sent.0.remove("libraryRail");
+                fields.insert("library", json(LibraryViewDto::new(catalog, local_only)));
+            } else if self.last_rail != next_rail
+                && let Some(rail) = next_rail.as_ref()
+            {
+                let version = catalog.version();
+                let patch = json(RailDto::try_from(rail).map(|rail| LibraryRailPatch { version, rail }));
+                self.last_rail = next_rail;
+                fields.insert("libraryRail", patch);
+            }
         }
         if let Some(navigation) = take(&mut self.navigation) {
             fields.insert("navigation", json(Ok(NavigationDto::from(navigation))));

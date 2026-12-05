@@ -43,6 +43,7 @@ export default function NowPlayingScreen() {
   // Whether the Tracklist is the page shown, and whether it is drawn yet.
   const [tracklist, setTracklist] = useState(false);
   const [tracklistMounted, setTracklistMounted] = useState(false);
+  const [compact, setCompact] = useState(false);
   const fade = useSharedValue(0);
   // Whether it has been laid out once, and whether it was asked for before:
   // the fade waits for its first layout.
@@ -127,6 +128,7 @@ export default function NowPlayingScreen() {
           closeRef={closePlayer}
           onClose={closed}
           onLanded={() => setTracklistMounted(true)}
+          onCompact={setCompact}
           onOpenTracklist={() => showTracklist(true)}
           onOpenPage={openPage}
         />
@@ -141,6 +143,7 @@ export default function NowPlayingScreen() {
         >
           <Tracklist
             shown={tracklist}
+            compact={compact}
             tracklist={app.tracklist}
             player={app.player}
             onBack={() => showTracklist(false)}

@@ -285,6 +285,7 @@ type Actions = {
  */
 export default function Tracklist({
   shown,
+  compact = false,
   tracklist,
   player,
   onBack,
@@ -293,6 +294,8 @@ export default function Tracklist({
 }: {
   /** Whether it is on screen: it stays drawn, unseen, while Now playing shows. */
   shown: boolean;
+  /** Matches Now playing's compact Transport height on short screens. */
+  compact?: boolean;
   tracklist: TracklistDto;
   player: PlayerDto | null;
   onBack: () => void;
@@ -677,7 +680,7 @@ export default function Tracklist({
           style={styles.transport}
           onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
         >
-          <Transport player={player} onTracklist={onBack} tracklistShown onOpenPage={onOpenPage} />
+          <Transport player={player} onTracklist={onBack} tracklistShown onOpenPage={onOpenPage} compact={compact} />
         </View>
       ) : null}
       </View>

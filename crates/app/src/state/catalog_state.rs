@@ -72,12 +72,24 @@ pub(crate) struct CatalogState {
 
 impl Default for CatalogState {
     fn default() -> Self {
+        Self::with_window_len(FIRST_ROWS.len())
+    }
+}
+
+impl CatalogState {
+    /// A new catalog state whose listings start with `window_len` rows
+    /// (clamped to `1..=MAX_ROWS`) until the UI asks for another range.
+    pub(crate) fn with_window_len(window_len: usize) -> Self {
+        let window_len = window_len.clamp(1, crate::MAX_ROWS);
         Self {
             version: CatalogVersion::next(),
-            library: Listing::default(),
+            library: Listing {
+                range: 0..window_len,
+                ..Listing::default()
+            },
             navigation: Navigation::default(),
             left: HashMap::new(),
-            window_len: FIRST_ROWS.len(),
+            window_len,
         }
     }
 }

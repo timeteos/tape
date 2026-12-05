@@ -105,8 +105,9 @@ impl AppState {
         notifications: crate::notifications::AppNotifications,
         shown: crate::state::catalog_state::Shown,
         rail_rows: usize,
+        initial_window_rows: usize,
     ) -> Self {
-        let mut catalog_state = CatalogState::default();
+        let mut catalog_state = CatalogState::with_window_len(initial_window_rows);
         catalog_state.show(shown, false);
         let navigation = catalog_state.navigation.clone();
         let library_info = LibraryInfoViewModel {

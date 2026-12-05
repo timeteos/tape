@@ -26,9 +26,9 @@ import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
 import PlayerBar, { type PlayerBarFrame } from "./PlayerBar";
 import MarqueeText from "./MarqueeText";
 import PlayerClose, { PLAYER_TOP_HEIGHT } from "./PlayerClose";
-import SeekBar, { SEEK_HEIGHT, SEEK_INSET } from "./SeekBar";
+import SeekBar, { COMPACT_SEEK_HEIGHT, COMPACT_SEEK_INSET, SEEK_HEIGHT, SEEK_INSET } from "./SeekBar";
 import SharedIcon from "./SharedIcon";
-import Transport, { TRANSPORT_HEIGHT } from "./Transport";
+import Transport, { COMPACT_TRANSPORT_HEIGHT, TRANSPORT_HEIGHT } from "./Transport";
 import { entryAt } from "./Tracklist";
 import { usePlayerSwipes, type SwipeDirection } from "./usePlayerSwipes";
 import { makeStyles, useColors } from "./theme";
@@ -99,6 +99,7 @@ export default function NowPlaying({
   closeRef,
   onClose,
   onLanded,
+  onCompact,
   onOpenTracklist,
   onOpenPage,
 }: {
@@ -110,6 +111,8 @@ export default function NowPlaying({
   onClose: () => void;
   /** The page has grown to its place: what waited for it can come. */
   onLanded: () => void;
+  /** Whether the screen uses compact controls so Tracklist matches Transport height. */
+  onCompact?: (compact: boolean) => void;
   onOpenTracklist: () => void;
   onOpenPage: OpenPage;
 }) {
@@ -344,18 +347,27 @@ export default function NowPlaying({
   });
 
   // The cover is always square so square artwork is never cropped. It spans
-  // edge-to-edge whenever the screen fits the lower controls (tightening the
-  // vertical room around the titles first on compact phones); on very short
-  // screens the square shrinks and centers horizontally.
+  // edge-to-edge whenever the screen fits the lower controls (first tightening
+  // the vertical room around the titles, then switching SeekBar and Transport
+  // to compact height on 16:9 phones); only on even shorter screens does the
+  // square shrink and center horizontally.
   const available = (pageHeight ?? Infinity) - edges.top - edges.bottom - PLAYER_TOP_HEIGHT;
-  const extraForTitles = available - width - LOWER_CONTENT;
-  const lowerGap = Math.max(MIN_GAP, Math.min(TEXT_ROOM, Math.floor((extraForTitles - SEEK_INSET) / 2)));
+  const compact = available - width < LOWER_CONTENT + MIN_PAD_TOP + MIN_GAP;
+  useEffect(() => {
+    onCompact?.(compact);
+  }, [compact, onCompact]);
+  const seekHeight = compact ? COMPACT_SEEK_HEIGHT : SEEK_HEIGHT;
+  const seekInset = compact ? COMPACT_SEEK_INSET : SEEK_INSET;
+  const transportHeight = compact ? COMPACT_TRANSPORT_HEIGHT : TRANSPORT_HEIGHT;
+  const lowerContent = TITLES_HEIGHT + seekHeight + transportHeight;
+  const extraForTitles = available - width - lowerContent;
+  const lowerGap = Math.max(MIN_GAP, Math.min(TEXT_ROOM, Math.floor((extraForTitles - seekInset) / 2)));
   const lowerPaddingTop = Math.max(
     MIN_PAD_TOP,
-    Math.min(TEXT_ROOM + SEEK_INSET, extraForTitles - lowerGap),
+    Math.min(TEXT_ROOM + seekInset, extraForTitles - lowerGap),
   );
   const coverSize = Math.round(
-    Math.max(160, Math.min(width, available - LOWER_CONTENT - MIN_PAD_TOP - MIN_GAP)),
+    Math.max(160, Math.min(width, available - lowerContent - MIN_PAD_TOP - MIN_GAP)),
   );
   const coverHeight = coverSize;
 
@@ -525,7 +537,7 @@ export default function NowPlaying({
               </Text>
             </View>
 
-            <SeekBar player={player} />
+            <SeekBar player={player} compact={compact} />
           </Animated.View>
         ) : null}
         {/* At the bottom, where the Tracklist has it. */}
@@ -536,6 +548,7 @@ export default function NowPlaying({
               onTracklist={onOpenTracklist}
               tracklistShown={false}
               onOpenPage={onOpenPage}
+              compact={compact}
             />
           </Animated.View>
         ) : null}

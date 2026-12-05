@@ -24,12 +24,15 @@ export default function Transport({
   onTracklist,
   tracklistShown,
   onOpenPage,
+  compact = false,
 }: {
   /** A player with a track loaded. */
   player: PlayerDto;
   onTracklist: () => void;
   tracklistShown: boolean;
   onOpenPage: OpenPage;
+  /** Tighter vertical chrome on short screens so the cover stays full width. */
+  compact?: boolean;
 }) {
   const colors = useColors();
   const styles = useStyles();
@@ -37,37 +40,37 @@ export default function Transport({
   // Interrupted (a call, an AirPlay speaker gone), nothing is heard: Play.
   const playing = player.positionMoving;
   return (
-    <View style={[styles.bar, tracklistShown && styles.barFaded]}>
+    <View style={[styles.bar, compact && styles.barCompact, tracklistShown && styles.barFaded]}>
       {/* Opaque before the buttons: they stay sharp. */}
       {tracklistShown ? <Fade id="transportFade" clear={0} opaque={0.4} /> : null}
-      <View style={styles.controls}>
+      <View style={[styles.controls, compact && styles.controlsCompact]}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Previous track"
           // The core restarts the track instead when it is past its first seconds.
           onPress={() => act(() => tapeMobileClient.previousTrack())}
-          style={({ pressed }) => [styles.control, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.control, compact && styles.controlCompact, pressed && styles.pressed]}
         >
-          <SharedIcon name="previous" size={40} />
+          <SharedIcon name="previous" size={compact ? 32 : 40} />
         </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={playing ? "Pause" : "Play"}
           onPress={() => act(() => tapeMobileClient.togglePlayback())}
-          style={({ pressed }) => [styles.toggle, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.toggle, compact && styles.toggleCompact, pressed && styles.pressed]}
         >
-          <SharedIcon name={playing ? "pause" : "play"} size={58} />
+          <SharedIcon name={playing ? "pause" : "play"} size={compact ? 46 : 58} />
         </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Next track"
           onPress={() => act(() => tapeMobileClient.nextTrack())}
-          style={({ pressed }) => [styles.control, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.control, compact && styles.controlCompact, pressed && styles.pressed]}
         >
-          <SharedIcon name="next" size={40} />
+          <SharedIcon name="next" size={compact ? 32 : 40} />
         </Pressable>
       </View>
-      <View style={styles.extras}>
+      <View style={[styles.extras, compact && styles.extrasCompact]}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Tags"
@@ -111,12 +114,17 @@ export default function Transport({
 
 /** Between the bar's edges and its rows, and between its two rows. */
 const BAR_PADDING = 8;
+const COMPACT_BAR_PADDING = 4;
 const ROWS_GAP = 16;
+const COMPACT_ROWS_GAP = 4;
 /** Its rows' heights: the play button's, the side buttons'. */
 const CONTROLS_HEIGHT = 72;
+const COMPACT_CONTROLS_HEIGHT = 52;
 const EXTRAS_HEIGHT = 44;
 /** The bar's height under Now playing, which lays out the rest above it. */
 export const TRANSPORT_HEIGHT = BAR_PADDING + CONTROLS_HEIGHT + ROWS_GAP + EXTRAS_HEIGHT + BAR_PADDING;
+export const COMPACT_TRANSPORT_HEIGHT =
+  COMPACT_BAR_PADDING + COMPACT_CONTROLS_HEIGHT + COMPACT_ROWS_GAP + EXTRAS_HEIGHT + COMPACT_BAR_PADDING;
 
 const useStyles = makeStyles((colors) => ({
   // Both pages hold the bar by its bottom edge: the buttons stay in place.
@@ -124,6 +132,9 @@ const useStyles = makeStyles((colors) => ({
   bar: {
     paddingHorizontal: 48,
     paddingVertical: BAR_PADDING,
+  },
+  barCompact: {
+    paddingVertical: COMPACT_BAR_PADDING,
   },
   // Room for the fade above the buttons, over the Tracklist's rows.
   barFaded: { paddingTop: 56 },
@@ -133,12 +144,18 @@ const useStyles = makeStyles((colors) => ({
     alignItems: "center",
     justifyContent: "space-between",
   },
+  controlsCompact: {
+    height: COMPACT_CONTROLS_HEIGHT,
+  },
   extras: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     height: EXTRAS_HEIGHT,
     marginTop: ROWS_GAP,
+  },
+  extrasCompact: {
+    marginTop: COMPACT_ROWS_GAP,
   },
   side: {
     width: 44,
@@ -152,11 +169,19 @@ const useStyles = makeStyles((colors) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  controlCompact: {
+    width: COMPACT_CONTROLS_HEIGHT,
+    height: COMPACT_CONTROLS_HEIGHT,
+  },
   toggle: {
     width: 72,
     height: 72,
     alignItems: "center",
     justifyContent: "center",
+  },
+  toggleCompact: {
+    width: COMPACT_CONTROLS_HEIGHT,
+    height: COMPACT_CONTROLS_HEIGHT,
   },
   pressed: { opacity: 0.6 },
 }));

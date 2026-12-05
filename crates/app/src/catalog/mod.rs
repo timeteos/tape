@@ -478,117 +478,220 @@ pub(crate) fn needs_rail(view: &CatalogViewModel) -> bool {
         .is_some_and(|metadata| metadata.total_count > 0 && metadata.rail.ticks.is_empty())
 }
 
-/// `view`, a listing [`needs_rail`] for `state`, with its rail: the ticks and
-/// the rows from `RAIL_ROWS_BEFORE` before each to `rows_after` after it, and
-/// the last `rows_after` rows (ADR 0012). `None` for another view, or one
-/// made for another version of `state` (another sort or filter).
-pub(crate) async fn with_rail(
+/// The rail ticks and either already-available in-memory rail rows (when the
+/// window covers the whole listing) or the sampled ids to fetch in stage 2.
+pub(crate) struct RailPlan {
+    pub(crate) rail: ListingRail,
+    pub(crate) ready_rows: Option<RailRows>,
+    samples: Vec<RailSample>,
+}
+
+/// Preloaded display rows for each listing kind's rail ticks.
+pub(crate) enum RailRows {
+    Tracks(Arc<[RailRow<TrackRowViewModel>]>),
+    Albums(Arc<[RailRow<AlbumRowViewModel>]>),
+    Artists(Arc<[RailRow<ArtistRowViewModel>]>),
+}
+
+/// Stage 1 of the rail (ADR 0012): one ordered pass over the listing for the
+/// tick labels and the sampled row ids. Publishing `RailPlan::rail` immediately
+/// lets the UI render the rail before the heavier sampled display rows load.
+pub(crate) async fn load_rail_ticks(
+    library: &Library,
+    state: &CatalogState,
+    view: &CatalogViewModel,
+    rows_after: usize,
+) -> AppResult<Option<RailPlan>> {
+    let Some(metadata) = view.listing() else {
+        return Ok(None);
+    };
+    if !needs_rail(view) || view.version() != state.version {
+        return Ok(None);
+    }
+    let total = metadata.total_count;
+    let step = total.div_ceil(RAIL_TICKS);
+    let rows_after = rows_after.max(1);
+    let sampling = RailSampling {
+        step,
+        before: RAIL_ROWS_BEFORE,
+        after: rows_after,
+        tail_start: total.saturating_sub(rows_after) as i64,
+    };
+    let listing = &state.library;
+    let samples = match (&listing.shown, view) {
+        (Shown::Tracks { sort, .. }, CatalogViewModel::Tracks(_)) => {
+            let query = library_tracks(listing, sort);
+            library
+                .catalog
+                .track_rail(&query.filter, &query.sort, sampling)
+                .await?
+        }
+        (Shown::Albums { sort }, CatalogViewModel::Albums(_)) => {
+            let filter = track_filter(None, listing.local_only);
+            library
+                .catalog
+                .album_rail(&filter, sort, sampling)
+                .await?
+        }
+        (Shown::Artists, CatalogViewModel::Artists(_)) => {
+            let filter = track_filter(None, listing.local_only);
+            library.catalog.artist_rail(&filter, sampling).await?
+        }
+        _ => return Ok(None),
+    };
+    let ticks = samples
+        .iter()
+        .filter(|sample| sample.index % step == 0)
+        .map(|sample| sample.label.clone())
+        .collect();
+    let ready_rows = match view {
+        CatalogViewModel::Tracks(view) => {
+            rail_rows_from_window(&view.window, &samples).map(RailRows::Tracks)
+        }
+        CatalogViewModel::Albums(view) => {
+            rail_rows_from_window(&view.window, &samples).map(RailRows::Albums)
+        }
+        CatalogViewModel::Artists(view) => {
+            rail_rows_from_window(&view.window, &samples).map(RailRows::Artists)
+        }
+        CatalogViewModel::Home(_) => None,
+    };
+    Ok(Some(RailPlan {
+        rail: ListingRail { step, ticks },
+        ready_rows,
+        samples,
+    }))
+}
+
+/// Attach `rail` ticks to `view` without replacing its rows.
+pub(crate) fn apply_rail_ticks(view: &mut CatalogViewModel, rail: ListingRail) {
+    match view {
+        CatalogViewModel::Tracks(view) => view.window.metadata.rail = rail,
+        CatalogViewModel::Albums(view) => view.window.metadata.rail = rail,
+        CatalogViewModel::Artists(view) => view.window.metadata.rail = rail,
+        CatalogViewModel::Home(_) => {}
+    }
+}
+
+/// Stage 2 of the rail (ADR 0012): load the display rows for the sampled ids
+/// returned by [`load_rail_ticks`]. When the current window already holds the
+/// whole listing, slices directly from memory without querying SQLite again.
+pub(crate) async fn load_rail_rows(
     library: &Library,
     state: &CatalogState,
     marks: &DownloadMarks,
-    view: CatalogViewModel,
-    rows_after: usize,
-) -> AppResult<Option<CatalogViewModel>> {
-    if !needs_rail(&view) || view.version() != state.version {
+    view: &CatalogViewModel,
+    plan: RailPlan,
+) -> AppResult<Option<RailRows>> {
+    if view.version() != state.version || plan.samples.is_empty() {
         return Ok(None);
     }
     let listing = &state.library;
     Ok(match (&listing.shown, view) {
-        (Shown::Tracks { sort, .. }, CatalogViewModel::Tracks(mut view)) => {
+        (Shown::Tracks { sort, .. }, CatalogViewModel::Tracks(view)) => {
+            if let Some(in_memory) = rail_rows_from_window(&view.window, &plan.samples) {
+                return Ok(Some(RailRows::Tracks(in_memory)));
+            }
             let query = library_tracks(listing, sort);
-            load_rail(
-                &mut view.window,
-                rows_after,
-                |sample| {
-                    library
-                        .catalog
-                        .track_rail(&query.filter, &query.sort, sample)
-                },
-                |ids| async {
-                    let mut sample = TrackQuery::new()
-                        .filter(TrackFilter::Ids(ids.into_iter().map(TrackId).collect()));
-                    sample.sort = vec![TrackSortOrder::new(
-                        TrackSort::year_column(&query.sort),
-                        true,
-                    )];
-                    let rows = library.catalog.track_view_rows(sample).await?;
-                    track_rows(library, marks, rows).await
-                },
+            let ids = plan
+                .samples
+                .iter()
+                .map(|sample| TrackId(sample.id.clone()))
+                .collect();
+            let mut sample = TrackQuery::new().filter(TrackFilter::Ids(ids));
+            sample.sort = vec![TrackSortOrder::new(
+                TrackSort::year_column(&query.sort),
+                true,
+            )];
+            let rows = library.catalog.track_view_rows(sample).await?;
+            let rows = rail_track_rows(library, marks, rows).await?;
+            Some(RailRows::Tracks(assemble_rail_rows(
+                plan.samples,
+                rows,
                 |row| &row.id.0,
-            )
-            .await?;
-            Some(CatalogViewModel::Tracks(view))
+            )))
         }
-        (Shown::Albums { sort }, CatalogViewModel::Albums(mut view)) => {
-            let filter = track_filter(None, listing.local_only);
-            load_rail(
-                &mut view.window,
-                rows_after,
-                |sample| library.catalog.album_rail(&filter, sort, sample),
-                |ids| async {
-                    let ids: Vec<_> = ids.into_iter().map(AlbumId).collect();
-                    let groups = library.catalog.albums_by_ids(&ids).await?;
-                    album_rows(library, groups.into_values().collect()).await
-                },
+        (Shown::Albums { .. }, CatalogViewModel::Albums(view)) => {
+            if let Some(in_memory) = rail_rows_from_window(&view.window, &plan.samples) {
+                return Ok(Some(RailRows::Albums(in_memory)));
+            }
+            let ids: Vec<_> = plan
+                .samples
+                .iter()
+                .map(|sample| AlbumId(sample.id.clone()))
+                .collect();
+            let groups = library.catalog.albums_by_ids(&ids).await?;
+            let rows = album_rows(library, groups.into_values().collect()).await?;
+            Some(RailRows::Albums(assemble_rail_rows(
+                plan.samples,
+                rows,
                 |row| &row.id.0,
-            )
-            .await?;
-            Some(CatalogViewModel::Albums(view))
+            )))
         }
-        (Shown::Artists, CatalogViewModel::Artists(mut view)) => {
-            let filter = track_filter(None, listing.local_only);
-            load_rail(
-                &mut view.window,
-                rows_after,
-                |sample| library.catalog.artist_rail(&filter, sample),
-                |ids| async {
-                    let ids: Vec<_> = ids.into_iter().map(ArtistId).collect();
-                    let artists = library.catalog.artists_by_ids(&ids).await?;
-                    artist_rows(library, artists.into_values().collect()).await
-                },
+        (Shown::Artists, CatalogViewModel::Artists(view)) => {
+            if let Some(in_memory) = rail_rows_from_window(&view.window, &plan.samples) {
+                return Ok(Some(RailRows::Artists(in_memory)));
+            }
+            let ids: Vec<_> = plan
+                .samples
+                .iter()
+                .map(|sample| ArtistId(sample.id.clone()))
+                .collect();
+            let artists = library.catalog.artists_by_ids(&ids).await?;
+            let rows = artist_rows(library, artists.into_values().collect()).await?;
+            Some(RailRows::Artists(assemble_rail_rows(
+                plan.samples,
+                rows,
                 |row| &row.id.0,
-            )
-            .await?;
-            Some(CatalogViewModel::Artists(view))
+            )))
         }
         _ => None,
     })
 }
 
-/// One ordered pass over the listing for the ticks and the ids around them,
-/// then the rows of those ids.
-async fn load_rail<Row, Rail, SampleRows>(
-    window: &mut ListingWindow<Row>,
-    rows_after: usize,
-    rail: impl FnOnce(RailSampling) -> Rail,
-    sample_rows: impl FnOnce(Vec<String>) -> SampleRows,
+/// Attach preloaded rail rows to `view` if it matches the listing kind.
+pub(crate) fn apply_rail_rows(view: &mut CatalogViewModel, rows: RailRows) {
+    match (view, rows) {
+        (CatalogViewModel::Tracks(view), RailRows::Tracks(rows)) => view.window.rail_rows = rows,
+        (CatalogViewModel::Albums(view), RailRows::Albums(rows)) => view.window.rail_rows = rows,
+        (CatalogViewModel::Artists(view), RailRows::Artists(rows)) => view.window.rail_rows = rows,
+        _ => {}
+    }
+}
+
+/// When `window` already covers the whole listing, pick sampled rail rows from
+/// its in-memory `rows` instead of issuing another SQL query.
+fn rail_rows_from_window<Row: Clone>(
+    window: &ListingWindow<Row>,
+    samples: &[RailSample],
+) -> Option<Arc<[RailRow<Row>]>> {
+    let range = &window.metadata.visible_range;
+    if range.start != 0 || window.rows.len() < window.metadata.total_count {
+        return None;
+    }
+    let rows: Vec<RailRow<Row>> = samples
+        .iter()
+        .filter_map(|sample| {
+            window.rows.get(sample.index).cloned().map(|row| RailRow {
+                index: sample.index,
+                row,
+            })
+        })
+        .collect();
+    Some(rows.into())
+}
+
+fn assemble_rail_rows<Row>(
+    samples: Vec<RailSample>,
+    rows: Vec<Row>,
     id: impl Fn(&Row) -> &str,
-) -> AppResult<()>
-where
-    Rail: Future<Output = Result<Vec<RailSample>, tape_catalog::CatalogError>>,
-    SampleRows: Future<Output = AppResult<Vec<Row>>>,
-{
-    let total = window.metadata.total_count;
-    let step = total.div_ceil(RAIL_TICKS);
-    let rows_after = rows_after.max(1);
-    let samples = rail(RailSampling {
-        step,
-        before: RAIL_ROWS_BEFORE,
-        after: rows_after,
-        tail_start: total.saturating_sub(rows_after) as i64,
-    })
-    .await?;
-    let rows = sample_rows(samples.iter().map(|sample| sample.id.clone()).collect()).await?;
+) -> Arc<[RailRow<Row>]> {
     let mut rows: HashMap<_, _> = rows
         .into_iter()
         .map(|row| (id(&row).to_owned(), row))
         .collect();
-    let mut ticks = Vec::new();
-    let mut rail_rows = Vec::new();
+    let mut rail_rows = Vec::with_capacity(samples.len());
     for sample in samples {
-        if sample.index % step == 0 {
-            ticks.push(sample.label);
-        }
         if let Some(row) = rows.remove(&sample.id) {
             rail_rows.push(RailRow {
                 index: sample.index,
@@ -596,9 +699,7 @@ where
             });
         }
     }
-    window.metadata.rail = ListingRail { step, ticks };
-    window.rail_rows = rail_rows.into();
-    Ok(())
+    rail_rows.into()
 }
 
 /// The window `known` shows, if it is a listing of `window`'s kind.
@@ -976,6 +1077,22 @@ async fn track_rows(
 ) -> AppResult<Vec<TrackRowViewModel>> {
     let local = local_files(library, &rows).await?;
     let reported = reported_on(library, &rows, &local).await;
+    let mut artwork = library.artwork_lookup(TRACK_ARTWORK_EDGE_PX);
+    Ok(rows
+        .into_iter()
+        .map(|track| track_row_view(&mut artwork, &local, marks, &reported, track))
+        .collect())
+}
+
+/// Rail drag previews only display metadata, cover, and local/remote status;
+/// skipping `file_holders_among` avoids querying remote holders for ~1,600 rows.
+async fn rail_track_rows(
+    library: &Library,
+    marks: &DownloadMarks,
+    rows: Vec<CatalogTrackRow>,
+) -> AppResult<Vec<TrackRowViewModel>> {
+    let local = local_files(library, &rows).await?;
+    let reported = HashMap::new();
     let mut artwork = library.artwork_lookup(TRACK_ARTWORK_EDGE_PX);
     Ok(rows
         .into_iter()

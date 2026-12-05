@@ -53,6 +53,10 @@ pub struct TapeAppConfig {
     /// The rows preloaded from each rail tick on (ADR 0012): what a screen of
     /// the app's longest listing shows, so that a rail drag has rows to show.
     pub rail_rows: usize,
+    /// Rows loaded for a listing's initial window before the UI sends `SetRange`
+    /// (clamped to `1..=MAX_ROWS`). Desktop defaults to `MAX_ROWS`; mobile uses
+    /// a smaller window so opening a listing stays fast.
+    pub initial_window_rows: usize,
 }
 
 #[derive(Clone)]
@@ -108,6 +112,7 @@ impl TapeAppConfig {
             discovery: None,
             opens_on_home: false,
             rail_rows: 48,
+            initial_window_rows: crate::MAX_ROWS,
         }
     }
 }
@@ -501,6 +506,7 @@ impl TapeApp {
             notifications,
             shown,
             self.inner.config.rail_rows,
+            self.inner.config.initial_window_rows,
         );
         let (computed, name, initial_last_synced) = tokio::join!(
             crate::projection::compute_library(&state),

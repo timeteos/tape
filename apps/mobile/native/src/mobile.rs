@@ -56,6 +56,9 @@ pub fn native_open(
             config.sync = true;
             // A phone shows about 12 rows of 64 dp, or 4 lines of 2 albums.
             config.rail_rows = 24;
+            // Mobile pages in 128-row increments (256-384 row windows); starting
+            // at 256 instead of desktop's 1024 cuts initial listing load ~4x.
+            config.initial_window_rows = 256;
             // The platform's transport (ADR 0004): mdns-sd on Android, which
             // needs the Wi-Fi multicast lock held by the Kotlin side on most
             // phones; Bonjour on iOS.

@@ -60,8 +60,11 @@ export default function TabLayout() {
           backgroundColor: colors.background,
           borderTopColor: colors.line,
           borderTopWidth: 1,
-          paddingTop: 8,
-          paddingBottom: 8 + insets.bottom,
+          // `BottomTabItem` already adds its own padding around the 28 dp icon
+          // wrapper and label; adding extra vertical padding here squeezes the
+          // label out of the 56 dp bar and clips it at the bottom edge.
+          paddingTop: 0,
+          paddingBottom: insets.bottom,
           height: 56 + insets.bottom,
         },
         tabBarActiveTintColor: colors.text,

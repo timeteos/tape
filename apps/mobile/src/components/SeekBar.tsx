@@ -26,7 +26,7 @@ const STEP_MS = 10_000;
 const SETTLE_MS = 600;
 
 /** The playing track's seek bar, with its elapsed and remaining time. */
-export default function SeekBar({ player }: { player: PlayerDto }) {
+export default function SeekBar({ player, compact = false }: { player: PlayerDto; compact?: boolean }) {
   const styles = useStyles();
   const position = usePlayerPosition(player, 250);
   const duration = player.durationMs ?? 0;
@@ -168,8 +168,9 @@ export default function SeekBar({ player }: { player: PlayerDto }) {
         accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
         onAccessibilityAction={onAction}
         accessibilityState={{ disabled: !enabled }}
+        hitSlop={compact ? { top: 8, bottom: 8 } : undefined}
         onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
-        style={styles.touch}
+        style={[styles.touch, compact && styles.touchCompact]}
       >
         <View pointerEvents="none" style={styles.track}>
           <View style={[styles.fill, { width: `${ratio * 100}%` }]} />
@@ -202,14 +203,18 @@ export default function SeekBar({ player }: { player: PlayerDto }) {
 
 /** The slider's touch area, and the line of the times under it. */
 const TOUCH_HEIGHT = 40;
+const COMPACT_TOUCH_HEIGHT = 28;
 const TIME_LINE = 16;
 /** Its height, for Now playing to lay out around it. */
 export const SEEK_HEIGHT = TOUCH_HEIGHT + TIME_LINE;
+export const COMPACT_SEEK_HEIGHT = COMPACT_TOUCH_HEIGHT + TIME_LINE;
 /** How far under its top the thumb shows: the rest of the touch area is empty. */
 export const SEEK_INSET = (TOUCH_HEIGHT - THUMB) / 2;
+export const COMPACT_SEEK_INSET = (COMPACT_TOUCH_HEIGHT - THUMB) / 2;
 
 const useStyles = makeStyles((colors) => ({
   touch: { height: TOUCH_HEIGHT, justifyContent: "center" },
+  touchCompact: { height: COMPACT_TOUCH_HEIGHT },
   track: {
     height: 4,
     borderRadius: 2,

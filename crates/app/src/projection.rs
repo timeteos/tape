@@ -250,7 +250,9 @@ async fn compute_catalog(
 }
 
 /// The rail of the listing shown, once its first rows are published: a
-/// listing comes up without waiting for it (ADR 0012).
+/// listing comes up without waiting for it (ADR 0012). Tick labels are
+/// published first so the rail renders right away; the sampled drag-preview
+/// rows follow once loaded.
 async fn publish_rail(state: &AppState, data: u64, files: u64) -> AppResult<()> {
     let Some(view) = state
         .catalog
@@ -259,9 +261,8 @@ async fn publish_rail(state: &AppState, data: u64, files: u64) -> AppResult<()> 
         return Ok(());
     };
     let wanted = state.read_catalog_state(Clone::clone);
-    let marks = crate::files::downloads::download_marks(state);
-    let Some(with_rail) =
-        catalog::with_rail(&state.library, &wanted, &marks, view, state.rail_rows).await?
+    let Some(mut plan) =
+        catalog::load_rail_ticks(&state.library, &wanted, &view, state.rail_rows).await?
     else {
         return Ok(());
     };
@@ -271,15 +272,46 @@ async fn publish_rail(state: &AppState, data: u64, files: u64) -> AppResult<()> 
     {
         return Ok(());
     }
-    // This loop is the view's only writer: unless a newer state was
-    // published meanwhile, `view` is still the one shown.
-    state.catalog.update(|view| {
-        if view.version() == with_rail.version()
-            && catalog::needs_rail(view)
-            && view.listing().map(|shown| &shown.request)
-                == with_rail.listing().map(|loaded| &loaded.request)
+    let version = view.version();
+    let request = view.listing().map(|shown| shown.request.clone());
+    let mut ready_rows = plan.ready_rows.take();
+    let has_ready_rows = ready_rows.is_some();
+    let mut ticks_published = false;
+    state.catalog.update(|current| {
+        if current.version() == version
+            && catalog::needs_rail(current)
+            && current.listing().map(|shown| &shown.request) == request.as_ref()
         {
-            *view = with_rail;
+            catalog::apply_rail_ticks(current, plan.rail.clone());
+            if let Some(rows) = ready_rows.take() {
+                catalog::apply_rail_rows(current, rows);
+            }
+            ticks_published = true;
+        }
+    });
+    if !ticks_published || has_ready_rows {
+        return Ok(());
+    }
+    // Abort before loading sampled rows if another command already changed the listing.
+    if state.read_catalog_state(|current| current.version) != wanted.version {
+        return Ok(());
+    }
+    let marks = crate::files::downloads::download_marks(state);
+    let Some(rows) =
+        catalog::load_rail_rows(&state.library, &wanted, &marks, &view, plan).await?
+    else {
+        return Ok(());
+    };
+    if projections.data.load(Ordering::Acquire) != data
+        || projections.files.load(Ordering::Acquire) != files
+    {
+        return Ok(());
+    }
+    state.catalog.update(|current| {
+        if current.version() == version
+            && current.listing().map(|shown| &shown.request) == request.as_ref()
+        {
+            catalog::apply_rail_rows(current, rows);
         }
     });
     Ok(())

@@ -484,3 +484,17 @@ fn empty_range_does_not_zero_out_window_len_for_new_listings() {
     state.show(Shown::Artists, false);
     assert_eq!(state.library.range, 0..1);
 }
+
+#[test]
+fn custom_initial_window_len_applies_to_listings_and_clamps() {
+    let mut state = CatalogState::with_window_len(256);
+    assert_eq!(state.library.range, 0..256);
+    state.show(Shown::Artists, false);
+    assert_eq!(state.library.range, 0..256);
+
+    assert_eq!(CatalogState::with_window_len(0).library.range, 0..1);
+    assert_eq!(
+        CatalogState::with_window_len(crate::MAX_ROWS * 4).library.range,
+        0..crate::MAX_ROWS
+    );
+}

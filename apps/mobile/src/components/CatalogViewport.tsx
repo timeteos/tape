@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useEffectEvent, useRef, useState, type ComponentRef, type ReactElement } from "react";
-import { StyleSheet, View, type ScrollView, type StyleProp, type ViewStyle } from "react-native";
+import { StyleSheet, useWindowDimensions, View, type ScrollView, type StyleProp, type ViewStyle } from "react-native";
 import Animated, { useAnimatedReaction, useSharedValue, type SharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import type { RailDto, RailRowDto } from "@/src/tape/types";
@@ -28,6 +28,10 @@ type Scrub = {
 const PAGE_SIZE = 128;
 const LINE_STEP = 4;
 const BUFFER_LINES = 8;
+/** Small buffer for the first paint so opening mounts only what is on screen plus two lines. */
+const INITIAL_BUFFER_LINES = 2;
+/** Header + player bar + tab bar chrome subtracted when estimating viewport before `onLayout`. */
+const ESTIMATED_CHROME = 200;
 
 function firstLineAt(offset: number, top: number, rowHeight: number) {
   "worklet";
@@ -91,6 +95,7 @@ export default function CatalogViewport<Row>({
   const side = useRailSide();
   const colors = useColors();
   const railRows = useRailRows();
+  const { height: windowHeight } = useWindowDimensions();
   const list = useRef<ComponentRef<typeof ScrollView>>(null);
   const [headerHeight, setHeaderHeight] = useState(0);
   const [footerHeight, setFooterHeight] = useState(0);
@@ -156,7 +161,8 @@ export default function CatalogViewport<Row>({
   });
   const viewport = railProps.viewport;
   const lineCount = Math.ceil(total / columns);
-  const visibleLines = viewport > 0 ? Math.ceil(viewport / rowHeight) : 12;
+  const estimatedViewport = viewport > 0 ? viewport : Math.max(rowHeight, windowHeight - ESTIMATED_CHROME);
+  const visibleLines = Math.max(1, Math.ceil(estimatedViewport / rowHeight));
 
   // A native fling only updates React when it crosses a group of lines.
   useAnimatedReaction(
@@ -189,8 +195,12 @@ export default function CatalogViewport<Row>({
   };
 
   // At most one overlay update a frame: the latest tick wins.
+  // Before `railRows` finish loading, keep the list untouched while the rail
+  // tracks the finger and shows its tick label card; release jumps directly.
+  const hasRailRows = railRows.length > 0;
   const onRailSelect = (offset: number) => {
     railOffset.current = offset;
+    if (!hasRailRows) return;
     scrubbing.set(true);
     if (scrubFrame.current != null) return;
     scrubFrame.current = requestAnimationFrame(() => {
@@ -207,8 +217,10 @@ export default function CatalogViewport<Row>({
     railOffset.current = null;
     if (scrubFrame.current != null) cancelAnimationFrame(scrubFrame.current);
     scrubFrame.current = null;
-    setScrub({ offset, landed: false });
-    scrollY.set(offset);
+    if (hasRailRows) {
+      setScrub({ offset, landed: false });
+      scrollY.set(offset);
+    }
     railProps.onScrollTo(offset);
     const { first, end } = linesAt(offset);
     reportRange(first, end);
@@ -250,11 +262,14 @@ export default function CatalogViewport<Row>({
   }, [onScrollBeginDrag, scrubbing]);
 
   const lines = new Set<number>();
-  const include = (first: number, buffer: number) => {
-    const end = Math.min(lineCount, first + visibleLines + LINE_STEP + buffer);
-    for (let line = Math.max(0, first - buffer); line < end; line++) lines.add(line);
+  const settled = overlayMounted || firstLine > 0;
+  const buffer = settled ? BUFFER_LINES : INITIAL_BUFFER_LINES;
+  const step = settled ? LINE_STEP : 0;
+  const include = (first: number, pad: number) => {
+    const end = Math.min(lineCount, first + visibleLines + step + pad);
+    for (let line = Math.max(0, first - pad); line < end; line++) lines.add(line);
   };
-  include(firstLine, BUFFER_LINES);
+  include(firstLine, buffer);
   if (jump) include(firstLineAt(jump.offset, contentTop, rowHeight), 0);
 
   const rowAt = useCallback((index: number) => window.rows[index - window.visibleStart], [window]);

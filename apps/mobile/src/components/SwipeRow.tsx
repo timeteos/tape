@@ -10,6 +10,7 @@ import Animated, {
   withSpring,
   withTiming,
   type AnimatedStyle,
+  type SharedValue,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 
@@ -90,7 +91,6 @@ export default function SwipeRow({
   children: ReactNode;
 }) {
   const styles = useStyles();
-  const colors = useColors();
   const count = actions.length;
   const canRemove = onRemove != null;
   // The row as it is now: what it shows and what a swipe uncovers.
@@ -190,14 +190,19 @@ export default function SwipeRow({
   );
 
   // Another row in this place, or other buttons: back in place, at once.
+  // Skip on initial mount: every shared value and state already starts reset.
   useEffect(() => {
+    if (current.current === shape) {
+      return () => {
+        if (removeTimer.current != null) clearTimeout(removeTimer.current);
+      };
+    }
     current.current = shape;
     shown.set(shape);
     cancelAnimation(x);
     x.set(0);
     past.set(0);
     stretch.set(0);
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     closed();
     setSwiping(false);
     return () => {
@@ -282,32 +287,19 @@ export default function SwipeRow({
   });
 
   const rowStyle = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() }] }));
-  // Two buttons share what the row uncovers; past the full swipe the outer
-  // one takes it all.
-  const inner = useDerivedValue(() => (count > 1 ? (Math.max(0, x.get()) / 2) * (1 - stretch.get()) : 0));
-  const outerStyle = useAnimatedStyle(() => ({ left: 0, width: Math.max(0, x.get()) - inner.get() }));
-  const innerStyle = useAnimatedStyle(() => ({ left: Math.max(0, x.get()) - inner.get(), width: inner.get() }));
-  const removeStyle = useAnimatedStyle(() => ({ right: 0, width: Math.max(0, -x.get()) }));
 
   const showActions = swiping || open;
-  const outer = count > 0 ? actions[count - 1] : null;
-  const first = count > 1 ? actions[0] : null;
   return (
     <View onLayout={(event) => width.set(event.nativeEvent.layout.width)} style={styles.frame}>
-      {showActions && outer != null ? (
-        <ActionButton action={outer} hidden={!open} style={outerStyle} onPress={() => { close(); outer.onPress(); }} />
-      ) : null}
-      {showActions && first != null ? (
-        <ActionButton action={first} hidden={!open} style={innerStyle} onPress={() => { close(); first.onPress(); }} />
-      ) : null}
-      {showActions && canRemove ? (
-        <ActionButton
-          action={{ label: "Remove from tracklist", icon: "close", color: colors.error }}
-          hidden={!open}
-          // Its icon stays next to the row, however far it is pulled.
-          atStart
-          style={removeStyle}
-          onPress={() => slideOut(current.current)}
+      {showActions ? (
+        <SwipeActionsLayer
+          actions={actions}
+          canRemove={canRemove}
+          open={open}
+          x={x}
+          stretch={stretch}
+          onClose={close}
+          onRemove={() => slideOut(current.current)}
         />
       ) : null}
       <GestureDetector gesture={gesture}>
@@ -320,6 +312,59 @@ export default function SwipeRow({
         </Animated.View>
       </GestureDetector>
     </View>
+  );
+}
+
+/**
+ * Uncovered swipe buttons and their animated styles: mounted only while a row
+ * is swiped or open so idle rows pay no extra Reanimated subscriptions.
+ */
+function SwipeActionsLayer({
+  actions,
+  canRemove,
+  open,
+  x,
+  stretch,
+  onClose,
+  onRemove,
+}: {
+  actions: SwipeActions;
+  canRemove: boolean;
+  open: boolean;
+  x: SharedValue<number>;
+  stretch: SharedValue<number>;
+  onClose: () => void;
+  onRemove: () => void;
+}) {
+  const colors = useColors();
+  const count = actions.length;
+  // Two buttons share what the row uncovers; past the full swipe the outer
+  // one takes it all.
+  const inner = useDerivedValue(() => (count > 1 ? (Math.max(0, x.get()) / 2) * (1 - stretch.get()) : 0));
+  const outerStyle = useAnimatedStyle(() => ({ left: 0, width: Math.max(0, x.get()) - inner.get() }));
+  const innerStyle = useAnimatedStyle(() => ({ left: Math.max(0, x.get()) - inner.get(), width: inner.get() }));
+  const removeStyle = useAnimatedStyle(() => ({ right: 0, width: Math.max(0, -x.get()) }));
+  const outer = count > 0 ? actions[count - 1] : null;
+  const first = count > 1 ? actions[0] : null;
+  return (
+    <>
+      {outer != null ? (
+        <ActionButton action={outer} hidden={!open} style={outerStyle} onPress={() => { onClose(); outer.onPress(); }} />
+      ) : null}
+      {first != null ? (
+        <ActionButton action={first} hidden={!open} style={innerStyle} onPress={() => { onClose(); first.onPress(); }} />
+      ) : null}
+      {canRemove ? (
+        <ActionButton
+          action={{ label: "Remove from tracklist", icon: "close", color: colors.error }}
+          hidden={!open}
+          // Its icon stays next to the row, however far it is pulled.
+          atStart
+          style={removeStyle}
+          onPress={onRemove}
+        />
+      ) : null}
+    </>
   );
 }
 

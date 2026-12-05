@@ -3,8 +3,9 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { EventSubscription } from "expo";
 import { TapeMobileBridgeNativeModule } from "tape-mobile-bridge";
 
+import type { CatalogVersion } from "tape-mobile-bridge";
 import { tapeMobileClient } from "./client";
-import type { AppDto, AppStateDto, DeviceDto, DownloadsDto, RailRowDto, RailSideDto } from "./types";
+import type { AppDto, AppStateDto, DeviceDto, DownloadsDto, RailDto, RailRowDto, RailSideDto } from "./types";
 
 /**
  * The app's state, one copy for every screen. Rust pushes it as it changes
@@ -18,7 +19,8 @@ let version = 0;
 const listeners = new Set<() => void>();
 let subscription: EventSubscription | null = null;
 
-type Pushed = AppStateDto | { patch: Partial<AppDto> };
+type LibraryRailPatch = { version: CatalogVersion; rail: RailDto };
+type Pushed = AppStateDto | { patch: Partial<AppDto> & { libraryRail?: LibraryRailPatch } };
 
 function emit() {
   for (const listener of listeners) listener();
@@ -29,7 +31,22 @@ function onPushed({ json }: { json: string }) {
   if ("patch" in pushed) {
     // A patch before the first state is covered by the read that follows it.
     if (state?.state !== "home") return;
-    state = { state: "home", app: { ...state.app, ...pushed.patch } };
+    const { libraryRail, ...rest } = pushed.patch;
+    let app: AppDto = { ...state.app, ...rest };
+    if (
+      libraryRail != null &&
+      app.library.version === libraryRail.version &&
+      app.library.data.kind !== "home"
+    ) {
+      app = {
+        ...app,
+        library: {
+          ...app.library,
+          data: { ...app.library.data, rail: libraryRail.rail },
+        },
+      };
+    }
+    state = { state: "home", app };
   } else {
     state = pushed;
   }
