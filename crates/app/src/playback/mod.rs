@@ -481,26 +481,19 @@ pub(crate) async fn publish_loop(
             tracklist_dirty = true;
         }
         let needs_tracklist = tracklist_dirty || version != snapshot.version;
-        let (player_res, tracklist_res) = if needs_tracklist {
-            let (player, tracklist) = tokio::join!(
-                player_view_model(&state, &snapshot, &mut cached, importer.as_ref()),
-                tracklist_view_model(&state, page),
-            );
-            (player, Some(tracklist))
-        } else {
-            (
-                player_view_model(&state, &snapshot, &mut cached, importer.as_ref()).await,
-                None,
-            )
-        };
-        match player_res {
-            Ok(player) => state.publish_player(player),
-            Err(error) => {
-                state.publish_last_error(error);
-                cached = None;
+        let publish_player = async {
+            match player_view_model(&state, &snapshot, &mut cached, importer.as_ref()).await {
+                Ok(player) => state.publish_player(player),
+                Err(error) => {
+                    state.publish_last_error(error);
+                    cached = None;
+                }
             }
-        }
-        if let Some(res) = tracklist_res {
+        };
+        if needs_tracklist {
+            // Publish the current title as soon as it is ready, even while the
+            // surrounding queue page is still loading.
+            let ((), res) = tokio::join!(publish_player, tracklist_view_model(&state, page));
             match res {
                 Ok(Some((raw, tracklist))) => {
                     state.tracklist.update(|view| {
@@ -514,6 +507,8 @@ pub(crate) async fn publish_loop(
                 Ok(None) => {}
                 Err(error) => state.publish_last_error(error),
             }
+        } else {
+            publish_player.await;
         }
         tokio::select! {
             changed = states.changed() => if changed.is_err() { return; },

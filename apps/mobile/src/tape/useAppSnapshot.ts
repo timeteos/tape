@@ -1,5 +1,5 @@
 import { Alert } from "react-native";
-import { useCallback, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import type { EventSubscription } from "expo";
 import { TapeMobileBridgeNativeModule } from "tape-mobile-bridge";
 
@@ -104,16 +104,25 @@ function subscribe(listener: () => void) {
   };
 }
 
+export function useSnapshotValue<T>(select: (value: AppStateDto | null) => T): T {
+  return useSyncExternalStore(subscribe, () => select(state));
+}
+
+export function useSnapshotError() {
+  return useSyncExternalStore(subscribe, () => error);
+}
+
+export function refresh() {
+  error = null;
+  emit();
+  read();
+}
+
 /** The current state, or `null` before the first one. */
 export function useAppSnapshot() {
   const current = useSyncExternalStore(subscribe, () => state);
   const failure = useSyncExternalStore(subscribe, () => error);
   const pushes = useSyncExternalStore(subscribe, () => version);
-  const refresh = useCallback(() => {
-    error = null;
-    emit();
-    read();
-  }, []);
   /** `pushes` counts the states received, so that a screen can tell that a new one came. */
   return { state: current, error: failure, pushes, refresh };
 }

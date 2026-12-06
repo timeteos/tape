@@ -1,4 +1,5 @@
 import React, {
+  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -24,7 +25,7 @@ import type { OpenPage } from "@/src/navigation/routes";
 import PlayerClose, { PLAYER_TOP_HEIGHT } from "./PlayerClose";
 import Fade from "./Fade";
 import SharedIcon from "./SharedIcon";
-import SwipeRow, { closeSwipedRow } from "./SwipeRow";
+import SwipeRow, { closeSwipedRow, restoreRemovedRow } from "./SwipeRow";
 import Transport from "./Transport";
 import { fonts, makeStyles, useColors } from "./theme";
 
@@ -58,6 +59,8 @@ const FRAME_MS = 16;
 const SCROLL_REACH = ROW_HEIGHT * (DRAW_ROWS - 2);
 /** How long a dropped row shows in its new place without the core's answer. */
 const SWAP_WAIT_MS = 3000;
+/** Put away, the list goes back to the current entry once it has faded out. */
+const HIDDEN_SCROLL_MS = 300;
 
 type Role = "history" | "current" | "queue" | "next";
 type Segment = { role: Role; label: string; start: number; count: number };
@@ -261,6 +264,11 @@ export function entryAt(tracklist: TracklistDto, position: number) {
     : null;
 }
 
+/** Whether `id` is still the entry at `position`: what a row showed, when it acts. */
+function stillAt(tracklist: TracklistDto, position: number, id: string) {
+  return entryAt(tracklist, position)?.id === id;
+}
+
 /** Whether the tape page is the one that follows the current track. */
 function following(tracklist: TracklistDto) {
   const head = tracklist.head ?? 0;
@@ -283,7 +291,7 @@ type Actions = {
  * the player's buttons under it. A row's grip drags it onto another row on
  * its side of the current entry, and the two trade places.
  */
-export default function Tracklist({
+function Tracklist({
   shown,
   compact = false,
   tracklist,
@@ -389,11 +397,14 @@ export default function Tracklist({
     target != null &&
     (target.start + target.count < onScreen.first || target.start > onScreen.last);
 
-  const onPlay = useCallback(
-    (version: TracklistVersion, position: number) =>
-      act(() => tapeMobileClient.activateTracklistEntry(version, position, true)),
-    [],
-  );
+  // Rows act at the version last drawn: a skip changes the version, and rows
+  // that do not take it as a prop are not drawn again. A row that no longer
+  // shows the entry it acted on (a late swipe, say) does nothing.
+  const onPlay = useCallback((position: number, id: string) => {
+    const { tracklist: t } = latest.current;
+    if (!stillAt(t, position, id)) return;
+    act(() => tapeMobileClient.activateTracklistEntry(t.version, position, true));
+  }, []);
   const onSwap = useCallback(
     (version: TracklistVersion, first: number, second: number) =>
       act(() => tapeMobileClient.swapTracklistEntries(version, first, second)),
@@ -404,9 +415,28 @@ export default function Tracklist({
       act(() => tapeMobileClient.removeTracklistEntry(version, position)),
     [],
   );
-  const onActions = useCallback((target: Actions) => {
-    setActions(target);
+  const onRowSwap = useCallback(
+    (first: number, second: number, id: string) => {
+      const { tracklist: t } = latest.current;
+      if (stillAt(t, first, id)) onSwap(t.version, first, second);
+    },
+    [onSwap],
+  );
+  const onRowRemove = useCallback(
+    (position: number, id: string) => {
+      const { tracklist: t } = latest.current;
+      if (stillAt(t, position, id)) onRemove(t.version, position);
+    },
+    [onRemove],
+  );
+  const onActions = useCallback((target: Omit<Actions, "version">, id: string) => {
+    const { tracklist: t } = latest.current;
+    if (stillAt(t, target.position, id)) setActions({ ...target, version: t.version });
   }, []);
+  // The list answered: a row a swipe removed comes back, with what is there now.
+  useLayoutEffect(() => {
+    restoreRemovedRow(SWIPE_LIST);
+  }, [tracklist.version]);
   // Positions are those of the tracklist version the sheet was opened on.
   const stale = actions != null && actions.version !== tracklist.version;
   useEffect(() => {
@@ -548,6 +578,23 @@ export default function Tracklist({
       closeSwipedRow(SWIPE_LIST);
     }
   }, [shown]);
+  // Hidden, it keeps on the current entry, for it to open there drawn. Put
+  // away, it waits for its fade to end, not to jump under it.
+  useEffect(() => {
+    if (shown) return;
+    const timer = setTimeout(
+      () => list.current?.scrollToIndex({ index: startPosition(layout), animated: false }),
+      HIDDEN_SCROLL_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [shown, layout]);
+  // Shown on the current entry, it follows it as tracks pass.
+  const followed = useRef({ shown, away: false });
+  useEffect(() => {
+    const { shown: wasShown, away: wasAway } = followed.current;
+    if (!wasShown || wasAway || !latest.current.shown) return;
+    list.current?.scrollToIndex({ index: startPosition(latest.current.layout), animated: true });
+  }, [layout.cur]);
   const goToCurrent = () => {
     if (!following(tracklist)) {
       act(() => tapeMobileClient.readTracklistPage(null));
@@ -565,24 +612,24 @@ export default function Tracklist({
       const around = neighbours(layout, item.role, item.position);
       return (
         <TracklistRow
-          version={tracklist.version}
           entry={entry}
           role={item.role}
           up={around.up}
           down={around.down}
-          paused={paused}
+          // Only the current row shows it.
+          paused={item.role === "current" && paused}
           slot={item.position}
           // The place the held row would be dropped.
           gap={drag != null && item.position === drag.to}
           drag={item.role === "current" ? null : control}
           onPlay={onPlay}
           onActions={onActions}
-          onSwap={onSwap}
-          onRemove={onRemove}
+          onSwap={onRowSwap}
+          onRemove={onRowRemove}
         />
       );
     },
-    [layout, tracklist, paused, swap, drag, control, onPlay, onActions, onSwap, onRemove],
+    [layout, tracklist, paused, swap, drag, control, onPlay, onActions, onRowSwap, onRowRemove],
   );
   const keyExtractor = useCallback(
     (listIndex: number) => itemKey(layout, listIndex),
@@ -592,6 +639,9 @@ export default function Tracklist({
     (listIndex: number) => itemAt(layout, listIndex).kind,
     [layout],
   );
+  useEffect(() => {
+    followed.current = { shown, away };
+  });
   const empty = layout.count === 0;
   // The buttons lie over the list's bottom, which scrolls out from under them.
   const [transportHeight, setTransportHeight] = useState(0);
@@ -695,6 +745,7 @@ export default function Tracklist({
 }
 
 const VIEWABILITY = { minimumViewTime: 150, itemVisiblePercentThreshold: 50 };
+const MVCP_OFF = { disabled: true };
 
 /**
  * The list itself. It is mounted only while there is something to list, so
@@ -738,6 +789,10 @@ function PositionList({
       keyExtractor={keyExtractor}
       getItemType={getItemType}
       initialScrollIndex={initialIndex}
+      // The list puts itself on the current entry when it opens. Keeping what
+      // was on screen in place, as entries pass into History above, would
+      // move it off again.
+      maintainVisibleContentPosition={MVCP_OFF}
       drawDistance={ROW_HEIGHT * DRAW_ROWS}
       onViewableItemsChanged={onViewableItemsChanged}
       viewabilityConfig={VIEWABILITY}
@@ -803,7 +858,6 @@ const PlaceholderRow = React.memo(function PlaceholderRow({
 
 const TracklistRow = React.memo(
   function TracklistRow({
-    version,
     entry,
     role,
     up,
@@ -817,7 +871,6 @@ const TracklistRow = React.memo(
     onSwap,
     onRemove,
   }: {
-    version: TracklistVersion;
     entry: TracklistEntryDto;
     role: Role;
     up: number | null;
@@ -829,10 +882,10 @@ const TracklistRow = React.memo(
     gap: boolean;
     /** The grip's drag, for a row that can move. */
     drag: DragControl | null;
-    onPlay: (version: TracklistVersion, position: number) => void;
-    onActions: (target: Actions) => void;
-    onSwap: (version: TracklistVersion, first: number, second: number) => void;
-    onRemove: (version: TracklistVersion, position: number) => void;
+    onPlay: (position: number, id: string) => void;
+    onActions: (target: Omit<Actions, "version">, id: string) => void;
+    onSwap: (first: number, second: number, id: string) => void;
+    onRemove: (position: number, id: string) => void;
   }) {
     const styles = useStyles();
     const current = role === "current";
@@ -846,8 +899,8 @@ const TracklistRow = React.memo(
     return (
       // A swipe to the left removes the row; the one playing stays.
       <SwipeRow
-        onRemove={current || gap ? undefined : () => onRemove(version, entry.position)}
-        resetKey={`${version}:${entry.position}:${entry.id}`}
+        onRemove={current || gap ? undefined : () => onRemove(entry.position, entry.id)}
+        resetKey={`${entry.position}:${entry.id}`}
         list={SWIPE_LIST}
       >
       <View style={[styles.row, current && styles.rowCurrent]}>
@@ -862,13 +915,13 @@ const TracklistRow = React.memo(
           onAccessibilityAction={(event) => {
             switch (event.nativeEvent.actionName) {
               case "moveUp":
-                if (up != null) onSwap(version, entry.position, up);
+                if (up != null) onSwap(entry.position, up, entry.id);
                 return;
               case "moveDown":
-                if (down != null) onSwap(version, entry.position, down);
+                if (down != null) onSwap(entry.position, down, entry.id);
                 return;
               case "remove":
-                onRemove(version, entry.position);
+                onRemove(entry.position, entry.id);
                 return;
             }
           }}
@@ -882,18 +935,20 @@ const TracklistRow = React.memo(
             .join(", ")}
           accessibilityHint={current ? "Starts it over" : "Plays it. Long press for more actions"}
           disabled={gap}
-          onPress={() => onPlay(version, entry.position)}
+          onPress={() => onPlay(entry.position, entry.id)}
           onLongPress={
             current
               ? undefined
               : () =>
-                  onActions({
-                    version,
-                    position: entry.position,
-                    up,
-                    down,
-                    title: entry.title,
-                  })
+                  onActions(
+                    {
+                      position: entry.position,
+                      up,
+                      down,
+                      title: entry.title,
+                    },
+                    entry.id,
+                  )
           }
           style={[styles.rowBody, gap && styles.hidden]}
         >
@@ -904,7 +959,6 @@ const TracklistRow = React.memo(
     );
   },
   (prev, next) =>
-    prev.version === next.version &&
     prev.role === next.role &&
     prev.up === next.up &&
     prev.down === next.down &&
@@ -1288,3 +1342,32 @@ const useStyles = makeStyles((colors) => ({
   disabled: { opacity: 0.35 },
   pressed: { opacity: 0.65 },
 }));
+
+/** Hidden, the list draws only what stays this long, for a skip to stay quick. */
+const SETTLE_MS = 800;
+
+// Hidden, the list draws neither the player nor each change of the tracklist.
+const HeldTracklist = React.memo(
+  Tracklist,
+  (previous, next) =>
+    !previous.shown &&
+    !next.shown &&
+    previous.compact === next.compact &&
+    previous.tracklist === next.tracklist,
+);
+
+/**
+ * Hidden, the list catches up once skips settle, in the background: it is
+ * drawn, on the current entry, when it opens. Shown, it follows every change.
+ */
+export default function SettledTracklist(props: React.ComponentProps<typeof Tracklist>) {
+  const { shown, tracklist } = props;
+  const [settled, setSettled] = useState(tracklist);
+  if (shown && settled !== tracklist) setSettled(tracklist);
+  useEffect(() => {
+    if (shown || settled === tracklist) return;
+    const timer = setTimeout(() => startTransition(() => setSettled(tracklist)), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [shown, tracklist, settled]);
+  return <HeldTracklist {...props} tracklist={shown ? tracklist : settled} />;
+}

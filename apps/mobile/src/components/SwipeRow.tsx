@@ -65,6 +65,17 @@ export function closeSwipedRow(list: string) {
   if (openRow?.list === list) openRow.close();
 }
 
+/** The row a swipe removed, out of sight until its list answers. */
+let removedRow: { owner: object; list: string | undefined; restore: () => void } | null = null;
+
+/**
+ * Puts `list`'s removed row back at once: the list changed, and the row now
+ * shows another entry, even one that looks the same.
+ */
+export function restoreRemovedRow(list: string) {
+  if (removedRow?.list === list) removedRow.restore();
+}
+
 /**
  * A row that slides under the finger. To the right it uncovers `actions`:
  * let go past half of them they stay, past `FULL_RATIO` the outer one runs.
@@ -138,24 +149,32 @@ export default function SwipeRow({
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
   }, []);
 
+  const restore = useCallback(() => {
+    if (removeTimer.current != null) clearTimeout(removeTimer.current);
+    removeTimer.current = null;
+    if (removedRow?.owner === owner) removedRow = null;
+    cancelAnimation(x);
+    x.set(0);
+    setSwiping(false);
+  }, [owner, x]);
   const remove = useCallback(
     (from: string) => {
       if (from !== current.current) return;
       closed();
       onRemove?.();
+      removedRow = { owner, list, restore };
       if (removeTimer.current != null) clearTimeout(removeTimer.current);
-      removeTimer.current = setTimeout(
-        () =>
-          x.set(
-            withSpring(0, SETTLE, (done) => {
-              "worklet";
-              if (done) scheduleOnRN(settledClosed);
-            }),
-          ),
-        REMOVE_WAIT_MS,
-      );
+      removeTimer.current = setTimeout(() => {
+        if (removedRow?.owner === owner) removedRow = null;
+        x.set(
+          withSpring(0, SETTLE, (done) => {
+            "worklet";
+            if (done) scheduleOnRN(settledClosed);
+          }),
+        );
+      }, REMOVE_WAIT_MS);
     },
-    [closed, onRemove, settledClosed, x],
+    [closed, onRemove, settledClosed, x, owner, list, restore],
   );
   // The row slides out, then goes.
   const slideOut = useCallback(
@@ -217,6 +236,7 @@ export default function SwipeRow({
     () => () => {
       current.current = "";
       if (openRow?.owner === owner) openRow = null;
+      if (removedRow?.owner === owner) removedRow = null;
     },
     [owner],
   );

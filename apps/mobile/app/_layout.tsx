@@ -12,7 +12,7 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import "react-native-reanimated";
 
 import { tapeMobileClient } from "@/src/tape/client";
-import { useAppSnapshot } from "@/src/tape/useAppSnapshot";
+import { useSnapshotValue } from "@/src/tape/useAppSnapshot";
 import { useColors, type Palette } from "@/src/components/theme";
 
 export default function RootLayout() {
@@ -20,12 +20,11 @@ export default function RootLayout() {
   // The mode picks the routes, here and nowhere else: the library's screens
   // exist while a library is open (and while the state loads), setup
   // otherwise. Opening or leaving a library replaces the whole stack.
-  const { state } = useAppSnapshot();
-  const needsSetup = state?.state === "setup" || state?.state === "error";
+  const needsSetup = useSnapshotValue(state => state?.state === "setup" || state?.state === "error");
   // The theme chosen in Settings overrides the system's appearance for the
   // whole app, native parts included (alerts, keyboard, status bar); "system"
   // follows it again, as it changes through the day.
-  const theme = state?.state === "home" ? state.app.theme : null;
+  const theme = useSnapshotValue(state => state?.state === "home" ? state.app.theme : null);
   useEffect(() => {
     if (theme != null) Appearance.setColorScheme(theme === "system" ? "unspecified" : theme);
   }, [theme]);

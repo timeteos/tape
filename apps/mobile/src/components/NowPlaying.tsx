@@ -185,6 +185,11 @@ export default function NowPlaying({
     };
   };
   const previousSlot = neighbour(previousPosition);
+  // The current cover is the entry at the head, as its neighbours are: a new
+  // track's player comes before its tracklist, and the cover changes once,
+  // with the head. The player's, while that entry's page is not loaded.
+  const headSlot =
+    tracklist != null && head != null && entryAt(tracklist, head) != null ? neighbour(head) : null;
   const nextSlot = neighbour(nextPosition);
 
   const onSwipe = (direction: SwipeDirection) => {
@@ -481,11 +486,11 @@ export default function NowPlaying({
                 current={
                   held
                     ? held.slot
-                    : {
+                    : (headSlot ?? {
                         key: `t${head}`,
                         artwork: player.coverPath ?? player.artworkPath,
                         placeholder: player.artworkPath,
-                      }
+                      })
                 }
                 next={held == null ? nextSlot : null}
                 onCurrentDisplay={showCovered}
