@@ -133,7 +133,6 @@ impl Catalog {
         }
         let bulk_recovery: BulkRecovery = Arc::new(std::sync::Mutex::new(None));
         let (connection, readers, models) = connect(&db_path, Arc::clone(&bulk_recovery)).await?;
-        schema::migrate(&connection, &models).await?;
         schema::validate(&connection, &models).await?;
         schema::create_local_tables(&connection).await?;
         // An interrupted join may have committed pages before building the

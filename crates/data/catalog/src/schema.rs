@@ -479,248 +479,36 @@ pub(crate) async fn create_views(connection: &Connection) -> Result<(), CatalogE
     Ok(())
 }
 
-/// Upgrade a supported older catalog schema in place before validation.
-///
-/// Unsupported older or newer versions are left untouched so [`validate`]
-/// reports a schema mismatch without mutating the database file.
-pub async fn migrate(connection: &Connection, db: &toasty::Db) -> Result<(), CatalogError> {
-    if !table_exists(connection, "schema_meta").await? {
-        return Ok(());
-    }
-    let Some(version) = parse_schema_version(&schema_version(connection).await?) else {
-        return Ok(());
-    };
-    if !can_migrate_from(version) {
-        return Ok(());
-    }
-
-    let tx = turso::transaction::Transaction::new_unchecked(
-        connection,
-        turso::transaction::TransactionBehavior::Immediate,
-    )
-    .await?;
-    let Some(mut current) = parse_schema_version(&schema_version(&tx).await?) else {
-        tx.rollback().await?;
-        return Ok(());
-    };
-    if current == CATALOG_SCHEMA_VERSION || !can_migrate_from(current) {
-        tx.rollback().await?;
-        return Ok(());
-    }
-
-    if current == 29 {
-        if let Err(error) = migrate_29_to_31(&tx, db).await {
-            let _ = tx.rollback().await;
-            return Err(error);
-        }
-        current = 31;
-    } else if current == 30 {
-        if let Err(error) = migrate_30_to_31(&tx, db).await {
-            let _ = tx.rollback().await;
-            return Err(error);
-        }
-        current = 31;
-    }
-    if current == 31 {
-        if let Err(error) = migrate_31_to_32(&tx, db).await {
-            let _ = tx.rollback().await;
-            return Err(error);
-        }
-        current = 32;
-    }
-
-    debug_assert_eq!(current, CATALOG_SCHEMA_VERSION);
-    tx.execute(
-        "UPDATE schema_meta SET value = ?1 WHERE key = 'catalog_schema_version'",
-        [current.to_string()],
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(())
-}
-
-fn can_migrate_from(version: i64) -> bool {
-    matches!(version, 29 | 30 | 31)
-}
-
-async fn migrate_29_to_31(connection: &Connection, db: &toasty::Db) -> Result<(), CatalogError> {
-    for table in &db.schema().db.tables {
-        let name = table.name.as_str();
-        if name == "artist_images" {
-            continue;
-        }
-        if !table_exists(connection, name).await? {
-            return Err(CatalogError::Schema(format!(
-                "cannot migrate catalog from schema 29: table {name} is missing"
-            )));
-        }
-    }
-    tape_db::create_table_if_missing(connection, db, "artist_images", table_check).await?;
-    Ok(())
-}
-
-async fn migrate_30_to_31(connection: &Connection, db: &toasty::Db) -> Result<(), CatalogError> {
-    for table in &db.schema().db.tables {
-        let name = table.name.as_str();
-        if !table_exists(connection, name).await? {
-            return Err(CatalogError::Schema(format!(
-                "cannot migrate catalog from schema 30: table {name} is missing"
-            )));
-        }
-    }
-    let mut existing = Vec::new();
-    {
-        let mut rows = connection
-            .query(
-                "SELECT artist_id, image_blob_id, image_size, image_v FROM artist_images",
-                (),
-            )
-            .await?;
-        while let Some(row) = rows.next().await? {
-            existing.push((
-                row.get::<String>(0)?,
-                row.get::<Option<String>>(1)?,
-                row.get::<Option<i64>>(2)?,
-                row.get::<Vec<u8>>(3)?,
-            ));
-        }
-    }
-    connection.execute("DROP TABLE artist_images", ()).await?;
-    tape_db::create_table_if_missing(connection, db, "artist_images", table_check).await?;
-    for (artist_id, image_blob_id, image_size, image_v) in existing {
-        connection
-            .execute(
-                "INSERT INTO artist_images \
-                 (artist_id, image_blob_id, image_size, image_v, banner_blob_id, banner_size, banner_v) \
-                 VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5)",
-                turso::params![
-                    artist_id,
-                    image_blob_id,
-                    image_size,
-                    image_v,
-                    Vec::<u8>::new()
-                ],
-            )
-            .await?;
-    }
-    Ok(())
-}
-
-async fn migrate_31_to_32(connection: &Connection, db: &toasty::Db) -> Result<(), CatalogError> {
-    for table in &db.schema().db.tables {
-        let name = table.name.as_str();
-        if !table_exists(connection, name).await? {
-            return Err(CatalogError::Schema(format!(
-                "cannot migrate catalog from schema 31: table {name} is missing"
-            )));
-        }
-    }
-    let bulk = is_bulk(connection).await?;
-    let mut dropped_views = false;
-    if !column_exists(connection, "tracks", "listens").await? {
-        // Turso refuses ALTER TABLE on a table with dependent materialized views.
-        if !bulk {
-            connection
-                .execute_batch(
-                    "DROP VIEW IF EXISTS albums;
-                     DROP VIEW IF EXISTS artists;
-                     DROP VIEW IF EXISTS artist_files;",
-                )
-                .await?;
-            dropped_views = true;
-        }
-        connection
-            .execute(
-                "ALTER TABLE tracks ADD COLUMN listens INTEGER NOT NULL DEFAULT 0",
-                (),
-            )
-            .await?;
-    }
-    connection
-        .execute(
-            "UPDATE tracks SET listens = COALESCE((SELECT SUM(listens) FROM plays WHERE plays.track_id = tracks.id), 0)",
-            (),
-        )
-        .await?;
-    if dropped_views {
-        create_views(connection).await?;
-    }
-    if !bulk && !index_exists(connection, "idx_tracks_listens").await? {
-        connection
-            .execute("CREATE INDEX idx_tracks_listens ON tracks(listens, id)", ())
-            .await?;
-    }
-    Ok(())
-}
-
-async fn column_exists(
-    connection: &Connection,
-    table: &str,
-    column: &str,
-) -> Result<bool, CatalogError> {
-    let mut rows = connection
-        .query(&format!("PRAGMA table_info({table})"), ())
-        .await?;
-    while let Some(row) = rows.next().await? {
-        if row.get::<String>(1)? == column {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-async fn index_exists(connection: &Connection, index: &str) -> Result<bool, CatalogError> {
-    let mut rows = connection
-        .query(
-            "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?1 LIMIT 1",
-            [index],
-        )
-        .await?;
-    Ok(rows.next().await?.is_some())
-}
-
 /// An error unless this is a catalog of the current schema version.
 pub async fn validate(connection: &Connection, db: &toasty::Db) -> Result<(), CatalogError> {
     for table in &db.schema().db.tables {
         let table = table.name.as_str();
-        if !table_exists(connection, table).await? {
+        let mut rows = connection
+            .query(
+                "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1 LIMIT 1",
+                [table],
+            )
+            .await?;
+        if rows.next().await?.is_none() {
             return Err(CatalogError::Schema(format!(
                 "not a catalog of this version: table {table} is missing"
             )));
         }
     }
-    let version = schema_version(connection).await?;
-    if version != CATALOG_SCHEMA_VERSION.to_string() {
-        return Err(CatalogError::Schema(format!(
-            "catalog schema version {version:?} is not supported by this build; expected {CATALOG_SCHEMA_VERSION}"
-        )));
-    }
-    Ok(())
-}
-
-async fn table_exists(connection: &Connection, table: &str) -> Result<bool, CatalogError> {
-    let mut rows = connection
-        .query(
-            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1 LIMIT 1",
-            [table],
-        )
-        .await?;
-    Ok(rows.next().await?.is_some())
-}
-
-async fn schema_version(connection: &Connection) -> Result<String, CatalogError> {
     let mut rows = connection
         .query(
             "SELECT value FROM schema_meta WHERE key = 'catalog_schema_version'",
             (),
         )
         .await?;
-    Ok(match rows.next().await? {
-        Some(row) => row.get(0)?,
+    let version = match rows.next().await? {
+        Some(row) => row.get::<String>(0)?,
         None => String::new(),
-    })
-}
-
-fn parse_schema_version(value: &str) -> Option<i64> {
-    value.parse::<i64>().ok()
+    };
+    if version != CATALOG_SCHEMA_VERSION.to_string() {
+        return Err(CatalogError::Schema(format!(
+            "catalog schema version {version:?} is not supported by this build; expected {CATALOG_SCHEMA_VERSION}"
+        )));
+    }
+    Ok(())
 }

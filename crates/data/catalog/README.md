@@ -91,7 +91,6 @@ search results, playback filters, file totals and artwork lookups use the stored
 identities; queries do not reconstruct keys or union in missing-name groups.
 Album IDs are required throughout the catalog API. Group views supply missing-name
 display labels; the raw track metadata stays unchanged.
-Catalogs on schema 29, 30, or 31 are upgraded in place to schema 32 when opened (creating or extending `artist_images` and its indexes, adding and backfilling `tracks.listens` from `plays`, and creating `idx_tracks_listens`); older schemas still require recreating libraries.
 
 ## Tests
 
