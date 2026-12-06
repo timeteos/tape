@@ -5,13 +5,14 @@ use gpui::{
     App, Context, DispatchPhase, Div, MouseMoveEvent, ObjectFit, Pixels, Point, ScrollHandle,
     SharedString, Window, canvas, div, px, rems,
 };
-use tape_app::{AppCommand, PlaybackCommand, PlaybackState, TrackRowViewModel, TracklistVersion};
+use tape_app::{AppCommand, PlaybackCommand, TrackRowViewModel, TracklistVersion};
 
 use crate::components::drag::DragPreview;
+use crate::components::now_playing::NowPlaying;
 use crate::components::scrollbar::Scrollbar;
 use crate::components::track_list::artwork;
 use crate::components::ui::{
-    Key, StripForm, WindowCorners, ghost_icon_button, h_flex, icon, key_strip, mono, v_flex,
+    Key, StripForm, WindowCorners, ghost_icon_button, h_flex, key_strip, mono, v_flex,
 };
 use crate::components::uniform_list::uniform_list;
 use crate::icons::Icon;
@@ -427,33 +428,15 @@ impl TapeRoot {
         };
         let artwork = artwork(entry.artwork_path.clone(), ObjectFit::Cover, frame);
         let artwork = if is_current {
-            let paused = self
+            let mark = self
                 .player_view
                 .as_ref()
-                .is_some_and(|player| player.state != PlaybackState::Playing);
+                .map_or(NowPlaying { paused: false }, NowPlaying::of);
             div()
                 .relative()
                 .flex_none()
                 .child(artwork)
-                .child(
-                    h_flex()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .rounded_sm()
-                        .justify_center()
-                        .bg(t.bg_overlay)
-                        .child(icon(
-                            if paused {
-                                Icon::PlayerPause
-                            } else {
-                                Icon::AudioOn
-                            },
-                            14.,
-                            t.accent,
-                        )),
-                )
+                .child(mark.over_artwork(ARTWORK_SIZE, rems(0.125)))
                 .into_any_element()
         } else {
             artwork

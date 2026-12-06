@@ -39,6 +39,7 @@ pub(crate) mod text_input;
 mod tooltip;
 pub(crate) mod track_list;
 pub(crate) mod track_order;
+pub(crate) mod now_playing;
 pub(crate) mod track_row;
 mod tracklist_panel;
 pub(crate) mod ui;

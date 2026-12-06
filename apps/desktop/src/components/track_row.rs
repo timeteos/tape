@@ -22,6 +22,7 @@ use tape_app::{FileStatus as TrackFile, ListingWindow, TrackRowViewModel};
 
 use super::{
     file_status::{FileStatus, file_status, scrub_indicator},
+    now_playing::NowPlaying,
     sort_header::{ARTWORK_WIDTH, COLUMN_GAP, STATUS_WIDTH, TrackColumnLayout},
     ui::icon,
 };
@@ -109,6 +110,7 @@ pub(crate) struct ScrubTrackRowElement {
     index: usize,
     columns: TrackColumnLayout,
     providing_devices: Rc<[String]>,
+    playing: Option<NowPlaying>,
 }
 
 pub(crate) struct ScrubRowPaint {
@@ -124,12 +126,14 @@ impl ScrubTrackRowElement {
         index: usize,
         columns: TrackColumnLayout,
         providing_devices: Rc<[String]>,
+        playing: Option<NowPlaying>,
     ) -> Self {
         Self {
             frame,
             index,
             columns,
             providing_devices,
+            playing,
         }
     }
 }
@@ -199,7 +203,10 @@ impl Element for ScrubTrackRowElement {
         if let Some(artwork) = &mut artwork {
             prepaint_at(artwork, artwork_bounds, window, cx);
         }
-        let (mut indicator, indicator_size) = scrub_indicator(track, &self.providing_devices);
+        let (mut indicator, indicator_size) = match self.playing {
+            Some(mark) => mark.indicator(),
+            None => scrub_indicator(track, &self.providing_devices),
+        };
         prepaint_at(
             &mut indicator,
             centered_icon(status_bounds, px(indicator_size)),
@@ -291,6 +298,7 @@ pub(crate) struct TrackRowElement {
     columns: TrackColumnLayout,
     selected: bool,
     picker_open: bool,
+    playing: Option<NowPlaying>,
 }
 
 struct TextCell {
@@ -318,6 +326,7 @@ impl TrackRowElement {
         columns: TrackColumnLayout,
         track: &TrackRowViewModel,
         root: &TapeRoot,
+        playing: Option<NowPlaying>,
     ) -> Self {
         Self {
             frame,
@@ -330,7 +339,14 @@ impl TrackRowElement {
             ),
             selected: root.selection.contains_track(&track.id, false),
             picker_open: root.tag_picker_on(&track.id),
+            playing,
         }
+    }
+
+    /// A click on the file icon acts on the file, not on the track playing:
+    /// its icon is the playing mark.
+    fn file_acts(&self) -> bool {
+        self.playing.is_none() && self.status.acts()
     }
 }
 
@@ -428,14 +444,16 @@ impl Element for TrackRowElement {
                     Some(ContentMask { bounds: visible }),
                 );
             }
-            self.frame.input.prepaint_tooltip(
-                &track.id,
-                status_bounds.intersect(&visible),
-                hitbox.clone(),
-                &self.status,
-                window,
-                cx,
-            );
+            if self.playing.is_none() {
+                self.frame.input.prepaint_tooltip(
+                    &track.id,
+                    status_bounds.intersect(&visible),
+                    hitbox.clone(),
+                    &self.status,
+                    window,
+                    cx,
+                );
+            }
         }
 
         let mut artwork =
@@ -443,9 +461,12 @@ impl Element for TrackRowElement {
         if let Some(artwork) = &mut artwork {
             prepaint_at(artwork, artwork_bounds, window, cx);
         }
-        let (mut indicator, indicator_size) = self
-            .status
-            .indicator(("track-status", self.index).into(), false);
+        let (mut indicator, indicator_size) = match self.playing {
+            Some(mark) => mark.indicator(),
+            None => self
+                .status
+                .indicator(("track-status", self.index).into(), false),
+        };
         prepaint_at(
             &mut indicator,
             centered_icon(status_bounds, px(indicator_size)),
@@ -474,7 +495,7 @@ impl Element for TrackRowElement {
             status: status_bounds,
             tags: tag_bounds,
             reveal,
-            file_acts: self.status.acts(),
+            file_acts: self.file_acts(),
         });
         Some(RowPaint {
             hitbox,
@@ -536,7 +557,7 @@ impl Element for TrackRowElement {
                     Bounds::new(point(bounds.left(), y), size(bounds.size.width, height)),
                     color,
                 ));
-                if status_hovered && self.status.acts() {
+                if status_hovered && self.file_acts() {
                     rounded_fill(
                         row.status_bounds,
                         rems(0.125).to_pixels(window.rem_size()),

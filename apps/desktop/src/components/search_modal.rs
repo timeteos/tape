@@ -2,6 +2,7 @@ use gpui::prelude::*;
 use gpui::{FontWeight, MouseButton, ObjectFit, Pixels, Window, div, img, px};
 use tape_app::SearchResultViewModel;
 
+use crate::components::now_playing::NowPlaying;
 use crate::components::ui::{
     card, dialog_footer, dialog_header, h_flex, icon, modal_card, modal_layer, modal_layer_at,
     mono, primary_button, secondary_button, v_flex,
@@ -97,12 +98,13 @@ impl TapeRoot {
             .px(px(6.))
             .overflow_y_scroll()
             .track_scroll(&search.scroll)
-            .children(
-                results
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, item)| Self::render_search_row(search, ix, item, cx)),
-            );
+            .children(results.iter().enumerate().map(|(ix, item)| {
+                let playing = match item {
+                    SearchResultViewModel::Track(track) => self.now_playing(&track.id),
+                    _ => None,
+                };
+                Self::render_search_row(search, ix, item, playing, cx)
+            }));
 
         let card = modal_card(550.)
             .child(
@@ -164,6 +166,7 @@ impl TapeRoot {
         search: &SearchPalette,
         ix: usize,
         item: &SearchResultViewModel,
+        playing: Option<NowPlaying>,
         cx: &mut gpui::Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
@@ -212,6 +215,15 @@ impl TapeRoot {
             }
             SearchResultViewModel::Track(track) => {
                 let cover = cover_box(track.artwork_path.as_ref(), 28., 2., 13.);
+                let cover = match playing {
+                    Some(mark) => div()
+                        .relative()
+                        .flex_none()
+                        .child(cover)
+                        .child(mark.over_artwork(28., px(2.)))
+                        .into_any_element(),
+                    None => cover,
+                };
                 let rest = join_detail(&[Some(track.artist.as_str()), track.album.as_deref()]);
                 let duration = format_track_duration(track.duration_seconds).map(|duration| {
                     mono(div())

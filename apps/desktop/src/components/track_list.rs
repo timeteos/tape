@@ -191,7 +191,16 @@ impl TapeRoot {
             .border_color(t.border)
             .cursor_pointer()
             .gap_2()
-            .child(self.file_status_icon((ids[1], index), track, cx))
+            .child(match self.now_playing(&track.id) {
+                // In the file icon's place, without its actions.
+                Some(mark) => h_flex()
+                    .size(px(20.))
+                    .flex_none()
+                    .justify_center()
+                    .child(mark.icon())
+                    .into_any_element(),
+                None => self.file_status_icon((ids[1], index), track, cx),
+            })
             .child(leading)
             .child(
                 div()
@@ -253,6 +262,7 @@ impl TapeRoot {
         ));
         let item_frame = frame.clone();
         let item_columns = columns.clone();
+        let playing = self.now_playing_track();
         let scrubbing = self.rails.tracks.is_scrubbing();
         let providing_devices: Rc<[String]> = if scrubbing {
             self.library_info_view
@@ -271,12 +281,17 @@ impl TapeRoot {
             self.scroll.tracks.clone(),
             move |index, width, _window, cx| {
                 if let Some(track) = item_frame.track(index) {
+                    let playing = playing
+                        .as_ref()
+                        .filter(|(id, _)| *id == track.id)
+                        .map(|(_, mark)| *mark);
                     if scrubbing {
                         ScrubTrackRowElement::new(
                             item_frame.clone(),
                             index,
                             item_columns.at_width(width),
                             providing_devices.clone(),
+                            playing,
                         )
                         .into_any_element()
                     } else {
@@ -287,6 +302,7 @@ impl TapeRoot {
                             item_columns.at_width(width),
                             track,
                             root,
+                            playing,
                         )
                         .into_any_element()
                     }
