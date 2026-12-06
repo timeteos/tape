@@ -16,7 +16,7 @@ import type {
   PlayedDto,
   TagSummaryDto,
 } from "@/src/tape/types";
-import { errorMessage, imageUri, useAppSnapshot } from "@/src/tape/useAppSnapshot";
+import { errorMessage, imageUri, refresh, useSnapshotError, useSnapshotValue } from "@/src/tape/useAppSnapshot";
 import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
 const open = opener("home");
@@ -51,12 +51,13 @@ export default function HomeScreen() {
   const colors = useColors();
   const styles = useStyles();
   const router = useRouter();
-  const snapshot = useAppSnapshot();
-  const app = snapshot.state?.state === "home" ? snapshot.state.app : null;
-  const ready = app != null;
+  const mode = useSnapshotValue(state => state?.state);
+  const ready = mode === "home";
+  const readError = useSnapshotError();
+  const lastError = useSnapshotValue(state => state?.state === "home" ? state.app.status.lastError : null);
   // Keep Home visible under a detail page and while its next view loads.
   const [lastHome, setLastHome] = useState<HomeDto | null>(null);
-  const data = app?.library.data;
+  const data = useSnapshotValue(state => state?.state === "home" ? state.app.library.data : null);
   const fresh = data?.kind === "home" ? data : null;
   if (fresh != null && fresh !== lastHome) setLastHome(fresh);
   if (!ready && lastHome != null) setLastHome(null);
@@ -77,26 +78,26 @@ export default function HomeScreen() {
 
   const openSettings = useCallback(() => router.push("/settings"), [router]);
 
-  const shownError = error ?? app?.status.lastError ?? snapshot.error;
-  if (app == null) {
+  const shownError = error ?? lastError ?? readError;
+  if (!ready) {
     return (
       <View style={styles.screen}>
         <HomeHeader onSettings={openSettings} />
         <View style={styles.centered}>
-          {snapshot.error != null ? (
+          {readError != null ? (
             <>
               <Text accessibilityRole="header" style={styles.heading}>Unable to start Tape</Text>
-              <Text accessibilityRole="alert" style={styles.error}>{snapshot.error}</Text>
+              <Text accessibilityRole="alert" style={styles.error}>{readError}</Text>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Try again"
-                onPress={() => void snapshot.refresh()}
+                onPress={() => void refresh()}
                 style={styles.retry}
               >
                 <Text style={styles.muted}>Try again</Text>
               </Pressable>
             </>
-          ) : snapshot.state == null || snapshot.state.state === "loading" ? (
+          ) : mode == null || mode === "loading" ? (
             <ActivityIndicator accessibilityLabel="Loading" color={colors.text} />
           ) : (
             <Text style={styles.muted}>Open a library to see it here.</Text>

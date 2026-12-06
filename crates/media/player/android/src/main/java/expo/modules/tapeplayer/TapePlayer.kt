@@ -17,6 +17,8 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.FileDataSource
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -29,8 +31,13 @@ class TapePlayer(
     private val emit: (NativePlayerEvent) -> Unit,
     private val snapshot: (PositionSnapshot) -> Unit = {},
 ) {
+    // Keep local-file skips responsive. Media3 also enforces the device's minimum buffer size.
+    private val pcmBuffer = DefaultAudioTrackBufferSizeProvider.Builder()
+        .setTargetPcmBufferDurationUs(125_000)
+        .build()
     // FileDataSource makes network playback impossible, even with a bad window.
     val player = ExoPlayer.Builder(context)
+        .setAudioOutputProvider(AudioTrackAudioOutputProvider.Builder(context).setAudioTrackBufferSizeProvider(pcmBuffer).build())
         .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory { FileDataSource() })
         .setHandleAudioBecomingNoisy(true)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)

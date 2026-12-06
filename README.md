@@ -78,9 +78,9 @@ pinned to the same Zed release revision.
 - [ ] Fast scroll on galaxy A3 2014 (Snapdragon 410 quad-core 1,2 GHz, 1,5 GB RAM) - still flash after a rail scroll + you can scroll faster than it loads
 - [x] Better mobile gestures
 - [ ] Make track switching fast on the A3
-- [ ] Correct onboarding info
+- [x] Correct onboarding info
 - [ ] Agent driven tests
-- [ ] Artists images
+- [x] Artists images
 - [ ] Distribution
 - [ ] Telemetry + bug report
 _________

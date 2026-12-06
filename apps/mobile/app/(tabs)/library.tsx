@@ -16,19 +16,18 @@ import { openEditingTag, opener } from "@/src/navigation/navigation";
 import TabStack from "@/src/navigation/TabStack";
 import { tapeMobileClient } from "@/src/tape/client";
 import { plural } from "@/src/tape/format";
-import type { TagDto } from "@/src/tape/types";
-import { errorMessage, imageUri, useAppSnapshot } from "@/src/tape/useAppSnapshot";
+import { errorMessage, imageUri, refresh, useSnapshotError, useSnapshotValue } from "@/src/tape/useAppSnapshot";
 import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
 const open = opener("library");
-const NO_TAGS: TagDto[] = [];
 const HOME_GUTTER = 19;
 
 export default function LibraryScreen() {
   const colors = useColors();
   const styles = useStyles();
-  const app = useAppSnapshot();
-  const snapshot = app.state?.state === "home" ? app.state.app : null;
+  const tags = useSnapshotValue(state => state?.state === "home" ? state.app.tags.tags : null);
+  const lastError = useSnapshotValue(state => state?.state === "home" ? state.app.status.lastError : null);
+  const readError = useSnapshotError();
   const [menu, setMenu] = useState<MenuTarget | null>(null);
   const newTagButton = useRef<ComponentRef<typeof Pressable>>(null);
   const [newTagAnchor, setNewTagAnchor] = useState<PopupAnchor | null>(null);
@@ -43,17 +42,16 @@ export default function LibraryScreen() {
     action().catch((error) => setActionError(errorMessage(error)));
   }, []);
   // No Library screen state outlives the library session.
-  if (snapshot == null) {
+  if (tags == null) {
     if (menu != null) setMenu(null);
     if (newTagAnchor != null) setNewTagAnchor(null);
   }
-  const tags = snapshot?.tags.tags ?? NO_TAGS;
-  const error = actionError ?? snapshot?.status.lastError ?? app.error;
+  const error = actionError ?? lastError ?? readError;
 
   const root = (
     <View style={styles.screen} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
       <ScreenHeader title="Library" trailing={<DownloadsButton />} />
-      {snapshot ? (
+      {tags ? (
         <CatalogViewport
           total={tags.length}
           window={{ visibleStart: 0, rows: tags }}
@@ -111,14 +109,14 @@ export default function LibraryScreen() {
           }}
         />
       ) : error ? (
-        <Pressable onPress={app.refresh}><Text accessibilityRole="alert" style={styles.error}>{error}</Text></Pressable>
+        <Pressable onPress={refresh}><Text accessibilityRole="alert" style={styles.error}>{error}</Text></Pressable>
       ) : <CatalogLoading />}
       <CatalogMenu
         target={menu}
         onOpen={open}
         // A tile's Edit opens the tag's page, already editing.
         onEditTag={(tagId) => {
-          const tag = tags.find((known) => known.id === tagId);
+          const tag = tags?.find((known) => known.id === tagId);
           if (tag != null) openEditingTag("library", tag.id, tag.name);
         }}
         onClose={() => setMenu(null)}
@@ -128,7 +126,7 @@ export default function LibraryScreen() {
         onClose={() => setNewTagAnchor(null)}
         onSubmit={(name) => runAction(() => tapeMobileClient.createTag(name))}
       />
-      {snapshot && error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+      {tags && error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     </View>
   );
   // Listings, tags, albums and artists open over the menu, which keeps its scroll.
