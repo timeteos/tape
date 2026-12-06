@@ -177,8 +177,13 @@ export default function SetupScreen() {
                       const previous = index - 1;
                       const shortened = blocks[previous].slice(0, -1);
                       updateBlock(previous, shortened);
-                      inputs.current[previous]?.focus();
-                      inputs.current[previous]?.setSelection?.(shortened.length, shortened.length);
+                      const target = inputs.current[previous];
+                      // Place the cursor once the shortened text has committed:
+                      // applied now, the controlled value update moves it again.
+                      requestAnimationFrame(() => {
+                        target?.focus();
+                        target?.setSelection?.(shortened.length, shortened.length);
+                      });
                     }}
                     returnKeyType={index === 2 ? "go" : "next"} submitBehavior="submit"
                     onSubmitEditing={() => { if (index < 2) inputs.current[index + 1]?.focus(); else join(); }}
