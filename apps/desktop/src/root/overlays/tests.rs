@@ -14,7 +14,7 @@ fn names(stack: &[Overlay]) -> Vec<&'static str> {
         .iter()
         .map(|overlay| match overlay {
             Overlay::Settings => "settings",
-            Overlay::Downloads => "downloads",
+            Overlay::Downloads(_) => "downloads",
             Overlay::NoSpace(_) => "no space",
             Overlay::TagPicker(_) => "menu",
             _ => "other",
@@ -24,7 +24,7 @@ fn names(stack: &[Overlay]) -> Vec<&'static str> {
 
 #[test]
 fn a_modal_replaces_everything() {
-    let mut stack = vec![Overlay::Settings, Overlay::Downloads];
+    let mut stack = vec![Overlay::Settings, Overlay::LibraryInfo];
     let left = push(&mut stack, Overlay::NoSpace(DownloadPlan::default()));
     assert_eq!(names(&stack), ["no space"]);
     assert_eq!(left.len(), 2);
@@ -43,4 +43,13 @@ fn a_menu_replaces_a_menu_and_opens_over_a_modal() {
     let left = push(&mut stack, menu());
     assert_eq!(names(&stack), ["settings", "menu"]);
     assert_eq!(left.len(), 1);
+}
+
+#[test]
+fn the_downloads_popover_opens_over_a_modal_like_a_menu() {
+    let mut stack = vec![Overlay::Settings];
+    push(&mut stack, Overlay::Downloads(point(px(0.), px(0.))));
+    assert_eq!(names(&stack), ["settings", "downloads"]);
+    push(&mut stack, menu());
+    assert_eq!(names(&stack), ["settings", "menu"]);
 }

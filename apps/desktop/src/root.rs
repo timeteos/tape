@@ -158,7 +158,12 @@ pub(crate) struct TapeRoot {
     pub(crate) sidebar_width: Option<Pixels>,
     /// While its edge is dragged: the pointer's x and the width at the press.
     pub(crate) sidebar_resize: Option<(Pixels, Pixels)>,
+    /// A command that could not be sent; the toast shows it until closed.
     pub(crate) local_error: Option<String>,
+    /// The latest error or warning shown in the corner.
+    pub(crate) toast: Option<crate::components::toast::Toast>,
+    /// Toasts shown so far: each one's id.
+    pub(crate) toasts_shown: u64,
     pub(crate) scroll: scroll::ListingScroll,
     /// The rows of the listing last asked for while scrolling, until they
     /// arrive: not asked again while the visible rows are in them. Forgotten
@@ -350,6 +355,8 @@ impl TapeRoot {
             sidebar_width: None,
             sidebar_resize: None,
             local_error: None,
+            toast: None,
+            toasts_shown: 0,
             scroll: Default::default(),
             requested_rows: None,
             scrub_settle: None,
@@ -650,7 +657,14 @@ impl Render for TapeRoot {
                     .iter()
                     .map(|overlay| self.render_overlay(overlay, window, cx)),
             )
-            .child(self.render_playback_confirmation(cx));
+            .child(self.render_playback_confirmation(cx))
+            // Over everything, menus too: in App mode only, the onboarding
+            // shows its errors in place.
+            .children(
+                (self.app_mode == TapeMode::App)
+                    .then(|| self.render_toast(cx))
+                    .flatten(),
+            );
 
         let frame_elapsed = frame_start.elapsed();
         if frame_elapsed.as_millis() > 2 {

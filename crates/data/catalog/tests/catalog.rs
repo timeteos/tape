@@ -59,10 +59,6 @@ async fn artist_images_replicate_and_follow_a_rename() {
     assert_eq!(loaded.detail(), Some(avatar));
     assert_eq!(b.covers().await.unwrap()[0].blob_id, avatar);
     assert!(b.used_among(&[avatar]).await.unwrap().contains(&avatar));
-    assert_eq!(
-        b.file_titles(&[avatar]).await.unwrap()[&avatar],
-        "Daft Punk"
-    );
 
     // Setting the optional header photo updates banner independently without overwriting image.
     b.write(vec![OperationKind::SetArtistBanner {
@@ -88,10 +84,6 @@ async fn artist_images_replicate_and_follow_a_rename() {
     );
     assert_eq!(loaded.detail(), Some(banner));
     assert!(a.used_among(&[avatar, banner]).await.unwrap().len() == 2);
-    assert_eq!(
-        a.file_titles(&[banner]).await.unwrap()[&banner],
-        "Daft Punk"
-    );
 
     a.rename_artist(
         "Daft Punk".into(),
@@ -171,7 +163,6 @@ async fn tag_fields_merge_independently_and_images_are_covers() {
     assert_eq!(a.list_tags().await.unwrap()[0], read);
     assert_eq!(a.covers().await.unwrap()[0].blob_id, blob);
     assert!(a.used_among(&[blob]).await.unwrap().contains(&blob));
-    assert_eq!(a.file_titles(&[blob]).await.unwrap()[&blob], "Evening");
     a.edit_tag_field(&tag, TagField::Description, None)
         .await
         .unwrap();
@@ -1801,17 +1792,6 @@ async fn collections_count_their_files_here_and_being_downloaded() {
     assert_eq!(holders[&blob(1)][0].id, LAPTOP);
     assert_eq!(holders[&blob(4)].len(), 2);
     assert!(holders[&blob(4)].iter().any(|device| device.id == PHONE));
-
-    // Titles, for the files the downloads show.
-    let titles = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        laptop.file_titles(&[blob(1), blob(9)]),
-    )
-    .await
-    .expect("file_titles hangs")
-    .unwrap();
-    assert_eq!(titles.len(), 1);
-    assert_eq!(titles[&blob(1)], "One");
 
     // Not the log's: a rebuild keeps it; setting it again replaces it.
     laptop.rebuild().await.unwrap();

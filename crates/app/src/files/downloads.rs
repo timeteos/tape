@@ -651,7 +651,6 @@ pub(crate) fn start_downloads(state: &AppState, runtime: &Handle) {
         // Dropped when the session's tasks are aborted.
         let _serving = serving;
         let mut generation = progress.borrow().generation;
-        let mut titles = Titles::default();
         let mut rate = TransferRate::new(&progress.borrow());
         loop {
             let mut current = progress.borrow_and_update().clone();
@@ -661,8 +660,7 @@ pub(crate) fn start_downloads(state: &AppState, runtime: &Handle) {
             for failure in &mut current.failures {
                 failure.reason = shown.with_device_names(&failure.reason);
             }
-            titles.look_up(&shown.library, &current).await;
-            shown.publish_downloads(|view| show(view, &current, &titles, bytes_per_second));
+            shown.publish_downloads(|view| show(view, &current, bytes_per_second));
             if let Some((reason, count)) = alerts.observe(&current, now) {
                 shown.notifications.download_error(reason, count);
             }
@@ -766,70 +764,27 @@ impl TransferRate {
     }
 }
 
-/// The titles of the files shown (actively transferring or failed), looked up once each.
-#[derive(Default)]
-struct Titles(HashMap<BlobId, String>);
-
-impl Titles {
-    async fn look_up(&mut self, library: &Library, state: &DownloadState) {
-        let shown: Vec<BlobId> = (state.running.iter())
-            .filter_map(|(blob, (received, _))| (*received > 0).then_some(*blob))
-            .chain(state.failures.iter().map(|failure| failure.blob))
-            .collect();
-        self.0.retain(|blob, _| shown.contains(blob));
-        let unknown: Vec<BlobId> = (shown.iter())
-            .filter(|blob| !self.0.contains_key(blob))
-            .copied()
-            .collect();
-        if unknown.is_empty() {
-            return;
-        }
-        let found = library
-            .catalog
-            .file_titles(&unknown)
-            .await
-            .unwrap_or_default();
-        for blob in &unknown {
-            let title = found
-                .get(blob)
-                .cloned()
-                .unwrap_or_else(|| "Unknown file".to_owned());
-            self.0.insert(*blob, title);
-        }
-    }
-
-    fn of(&self, blob: &BlobId) -> String {
-        self.0.get(blob).cloned().unwrap_or_default()
-    }
-}
-
-fn show(
-    view: &mut DownloadsViewModel,
-    state: &DownloadState,
-    titles: &Titles,
-    bytes_per_second: Option<u64>,
-) {
-    view.active = !state.is_idle() || !state.failures.is_empty();
+fn show(view: &mut DownloadsViewModel, state: &DownloadState, bytes_per_second: Option<u64>) {
+    view.active = !state.is_queue_empty() || !state.failures.is_empty();
     view.remaining = state.remaining;
     view.remaining_bytes = state.remaining_bytes;
     view.done = state.done;
     view.done_bytes = state.done_bytes;
+    view.covers_remaining = state.covers_remaining;
+    view.covers_done = state.covers_done;
     view.bytes_per_second = bytes_per_second;
     view.running = (state.running.iter())
         .filter(|(_, (received, _))| *received > 0)
         .map(|(blob, (received, size))| RunningFile {
             blob: *blob,
-            title: titles.of(blob),
             received: *received,
             size: *size,
         })
         .collect();
-    view.running
-        .sort_by(|a, b| (&a.title, &a.blob).cmp(&(&b.title, &b.blob)));
+    view.running.sort_by_key(|file| file.blob);
     view.failures = (state.failures.iter())
         .map(|failure| FailedFile {
             blob: failure.blob,
-            title: titles.of(&failure.blob),
             reason: failure.reason.clone(),
         })
         .collect();
@@ -870,7 +825,7 @@ pub(crate) fn scope_filter(scope: &DownloadScope) -> TrackFilter {
     match scope {
         DownloadScope::Track(track) => TrackFilter::id(track.clone()),
         DownloadScope::Tracks(tracks) => TrackFilter::Ids(tracks.clone()),
-        DownloadScope::File(blob) => TrackFilter::Files(vec![*blob]),
+        DownloadScope::Files(blobs) => TrackFilter::Files(blobs.clone()),
         DownloadScope::Albums(albums) => TrackFilter::Albums(albums.clone()),
         DownloadScope::Artists(artists) => TrackFilter::Artists(artists.clone()),
         DownloadScope::Tags(tags) => TrackFilter::has_all_tags(tags.clone()),
@@ -921,7 +876,10 @@ async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()>
         .request(wanted_files(needed), MemberSources::of(state, network))
         .await;
     let message = (queued == 0).then(|| "Nothing to download".to_owned());
-    state.publish_downloads(|view| view.message = message);
+    state.publish_downloads(|view| {
+        view.message = message;
+        view.warning = None;
+    });
     if queued == 0 {
         // No file will change: show the files just found missing now.
         state.files_changed();
@@ -1037,10 +995,18 @@ pub(crate) async fn cancel(state: &AppState, scope: &DownloadScope) -> AppResult
     Ok(())
 }
 
+/// Stop every download queued or running. Automatic downloads, if on, will
+/// queue their tracks again after the next sync: say so.
 pub(crate) async fn cancel_all(state: &AppState) {
     if let Some(network) = &state.device.network {
         network.downloads.cancel_all().await;
     }
+    let warning = super::auto_download::wanted_tracks(state).map(|_| {
+        "Automatic downloads are still on: their tracks will download again \
+         after the next sync. Turn them off in Settings."
+            .to_owned()
+    });
+    state.publish_downloads(|view| view.warning = warning);
 }
 
 pub(crate) fn clear_failures(state: &AppState) {

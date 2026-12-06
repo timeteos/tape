@@ -104,12 +104,18 @@ internal class DownloadController(context: Context) {
             requests.filterNot { (job, _) -> job.silent }
                 .map { (job, request) -> request.id.toString() to job.size }
         )
-        for ((job, request) in requests) {
+        // One transaction and one reschedule for the whole batch: enqueuing
+        // works one by one costs a reschedule of every queued work each, which
+        // took minutes for a library. A blob runs once: `active` and this
+        // thread keep a second attempt out while one is unfinished.
+        if (requests.isNotEmpty()) {
             try {
-                work.enqueueUniqueWork(job.id, ExistingWorkPolicy.KEEP, request).result.get()
+                work.enqueue(requests.map { (_, request) -> request }).result.get()
             } catch (error: Exception) {
-                if (!job.silent) notifications.failed(request.id.toString())
-                failures.add(Outcome(job.id, false, error.message ?: "could not enqueue download", FailureKind.LOCAL))
+                for ((job, request) in requests) {
+                    if (!job.silent) notifications.failed(request.id.toString())
+                    failures.add(Outcome(job.id, false, error.message ?: "could not enqueue download", FailureKind.LOCAL))
+                }
             }
         }
         Log.i("TapeDownloadPerf", "submit_end count=${jobs.size} failed=${failures.size} elapsed_ms=${SystemClock.elapsedRealtime() - started}")
@@ -172,6 +178,7 @@ internal class DownloadController(context: Context) {
         val infos = work.getWorkInfos(terminalQuery).get()
         notifications.reconcile(infos)
         val receiver = sink ?: return
+        var refused = false
         for (info in infos) {
             if (info.id.toString() in acknowledged) continue
             // A work we cannot identify has no outcome to deliver; it must
@@ -186,13 +193,19 @@ internal class DownloadController(context: Context) {
             val kind = if (cancelled) FailureKind.CANCELLED
                 else info.outputData.getString(DownloadWorker.KIND) ?: FailureKind.PEER
             val outcome = if (success) Outcome(blob, true, "") else Outcome(blob, false, reason, kind)
-            if (!receiver(outcome)) return
-            // Save before another attempt can be enqueued. Otherwise an older
-            // terminal WorkInfo could be replayed against that newer attempt.
+            if (!receiver(outcome)) { refused = true; break }
             delivered += 1
             acknowledged.add(info.id.toString())
+        }
+        // Saved once per pass (one write per outcome took seconds for a
+        // library), before this thread can enqueue another attempt: otherwise
+        // an older terminal WorkInfo could be replayed against that newer
+        // attempt. Dying before this replays the outcomes to the next start,
+        // which settles files by their content.
+        if (delivered > 0) {
             check(preferences.edit().putStringSet("acknowledged", acknowledged.toSet()).commit())
         }
+        if (refused) return
         // pruneWork deletes every finished work when it runs, not the ones
         // checked here: a download ending meanwhile would go undelivered. So
         // prune only once none of ours can end (submit and cancel run on this

@@ -579,10 +579,22 @@ pub struct StatusViewModel {
     pub notification_permission: crate::NotificationPermission,
     pub notification_permission_pending: bool,
     pub last_error: Option<crate::AppError>,
+    /// The latest error or warning, to show once and let go (the desktop's
+    /// toast): each has a new `id`, even with the same text.
+    pub notice: Option<Notice>,
     /// Whether this device can import (ADR 0006): desktop can, mobile not.
     pub can_import: bool,
     /// The import running, or the last one.
     pub import: Option<ImportProgressViewModel>,
+}
+
+/// An error or a warning published for the user ([`StatusViewModel::notice`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub id: u64,
+    pub text: String,
+    /// Something went through, with a caveat; else an error.
+    pub warning: bool,
 }
 
 /// An import: "312 of 4,000 files". It runs in the background; nothing
@@ -639,20 +651,24 @@ pub struct LibraryInfoViewModel {
     pub syncing: bool,
 }
 
-/// The device's audio downloads, for the top bar and its overview: audio
-/// files left and done since the queue was last empty, the running ones, and
-/// this session's failures. Covers download silently. Published a few times a
-/// second at most.
+/// The device's downloads, for the top bar and its overview: audio files
+/// left and done since the queue was last empty, the running ones, and this
+/// session's failures; covers are only counted, left and done. Published a few
+/// times a second at most.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DownloadsViewModel {
-    /// Files remain, or failures the user has not dismissed
-    /// (`ClearDownloadFailures`): the top bar shows the downloads.
+    /// Files remain (audio or covers), or failures the user has not
+    /// dismissed (`ClearDownloadFailures`): the top bar shows the downloads.
     pub active: bool,
     pub remaining: usize,
     pub remaining_bytes: u64,
     pub done: usize,
     pub done_bytes: u64,
-    /// Rolling transfer rate across active downloads, in bytes per second.
+    /// Covers queued or running, and done since none remained. Their
+    /// failures are not shown: they are asked for again after each sync.
+    pub covers_remaining: usize,
+    pub covers_done: usize,
+    /// Rolling transfer rate across active audio downloads, in bytes per second.
     pub bytes_per_second: Option<u64>,
     pub running: Vec<RunningFile>,
     /// The latest failures, the most recent last.
@@ -662,6 +678,10 @@ pub struct DownloadsViewModel {
     pub paused: Option<String>,
     /// About the last request ("Nothing to download"), or the last removal.
     pub message: Option<String>,
+    /// "Cancel all" left automatic downloads on: they queue their tracks
+    /// again after the next sync. Cleared by a download asked for, or new
+    /// automatic choices.
+    pub warning: Option<String>,
     /// Set when the automatic downloads stopped for want of space (the free
     /// space would fall under the margin of the device's settings): the bytes of
     /// the files they still want. Cleared by a run that fits them all.
@@ -672,8 +692,6 @@ pub struct DownloadsViewModel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningFile {
     pub blob: BlobId,
-    /// Its track's title.
-    pub title: String,
     pub received: u64,
     pub size: u64,
 }
@@ -681,7 +699,6 @@ pub struct RunningFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedFile {
     pub blob: BlobId,
-    pub title: String,
     pub reason: String,
 }
 

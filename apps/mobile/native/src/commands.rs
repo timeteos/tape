@@ -18,13 +18,18 @@ use crate::dto::{
 use crate::observer::{ObserverHandle, SnapshotCallback, WidgetPlayerCallback};
 use crate::{MobileBridgeError, MobileBridgeResult};
 
-/// A scope from the UI: its kind (`track`, `file`, `album`, `artist`,
-/// `tags` with a JSON list of tag ids, `library`) and the id of what it names (none for the library).
+/// A scope from the UI: its kind (`track`, `files` with a JSON list of blob
+/// ids, `album`, `artist`, `tags` with a JSON list of tag ids, `library`) and
+/// the id of what it names (none for the library).
 pub fn parse_scope(kind: &str, id: String) -> MobileBridgeResult<DownloadScope> {
     Ok(match kind {
         "track" => DownloadScope::Track(id.into()),
-        "file" => DownloadScope::File(
-            tape_core::BlobId::parse_text(&id)
+        "files" => DownloadScope::Files(
+            serde_json::from_str::<Vec<String>>(&id)
+                .map_err(|error| MobileBridgeError::new(error.to_string()))?
+                .iter()
+                .map(|blob| tape_core::BlobId::parse_text(blob))
+                .collect::<Result<_, _>>()
                 .map_err(|error| MobileBridgeError::new(error.to_string()))?,
         ),
         "album" => DownloadScope::Albums(vec![id.into()]),

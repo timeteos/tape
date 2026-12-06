@@ -177,7 +177,6 @@ fn a_download_shows_its_bytes_once_it_runs() {
     assert_eq!(status(&track, &[]), FileStatus::Downloading { bytes: None });
     let zero_received = [RunningFile {
         blob: BlobId([1; 32]),
-        title: String::new(),
         received: 0,
         size: 120,
     }];
@@ -188,13 +187,11 @@ fn a_download_shows_its_bytes_once_it_runs() {
     let running = [
         RunningFile {
             blob: BlobId([2; 32]),
-            title: String::new(),
             received: 1,
             size: 2,
         },
         RunningFile {
             blob: BlobId([1; 32]),
-            title: String::new(),
             received: 30,
             size: 120,
         },

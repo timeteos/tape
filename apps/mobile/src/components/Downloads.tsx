@@ -1,6 +1,6 @@
 import SharedIcon from "./SharedIcon";
-import React, { useEffect, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
+import React, { useEffect, useRef, useState, type ComponentRef } from "react";
+import { Alert, Pressable, StyleSheet, View } from "react-native";
 import Animated, {
   cancelAnimation,
   Easing,
@@ -13,9 +13,9 @@ import Animated, {
 import { Text } from "./Text";
 import Svg, { Circle, Path, Rect } from "react-native-svg";
 
-import { SheetFrame, SheetTitle } from "./Sheet";
+import { PopupMenu, type PopupAnchor } from "./PopupMenu";
 
-import { tapeMobileClient, type Scope } from "@/src/tape/client";
+import { filesScope, tapeMobileClient, type Scope } from "@/src/tape/client";
 import {
   cancelDownloads,
   confirmRemoval,
@@ -27,7 +27,7 @@ import {
   tracksText,
   unavailable,
 } from "@/src/tape/downloads";
-import type { CollectionFilesDto, TrackRowDto } from "@/src/tape/types";
+import type { CollectionFilesDto, DownloadsDto, TrackRowDto } from "@/src/tape/types";
 import { errorMessage, useDevices, useDownloads, useReceived } from "@/src/tape/useAppSnapshot";
 import { fonts, makeStyles, useColors } from "./theme";
 
@@ -322,85 +322,232 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
 
 // --- The top bars' button and the overview --------------------------------
 
+/** The numbers the button and the overview share. */
+function summarize(downloads: DownloadsDto) {
+  const running = downloads.running.reduce((sum, file) => sum + file.received, 0);
+  const totalBytes = downloads.doneBytes + downloads.remainingBytes;
+  const transferredBytes = Math.min(totalBytes, downloads.doneBytes + running);
+  const paused = downloads.paused != null;
+  const starting = !paused && downloads.remaining > 0 && transferredBytes === 0;
+  const coversTotal = downloads.coversDone + downloads.coversRemaining;
+  return {
+    paused,
+    starting,
+    totalBytes,
+    transferredBytes,
+    tracksProgress: fraction(transferredBytes, totalBytes),
+    coversProgress: fraction(downloads.coversDone, coversTotal),
+  };
+}
+
+/** Roughly how long `bytes` take at `bytesPerSecond`: "<1 min", "~4 min", "~1 h 20 min". */
+export function timeLeft(bytes: number, bytesPerSecond: number) {
+  const seconds = Math.floor(bytes / Math.max(1, bytesPerSecond));
+  const minutes = Math.ceil(seconds / 60);
+  if (seconds < 60) return "<1 min";
+  if (minutes < 60) return `~${minutes} min`;
+  const rest = minutes % 60;
+  return rest === 0 ? `~${Math.floor(minutes / 60)} h` : `~${Math.floor(minutes / 60)} h ${rest} min`;
+}
+
 /**
  * The downloads' button for a top bar, while there are some: a spinner while
- * starting, then the share done, and a red dot when some failed. Its place is
- * kept when there are none, so that nothing moves when it appears.
+ * tracks start, then their share done (amber while paused), the covers' share
+ * in a neutral tone when only covers download, and a red dot when some failed.
+ * Its place is kept when there are none, so that nothing moves when it appears.
+ * A tap opens the overview under it.
  */
 export function DownloadsButton() {
+  const colors = useColors();
   const styles = useStyles();
   const downloads = useDownloads();
-  const [open, setOpen] = useState(false);
+  const button = useRef<ComponentRef<typeof Pressable>>(null);
+  const [anchor, setAnchor] = useState<PopupAnchor | null>(null);
   const close = () => {
-    setOpen(false);
+    setAnchor(null);
     // The failures it showed are seen.
     act(() => tapeMobileClient.clearDownloadFailures());
   };
-  const runningReceived = downloads.running.reduce((sum, file) => sum + file.received, 0);
-  const transferred = downloads.doneBytes + runningReceived;
-  const total = downloads.doneBytes + downloads.remainingBytes;
-  const paused = downloads.paused != null;
-  const starting = !paused && downloads.remaining > 0 && transferred === 0;
-  const done = fraction(transferred, total);
+  const open = () =>
+    button.current?.measureInWindow((x, y, width, height) => setAnchor({ x: x + width / 2, y: y + height }));
+  const summary = summarize(downloads);
+  const ring =
+    downloads.remaining > 0 ? (
+      <ProgressRing
+        size={26}
+        share={summary.starting ? null : summary.tracksProgress}
+        color={summary.paused ? colors.warning : colors.accent}
+      />
+    ) : downloads.coversRemaining > 0 ? (
+      <ProgressRing size={26} share={summary.coversProgress} color={colors.faint} />
+    ) : (
+      <ProgressRing size={26} share={1} color={colors.faint} />
+    );
+  const label = [
+    downloads.remaining > 0 ? `${tracksText(downloads.remaining)} left` : null,
+    downloads.coversRemaining > 0 ? coversText(downloads.coversRemaining) : null,
+    downloads.failures.length > 0 ? `${downloads.failures.length} failed` : null,
+  ].filter(Boolean);
   return (
     <View style={styles.slot}>
-      {downloads.active ? (
+      {downloads.active || anchor != null ? (
         <Pressable
+          ref={button}
           accessibilityRole="button"
-          accessibilityLabel={`Downloads, ${downloads.remaining} files left`}
+          accessibilityLabel={`Downloads${label.length > 0 ? `, ${label.join(", ")}` : ""}`}
           hitSlop={6}
-          onPress={() => setOpen(true)}
+          onPress={open}
           style={({ pressed }) => [styles.slotButton, pressed && styles.pressed]}
         >
-          <ProgressRing size={26} share={starting ? null : done} />
+          {ring}
           <View style={styles.slotArrow}>
             <SharedIcon name="download" size={11} />
           </View>
           {downloads.failures.length > 0 ? <View style={styles.dot} /> : null}
         </Pressable>
       ) : null}
-      {open ? <DownloadsSheet onClose={close} /> : null}
+      <PopupMenu anchor={anchor} align="right" onClose={close}>
+        <DownloadsOverview onClose={close} />
+      </PopupMenu>
     </View>
   );
 }
 
-/** Fixed-height overview: global progress + speed, running files, and failures. */
-function DownloadsSheet({ onClose }: { onClose: () => void }) {
+function coversText(count: number) {
+  return `${count} ${count === 1 ? "cover" : "covers"} left`;
+}
+
+/**
+ * A bar for the tracks and one for the covers, each while some remain;
+ * failures in one line; cancelling it all. Each track's row shows its own file.
+ */
+function DownloadsOverview({ onClose }: { onClose: () => void }) {
   const colors = useColors();
   const styles = useStyles();
-  const { height } = useWindowDimensions();
   const downloads = useDownloads();
-  const runningReceived = downloads.running.reduce((sum, file) => sum + file.received, 0);
-  const totalFiles = downloads.done + downloads.remaining;
-  const totalBytes = downloads.doneBytes + downloads.remainingBytes;
-  const transferredBytes = Math.min(totalBytes, downloads.doneBytes + runningReceived);
-  const paused = downloads.paused != null;
-  const starting = !paused && downloads.remaining > 0 && transferredBytes === 0;
-  const queuedCount = Math.max(0, downloads.remaining - downloads.running.length);
-  const globalProgress =
-    downloads.remaining === 0 ? (totalBytes > 0 ? 1 : 0) : fraction(transferredBytes, totalBytes);
-  const summary =
-    downloads.remaining === 0
-      ? "Nothing left to download"
-      : paused
-        ? `Paused · ${downloads.remaining} files left`
-        : starting
-          ? `Starting · ${totalFiles} files`
-          : `${downloads.done} of ${totalFiles} files`;
-  const speedText = paused
-    ? ""
-    : downloads.bytesPerSecond != null
-      ? formatSpeed(downloads.bytesPerSecond)
-      : starting
-        ? "Starting…"
-        : "";
-  const sheetHeight = Math.round(height * 0.65);
+  const summary = summarize(downloads);
+  const anyLeft = downloads.remaining > 0 || downloads.coversRemaining > 0;
+  const nothing = !anyLeft && downloads.failures.length === 0;
+  const speed = downloads.bytesPerSecond;
+  const left =
+    summary.paused || speed == null
+      ? `${downloads.remaining} left`
+      : timeLeft(summary.totalBytes - summary.transferredBytes, speed);
+  const latest = downloads.failures.at(-1);
 
   return (
-    <SheetFrame ownScroll fixedHeight={sheetHeight} onClose={onClose}>
-      <View style={styles.sheetHeader}>
-        <SheetTitle>Downloads</SheetTitle>
-        {downloads.remaining > 0 ? (
+    <View style={styles.overview}>
+      <View style={styles.overviewHeader}>
+        <Text style={styles.overviewTitle}>Downloads</Text>
+        {summary.paused ? (
+          <Text style={[styles.status, { color: colors.warning }]}>Paused</Text>
+        ) : speed != null ? (
+          <Text style={styles.speed}>{formatSpeed(speed)}</Text>
+        ) : summary.starting ? (
+          <View style={styles.starting}>
+            <ProgressRing size={12} share={null} />
+            <Text style={styles.status}>Starting</Text>
+          </View>
+        ) : null}
+      </View>
+
+      {nothing ? (
+        <View style={styles.nothing}>
+          <SharedIcon name="check" size={14} color={colors.muted} />
+          <Text style={styles.muted}>Nothing left to download</Text>
+        </View>
+      ) : null}
+
+      {downloads.remaining > 0 ? (
+        <View style={styles.section}>
+          <CountLine label="Tracks" done={downloads.done} total={downloads.done + downloads.remaining} />
+          <View style={styles.bar}>
+            <View
+              style={[
+                styles.barFill,
+                {
+                  width: `${summary.tracksProgress * 100}%`,
+                  backgroundColor: summary.paused ? colors.warning : colors.accent,
+                },
+              ]}
+            />
+          </View>
+          <View style={styles.meta}>
+            <Text style={styles.monoSmall}>
+              {`${formatBytes(summary.transferredBytes)} of ${formatBytes(summary.totalBytes)}`}
+            </Text>
+            <Text style={styles.monoSmall}>{left}</Text>
+          </View>
+        </View>
+      ) : null}
+
+      {downloads.paused ? (
+        <View style={styles.notice}>
+          <Text style={styles.noticeText}>{downloads.paused}</Text>
+        </View>
+      ) : null}
+
+      {downloads.coversRemaining > 0 ? (
+        <View style={styles.section}>
+          <CountLine
+            label="Covers"
+            dim
+            done={downloads.coversDone}
+            total={downloads.coversDone + downloads.coversRemaining}
+          />
+          <View style={[styles.bar, styles.coverBar]}>
+            <View
+              style={[styles.barFill, { width: `${summary.coversProgress * 100}%`, backgroundColor: colors.faint }]}
+            />
+          </View>
+        </View>
+      ) : null}
+
+      {latest != null ? (
+        <View>
+          <View style={styles.failRow}>
+            <SharedIcon name="circleAlert" size={15} color={colors.error} />
+            <Text numberOfLines={1} style={styles.failText}>
+              {`${tracksText(downloads.failures.length)} failed`}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Retry the failed downloads"
+              hitSlop={8}
+              onPress={() => {
+                const blobs = downloads.failures.map((file) => file.blob);
+                onClose();
+                act(() => requestDownload(filesScope(blobs)));
+              }}
+            >
+              <Text style={styles.link}>Retry</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Dismiss the failures"
+              hitSlop={8}
+              onPress={() => act(() => tapeMobileClient.clearDownloadFailures())}
+            >
+              <Text style={styles.quietLink}>Dismiss</Text>
+            </Pressable>
+          </View>
+          <Text numberOfLines={2} style={styles.failReason}>
+            {latest.reason}
+          </Text>
+        </View>
+      ) : null}
+
+      {downloads.warning ? (
+        <View style={styles.notice}>
+          <Text style={styles.noticeText}>{downloads.warning}</Text>
+        </View>
+      ) : null}
+
+      {downloads.message ? <Text style={styles.muted}>{downloads.message}</Text> : null}
+
+      {anyLeft ? (
+        <View style={styles.footer}>
+          <Text style={styles.footnote}>Continues in the background</Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Cancel all downloads"
@@ -409,95 +556,23 @@ function DownloadsSheet({ onClose }: { onClose: () => void }) {
           >
             <Text style={styles.link}>Cancel all</Text>
           </Pressable>
-        ) : null}
-      </View>
-      <View style={styles.globalBox}>
-        <View style={styles.globalTop}>
-          {paused ? (
-            <SharedIcon name="warning" size={15} color={colors.warning} />
-          ) : starting ? (
-            <ProgressRing size={16} share={null} />
-          ) : downloads.remaining > 0 ? (
-            <ProgressRing size={16} share={globalProgress} />
-          ) : downloads.failures.length > 0 ? (
-            <SharedIcon name="warning" size={15} color={colors.error} />
-          ) : (
-            <SharedIcon name="check" size={15} color={colors.muted} />
-          )}
-          <Text numberOfLines={1} style={styles.globalSummary}>
-            {summary}
-          </Text>
-          {speedText ? <Text style={styles.speed}>{speedText}</Text> : null}
         </View>
-        <View style={styles.globalBar}>
-          <View style={[styles.globalBarFill, { width: `${globalProgress * 100}%` }]} />
-        </View>
-        <View style={styles.globalMeta}>
-          <Text style={styles.monoSmall}>
-            {totalBytes > 0 ? `${formatBytes(transferredBytes)} of ${formatBytes(totalBytes)}` : "—"}
-          </Text>
-          {downloads.remaining > 0 ? (
-            <Text style={styles.monoSmall}>{`${downloads.remaining} left`}</Text>
-          ) : null}
-        </View>
-        {downloads.paused ? <Text style={[styles.muted, { color: colors.warning }]}>{downloads.paused}</Text> : null}
-        {downloads.message ? <Text style={styles.muted}>{downloads.message}</Text> : null}
-      </View>
-      <ScrollView
-        style={styles.sheetScroll}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={styles.sheetList}
-      >
-        {!paused && downloads.remaining > 0 && downloads.running.length === 0 ? (
-          <View style={styles.waitingRow}>
-            <ProgressRing size={14} share={null} />
-            <Text style={styles.muted}>Waiting for transfer to start…</Text>
-          </View>
-        ) : null}
-        {downloads.running.map((file) => (
-          <View key={file.blob} style={styles.fileRow}>
-            <View style={styles.fileText}>
-              <Text numberOfLines={1} style={styles.actionText}>
-                {file.title}
-              </Text>
-              <Text style={styles.monoSmall}>{`${formatBytes(file.received)} of ${formatBytes(file.size)}`}</Text>
-              <View style={styles.bar}>
-                <View style={[styles.barFill, { width: `${fraction(file.received, file.size) * 100}%` }]} />
-              </View>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Stop downloading ${file.title}`}
-              hitSlop={10}
-              onPress={() => act(() => cancelDownloads({ kind: "file", id: file.blob }))}
-            >
-              <SharedIcon name="close" size={14} color={colors.muted} />
-            </Pressable>
-          </View>
-        ))}
-        {!paused && downloads.running.length > 0 && queuedCount > 0 ? (
-          <Text style={styles.small}>{`${queuedCount} more queued`}</Text>
-        ) : null}
-        {downloads.failures.map((file) => (
-          <View key={file.blob} style={styles.fileRow}>
-            <SharedIcon name="warning" size={14} color={colors.error} />
-            <View style={styles.fileText}>
-              <Text numberOfLines={1} style={styles.actionText}>{file.title}</Text>
-              <Text numberOfLines={2} style={[styles.small, { color: colors.error }]}>{file.reason}</Text>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Retry ${file.title}`}
-              hitSlop={10}
-              onPress={() => act(() => requestDownload({ kind: "file", id: file.blob }))}
-            >
-              <Icon name="retry" />
-            </Pressable>
-          </View>
-        ))}
-        <Text style={[styles.small, { color: colors.faint }]}>Downloads continue in the background.</Text>
-      </ScrollView>
-    </SheetFrame>
+      ) : null}
+    </View>
+  );
+}
+
+/** "Tracks        12 of 34". */
+function CountLine({ label, done, total, dim = false }: { label: string; done: number; total: number; dim?: boolean }) {
+  const styles = useStyles();
+  return (
+    <View style={styles.countLine}>
+      <Text style={[styles.countLabel, dim && styles.countLabelDim]}>{label}</Text>
+      <Text style={styles.count}>
+        {`${done} `}
+        <Text style={styles.countOf}>{`of ${total}`}</Text>
+      </Text>
+    </View>
   );
 }
 
@@ -518,38 +593,41 @@ const useStyles = makeStyles((colors) => ({
   summary: { alignItems: "center", flexDirection: "row", gap: 8 },
   summaryCount: { color: colors.text, fontFamily: fonts.mono, fontSize: 13 },
   summarySize: { color: colors.muted, fontFamily: fonts.mono, fontSize: 13 },
-  sheetHeader: { alignItems: "baseline", flexDirection: "row", justifyContent: "space-between" },
-  globalBox: {
-    borderBottomColor: colors.line,
-    borderBottomWidth: 1,
-    gap: 6,
-    paddingBottom: 10,
-  },
-  globalTop: { alignItems: "center", flexDirection: "row", gap: 8 },
-  globalSummary: { color: colors.text, flex: 1, fontSize: 14, fontWeight: "500" },
+  overview: { gap: 14, paddingBottom: 6, paddingHorizontal: 16, paddingTop: 8 },
+  overviewHeader: { alignItems: "baseline", flexDirection: "row", justifyContent: "space-between" },
+  overviewTitle: { color: colors.text, fontSize: 16, fontWeight: "600" },
+  status: { color: colors.muted, fontSize: 13 },
   speed: { color: colors.secondary, fontFamily: fonts.mono, fontSize: 12 },
-  globalBar: { backgroundColor: colors.line, borderRadius: 2, height: 4, overflow: "hidden" },
-  globalBarFill: { backgroundColor: colors.accent, height: 4 },
-  globalMeta: { flexDirection: "row", justifyContent: "space-between" },
-  sheetScroll: { flex: 1 },
-  sheetList: { gap: 8, paddingBottom: 8, paddingTop: 6 },
-  waitingRow: { alignItems: "center", flexDirection: "row", gap: 8, paddingVertical: 8 },
-  link: { color: colors.accent, fontSize: 14 },
-  muted: { color: colors.muted, fontSize: 13 },
-  small: { color: colors.muted, fontSize: 12 },
-  monoSmall: { color: colors.muted, fontFamily: fonts.mono, fontSize: 12 },
-  actionText: { color: colors.text, fontSize: 15 },
-  fileRow: {
+  starting: { alignItems: "center", flexDirection: "row", gap: 6 },
+  nothing: { alignItems: "center", flexDirection: "row", gap: 8 },
+  section: { gap: 6 },
+  countLine: { alignItems: "baseline", flexDirection: "row", justifyContent: "space-between" },
+  countLabel: { color: colors.text, fontSize: 15 },
+  countLabelDim: { color: colors.muted },
+  count: { color: colors.text, fontFamily: fonts.mono, fontSize: 13 },
+  countOf: { color: colors.faint, fontFamily: fonts.mono, fontSize: 13 },
+  bar: { backgroundColor: colors.line, borderRadius: 2, height: 4, overflow: "hidden" },
+  coverBar: { height: 3 },
+  barFill: { borderRadius: 2, height: "100%" },
+  meta: { flexDirection: "row", justifyContent: "space-between" },
+  notice: { backgroundColor: colors.warningSurface, borderRadius: 6, paddingHorizontal: 10, paddingVertical: 8 },
+  noticeText: { color: colors.warning, fontSize: 13 },
+  failRow: { alignItems: "center", flexDirection: "row", gap: 8 },
+  failText: { color: colors.error, flex: 1, fontSize: 15 },
+  failReason: { color: colors.muted, fontSize: 12, marginTop: 2, paddingLeft: 23 },
+  footer: {
     alignItems: "center",
     borderTopColor: colors.line,
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
-    gap: 10,
-    paddingTop: 8,
+    justifyContent: "space-between",
+    paddingTop: 10,
   },
-  fileText: { flex: 1, gap: 3, minWidth: 0 },
-  bar: { backgroundColor: colors.line, borderRadius: 2, height: 3, overflow: "hidden" },
-  barFill: { backgroundColor: colors.accent, height: 3 },
+  footnote: { color: colors.faint, fontSize: 12 },
+  link: { color: colors.accent, fontSize: 15, paddingVertical: 4 },
+  quietLink: { color: colors.muted, fontSize: 15, paddingVertical: 4 },
+  muted: { color: colors.muted, fontSize: 13 },
+  monoSmall: { color: colors.faint, fontFamily: fonts.mono, fontSize: 12 },
   slot: { alignItems: "center", height: 36, justifyContent: "center", width: 36 },
   slotButton: { alignItems: "center", height: 36, justifyContent: "center", width: 36 },
   slotArrow: { position: "absolute" },

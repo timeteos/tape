@@ -179,11 +179,14 @@ const NO_DOWNLOADS: DownloadsDto = {
   remainingBytes: 0,
   done: 0,
   doneBytes: 0,
+  coversRemaining: 0,
+  coversDone: 0,
   bytesPerSecond: null,
   running: [],
   failures: [],
   paused: null,
   message: null,
+  warning: null,
   autoDownloadStopped: null,
 };
 

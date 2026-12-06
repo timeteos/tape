@@ -246,8 +246,8 @@ export async function removeDevice(deviceId: string): Promise<void> {
   await TapeMobileBridgeModule.removeDevice(deviceId);
 }
 
-// A scope is a kind ("track", "file", "album", "artist", "tags", "library")
-// and the id of what it names (a JSON array for tags, "" for the library).
+// A scope is a kind ("track", "files", "album", "artist", "tags", "library")
+// and the id of what it names (a JSON array for files and tags, "" for the library).
 export async function download(scope: string, id: string): Promise<void> {
   await TapeMobileBridgeModule.download(scope, id);
 }

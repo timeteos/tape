@@ -10,9 +10,12 @@ import * as bridge from "tape-mobile-bridge";
 
 /** What a download or a removal is about: a kind and an id ("" for the library). */
 export type Scope = {
-  kind: "track" | "file" | "album" | "artist" | "tags" | "library";
+  kind: "track" | "files" | "album" | "artist" | "tags" | "library";
   id: string;
 };
+
+/** The tracks whose audio files these are (failed downloads, to retry). */
+export const filesScope = (blobs: string[]): Scope => ({ kind: "files", id: JSON.stringify(blobs) });
 
 /** The scope of one tag: the tracks with all of the tags in the list. */
 export const tagScope = (id: string): Scope => ({ kind: "tags", id: JSON.stringify([id]) });

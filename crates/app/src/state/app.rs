@@ -320,8 +320,18 @@ impl AppState {
         self.status.update(update);
     }
 
+    /// A failure: `last_error`, and a new notice.
     pub(crate) fn publish_last_error(&self, error: crate::AppError) {
-        self.status.update(|status| status.last_error = Some(error));
+        self.status.update(|status| {
+            status.notice = Some(next_notice(status, error.to_string(), false));
+            status.last_error = Some(error);
+        });
+    }
+
+    /// Something went through, with a caveat: a new notice.
+    pub(crate) fn publish_warning(&self, text: String) {
+        self.status
+            .update(|status| status.notice = Some(next_notice(status, text, true)));
     }
 
     /// Run a task for as long as this session lives.
@@ -521,5 +531,14 @@ pub(crate) fn update_self_last_synced(devices: &mut [DeviceViewModel]) {
         if device.this_device {
             device.sync.last_synced_at_ms = latest;
         }
+    }
+}
+
+/// The notice after the one `status` has.
+fn next_notice(status: &StatusViewModel, text: String, warning: bool) -> crate::Notice {
+    crate::Notice {
+        id: status.notice.as_ref().map_or(1, |notice| notice.id + 1),
+        text,
+        warning,
     }
 }

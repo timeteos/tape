@@ -129,8 +129,12 @@ file and again at completion. This cannot prevent sending a ticket on a redirect
 If the iOS host cannot attach, downloads report an unavailable-host failure;
 there is no silent foreground fallback on iOS.
 
-Android uses WorkManager 2.12.0 with one unique work per blob id and `KEEP`:
-submitting an active blob again does not replace its job or destination.
+Android uses WorkManager 2.12.0 with one work per blob, tagged with its blob
+id. Submit skips a blob that already has an unfinished work, so submitting an
+active blob again does not replace its job or destination; it enqueues the
+rest of the batch in one call (one transaction and one reschedule; enqueuing
+1,000 works one by one took nearly three minutes on a Galaxy S9, and Rust waits
+for submit).
 Requests require a connected network. A foreground `CoroutineWorker` streams
 over HTTPS/HTTP 1.1 with a per-client certificate and hostname verifier (section
 6); redirects are refused. It reports bytes to WorkManager (every 250 ms at
@@ -518,6 +522,10 @@ pub struct DownloadState {
     /// This session's failures, the latest last, at most 20.
     pub failures: Vec<FailedFile>, // { blob, reason }
     pub paused: Option<String>,
+    /// Covers queued or running, and done since none remained: counted
+    /// apart from the audio files above.
+    pub covers_remaining: usize,
+    pub covers_done: usize,
 }
 ```
 
@@ -573,23 +581,27 @@ is that of the screen, not of the queue.
   some or all from the counts, and while `downloading > 0` a ring at
   `local_bytes / bytes`: it moves per file, not per byte (a track's ring
   moves per byte, from `running`).
-- `DownloadsViewModel`: audio downloads only (covers download silently
-  without UI indicators, failure entries, or OS download notifications, while
-  still bumping `generation` on completion so views reload artwork). `active`
-  (audio files remain, or failures not dismissed), `remaining`,
-  `remaining_bytes`, `done`, `done_bytes`, `running` (blob, title, received,
-  size), `failures` (blob, title, reason, device names for peer ids), `paused`,
-  and `message` (the last request's or removal's outcome). Titles are looked up
-  once per track shown.
+- `DownloadsViewModel`: the audio downloads in full, the covers only
+  counted (`covers_remaining`, `covers_done`: no bytes, failure entries or
+  OS download notifications for them, while they still bump `generation` on
+  completion so views reload artwork). `active` (audio files or covers
+  remain, or failures not dismissed), `remaining`, `remaining_bytes`, `done`,
+  `done_bytes`, `running` (blob, received, size: the rows' rings), `failures`
+  (blob, reason, device names for peer ids), `paused`, and `message` (the
+  last request's or removal's outcome). The overview is a small popover
+  under the top bar's button: one bar for the tracks and one for the covers,
+  each while some remain, the failures counted in one line (retried all at
+  once), and cancelling everything. It lists no file: each track's row shows
+  its own.
 
 **Commands and plans.**
 
-- `Download(scope)`, scope a track, a selection of tracks, a file (the
-  tracks whose audio it is: a running or failed download, cancelled or
-  retried from the overview), an album, an artist, a tag or the library
-  (item 1).
+- `Download(scope)`, scope a track, a selection of tracks, files (the
+  tracks whose audio they are: the failed downloads, retried from the
+  overview), an album, an artist, a tag or the library (item 1).
 - `CancelDownloads(scope)`: `cancel` of the scope's files (audio and
-  covers). `CancelAllDownloads`: `cancel_all`. `ClearDownloadFailures`.
+  covers). `CancelAllDownloads`: `cancel_all` (automatic downloads and
+  covers are asked for again after the next sync). `ClearDownloadFailures`.
 - `DeleteFiles(scope)` (Consequences).
 - `SetAutoDownloadLibrary { keep }` and `SetAutoDownloadTag { tag, keep }` update
   the automatic download choices for the open library on this device.
@@ -761,7 +773,9 @@ mechanism compatible with platform background downloaders. None is implemented.
      blobs' `present` rows (one read) and keeps, counting each: the file
      of the track playing, files kept by a chosen tag, files outside the
      app's folders, and those another library recorded on the device uses (one check of the other
-     libraries; one that cannot be read refuses it all).
+     libraries; one that cannot be read refuses it all, except one made by
+     another version of the app: not checked, and a warning names it,
+     [0003](0003-device-storage.md)).
   3. It writes `ReleasedFile` ([0001](0001-operation-log-and-replication.md))
      in batches of 500, before deleting (a crash between leaves a file
      reported absent while it is there, reported again at the next

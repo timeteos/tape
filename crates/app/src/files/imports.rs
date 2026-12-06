@@ -186,7 +186,7 @@ async fn run(
     import.progress.waiting = state.imports.lock().paths.len();
     if let Err(error) = outcome {
         log::warn!("import failed: {error}");
-        state.update_status(|status| status.last_error = Some(error));
+        state.publish_last_error(error);
     }
     import.show(true);
     log::debug!(

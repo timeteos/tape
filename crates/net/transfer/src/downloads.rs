@@ -67,8 +67,10 @@ pub struct DownloadState {
     pub paused: Option<String>,
     /// Cancelled jobs whose downloader has yet to finish.
     pub cancelling: bool,
-    /// Whether any silent file (artwork) is queued, waiting for a ticket, or running.
-    pub silent_active: bool,
+    /// Covers (silent files) queued, waiting for a ticket or running.
+    pub covers_remaining: usize,
+    /// Covers downloaded since none remained.
+    pub covers_done: usize,
 }
 
 impl DownloadState {
@@ -79,7 +81,7 @@ impl DownloadState {
 
     /// Nothing queued at all (neither visible audio nor silent artwork).
     pub fn is_queue_empty(&self) -> bool {
-        self.remaining == 0 && !self.silent_active
+        self.remaining == 0 && self.covers_remaining == 0
     }
 
     pub fn can_start_background(&self) -> bool {
@@ -298,8 +300,9 @@ struct Answer {
     result: Result<Ticket, String>,
 }
 
-/// Covers download silently: only audio files show in the download indicator,
-/// progress counts, failure list, and platform download notifications.
+/// Covers download silently: only audio files show in the byte counts, the
+/// running files, the failure list and platform download notifications.
+/// Covers are only counted ([`DownloadState::covers_remaining`]).
 fn is_visible(kind: FileKind) -> bool {
     kind == FileKind::Audio
 }
@@ -919,6 +922,11 @@ impl<N: Network> Engine<N> {
             }
             self.state.remaining += 1;
             self.state.remaining_bytes += wanted.size;
+        } else {
+            if self.state.covers_remaining == 0 {
+                self.state.covers_done = 0;
+            }
+            self.state.covers_remaining += 1;
         }
         self.files.insert(
             wanted.blob,
@@ -961,6 +969,8 @@ impl<N: Network> Engine<N> {
             self.state.remaining -= 1;
             self.state.remaining_bytes -= tracked.wanted.size;
             self.state.running.remove(&blob);
+        } else {
+            self.state.covers_remaining -= 1;
         }
         Some(tracked)
     }
@@ -971,15 +981,18 @@ impl<N: Network> Engine<N> {
             .running
             .get(&blob)
             .map_or(0, |(received, _)| *received);
-        if let Some(tracked) = self.take(blob)
-            && is_visible(tracked.wanted.kind)
-        {
-            if matches!(tracked.phase, Phase::Running { .. }) {
-                self.state.transferred_bytes += tracked.wanted.size.saturating_sub(already);
-            }
-            self.state.done += 1;
-            self.state.done_bytes += tracked.wanted.size;
+        let Some(tracked) = self.take(blob) else {
+            return;
+        };
+        if !is_visible(tracked.wanted.kind) {
+            self.state.covers_done += 1;
+            return;
         }
+        if matches!(tracked.phase, Phase::Running { .. }) {
+            self.state.transferred_bytes += tracked.wanted.size.saturating_sub(already);
+        }
+        self.state.done += 1;
+        self.state.done_bytes += tracked.wanted.size;
     }
 
     fn fail(&mut self, blob: BlobId, reason: String) {
@@ -1013,10 +1026,6 @@ impl<N: Network> Engine<N> {
 
     /// O(running + failures): the counters are kept as files change phase.
     fn publish(&mut self) {
-        self.state.silent_active = self
-            .files
-            .values()
-            .any(|tracked| !is_visible(tracked.wanted.kind));
         self.state.cancelling = !self.stopping.is_empty();
         let state = &self.state;
         self.published.send_if_modified(|published| {

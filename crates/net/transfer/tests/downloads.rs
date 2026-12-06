@@ -1513,9 +1513,10 @@ async fn covers_download_silently_without_indicators_or_failures() {
     .await;
     // Running cover and failed cover leave the visible download state completely idle,
     // while queue occupancy still blocks background auto-downloads until the cover finishes.
-    let state = phone.downloads.state().borrow().clone();
+    // The cover nobody has fails and leaves the count.
+    let state = until(&phone.downloads, |state| state.covers_remaining == 1).await;
     assert!(state.is_idle());
-    assert!(state.silent_active);
+    assert_eq!(state.covers_done, 0);
     assert!(!state.is_queue_empty());
     assert!(!state.can_start_background());
     assert!(
@@ -1544,11 +1545,13 @@ async fn covers_download_silently_without_indicators_or_failures() {
         phone.store.row(blob_of(&art_ok)) == Some(Row::Present)
     })
     .await;
-    let state = phone.downloads.state().borrow().clone();
+    let state = until(&phone.downloads, |state| state.covers_remaining == 0).await;
     assert!(state.is_idle());
     assert!(state.is_queue_empty());
     assert!(state.can_start_background());
     assert_eq!((state.done, state.done_bytes), (0, 0));
+    // Only the cover that arrived counts as done.
+    assert_eq!(state.covers_done, 1);
     assert!(state.failures.is_empty());
 
     // Mixed batch: only the audio file appears in counts and gets a non-silent job.
@@ -1569,6 +1572,7 @@ async fn covers_download_silently_without_indicators_or_failures() {
     let state = phone2.downloads.state().borrow().clone();
     assert_eq!(state.remaining, 1);
     assert_eq!(state.remaining_bytes, track.len() as u64);
+    assert_eq!(state.covers_remaining, 1);
     assert_eq!(state.running.len(), 1);
     assert!(state.running.contains_key(&blob_of(&track)));
     let submitted = phone2.downloader.submitted.lock().unwrap().clone();
@@ -1638,7 +1642,7 @@ async fn cover_no_space_does_not_pause_unrelated_audio() {
     assert_eq!(phone.request(vec![wanted(&track), cover(&art)]).await, 1);
     // Cover fails immediately with NoSpace; audio stays running and unpaused.
     eventually("cover failure never settled", || {
-        !phone.downloads.state().borrow().silent_active
+        phone.downloads.state().borrow().covers_remaining == 0
     })
     .await;
     let state = phone.downloads.state().borrow().clone();

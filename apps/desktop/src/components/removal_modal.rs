@@ -128,7 +128,7 @@ impl TapeRoot {
                     Ok(plan) => fill(this, plan),
                     Err(error) => {
                         this.close_overlay(window, cx);
-                        this.local_error = Some(error.to_string());
+                        this.show_toast(error.to_string(), false, cx);
                     }
                 }
                 cx.notify();

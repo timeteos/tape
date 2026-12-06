@@ -653,10 +653,7 @@ impl TapeRoot {
                         };
                         this.open_metadata_editor(tracks, origin, window, cx)
                     }
-                    Err(error) => {
-                        this.local_error = Some(error.to_string());
-                        cx.notify();
-                    }
+                    Err(error) => this.show_toast(error.to_string(), false, cx),
                 }
             });
         })

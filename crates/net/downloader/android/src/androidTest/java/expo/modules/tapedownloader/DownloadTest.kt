@@ -264,7 +264,7 @@ class DownloadTest {
         val failures = controller.submit(listOf(job))
         assertTrue(failures.isEmpty())
         // No waiting: WorkManager already holds the job when submit returns.
-        assertTrue(WorkManager.getInstance(context).getWorkInfosForUniqueWork(job.id).get().isNotEmpty())
+        assertTrue(WorkManager.getInstance(context).getWorkInfosByTag(DownloadWorker.BLOB_TAG + job.id).get().isNotEmpty())
         assertEquals(listOf(job.id), controller.active())
         assertTrue(outcome().success)
     }
@@ -311,7 +311,7 @@ class DownloadTest {
         controller.submit(listOf(job))
         controller.close()
         val work = WorkManager.getInstance(context)
-        waitFor { work.getWorkInfosForUniqueWork(job.id).get().any { it.state == WorkInfo.State.FAILED } }
+        waitFor { work.getWorkInfosByTag(DownloadWorker.BLOB_TAG + job.id).get().any { it.state == WorkInfo.State.FAILED } }
         controller = DownloadController(context)
         controller.attach { outcomes.add(it); true }
         val ended = outcome()
@@ -341,7 +341,7 @@ class DownloadTest {
         controller.submit(listOf(job))
         controller.close()
         val work = WorkManager.getInstance(context)
-        waitFor { work.getWorkInfosForUniqueWork(job.id).get().any { it.state == WorkInfo.State.SUCCEEDED } }
+        waitFor { work.getWorkInfosByTag(DownloadWorker.BLOB_TAG + job.id).get().any { it.state == WorkInfo.State.SUCCEEDED } }
         controller = DownloadController(context)
         controller.attach { outcomes.add(it); true }
         assertEquals(Outcome(job.id, true, ""), outcome())

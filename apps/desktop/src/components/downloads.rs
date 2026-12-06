@@ -4,7 +4,7 @@ use gpui::prelude::*;
 use gpui::{Context, SharedString, Window, div, px, relative, rems};
 use tape_app::{
     AppCommand, CollectionAvailability, CollectionFiles, CollectionState, DownloadPlan,
-    DownloadScope, FileCommand,
+    DownloadScope, DownloadsViewModel, FileCommand,
 };
 
 use crate::components::file_status::fraction;
@@ -12,8 +12,8 @@ use crate::components::progress_ring::{half_disc, progress_ring, spinner};
 use crate::components::selectable_text::selectable_text;
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
-    card, dialog_footer, dialog_header, ghost_icon_button, h_flex, icon, link_button, modal_card,
-    modal_layer, mono, muted_text, primary_button, secondary_button, v_flex,
+    anchored_menu, card, dialog_footer, dialog_header, h_flex, icon, link_button, modal_layer,
+    mono, muted_text, primary_button, v_flex,
 };
 use crate::helpers::{format_bytes, format_speed, tracks_text};
 use crate::icons::Icon;
@@ -172,35 +172,45 @@ impl TapeRoot {
     }
 
     /// The downloads' button in the window header, while there are some:
-    /// the session's progress, and a dot when some failed.
+    /// the tracks' progress in the accent (amber while paused), or the
+    /// covers' in a neutral tone when only covers download, and a dot when
+    /// some failed.
     pub(crate) fn render_downloads_button(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
+        let summary = Summary::of(&self.downloads_view);
         let downloads = &self.downloads_view;
-        let running_received: u64 = downloads.running.iter().map(|file| file.received).sum();
-        let transferred = downloads.done_bytes.saturating_add(running_received);
-        let total = downloads
-            .done_bytes
-            .saturating_add(downloads.remaining_bytes);
-        let paused = downloads.paused.is_some();
-        let starting = !paused && downloads.remaining > 0 && transferred == 0;
-        let done = fraction(transferred, total);
-        let mut status_line = format!(
-            "{} files left · {}",
-            downloads.remaining,
-            format_bytes(downloads.remaining_bytes)
-        );
-        if let Some(speed) = downloads.bytes_per_second {
-            status_line.push_str(&format!(" · {}", format_speed(speed)));
-        }
-        let mut lines = vec![SharedString::from(status_line)];
-        if !downloads.failures.is_empty() {
-            lines.push(format!("{} failed", downloads.failures.len()).into());
-        }
-        let ring = if starting {
-            spinner("header-downloads-spinner", 18., t.accent).into_any_element()
-        } else {
-            progress_ring(18., Some(done), t.accent).into_any_element()
+        let ring = match summary.button {
+            ButtonRing::Starting => {
+                spinner("header-downloads-spinner", 18., t.accent).into_any_element()
+            }
+            ButtonRing::Tracks => {
+                let color = if summary.paused { t.warning } else { t.accent };
+                progress_ring(18., Some(summary.tracks_progress), color).into_any_element()
+            }
+            ButtonRing::Covers => {
+                progress_ring(18., Some(summary.covers_progress), t.icon_muted).into_any_element()
+            }
+            ButtonRing::Idle => progress_ring(18., Some(1.0), t.icon_muted).into_any_element(),
         };
+        let mut lines: Vec<SharedString> = Vec::new();
+        if downloads.remaining > 0 {
+            let mut line = format!(
+                "{} left · {}",
+                tracks_text(downloads.remaining),
+                format_bytes(downloads.remaining_bytes)
+            );
+            if let Some(speed) = downloads.bytes_per_second {
+                line.push_str(&format!(" · {}", format_speed(speed)));
+            }
+            lines.push(line.into());
+        }
+        if downloads.covers_remaining > 0 {
+            lines.push(covers_text(downloads.covers_remaining, "left").into());
+        }
+        if !downloads.failures.is_empty() {
+            lines.push(format!("{} failed", tracks_text(downloads.failures.len())).into());
+        }
+        let open = matches!(self.overlays.last(), Some(Overlay::Downloads(_)));
         h_flex()
             .id("header-downloads")
             .flex_none()
@@ -210,6 +220,7 @@ impl TapeRoot {
             .rounded_sm()
             .cursor_pointer()
             .justify_center()
+            .when(open, |this| this.bg(t.ghost_selected))
             .hover(|style| style.bg(theme().ghost_hover))
             .active(|style| style.bg(theme().ghost_selected))
             .child(ring)
@@ -231,306 +242,273 @@ impl TapeRoot {
                 )
             })
             .tooltip(Tooltip::builder("Downloads".into(), lines))
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
                 cx.stop_propagation();
-                this.open_overlay(Overlay::Downloads, window, cx);
+                if matches!(this.overlays.last(), Some(Overlay::Downloads(_))) {
+                    this.close_overlay(window, cx);
+                    return;
+                }
+                // Centered under the button, below the header; the menu
+                // snaps inside the window near its edges.
+                let position = gpui::point(
+                    event.position().x - px(POPOVER_WIDTH / 2.),
+                    theme().title_bar_height + px(4.),
+                );
+                this.open_overlay(Overlay::Downloads(position), window, cx);
             }))
             .into_any_element()
     }
 
-    /// What remains, global progress + throughput, the files running and those that failed.
-    pub(crate) fn render_downloads_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// A small menu under the header's button: a bar for the tracks and one
+    /// for the covers, each while some remain, failures in one line, and
+    /// cancelling it all. Each track's row shows its own file.
+    pub(crate) fn render_downloads_popover(
+        &self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let t = theme();
         let downloads = &self.downloads_view;
-        let running_received: u64 = downloads.running.iter().map(|file| file.received).sum();
-        let total_files = downloads.done + downloads.remaining;
-        let total_bytes = downloads
-            .done_bytes
-            .saturating_add(downloads.remaining_bytes);
-        let transferred_bytes = downloads
-            .done_bytes
-            .saturating_add(running_received)
-            .min(total_bytes);
-        let paused = downloads.paused.is_some();
-        let starting = !paused && downloads.remaining > 0 && transferred_bytes == 0;
-        let global_progress = if downloads.remaining == 0 {
-            if total_bytes > 0 { 1.0 } else { 0.0 }
-        } else {
-            fraction(transferred_bytes, total_bytes)
-        };
-        let summary = if downloads.remaining == 0 {
-            "Nothing left to download".to_owned()
-        } else if paused {
-            format!("Paused · {} files left", downloads.remaining)
-        } else if starting {
-            format!("Starting · {} files", total_files)
-        } else {
-            format!("{} of {} files", downloads.done, total_files)
-        };
-        let speed_text = if paused {
-            String::new()
+        let summary = Summary::of(downloads);
+
+        let status = if summary.paused {
+            Some(
+                div()
+                    .text_color(t.warning)
+                    .child("Paused")
+                    .into_any_element(),
+            )
         } else if let Some(speed) = downloads.bytes_per_second {
-            format_speed(speed)
-        } else if starting {
-            "Starting…".to_owned()
-        } else {
-            String::new()
-        };
-        let header = dialog_header(
-            "Downloads",
-            None::<&str>,
-            Some(Box::new(cx.listener(|this, _, window, cx| {
-                this.close_overlay(window, cx)
-            }))),
-        )
-        .h(px(40.))
-        .px(px(10.));
-        let cancel_all = (downloads.remaining > 0).then(|| {
-            secondary_button(
-                "cancel-all-downloads",
-                "Cancel all",
-                Some(Box::new(cx.listener(|this, _, _, cx| {
-                    this.dispatch(AppCommand::Files(FileCommand::CancelAllDownloads));
-                    cx.notify();
-                }))),
+            Some(
+                mono(div())
+                    .text_color(t.text_secondary)
+                    .child(selectable_text("downloads-speed", format_speed(speed)))
+                    .into_any_element(),
             )
-        });
-
-        let global_icon = if paused {
-            icon(Icon::Warning, 14., t.warning)
-        } else if starting {
-            spinner("downloads-global-spinner", 14., t.accent).into_any_element()
-        } else if downloads.remaining > 0 {
-            progress_ring(14., Some(global_progress), t.accent).into_any_element()
-        } else if !downloads.failures.is_empty() {
-            icon(Icon::Warning, 14., t.danger_text)
-        } else {
-            icon(Icon::Check, 14., t.icon_muted)
-        };
-
-        let global_section = v_flex()
-            .flex_none()
-            .px(px(10.))
-            .pb(px(10.))
-            .gap(px(6.))
-            .border_b_1()
-            .border_color(t.divider)
-            .child(
+        } else if summary.starting {
+            Some(
                 h_flex()
-                    .gap_2()
-                    .child(global_icon)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(t.text_primary)
-                            .child(selectable_text("downloads-summary", summary)),
-                    )
-                    .when(!speed_text.is_empty(), |row| {
-                        row.child(
-                            mono(div())
-                                .flex_none()
-                                .text_xs()
-                                .text_color(t.text_secondary)
-                                .child(selectable_text("downloads-speed", speed_text)),
-                        )
-                    }),
+                    .gap_1()
+                    .text_color(t.text_muted)
+                    .child(spinner("downloads-starting-spinner", 10., t.accent))
+                    .child("Starting")
+                    .into_any_element(),
             )
+        } else {
+            None
+        };
+        let header = h_flex()
+            .justify_between()
+            .gap_2()
             .child(
-                div().w_full().h(px(4.)).rounded_sm().bg(t.divider).child(
-                    div()
-                        .h_full()
-                        .rounded_sm()
-                        .bg(t.accent)
-                        .w(relative(global_progress)),
-                ),
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.text_primary)
+                    .child("Downloads"),
             )
-            .child(
+            .children(status.map(|status| div().text_xs().child(status)));
+
+        let bar = |height: f32, share: f32, color: gpui::Rgba| {
+            div()
+                .w_full()
+                .h(px(height))
+                .rounded_sm()
+                .bg(t.divider)
+                .child(div().h_full().rounded_sm().bg(color).w(relative(share)))
+        };
+        let count_line =
+            |label: &'static str, label_color: gpui::Rgba, done: usize, total: usize| {
                 h_flex()
                     .justify_between()
                     .gap_2()
-                    .text_xs()
-                    .text_color(t.text_muted)
-                    .child(mono(div()).child(selectable_text(
-                        "downloads-bytes",
-                        if total_bytes > 0 {
+                    .child(div().text_color(label_color).child(label))
+                    .child(
+                        mono(h_flex())
+                            .gap_1()
+                            .text_xs()
+                            .child(div().text_color(t.text_primary).child(done.to_string()))
+                            .child(div().text_color(t.text_faint).child(format!("of {total}"))),
+                    )
+            };
+
+        let tracks = (downloads.remaining > 0).then(|| {
+            let left = if summary.paused || downloads.bytes_per_second.is_none() {
+                format!("{} left", downloads.remaining)
+            } else {
+                downloads
+                    .bytes_per_second
+                    .map(|speed| time_left(summary.bytes_left, speed))
+                    .unwrap_or_default()
+            };
+            v_flex()
+                .gap(px(5.))
+                .child(count_line(
+                    "Tracks",
+                    t.text_primary,
+                    downloads.done,
+                    downloads.done + downloads.remaining,
+                ))
+                .child(bar(
+                    4.,
+                    summary.tracks_progress,
+                    if summary.paused { t.warning } else { t.accent },
+                ))
+                .child(
+                    mono(h_flex())
+                        .justify_between()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(t.text_faint)
+                        .child(selectable_text(
+                            "downloads-bytes",
                             format!(
                                 "{} of {}",
-                                format_bytes(transferred_bytes),
-                                format_bytes(total_bytes)
-                            )
-                        } else {
-                            "—".to_owned()
-                        },
-                    )))
-                    .when(downloads.remaining > 0, |row| {
-                        row.child(mono(div()).child(selectable_text(
-                            "downloads-remaining",
-                            format!("{} left", downloads.remaining),
-                        )))
-                    }),
-            )
-            .children(downloads.paused.clone().map(|paused| {
-                div()
-                    .text_xs()
-                    .text_color(t.warning)
-                    .child(selectable_text("downloads-paused", paused))
-            }))
-            .children(
-                (downloads.message.clone()).map(|message| muted_text("downloads-message", message)),
-            );
-
-        let queued_count = downloads.remaining.saturating_sub(downloads.running.len());
-        let running = downloads.running.iter().enumerate().map(|(index, file)| {
-            let blob = file.blob;
-            v_flex()
-                .w_full()
-                .py(px(4.))
-                .gap_1()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().truncate().child(selectable_text(
-                            ("download-title", index),
-                            file.title.clone(),
-                        )))
-                        .child(
-                            mono(div())
-                                .flex_none()
-                                .text_xs()
-                                .text_color(t.text_muted)
-                                .child(selectable_text(
-                                    ("download-progress", index),
-                                    format!(
-                                        "{} of {}",
-                                        format_bytes(file.received),
-                                        format_bytes(file.size)
-                                    ),
-                                )),
-                        )
-                        .child(ghost_icon_button(
-                            ("cancel-download", index),
-                            Icon::Close,
-                            cx.listener(move |this, _, _, cx| {
-                                this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
-                                    DownloadScope::File(blob),
-                                )));
-                                cx.notify();
-                            }),
-                        )),
-                )
-                .child(
-                    div().w_full().h(px(3.)).rounded_sm().bg(t.divider).child(
-                        div()
-                            .h_full()
-                            .rounded_sm()
-                            .bg(t.accent)
-                            .w(relative(fraction(file.received, file.size))),
-                    ),
+                                format_bytes(summary.transferred_bytes),
+                                format_bytes(summary.total_bytes)
+                            ),
+                        ))
+                        .child(selectable_text("downloads-left", left)),
                 )
         });
 
-        let failures = downloads.failures.iter().enumerate().map(|(index, file)| {
-            let blob = file.blob;
-            h_flex()
-                .w_full()
-                .py(px(4.))
-                .gap_2()
-                .child(icon(Icon::Warning, 14., t.danger_text))
+        let covers = (downloads.covers_remaining > 0).then(|| {
+            v_flex()
+                .gap(px(5.))
+                .child(count_line(
+                    "Covers",
+                    t.text_muted,
+                    downloads.covers_done,
+                    downloads.covers_done + downloads.covers_remaining,
+                ))
+                .child(bar(3., summary.covers_progress, t.text_faint))
+        });
+
+        let paused =
+            (downloads.paused.clone()).map(|reason| warning_notice("downloads-paused", reason));
+        let warning =
+            (downloads.warning.clone()).map(|text| warning_notice("downloads-warning", text));
+
+        let failures = (!downloads.failures.is_empty()).then(|| {
+            let blobs: Vec<_> = downloads.failures.iter().map(|file| file.blob).collect();
+            let latest = downloads
+                .failures
+                .last()
+                .map(|file| file.reason.clone())
+                .unwrap_or_default();
+            v_flex()
+                .gap(px(2.))
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().child(selectable_text(
-                            ("download-failed-title", index),
-                            file.title.clone(),
-                        )))
-                        .child(div().truncate().text_xs().text_color(t.danger_text).child(
-                            selectable_text(("download-failed-reason", index), file.reason.clone()),
-                        )),
+                    h_flex()
+                        .gap_2()
+                        .child(icon(Icon::CircleAlert, 13., t.danger_text))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(t.danger_text)
+                                .child(format!("{} failed", tracks_text(blobs.len()))),
+                        )
+                        .child(
+                            h_flex()
+                                .mr(px(-6.))
+                                .child(link_button(
+                                    "downloads-retry",
+                                    "Retry",
+                                    Some(Box::new(cx.listener(move |this, _, window, cx| {
+                                        this.request_download(
+                                            DownloadScope::Files(blobs.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    }))),
+                                ))
+                                .child(link_button(
+                                    "downloads-dismiss",
+                                    "Dismiss",
+                                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                                        this.dispatch(AppCommand::Files(
+                                            FileCommand::ClearDownloadFailures,
+                                        ));
+                                        cx.notify();
+                                    }))),
+                                )),
+                        ),
                 )
+                .child(
+                    div()
+                        .pl(px(21.))
+                        .text_xs()
+                        .text_color(t.text_muted)
+                        .line_clamp(2)
+                        .child(selectable_text("downloads-failure-reason", latest)),
+                )
+        });
+
+        let nothing = (downloads.remaining == 0
+            && downloads.covers_remaining == 0
+            && downloads.failures.is_empty())
+        .then(|| {
+            h_flex()
+                .gap_2()
+                .text_color(t.text_muted)
+                .child(icon(Icon::Check, 12., t.icon_muted))
+                .child("Nothing left to download")
+        });
+
+        let any_left = downloads.remaining > 0 || downloads.covers_remaining > 0;
+        let footer = any_left.then(|| {
+            h_flex()
+                .justify_end()
+                .pt(px(6.))
+                .mr(px(-6.))
+                .border_t_1()
+                .border_color(t.divider)
                 .child(link_button(
-                    ("retry-download", index),
-                    "Retry",
-                    Some(Box::new(cx.listener(move |this, _, window, cx| {
-                        this.request_download(DownloadScope::File(blob), window, cx);
+                    "cancel-all-downloads",
+                    "Cancel all",
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.dispatch(AppCommand::Files(FileCommand::CancelAllDownloads));
                         cx.notify();
                     }))),
                 ))
         });
 
-        let card = modal_card(480.)
-            .h(px(460.))
-            .pb(px(8.))
+        let card = v_flex()
+            .id("downloads-popover")
+            .w(px(POPOVER_WIDTH))
+            .px(px(12.))
+            .pt(px(10.))
+            .pb(px(if footer.is_some() { 4. } else { 10. }))
+            .gap(px(12.))
+            .bg(t.bg_surface)
+            .border_1()
+            .border_color(t.border_modal)
+            .rounded_lg()
+            .shadow_lg()
             .text_size(rems(13. / 16.))
+            .text_color(t.text_primary)
             .child(header)
-            .child(global_section)
-            .child(
-                v_flex()
-                    .id("downloads-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .gap_1()
-                    .when(
-                        !paused && downloads.remaining > 0 && downloads.running.is_empty(),
-                        |this| {
-                            this.child(
-                                h_flex()
-                                    .py(px(8.))
-                                    .gap_2()
-                                    .text_xs()
-                                    .text_color(t.text_muted)
-                                    .child(spinner("downloads-waiting-spinner", 12., t.accent))
-                                    .child(selectable_text(
-                                        "downloads-waiting",
-                                        "Waiting for transfer to start…",
-                                    )),
-                            )
-                        },
-                    )
-                    .children(running)
-                    .when(
-                        !paused && !downloads.running.is_empty() && queued_count > 0,
-                        |this| {
-                            this.child(
-                                muted_text(
-                                    "downloads-queued",
-                                    format!("{queued_count} more queued"),
-                                )
-                                .py(px(4.)),
-                            )
-                        },
-                    )
-                    .when(!downloads.failures.is_empty(), |this| {
-                        this.when(!downloads.running.is_empty(), |this| {
-                            this.child(Self::sidebar_divider())
-                        })
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child("Failed"),
-                        )
-                        .children(failures)
-                    }),
+            .children(nothing)
+            .children(tracks)
+            .children(paused)
+            .children(covers)
+            .children(failures)
+            .children(warning)
+            .children(
+                downloads
+                    .message
+                    .clone()
+                    .map(|message| muted_text("downloads-message", message)),
             )
-            .children(cancel_all.map(|button| {
-                dialog_footer(None, [button])
-                    .px(px(10.))
-                    .pt(px(8.))
-                    .border_t_1()
-                    .border_color(t.divider)
-            }));
-
-        modal_layer(
-            "downloads-modal",
+            .children(footer);
+        anchored_menu(
+            position,
             card,
-            Some(Box::new(cx.listener(|this, _, window, cx| {
+            cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
                 this.close_overlay(window, cx)
-            }))),
+            }),
         )
     }
 
@@ -574,6 +552,109 @@ impl TapeRoot {
                 )],
             ));
         modal_layer("no-space-modal", card, Some(Box::new(close())))
+    }
+}
+
+const POPOVER_WIDTH: f32 = 280.;
+
+/// What the header's button draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ButtonRing {
+    /// Tracks asked for, no byte yet.
+    Starting,
+    Tracks,
+    /// Only covers download.
+    Covers,
+    /// Nothing left: failures only.
+    Idle,
+}
+
+/// The numbers the button and the popover share.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Summary {
+    paused: bool,
+    starting: bool,
+    transferred_bytes: u64,
+    total_bytes: u64,
+    bytes_left: u64,
+    tracks_progress: f32,
+    covers_progress: f32,
+    button: ButtonRing,
+}
+
+impl Summary {
+    fn of(downloads: &DownloadsViewModel) -> Self {
+        let running: u64 = downloads.running.iter().map(|file| file.received).sum();
+        let total_bytes = downloads
+            .done_bytes
+            .saturating_add(downloads.remaining_bytes);
+        let transferred_bytes = downloads
+            .done_bytes
+            .saturating_add(running)
+            .min(total_bytes);
+        let paused = downloads.paused.is_some();
+        let starting = !paused && downloads.remaining > 0 && transferred_bytes == 0;
+        let covers_total = downloads.covers_done + downloads.covers_remaining;
+        let button = if downloads.remaining > 0 {
+            if starting {
+                ButtonRing::Starting
+            } else {
+                ButtonRing::Tracks
+            }
+        } else if downloads.covers_remaining > 0 {
+            ButtonRing::Covers
+        } else {
+            ButtonRing::Idle
+        };
+        Self {
+            paused,
+            starting,
+            transferred_bytes,
+            total_bytes,
+            bytes_left: total_bytes - transferred_bytes,
+            tracks_progress: fraction(transferred_bytes, total_bytes),
+            covers_progress: fraction(downloads.covers_done as u64, covers_total as u64),
+            button,
+        }
+    }
+}
+
+/// "3 covers left", "1 cover done".
+/// A caveat in the popover, in the warning colors: why nothing downloads
+/// any more, or what "Cancel all" leaves.
+fn warning_notice(id: &'static str, text: String) -> impl IntoElement {
+    let t = theme();
+    h_flex()
+        .items_start()
+        .gap_2()
+        .px(px(8.))
+        .py(px(6.))
+        .rounded(px(4.))
+        .bg(t.warning_bg)
+        .text_xs()
+        .text_color(t.warning)
+        .child(div().pt(px(1.)).child(icon(Icon::Warning, 12., t.warning)))
+        .child(div().flex_1().min_w_0().child(selectable_text(id, text)))
+}
+
+fn covers_text(count: usize, what: &str) -> String {
+    let noun = if count == 1 { "cover" } else { "covers" };
+    format!("{count} {noun} {what}")
+}
+
+/// Roughly how long `bytes` take at `bytes_per_second`: "<1 min", "~4 min",
+/// "~1 h 20 min".
+fn time_left(bytes: u64, bytes_per_second: u64) -> String {
+    let seconds = bytes / bytes_per_second.max(1);
+    let minutes = seconds.div_ceil(60);
+    if seconds < 60 {
+        "<1 min".to_owned()
+    } else if minutes < 60 {
+        format!("~{minutes} min")
+    } else if minutes.is_multiple_of(60) {
+        format!("~{} h", minutes / 60)
+    } else {
+        format!("~{} h {} min", minutes / 60, minutes % 60)
     }
 }
 

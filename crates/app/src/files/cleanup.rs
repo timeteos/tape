@@ -7,9 +7,12 @@
 //! Irreversible, so it is careful: it deletes nothing unless every library
 //! still recorded can be read (one whose catalog file does not exist uses
 //! nothing), never touches a `Downloading` row, and only
-//! deletes files directly inside the app's own folders.
+//! deletes files directly inside the app's own folders. The one exception:
+//! a deletion the user asks for does not check a library made by another
+//! version of the app, which this build cannot open at all (it must be
+//! recreated), and warns that it did not.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use tape_catalog::Catalog;
@@ -64,22 +67,43 @@ fn refuse(reason: String) -> Cleanup {
     }
 }
 
+/// What the other libraries on the device use, of some files.
+#[derive(Debug, Default)]
+struct Used {
+    blobs: HashSet<BlobId>,
+    /// The names of the libraries made by another version of the app, not
+    /// checked (`OtherVersions::Skip`).
+    unchecked: BTreeSet<String>,
+}
+
+/// What to do with a library made by another version of the app, whose
+/// catalog this build cannot open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OtherVersions {
+    /// It cannot be read: nothing can be said (the sweep).
+    Refuse,
+    /// Not checked, and named: a deletion the user asked for.
+    Skip,
+}
+
 /// Of `blobs`, those that a library recorded on the device uses, except the
 /// one whose id is `except`. An error (as a message) if one cannot be read:
-/// then nothing can be said.
+/// then nothing can be said. A library of another version is skipped instead
+/// with `OtherVersions::Skip`.
 async fn used_by_libraries(
     config: &ConfigStore,
     blobs: &[BlobId],
     except: Option<&LibraryId>,
-) -> Result<HashSet<BlobId>, String> {
+    other_versions: OtherVersions,
+) -> Result<Used, String> {
+    let mut used = Used::default();
     if blobs.is_empty() {
-        return Ok(HashSet::new());
+        return Ok(used);
     }
     let libraries = config
         .libraries()
         .await
         .map_err(|error| format!("cannot list the libraries: {error}"))?;
-    let mut used: HashSet<BlobId> = HashSet::new();
     for library in libraries {
         if except == Some(&library.library_id) {
             continue;
@@ -88,6 +112,17 @@ async fn used_by_libraries(
         // creation) uses no file.
         let catalog = match Catalog::open(library.db_path.clone()).await {
             Err(tape_catalog::CatalogError::NotFound(_)) => continue,
+            Err(tape_catalog::CatalogError::Schema(reason))
+                if other_versions == OtherVersions::Skip =>
+            {
+                log::warn!(
+                    "not checking the library {} ({}), of another version: {reason}",
+                    library.name,
+                    library.db_path.display()
+                );
+                used.unchecked.insert(library.name);
+                continue;
+            }
             opened => opened,
         }
         .map_err(|error| {
@@ -101,9 +136,26 @@ async fn used_by_libraries(
             .used_among(blobs)
             .await
             .map_err(|error| format!("cannot read the library {}: {error:?}", library.name))?;
-        used.extend(among);
+        used.blobs.extend(among);
     }
     Ok(used)
+}
+
+/// The warning for the libraries a deletion did not check, if any.
+fn unchecked_warning(unchecked: &BTreeSet<String>) -> Option<String> {
+    let names: Vec<String> = unchecked.iter().map(|name| format!("“{name}”")).collect();
+    let (names, them) = match names.as_slice() {
+        [] => return None,
+        [one] => (format!("the library {one}"), "it"),
+        [rest @ .., last] => (
+            format!("the libraries {} and {last}", rest.join(", ")),
+            "them",
+        ),
+    };
+    Some(format!(
+        "Files were deleted without checking {names}: an older version of Tape made {them}, \
+         and this one cannot open {them}. Recreate or remove {them}."
+    ))
 }
 
 /// `ReleasedFile` operations written in one batch, at most.
@@ -123,7 +175,8 @@ pub(crate) fn playing(state: &AppState) -> Option<TrackId> {
 /// Keeps the file of the track playing, those kept by automatic downloads,
 /// those another library on the device uses, and those outside the app's
 /// folders. Cancels downloads for the scope's audio except for blobs kept by
-/// automatic downloads. Refuses the deletion if a library cannot be read. The outcome is
+/// automatic downloads. Refuses the deletion if a library cannot be read,
+/// except one of another version: not checked, with a warning. The outcome is
 /// the downloads' message. For one track, a file kept is refused with the
 /// reason instead. Files that could not be deleted keep their row and report,
 /// and fail the command.
@@ -137,6 +190,11 @@ pub(crate) async fn delete_files(state: &AppState, scope: DownloadScope) -> AppR
     if !one {
         let message = result.as_ref().ok().map(Removal::message);
         state.publish_downloads(|view| view.message = message);
+    }
+    if let Some(warning) =
+        (result.as_ref().ok()).and_then(|removal| unchecked_warning(&removal.unchecked))
+    {
+        state.publish_warning(warning);
     }
     let removal = result?;
     if let Some(first) = removal.failed.first() {
@@ -161,6 +219,8 @@ struct Removal {
     auto_kept: Vec<BlobId>,
     outside: usize,
     failed: Vec<String>,
+    /// Libraries of another version, not checked: [`unchecked_warning`].
+    unchecked: BTreeSet<String>,
 }
 
 impl Removal {
@@ -312,7 +372,11 @@ pub(crate) async fn delete_tracks(state: &AppState, scope: DownloadScope) -> App
     }
     let removal = delete_unused_audio(state, tracks_of).await;
     state.data_changed();
-    match removal?.failed.first() {
+    let removal = removal?;
+    if let Some(warning) = unchecked_warning(&removal.unchecked) {
+        state.publish_warning(warning);
+    }
+    match removal.failed.first() {
         Some(first) => Err(AppError::Failed(format!(
             "A file could not be deleted: {first}"
         ))),
@@ -330,15 +394,22 @@ async fn delete_unused_audio(
     // An import that placed one of them writes its track first.
     let _unused_files = state.device.unused_files.lock().await;
     let blobs: Vec<BlobId> = tracks_of.keys().copied().collect();
-    let mut used = used_by_libraries(&state.device.store, &blobs, Some(&library.info.library_id))
-        .await
-        .map_err(|reason| {
-            AppError::Failed(format!("Cannot check the other libraries: {reason}"))
-        })?;
+    let Used {
+        blobs: mut used,
+        unchecked,
+    } = used_by_libraries(
+        &state.device.store,
+        &blobs,
+        Some(&library.info.library_id),
+        OtherVersions::Skip,
+    )
+    .await
+    .map_err(|reason| AppError::Failed(format!("Cannot check the other libraries: {reason}")))?;
     used.extend(library.catalog.used_among(&blobs).await?);
     tracks_of.retain(|blob, _| !used.contains(blob));
     cancel_downloads(state, tracks_of.keys().copied()).await;
-    let (kept, files) = removable_audio(state, &tracks_of, None, &HashSet::new()).await?;
+    let (mut kept, files) = removable_audio(state, &tracks_of, None, &HashSet::new()).await?;
+    kept.unchecked.extend(unchecked);
     delete_audio(state, &tracks_of, kept, files).await
 }
 
@@ -374,11 +445,13 @@ async fn removable_audio(
         &state.device.store,
         &candidates,
         Some(&library.info.library_id),
+        OtherVersions::Skip,
     )
     .await
     .map_err(|reason| AppError::Failed(format!("Cannot check the other libraries: {reason}")))?;
+    removal.unchecked = shared.unchecked;
     files.retain(|file| {
-        if shared.contains(&file.blob) {
+        if shared.blobs.contains(&file.blob) {
             removal.shared += 1;
             return false;
         }
@@ -475,8 +548,8 @@ async fn sweep(
     }
     let blobs: Vec<BlobId> = candidates.iter().map(|file| file.blob).collect();
 
-    let used = match used_by_libraries(config, &blobs, None).await {
-        Ok(used) => used,
+    let used = match used_by_libraries(config, &blobs, None, OtherVersions::Refuse).await {
+        Ok(used) => used.blobs,
         Err(reason) => return refuse(reason),
     };
 

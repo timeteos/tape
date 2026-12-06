@@ -362,6 +362,8 @@ pub enum FileCommand {
     /// Stop downloading the files of these tracks; what was started is
     /// deleted.
     CancelDownloads(DownloadScope),
+    /// Stop every download queued or running. Automatic downloads and
+    /// covers are asked for again after the next sync.
     CancelAllDownloads,
     /// The user saw the downloads' failures: forget them.
     ClearDownloadFailures,
@@ -379,14 +381,9 @@ pub enum FileCommand {
     /// the free space stays above `DeviceSettings::auto_download_margin_bytes`
     /// (ADR 0005, "Automatic downloads"). It only adds files: untagging
     /// or choosing fewer tags deletes nothing.
-    SetAutoDownloadTag {
-        tag: TagId,
-        keep: bool,
-    },
+    SetAutoDownloadTag { tag: TagId, keep: bool },
     /// Keep the whole open library on this device, with the same margin as tags.
-    SetAutoDownloadLibrary {
-        keep: bool,
-    },
+    SetAutoDownloadLibrary { keep: bool },
 }
 
 /// Which tracks a download or a removal is about.
@@ -395,9 +392,9 @@ pub enum DownloadScope {
     Track(TrackId),
     /// A selection of tracks.
     Tracks(Vec<TrackId>),
-    /// The tracks whose audio file this is: a download shown running or
-    /// failed. A cover's file is no track's audio: nothing.
-    File(BlobId),
+    /// The tracks whose audio files these are: downloads shown failed. A
+    /// cover's file is no track's audio: nothing.
+    Files(Vec<BlobId>),
     Albums(Vec<AlbumId>),
     Artists(Vec<ArtistId>),
     /// The tracks that have all these tags, as in the catalog.

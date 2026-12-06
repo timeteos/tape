@@ -315,19 +315,25 @@ export type SyncProblemDto = "unreachable" | "interrupted" | "libraryNotOpen" | 
 
 /** The downloads, for the top bars and their overview. */
 export type DownloadsDto = {
-  /** Files remain, or failures not dismissed: the top bars show the button. */
+  /** Files remain (audio or covers), or failures not dismissed: the top bars show the button. */
   active: boolean;
   remaining: number;
   remainingBytes: number;
   done: number;
   doneBytes: number;
+  /** Covers queued or running, and done since none remained. */
+  coversRemaining: number;
+  coversDone: number;
+  /** Across the running audio files. */
   bytesPerSecond: number | null;
-  running: { blob: string; title: string; received: number; size: number }[];
-  failures: { blob: string; title: string; reason: string }[];
+  running: { blob: string; received: number; size: number }[];
+  failures: { blob: string; reason: string }[];
   /** Why nothing downloads any more (a full disk). */
   paused: string | null;
   /** About the last request or removal. */
   message: string | null;
+  /** "Cancel all" left automatic downloads on: they queue their tracks again after the next sync. */
+  warning: string | null;
   /** Bytes still wanted after automatic downloads reached the free-space margin. */
   autoDownloadStopped: number | null;
 };

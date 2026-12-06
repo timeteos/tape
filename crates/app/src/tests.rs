@@ -5289,6 +5289,46 @@ fn a_file_is_not_deleted_when_a_recorded_library_cannot_be_read() {
     assert_untouched(&app, &view, &file);
 }
 
+/// A library made by another version of the app cannot be opened at all:
+/// a deletion the user asks for does not check it, and warns.
+#[test]
+fn a_library_of_another_version_is_not_checked_and_a_warning_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let file = local_track(&app, &view, 1, None);
+    let other = record_other_library(&app, &[1], None).unwrap();
+    let path = other.catalog.db_path().to_path_buf();
+    drop(other);
+    app.inner.runtime.block_on(async {
+        let db = turso::Builder::new_local(path.to_str().unwrap())
+            .experimental_materialized_views(true)
+            .experimental_index_method(true)
+            .build()
+            .await
+            .unwrap();
+        db.connect()
+            .unwrap()
+            .execute(
+                "UPDATE schema_meta SET value = '1' WHERE key = 'catalog_schema_version'",
+                (),
+            )
+            .await
+            .unwrap();
+    });
+
+    delete_file(&view, &rows(&view)[0]);
+    until("the file deleted", || !file.exists());
+    assert_eq!(last_error(&view), None);
+    let notice = wait_for(view.views.status.updates.clone(), |status| {
+        status.notice.is_some()
+    })
+    .notice
+    .unwrap();
+    assert!(notice.warning);
+    assert!(notice.text.contains("“Other”"), "{}", notice.text);
+}
+
 /// A record whose catalog was never written (an interrupted join) uses no
 /// file: it must not block deleting forever.
 #[test]
@@ -6378,7 +6418,7 @@ fn a_selection_of_tracks_or_a_file_is_planned_and_deleted_across_albums() {
     let plan = app
         .inner
         .runtime
-        .block_on(app.plan_removal(crate::DownloadScope::File(blob_text(3))))
+        .block_on(app.plan_removal(crate::DownloadScope::Files(vec![blob_text(3)])))
         .unwrap();
     assert_eq!((plan.tracks, plan.bytes), (1, 10));
 
@@ -8967,4 +9007,36 @@ fn stale_state_versions_drop_play_seek_and_tracklist_edits_without_side_effects(
         }),
     );
     until("fresh seek applied", || sim.position_ms() == 450);
+}
+
+/// "Cancel all" with automatic downloads on warns that they will queue
+/// their tracks again; new choices clear the warning.
+#[test]
+fn cancelling_all_warns_while_automatic_downloads_are_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let downloads = view.views.downloads.updates.clone();
+    let files = |command| {
+        view.commands
+            .dispatch(crate::AppCommand::Files(command))
+            .unwrap();
+    };
+
+    files(crate::FileCommand::SetAutoDownloadLibrary { keep: true });
+    wait_for_kept_library(&view, true);
+    files(crate::FileCommand::CancelAllDownloads);
+    wait_for(downloads.clone(), |view| {
+        view.warning
+            .as_deref()
+            .is_some_and(|text| text.starts_with("Automatic downloads are still on"))
+    });
+
+    files(crate::FileCommand::SetAutoDownloadLibrary { keep: false });
+    wait_for_kept_library(&view, false);
+    wait_for(downloads.clone(), |view| view.warning.is_none());
+    // Off: nothing to warn about.
+    files(crate::FileCommand::CancelAllDownloads);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(downloads.borrow().warning, None);
 }

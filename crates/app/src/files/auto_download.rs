@@ -71,7 +71,10 @@ async fn update_preferences(
         .await?;
     // What stopped the last run was what the old choices wanted: the next run,
     // which may wait for the queue, says again what these ones want.
-    state.publish_downloads(|view| view.auto_download_stopped = None);
+    state.publish_downloads(|view| {
+        view.auto_download_stopped = None;
+        view.warning = None;
+    });
     state.auto_download_wanted();
     Ok(())
 }

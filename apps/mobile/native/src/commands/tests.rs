@@ -1081,10 +1081,11 @@ fn scopes_and_storage_kinds_come_from_the_ui_by_name() {
     );
     let file = tape_core::BlobId([7; 32]);
     assert_eq!(
-        parse_scope("file", file.to_text()).unwrap(),
-        DownloadScope::File(file)
+        parse_scope("files", format!("[\"{}\"]", file.to_text())).unwrap(),
+        DownloadScope::Files(vec![file])
     );
-    assert!(parse_scope("file", "b".into()).is_err());
+    assert!(parse_scope("files", "[\"b\"]".into()).is_err());
+    assert!(parse_scope("files", file.to_text()).is_err());
     assert_eq!(
         parse_scope("library", String::new()).unwrap(),
         DownloadScope::Library

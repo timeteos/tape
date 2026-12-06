@@ -436,13 +436,17 @@ pub struct LibraryInfoDto {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadsDto {
-    /// Files remain, or failures not dismissed: the top bars show the button.
+    /// Files remain (audio or covers), or failures not dismissed: the top
+    /// bars show the button.
     pub active: bool,
     pub remaining: usize,
     pub remaining_bytes: u64,
     pub done: usize,
     pub done_bytes: u64,
-    /// Rolling transfer rate across active downloads, in bytes per second.
+    /// Covers queued or running, and done since none remained.
+    pub covers_remaining: usize,
+    pub covers_done: usize,
+    /// Rolling transfer rate across active audio downloads, in bytes per second.
     pub bytes_per_second: Option<u64>,
     pub running: Vec<RunningFileDto>,
     pub failures: Vec<FailedFileDto>,
@@ -450,6 +454,8 @@ pub struct DownloadsDto {
     pub paused: Option<String>,
     /// About the last request or removal.
     pub message: Option<String>,
+    /// "Cancel all" left automatic downloads on.
+    pub warning: Option<String>,
     /// Bytes still wanted after automatic downloads reached the free-space margin.
     pub auto_download_stopped: Option<u64>,
 }
@@ -458,7 +464,6 @@ pub struct DownloadsDto {
 #[serde(rename_all = "camelCase")]
 pub struct RunningFileDto {
     pub blob: String,
-    pub title: String,
     pub received: u64,
     pub size: u64,
 }
@@ -467,7 +472,6 @@ pub struct RunningFileDto {
 #[serde(rename_all = "camelCase")]
 pub struct FailedFileDto {
     pub blob: String,
-    pub title: String,
     pub reason: String,
 }
 
@@ -479,11 +483,12 @@ impl From<tape_app::DownloadsViewModel> for DownloadsDto {
             remaining_bytes: value.remaining_bytes,
             done: value.done,
             done_bytes: value.done_bytes,
+            covers_remaining: value.covers_remaining,
+            covers_done: value.covers_done,
             bytes_per_second: value.bytes_per_second,
             running: (value.running.into_iter())
                 .map(|file| RunningFileDto {
                     blob: file.blob.to_text(),
-                    title: file.title,
                     received: file.received,
                     size: file.size,
                 })
@@ -491,12 +496,12 @@ impl From<tape_app::DownloadsViewModel> for DownloadsDto {
             failures: (value.failures.into_iter())
                 .map(|file| FailedFileDto {
                     blob: file.blob.to_text(),
-                    title: file.title,
                     reason: file.reason,
                 })
                 .collect(),
             paused: value.paused,
             message: value.message,
+            warning: value.warning,
             auto_download_stopped: value.auto_download_stopped,
         }
     }

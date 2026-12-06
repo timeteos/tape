@@ -4,6 +4,7 @@ import { Text } from "@/src/components/Text";
 import { useRouter } from "expo-router";
 
 import { albumSubject, CatalogMenu, menuAt, type MenuTarget } from "@/src/components/CatalogMenu";
+import { DownloadsButton } from "@/src/components/Downloads";
 import ScreenHeader from "@/src/components/ScreenHeader";
 import SharedIcon from "@/src/components/SharedIcon";
 import { opener } from "@/src/navigation/navigation";
@@ -144,21 +145,27 @@ export default function HomeScreen() {
   return <TabStack tab="home" root={root} />;
 }
 
-/** Settings is not a tab: it opens from the button at the right of Home's header. */
+/**
+ * Settings is not a tab: it opens from the button at the right of Home's
+ * header, after the downloads' button.
+ */
 function HomeHeader({ onSettings }: { onSettings: () => void }) {
   const styles = useStyles();
   return (
     <ScreenHeader
       title="Home"
       trailing={
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Settings"
-          onPress={onSettings}
-          style={({ pressed }) => [styles.settingsButton, pressed && styles.pressed]}
-        >
-          <SharedIcon name="settings" size={22} />
-        </Pressable>
+        <View style={styles.headerActions}>
+          <DownloadsButton />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Settings"
+            onPress={onSettings}
+            style={({ pressed }) => [styles.settingsButton, pressed && styles.pressed]}
+          >
+            <SharedIcon name="settings" size={22} />
+          </Pressable>
+        </View>
       }
     />
   );
@@ -434,6 +441,7 @@ function PlayButton({
 const useStyles = makeStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
   centered: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 24 },
+  headerActions: { alignItems: "center", flexDirection: "row" },
   settingsButton: { alignItems: "center", height: 44, justifyContent: "center", width: 44 },
   content: { paddingVertical: 8, paddingBottom: 24 },
   section: { gap: 10, paddingTop: 16 },

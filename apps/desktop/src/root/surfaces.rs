@@ -22,7 +22,6 @@ use gpui::{
 use tape_app::CatalogViewModel;
 
 use super::TapeRoot;
-use crate::components::selectable_text::selectable_text;
 use crate::components::track_row::TrackListInput;
 use crate::components::ui::v_flex;
 use crate::theme::theme;
@@ -179,7 +178,7 @@ impl Render for TracklistSurface {
 }
 
 impl TapeRoot {
-    /// The catalog column (its header, the error, the listing, Home or a
+    /// The catalog column (its header, the listing, Home or a
     /// page, the sidebar's knob) and the side panel beside it.
     fn render_catalog(
         &self,
@@ -187,19 +186,12 @@ impl TapeRoot {
         tracks: Rc<TrackListInput>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = theme();
         let side_panel_full = self.is_side_panel_full_view();
         if side_panel_full
             || !matches!(&self.catalog_view, CatalogViewModel::Tracks(data) if data.window.metadata.total_count > 0)
         {
             tracks.clear();
         }
-        let error = self.local_error.clone().or_else(|| {
-            self.status_view
-                .last_error
-                .as_ref()
-                .map(ToString::to_string)
-        });
         let column = v_flex()
             .id("main-content")
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
@@ -214,16 +206,6 @@ impl TapeRoot {
             .overflow_hidden()
             .when(!side_panel_full, |this| {
                 this.children(self.render_content_header(window, cx))
-            })
-            .when_some(error, |this, error| {
-                this.child(
-                    div()
-                        .px(gpui::px(12.))
-                        .py(gpui::px(8.))
-                        .text_sm()
-                        .text_color(t.text_error)
-                        .child(selectable_text("catalog-error", error)),
-                )
             })
             .child(match &self.catalog_view {
                 _ if self.is_library_empty() => self.render_empty_library(cx),

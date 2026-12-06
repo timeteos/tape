@@ -268,6 +268,12 @@ impl TapeRoot {
                     this.pending_request = None;
                     this.pending_local_only = None;
                 }
+                let shown = this.status_view.notice.as_ref().map(|notice| notice.id);
+                if let Some(notice) = &next_view.notice
+                    && shown != Some(notice.id)
+                {
+                    this.show_toast(notice.text.clone(), notice.warning, cx);
+                }
                 this.status_view = next_view;
                 this.local_error = None;
                 cx.notify();

@@ -174,15 +174,16 @@ fn downloads_carry_the_running_files_and_the_failures() {
         remaining_bytes: 30,
         running: vec![tape_app::RunningFile {
             blob: tape_core::BlobId([0; 32]),
-            title: "Song".into(),
             received: 10,
             size: 20,
         }],
         done: 4,
+        covers_remaining: 5,
+        covers_done: 6,
         auto_download_stopped: Some(4096),
+        warning: Some("Automatic downloads are still on".into()),
         failures: vec![tape_app::FailedFile {
             blob: tape_core::BlobId([1; 32]),
-            title: "Other".into(),
             reason: "peer unavailable".into(),
         }],
         ..Default::default()
@@ -195,9 +196,11 @@ fn downloads_carry_the_running_files_and_the_failures() {
         "blake3:0000000000000000000000000000000000000000000000000000000000000000"
     );
     assert_eq!(json["running"][0]["received"], 10);
-    assert_eq!(json["failures"][0]["title"], "Other");
+    assert_eq!(json["coversRemaining"], 5);
+    assert_eq!(json["coversDone"], 6);
     assert_eq!(json["failures"][0]["reason"], "peer unavailable");
     assert_eq!(json["autoDownloadStopped"], 4096);
+    assert_eq!(json["warning"], "Automatic downloads are still on");
 }
 
 #[test]

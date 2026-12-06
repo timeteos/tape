@@ -33,6 +33,8 @@ export type Palette = {
   errorBorder: string;
   /** A problem that is not an error: a file gone missing, downloads paused. */
   warning: string;
+  /** Under warning text: the desktop's `warning_bg`. */
+  warningSurface: string;
   /** Behind a sheet or a menu. */
   scrim: string;
   /** The status bar's and the navigation's own colors. */
@@ -59,6 +61,7 @@ const dark: Palette = {
   errorTint: "rgba(230, 123, 111, 0.14)",
   errorBorder: "rgba(230, 123, 111, 0.45)",
   warning: "#E8B35C",
+  warningSurface: "rgba(232, 179, 92, 0.12)",
   scrim: "rgba(0, 0, 0, 0.6)",
   scheme: "dark",
 };
@@ -81,6 +84,7 @@ const light: Palette = {
   errorTint: "rgba(178, 58, 46, 0.08)",
   errorBorder: "rgba(178, 58, 46, 0.4)",
   warning: "#A86A0C",
+  warningSurface: "rgba(217, 146, 28, 0.12)",
   scrim: "rgba(26, 20, 16, 0.3)",
   scheme: "light",
 };

@@ -460,48 +460,6 @@ impl Catalog {
         Ok(covers)
     }
 
-    /// What to call each file: its track's title, album title, or tag display name.
-    pub async fn file_titles(
-        &self,
-        blobs: &[BlobId],
-    ) -> Result<HashMap<BlobId, String>, CatalogError> {
-        let mut titles = HashMap::new();
-        for (table, column, title) in [
-            ("tags", "image_blob_id", "display_name"),
-            (
-                "artist_images JOIN artists ON artist_images.artist_id = artists.id",
-                "image_blob_id",
-                "name",
-            ),
-            (
-                "artist_images JOIN artists ON artist_images.artist_id = artists.id",
-                "banner_blob_id",
-                "name",
-            ),
-            ("tracks", "blob_id", "title"),
-            ("tracks", "cover_blob_id", "COALESCE(album, title)"),
-        ] {
-            for chunk in blobs.chunks(400) {
-                let placeholders = vec!["?"; chunk.len()].join(", ");
-                let sql = format!(
-                    "SELECT {column}, {title} FROM {table} WHERE {column} IN ({placeholders})"
-                );
-                let ids: Vec<String> = chunk.iter().map(|blob| blob.to_text()).collect();
-                let mut rows = self
-                    .inner
-                    .readers
-                    .query(&sql, params_from_iter(ids))
-                    .await?;
-                while let Some(row) = rows.next().await? {
-                    let blob: String = row.get(0)?;
-                    let blob = BlobId::parse_text(&blob).map_err(invalid_id)?;
-                    titles.entry(blob).or_insert(row.get(1)?);
-                }
-            }
-        }
-        Ok(titles)
-    }
-
     /// Of these blobs, those a track, tag or artist uses as audio or artwork.
     pub async fn used_among(&self, blobs: &[BlobId]) -> Result<HashSet<BlobId>, CatalogError> {
         let mut used = HashSet::new();

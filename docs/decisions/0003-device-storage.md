@@ -49,7 +49,12 @@ Which libraries use a file is not stored in the device database: when a
 file might be deleted, the app asks every library database of the device.
 Deleting is rare, and a count kept next to the libraries would drift (a
 library starts using a file through sync, without importing it). If a
-library cannot be read, nothing is deleted.
+library cannot be read, nothing is deleted. The one exception is a
+deletion the user asks for (a scope's files, or tracks), which does not
+check a library made by another version of the app: this build cannot open
+it at all, it must be recreated, and it would otherwise block every
+deletion. The app warns that it did not check it. Leaving a library still
+refuses.
 
 ### Where the data folder is
 
