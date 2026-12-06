@@ -1,4 +1,4 @@
-import { type ComponentRef, useRef, useState } from "react";
+import { type ComponentRef, Fragment, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { Text, TextInput } from "@/src/components/Text";
 import SharedIcon from "@/src/components/SharedIcon";
@@ -10,9 +10,10 @@ import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
 const CODE_BLOCK_LENGTH = 4;
 const CODE_FONT_SIZE = 20;
-const CODE_PADDING = 4;
-const CODE_BORDER = 1;
-const CODE_CARET_SPACE = 2;
+const CODE_LETTER_SPACING = 1.5;
+const CODE_PADDING = 8;
+const CODE_BORDER = 1.5;
+const CODE_CARET_SPACE = 4;
 // IBM Plex Mono advances by 600 units per 1000-unit em.
 const CODE_GLYPH_WIDTH = 0.6;
 
@@ -45,9 +46,12 @@ export default function SetupScreen() {
   const styles = useStyles();
   const insets = useSafeAreaInsets();
   const { fontScale } = useWindowDimensions();
-  const codeBoxWidth = Math.ceil(CODE_FONT_SIZE * fontScale * CODE_GLYPH_WIDTH * CODE_BLOCK_LENGTH)
-    + 2 * (CODE_PADDING + CODE_BORDER) + CODE_CARET_SPACE;
+  const codeBoxWidth = Math.ceil(
+    CODE_FONT_SIZE * fontScale * CODE_GLYPH_WIDTH * CODE_BLOCK_LENGTH
+      + CODE_LETTER_SPACING * CODE_BLOCK_LENGTH,
+  ) + 2 * (CODE_PADDING + CODE_BORDER) + CODE_CARET_SPACE;
   const [blocks, setBlocks] = useState(["", "", ""]);
+  const [focusedBlock, setFocusedBlock] = useState<number | null>(null);
   const inputs = useRef<(ComponentRef<typeof TextInput> | null)[]>([]);
   const code = blocks.join("");
   const codeComplete = blocks.every((block) => block.length === CODE_BLOCK_LENGTH);
@@ -146,32 +150,60 @@ export default function SetupScreen() {
         </View>
       ) : (
         <>
-          <Text accessibilityRole="header" style={styles.title}>Welcome to Tape</Text>
-          <Text style={styles.help}>On a device that has the library, open the library info and choose “Add a device”, then type the code it shows. Both devices must be on the same network.</Text>
-          <View style={styles.codeBlocks}>
-            {blocks.map((block, index) => (
-              <TextInput key={index} ref={(input) => { inputs.current[index] = input; }}
-                accessibilityLabel={`Library code, block ${index + 1} of 3`}
-                placeholder="XXXX" placeholderTextColor={colors.muted}
-                autoCapitalize="characters" autoCorrect={false} spellCheck={false}
-                value={block} onChangeText={(text) => updateBlock(index, text)}
-                onKeyPress={({ nativeEvent }) => {
-                  if (nativeEvent.key !== "Backspace" || block || index === 0) return;
-                  const previous = index - 1;
-                  const shortened = blocks[previous].slice(0, -1);
-                  updateBlock(previous, shortened);
-                  inputs.current[previous]?.focus();
-                  inputs.current[previous]?.setSelection?.(shortened.length, shortened.length);
-                }}
-                returnKeyType={index === 2 ? "go" : "next"} submitBehavior="submit"
-                onSubmitEditing={() => { if (index < 2) inputs.current[index + 1]?.focus(); else join(); }}
-                style={[styles.input, { width: codeBoxWidth }, wrongCode && styles.inputError]} />
-            ))}
+          <View style={styles.header}>
+            <Text accessibilityRole="header" style={styles.title}>Welcome to Tape</Text>
+            <Text style={styles.help}>
+              On a device that already has your library, open{" "}
+              <Text style={styles.emphasis}>{"Library\u00A0Info"}</Text> and choose{" "}
+              <Text style={styles.emphasis}>{"Add\u00A0a\u00A0device"}</Text>, then type the code here. Both devices must be on the{" "}
+              <Text style={styles.emphasis}>{"same\u00A0network"}</Text>.
+            </Text>
           </View>
-          <Text style={styles.codeHelp}>It’s Crockford Base32, a human-friendly Base32 encoding that accepts O as 0 and I or L as 1.</Text>
+          <View style={styles.codeField}>
+            <Text style={styles.codeLabel}>Pairing code</Text>
+            <View style={styles.codeBlocks}>
+              {blocks.map((block, index) => (
+                <Fragment key={index}>
+                  <TextInput ref={(input) => { inputs.current[index] = input; }}
+                    accessibilityLabel={`Library code, block ${index + 1} of 3`}
+                    placeholder="XXXX" placeholderTextColor={colors.faint}
+                    selectionColor={colors.accent}
+                    autoCapitalize="characters" autoCorrect={false} spellCheck={false}
+                    value={block} onChangeText={(text) => updateBlock(index, text)}
+                    onFocus={() => setFocusedBlock(index)}
+                    onBlur={() => setFocusedBlock((current) => (current === index ? null : current))}
+                    onKeyPress={({ nativeEvent }) => {
+                      if (nativeEvent.key !== "Backspace" || block || index === 0) return;
+                      const previous = index - 1;
+                      const shortened = blocks[previous].slice(0, -1);
+                      updateBlock(previous, shortened);
+                      inputs.current[previous]?.focus();
+                      inputs.current[previous]?.setSelection?.(shortened.length, shortened.length);
+                    }}
+                    returnKeyType={index === 2 ? "go" : "next"} submitBehavior="submit"
+                    onSubmitEditing={() => { if (index < 2) inputs.current[index + 1]?.focus(); else join(); }}
+                    style={[
+                      styles.input,
+                      { width: codeBoxWidth },
+                      focusedBlock === index && styles.inputFocused,
+                      wrongCode && styles.inputError,
+                    ]} />
+                  {index < blocks.length - 1 && (
+                    <View
+                      accessible={false}
+                      accessibilityElementsHidden
+                      importantForAccessibility="no-hide-descendants"
+                      style={styles.separator}
+                    />
+                  )}
+                </Fragment>
+              ))}
+            </View>
+            <Text style={styles.codeHelp}>Crockford Base32 — accepts O as 0, I or L as 1.</Text>
+          </View>
           <Pressable accessibilityRole="button" accessibilityLabel="Join library" onPress={join} disabled={!codeComplete}
             accessibilityState={{ disabled: !codeComplete }}
-            style={[styles.button, !codeComplete && styles.disabled]}>
+            style={({ pressed }) => [styles.button, !codeComplete && styles.disabled, pressed && codeComplete && styles.pressed]}>
             <Text style={styles.buttonText}>Join library</Text>
           </Pressable>
         </>
@@ -193,28 +225,38 @@ export default function SetupScreen() {
 }
 const useStyles = makeStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
-  content: { flexGrow: 1, justifyContent: "center", gap: 20, padding: 28 },
+  content: { flexGrow: 1, justifyContent: "center", gap: 24, padding: 28 },
+  header: { gap: 10 },
   title: { color: colors.text, fontSize: 28, fontWeight: "700" },
   help: { color: colors.secondary, fontSize: 16, lineHeight: 24 },
+  emphasis: { color: colors.text, fontWeight: "700" },
   activity: { alignItems: "center", gap: 16 },
   track: { alignSelf: "stretch", backgroundColor: colors.raised, borderRadius: 4, height: 8, overflow: "hidden" },
   fill: { backgroundColor: colors.accent, height: 8 },
-  codeBlocks: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  codeField: { gap: 10 },
+  codeLabel: { color: colors.text, fontSize: 14, fontWeight: "600", textAlign: "center" },
+  codeBlocks: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: 8 },
   input: {
     textAlign: "center",
     color: colors.text,
+    backgroundColor: colors.surface,
     borderWidth: CODE_BORDER,
-    borderColor: colors.muted,
-    borderRadius: 8,
+    borderColor: colors.lineStrong,
+    borderRadius: 10,
     paddingVertical: 14,
     paddingHorizontal: CODE_PADDING,
     fontFamily: Platform.OS === "web" ? "monospace" : fonts.mono,
     fontSize: CODE_FONT_SIZE,
+    fontWeight: "600",
+    letterSpacing: CODE_LETTER_SPACING,
   },
-  codeHelp: { color: colors.secondary, fontSize: 14 },
-  inputError: { borderColor: colors.error },
-  button: { backgroundColor: colors.accent, padding: 16, borderRadius: 8, alignItems: "center" },
+  inputFocused: { borderColor: colors.accent, backgroundColor: colors.raised },
+  separator: { width: 8, height: 2, borderRadius: 1, backgroundColor: colors.faint },
+  codeHelp: { color: colors.muted, fontSize: 13, lineHeight: 18, textAlign: "center" },
+  inputError: { borderColor: colors.error, backgroundColor: colors.errorTint },
+  button: { backgroundColor: colors.accent, padding: 16, borderRadius: 10, alignItems: "center" },
   disabled: { opacity: 0.5 },
+  pressed: { opacity: 0.8 },
   buttonText: { color: colors.onAccent, fontSize: 17, fontWeight: "600" },
   errorBox: {
     flexDirection: "row",
