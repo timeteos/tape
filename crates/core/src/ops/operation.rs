@@ -151,6 +151,14 @@ impl Operation {
             } => return Err(InvalidOperation::EmptyPlay),
             OperationKind::RecordPlayIntent {
                 source: PlaySource::Album(AlbumId(id)) | PlaySource::Artist(ArtistId(id)),
+            }
+            | OperationKind::SetArtistImage {
+                artist: ArtistId(id),
+                ..
+            }
+            | OperationKind::SetArtistBanner {
+                artist: ArtistId(id),
+                ..
             } => {
                 if id.is_empty() {
                     return Err(InvalidOperation::EmptyRequiredText);
@@ -174,8 +182,8 @@ impl Operation {
         Ok(())
     }
 
-    /// Every ordinary text the operation carries (browsing ids on
-    /// `RecordPlayIntent` have their own [`MAX_BROWSING_ID_BYTES`] limit).
+    /// Every ordinary text field. Browsing ids have their own
+    /// [`MAX_BROWSING_ID_BYTES`] limit.
     fn texts(&self) -> impl Iterator<Item = &str> {
         let texts: Vec<&str> = match &self.kind {
             OperationKind::RegisterTrack(track) => [
@@ -217,7 +225,7 @@ impl Operation {
 /// (track metadata, tag descriptions, device names).
 pub const MAX_TEXT_BYTES: usize = 2_048;
 
-/// Longest derived album or artist browsing id carried by `RecordPlayIntent`,
+/// Longest derived album or artist browsing id carried by an operation,
 /// in UTF-8 bytes. Holds `credit || NUL || album` as well as hex-encoded
 /// virtual ids (`unknown-album:` / `unknown-artist-album:`).
 pub const MAX_BROWSING_ID_BYTES: usize = 2 * MAX_TEXT_BYTES + 128;
@@ -268,6 +276,16 @@ pub enum OperationKind {
     /// The user chose to play an album, an artist or a tag.
     RecordPlayIntent {
         source: PlaySource,
+    },
+    /// Default artist photo (shown in lists and as fallback in the artist view).
+    SetArtistImage {
+        artist: ArtistId,
+        image: Option<Cover>,
+    },
+    /// Optional larger header photo for the artist view.
+    SetArtistBanner {
+        artist: ArtistId,
+        image: Option<Cover>,
     },
     /// The tag id is this operation's id.
     RegisterTag {
@@ -366,7 +384,7 @@ impl TagValue {
     }
 }
 
-/// Cover artwork attached to a track: its image blob and byte size.
+/// Artwork stored in the library: its image blob and byte size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cover {
     pub blob: BlobId,

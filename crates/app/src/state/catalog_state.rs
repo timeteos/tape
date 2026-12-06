@@ -143,6 +143,10 @@ impl CatalogState {
         self.library.shown == Shown::Home
     }
 
+    pub(crate) fn shows_tracks(&self) -> bool {
+        matches!(self.library.shown, Shown::Tracks { .. })
+    }
+
     /// Show a base view, restoring a listing's last window when `(shown, local_only)`
     /// still matches.
     pub(crate) fn show(&mut self, shown: Shown, local_only: bool) {

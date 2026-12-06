@@ -240,7 +240,10 @@ impl Catalog {
     /// The names of the other members that reported having at least one of
     /// the files `to_download` counts: where a download can come from. A
     /// report, not a promise (ADR 0001, `AcquiredFile`).
-    pub async fn download_sources(&self, filter: &TrackFilter) -> Result<Vec<String>, CatalogError> {
+    pub async fn download_sources(
+        &self,
+        filter: &TrackFilter,
+    ) -> Result<Vec<String>, CatalogError> {
         let blobs = query_sql::tracks_where(
             &format!("SELECT tracks.blob_id FROM tracks {WITH_DOWNLOADING}"),
             filter,
@@ -431,14 +434,16 @@ impl Catalog {
             .collect())
     }
 
-    /// Every cover a track or tag refers to, each once, including disc covers.
+    /// Every cover or photo a track, tag or artist refers to, each once, including disc covers.
     pub async fn covers(&self) -> Result<Vec<NeededFile>, CatalogError> {
         let mut rows = self
             .inner
             .readers
             .query(
                 "SELECT blob, MAX(size) FROM (SELECT cover_blob_id AS blob, cover_size AS size FROM tracks \
-                 UNION ALL SELECT image_blob_id AS blob, image_size AS size FROM tags) \
+                 UNION ALL SELECT image_blob_id AS blob, image_size AS size FROM tags \
+                 UNION ALL SELECT image_blob_id AS blob, image_size AS size FROM artist_images \
+                 UNION ALL SELECT banner_blob_id AS blob, banner_size AS size FROM artist_images) \
                  WHERE blob IS NOT NULL AND size IS NOT NULL GROUP BY blob",
                 (),
             )
@@ -463,6 +468,16 @@ impl Catalog {
         let mut titles = HashMap::new();
         for (table, column, title) in [
             ("tags", "image_blob_id", "display_name"),
+            (
+                "artist_images JOIN artists ON artist_images.artist_id = artists.id",
+                "image_blob_id",
+                "name",
+            ),
+            (
+                "artist_images JOIN artists ON artist_images.artist_id = artists.id",
+                "banner_blob_id",
+                "name",
+            ),
             ("tracks", "blob_id", "title"),
             ("tracks", "cover_blob_id", "COALESCE(album, title)"),
         ] {
@@ -487,7 +502,7 @@ impl Catalog {
         Ok(titles)
     }
 
-    /// Of these blobs, those a live track or tag uses as audio or artwork.
+    /// Of these blobs, those a track, tag or artist uses as audio or artwork.
     pub async fn used_among(&self, blobs: &[BlobId]) -> Result<HashSet<BlobId>, CatalogError> {
         let mut used = HashSet::new();
         for chunk in blobs.chunks(400) {
@@ -495,10 +510,14 @@ impl Catalog {
             let sql = format!(
                 "SELECT blob_id FROM tracks WHERE blob_id IN ({placeholders}) \
                  UNION SELECT cover_blob_id FROM tracks WHERE cover_blob_id IN ({placeholders}) \
-                 UNION SELECT image_blob_id FROM tags WHERE image_blob_id IN ({placeholders})"
+                 UNION SELECT image_blob_id FROM tags WHERE image_blob_id IN ({placeholders}) \
+                 UNION SELECT image_blob_id FROM artist_images WHERE image_blob_id IN ({placeholders}) \
+                 UNION SELECT banner_blob_id FROM artist_images WHERE banner_blob_id IN ({placeholders})"
             );
             let ids: Vec<String> = chunk
                 .iter()
+                .chain(chunk.iter())
+                .chain(chunk.iter())
                 .chain(chunk.iter())
                 .chain(chunk.iter())
                 .map(|blob| blob.to_text())

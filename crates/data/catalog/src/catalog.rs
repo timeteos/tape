@@ -16,8 +16,8 @@ use turso::{Builder, Connection, params, params_from_iter};
 
 use crate::readers::{BUSY_TIMEOUT, BulkRecovery, Readers, wait_for_bulk_recovery};
 use crate::types::{
-    CatalogConfig, CatalogTrackRow, Device, FoundAlbum, FoundArtist, FoundTrack, LibraryInfo,
-    ListingTotals, SearchItem, SearchResult, SortValue, Tag, Track,
+    ArtistImages, CatalogConfig, CatalogTrackRow, Device, FoundAlbum, FoundArtist, FoundTrack,
+    LibraryInfo, ListingTotals, SearchItem, SearchResult, SortValue, Tag, Track,
 };
 use crate::util::{
     append_limit_offset, create_parent_dir, i64_to_u32, invalid_id, now_ms, option_blob, option_id,
@@ -133,6 +133,7 @@ impl Catalog {
         }
         let bulk_recovery: BulkRecovery = Arc::new(std::sync::Mutex::new(None));
         let (connection, readers, models) = connect(&db_path, Arc::clone(&bulk_recovery)).await?;
+        schema::migrate(&connection, &models).await?;
         schema::validate(&connection, &models).await?;
         schema::create_local_tables(&connection).await?;
         // An interrupted join may have committed pages before building the
@@ -352,6 +353,22 @@ impl Catalog {
         &self,
         edits: Vec<crate::TrackEdit>,
     ) -> Result<crate::EditResult, CatalogError> {
+        self.edit_track_patch(edits, None).await
+    }
+
+    pub async fn rename_artist(
+        &self,
+        old_name: String,
+        edits: Vec<crate::TrackEdit>,
+    ) -> Result<crate::EditResult, CatalogError> {
+        self.edit_track_patch(edits, Some(old_name)).await
+    }
+
+    async fn edit_track_patch(
+        &self,
+        edits: Vec<crate::TrackEdit>,
+        artist_name: Option<String>,
+    ) -> Result<crate::EditResult, CatalogError> {
         let mut seen = HashSet::new();
         for edit in &edits {
             if !seen.insert((edit.track.clone(), edit.field)) {
@@ -410,6 +427,20 @@ impl Catalog {
         if !result.conflicts.is_empty() {
             return Ok(result);
         }
+        let renamed_artist = artist_name.as_ref().and_then(|old_name| {
+            edits
+                .iter()
+                .find_map(|edit| match (&edit.before, &edit.after) {
+                    (
+                        Some(TrackValue::Artist(before) | TrackValue::AlbumArtist(before)),
+                        Some(TrackValue::Artist(after) | TrackValue::AlbumArtist(after)),
+                    ) if before == old_name && after != before => Some((
+                        ArtistId(format!("artist:{before}")),
+                        ArtistId(format!("artist:{after}")),
+                    )),
+                    _ => None,
+                })
+        });
         let mut kinds = Vec::new();
         for edit in edits {
             if edit.before == edit.after {
@@ -426,7 +457,7 @@ impl Catalog {
         }
         result.written = kinds.len();
         if !kinds.is_empty() {
-            self.write_locked(&mut author, Timestamp(now_ms()), kinds)
+            self.write_with_artist_rename(&mut author, Timestamp(now_ms()), kinds, renamed_artist)
                 .await?;
         }
         Ok(result)
@@ -454,6 +485,17 @@ impl Catalog {
         wall: Timestamp,
         kinds: Vec<OperationKind>,
     ) -> Result<Vec<Operation>, CatalogError> {
+        self.write_with_artist_rename(author, wall, kinds, None)
+            .await
+    }
+
+    async fn write_with_artist_rename(
+        &self,
+        author: &mut Author,
+        wall: Timestamp,
+        kinds: Vec<OperationKind>,
+        rename: Option<(ArtistId, ArtistId)>,
+    ) -> Result<Vec<Operation>, CatalogError> {
         let mut next = author.clone();
         let tx = self.inner.connection.unchecked_transaction().await?;
         let mut album_years = (!schema::is_bulk(&tx).await?).then(HashSet::new);
@@ -461,6 +503,12 @@ impl Catalog {
         for kind in kinds {
             self.write_one(&tx, &mut next, wall, kind, &mut written, &mut album_years)
                 .await?;
+        }
+        if let Some((source, destination)) = rename {
+            for kind in renamed_artist_image(&tx, source, destination).await? {
+                self.write_one(&tx, &mut next, wall, kind, &mut written, &mut album_years)
+                    .await?;
+            }
         }
         if let Some(albums) = album_years {
             projection::refresh_album_years(&tx, albums).await?;
@@ -1110,22 +1158,8 @@ impl Catalog {
 
     // ---- Reading ----------------------------------------------------------
 
-    /// Read matching tracks without aggregating `listen_count` (left at `0`).
-    /// Use [`Catalog::tracks_with_listens`] when listen counts are needed.
     pub async fn tracks(&self, query: TrackQuery) -> Result<Vec<Track>, CatalogError> {
-        self.read_tracks(query, false).await
-    }
-
-    pub async fn tracks_with_listens(&self, query: TrackQuery) -> Result<Vec<Track>, CatalogError> {
-        self.read_tracks(query, true).await
-    }
-
-    async fn read_tracks(
-        &self,
-        query: TrackQuery,
-        listens: bool,
-    ) -> Result<Vec<Track>, CatalogError> {
-        let query = query_sql::tracks_query(query, listens)?;
+        let query = query_sql::tracks_query(query)?;
         let connection = self.inner.readers.lease().await?;
         let mut rows = connection
             .query(&query.sql, params_from_iter(query.params))
@@ -1178,7 +1212,7 @@ impl Catalog {
         let query = TrackQuery::new()
             .filter(TrackFilter::id(id.clone()))
             .limit(1);
-        Ok(self.tracks_with_listens(query).await?.into_iter().next())
+        Ok(self.tracks(query).await?.into_iter().next())
     }
 
     /// Stream one consistent ordered query result without collecting its IDs.
@@ -1252,6 +1286,7 @@ impl Catalog {
                 track_number: row.get::<Option<i64>>(11)?.map(|value| value as u32),
                 disc_number: row.get::<Option<i64>>(12)?.map(|value| value as u32),
                 year: row.get::<Option<i64>>(13)?.map(|value| value as u32),
+                listen_count: row.get::<i64>(14)?.max(0) as u64,
             });
         }
         drop(rows);
@@ -1862,6 +1897,58 @@ impl Catalog {
         Ok(groups)
     }
 
+    /// Explicit photos keyed by the same derived id as the artists view.
+    pub async fn artist_images_by_ids(
+        &self,
+        ids: &[ArtistId],
+    ) -> Result<HashMap<ArtistId, ArtistImages>, CatalogError> {
+        let mut images = HashMap::new();
+        for chunk in ids.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT artist_id, image_blob_id, banner_blob_id FROM artist_images
+                WHERE (image_blob_id IS NOT NULL OR banner_blob_id IS NOT NULL)
+                  AND artist_id IN ({placeholders})"
+            );
+            let keys: Vec<String> = chunk.iter().map(|id| id.0.clone()).collect();
+            let mut rows = self
+                .inner
+                .readers
+                .query(&sql, params_from_iter(keys))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let image = option_blob(row.get(1)?)?;
+                let banner = option_blob(row.get(2)?)?;
+                images.insert(ArtistId(row.get(0)?), ArtistImages { image, banner });
+            }
+        }
+        Ok(images)
+    }
+
+    /// Named artists that do not yet have a default photo, in browsing order.
+    pub async fn artists_missing_image(&self) -> Result<Vec<Artist>, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                "SELECT artists.id, artists.name, artists.sort_name FROM artists \
+                 LEFT JOIN artist_images ON artist_images.artist_id = artists.id \
+                 WHERE artists.id != ?1 AND artist_images.image_blob_id IS NULL \
+                 ORDER BY artists.sort_name ASC, artists.id ASC",
+                [crate::grouping::UNKNOWN_ARTIST_ID],
+            )
+            .await?;
+        let mut artists = Vec::new();
+        while let Some(row) = rows.next().await? {
+            artists.push(Artist {
+                id: ArtistId(row.get(0)?),
+                name: row.get(1)?,
+                sort_name: row.get(2)?,
+            });
+        }
+        Ok(artists)
+    }
+
     /// The most recent cover for each artist, looking up track and album credits
     /// through their respective indexes.
     pub async fn artist_covers_by_ids(
@@ -2371,6 +2458,101 @@ async fn local_device(connection: &Connection) -> Result<DeviceId, CatalogError>
     Ok(log::device_from_sql(row.get(0)?))
 }
 
+/// Keep the destination's photos on a merge. A credit added since the
+/// rename form opened still belongs to the source artist and keeps its photos.
+async fn renamed_artist_image(
+    connection: &Connection,
+    source: ArtistId,
+    destination: ArtistId,
+) -> Result<Vec<OperationKind>, CatalogError> {
+    let mut rows = connection
+        .query(
+            "SELECT image_blob_id, image_size, banner_blob_id, banner_size FROM artist_images
+             WHERE artist_id = ?1
+               AND (image_blob_id IS NOT NULL OR banner_blob_id IS NOT NULL)",
+            [source.0.as_str()],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(Vec::new());
+    };
+    let source_image = match (row.get::<Option<String>>(0)?, row.get::<Option<i64>>(1)?) {
+        (Some(blob), Some(size)) => Some(ops::Cover {
+            blob: BlobId::parse_text(&blob).map_err(invalid_id)?,
+            size: size as u64,
+        }),
+        _ => None,
+    };
+    let source_banner = match (row.get::<Option<String>>(2)?, row.get::<Option<i64>>(3)?) {
+        (Some(blob), Some(size)) => Some(ops::Cover {
+            blob: BlobId::parse_text(&blob).map_err(invalid_id)?,
+            size: size as u64,
+        }),
+        _ => None,
+    };
+    drop(rows);
+
+    let mut dest_rows = connection
+        .query(
+            "SELECT image_blob_id, banner_blob_id FROM artist_images WHERE artist_id = ?1",
+            [destination.0.as_str()],
+        )
+        .await?;
+    let (dest_has_image, dest_has_banner) = match dest_rows.next().await? {
+        Some(row) => (
+            row.get::<Option<String>>(0)?.is_some(),
+            row.get::<Option<String>>(1)?.is_some(),
+        ),
+        None => (false, false),
+    };
+    drop(dest_rows);
+
+    let clear_source = !artist_has_credits(connection, &source).await?;
+    let mut kinds = Vec::new();
+    if let Some(image) = source_image {
+        if !dest_has_image {
+            kinds.push(OperationKind::SetArtistImage {
+                artist: destination.clone(),
+                image: Some(image),
+            });
+        }
+        if clear_source {
+            kinds.push(OperationKind::SetArtistImage {
+                artist: source.clone(),
+                image: None,
+            });
+        }
+    }
+    if let Some(banner) = source_banner {
+        if !dest_has_banner {
+            kinds.push(OperationKind::SetArtistBanner {
+                artist: destination,
+                image: Some(banner),
+            });
+        }
+        if clear_source {
+            kinds.push(OperationKind::SetArtistBanner {
+                artist: source,
+                image: None,
+            });
+        }
+    }
+    Ok(kinds)
+}
+
+async fn artist_has_credits(
+    connection: &Connection,
+    artist: &ArtistId,
+) -> Result<bool, CatalogError> {
+    let mut rows = connection
+        .query(
+            "SELECT 1 FROM tracks WHERE artist_id = ?1 OR album_artist_id = ?1 LIMIT 1",
+            [artist.0.as_str()],
+        )
+        .await?;
+    Ok(rows.next().await?.is_some())
+}
+
 /// A local user action may only target a live track, tag or device.
 async fn check_live_targets(
     connection: &Connection,
@@ -2389,6 +2571,18 @@ async fn check_live_targets(
             return Err(CatalogError::NotFound(format!("device {device}")));
         }
     }
+    if let OperationKind::SetArtistImage {
+        artist,
+        image: Some(_),
+    }
+    | OperationKind::SetArtistBanner {
+        artist,
+        image: Some(_),
+    } = &operation.kind
+        && !artist_has_credits(connection, artist).await?
+    {
+        return Err(CatalogError::NotFound(format!("artist {}", artist.0)));
+    }
     let (track, tag) = match &operation.kind {
         OperationKind::SetTrackField { track, .. }
         | OperationKind::ClearTrackField { track, .. }
@@ -2405,6 +2599,8 @@ async fn check_live_targets(
             source: PlaySource::Tag(tag),
         } => (None, Some(*tag)),
         OperationKind::RecordPlayIntent { .. }
+        | OperationKind::SetArtistImage { .. }
+        | OperationKind::SetArtistBanner { .. }
         | OperationKind::Observed { .. }
         | OperationKind::RegisterTrack(_)
         | OperationKind::RegisterTag { .. }

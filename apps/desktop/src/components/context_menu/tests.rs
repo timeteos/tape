@@ -215,7 +215,7 @@ fn the_menu_of_one_artist_renames_it_unless_it_is_the_unknown_artist() {
     assert!(entries.contains(&Entry::item(
         "Rename artist…",
         true,
-        MenuAction::RenameArtist("Air".to_owned()),
+        MenuAction::RenameArtist(ArtistId("artist:Air".to_owned()), "Air".to_owned()),
     )));
     let unknown = collection_entries(&menu("unknown-artist", "Unknown artist"), true, true);
     assert!(!lines(&unknown).contains(&"Rename artist…".to_owned()));

@@ -43,8 +43,30 @@ fn full_header_shrinks_text_in_proportion_to_the_original_flex_bases() {
     assert_width(layout.text[2], artist, 92. + title + album);
     assert_width(layout.text[3], 96., 740.);
     assert_width(layout.text[4], 44., 844.);
+    assert!(layout.text[5].is_none());
     assert_width(Some(layout.tags), 28., 896.);
-    assert_width(layout.text[5], 80., 932.);
+    assert_width(layout.text[6], 80., 932.);
+}
+
+#[test]
+fn enabling_listens_column_places_it_between_number_and_tags() {
+    let columns = TrackColumns {
+        listens: true,
+        ..TrackColumns::default()
+    };
+    let layout = TrackColumnLayout::compute(px(1024.), columns, px(80.));
+    // 1000 inside padding, minus 384 fixed pixels and 64 for gaps = 552 flex.
+    let title = 552. * 38. / 90.;
+    let album = 552. * 28. / 90.;
+    let artist = 552. * 24. / 90.;
+    assert_width(layout.text[0], title, 76.);
+    assert_width(layout.text[1], album, 84. + title);
+    assert_width(layout.text[2], artist, 92. + title + album);
+    assert_width(layout.text[3], 96., 652.);
+    assert_width(layout.text[4], 44., 756.);
+    assert_width(layout.text[5], 80., 808.);
+    assert_width(Some(layout.tags), 28., 896.);
+    assert_width(layout.text[6], 80., 932.);
 }
 
 #[test]
@@ -54,6 +76,7 @@ fn removing_columns_removes_their_width_and_gap() {
         artist: true,
         year: false,
         number: false,
+        listens: false,
         duration: false,
     };
     let layout = TrackColumnLayout::compute(px(1024.), columns, px(80.));
@@ -62,7 +85,7 @@ fn removing_columns_removes_their_width_and_gap() {
     assert_width(layout.text[0], 516., 76.);
     assert_width(layout.text[2], 376., 600.);
     assert_width(Some(layout.tags), 28., 984.);
-    for i in [1, 3, 4, 5] {
+    for i in [1, 3, 4, 5, 6] {
         assert!(layout.text[i].is_none());
     }
 }
@@ -75,6 +98,7 @@ fn narrow_rows_keep_fixed_cells_and_clamp_flex_widths_to_zero() {
     assert_width(layout.text[2], 0., 92.);
     assert_width(layout.text[3], 96., 100.);
     assert_width(layout.text[4], 44., 204.);
+    assert!(layout.text[5].is_none());
     assert_width(Some(layout.tags), 28., 256.);
-    assert_width(layout.text[5], 80., 292.);
+    assert_width(layout.text[6], 80., 292.);
 }

@@ -11,6 +11,7 @@ use super::{
 };
 use crate::Dismiss;
 use crate::components::confirmation::Confirmation;
+use crate::components::cover_search::ArtistImageFill;
 use crate::components::cover_viewer::CoverViewer;
 use crate::components::library_care::LibraryCare;
 use crate::components::metadata_editor::{EditorOrigin, MetadataEditor};
@@ -34,6 +35,7 @@ pub(crate) enum Overlay {
     NoSpace(DownloadPlan),
     Care(LibraryCare),
     Editor(MetadataEditor),
+    ArtistImageFill(ArtistImageFill),
     TagPicker(TagPicker),
     TrackMenu(TrackContextMenuContext),
     CollectionMenu(CollectionContextMenu),
@@ -91,6 +93,7 @@ impl Overlay {
     fn opens_over(&self) -> bool {
         self.is_menu()
             || matches!(self, Self::ConfirmFilesDir(_))
+            || matches!(self, Self::ArtistImageFill(fill) if fill.from_care)
             || matches!(self, Self::Editor(editor) if matches!(editor.origin, EditorOrigin::CareYear(_)))
     }
 }
@@ -149,6 +152,7 @@ accessors! { mut
     confirm_mut: Confirm(Confirmation);
     care_mut: Care(LibraryCare);
     editor_mut: Editor(MetadataEditor);
+    artist_image_fill_mut: ArtistImageFill(ArtistImageFill);
     track_menu_mut: TrackMenu(TrackContextMenuContext);
     output_menu_mut: OutputMenu(OutputMenu);
     cover_viewer_mut: Cover(CoverViewer);
@@ -270,6 +274,7 @@ impl TapeRoot {
             Overlay::NoSpace(plan) => self.render_no_space_modal(plan.clone(), cx),
             Overlay::Care(care) => self.render_library_care(care, cx),
             Overlay::Editor(editor) => self.render_metadata_editor(editor, cx),
+            Overlay::ArtistImageFill(fill) => self.render_artist_image_fill(fill, cx),
             Overlay::TagPicker(menu) => self.render_tag_picker_overlay(menu, cx),
             Overlay::TrackMenu(menu) => self.render_track_context_menu_overlay(menu, cx),
             Overlay::CollectionMenu(menu) => self.render_collection_context_menu_overlay(menu, cx),

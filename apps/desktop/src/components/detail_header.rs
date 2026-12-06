@@ -1,5 +1,5 @@
 //! The header of an album or an artist: an image beside the text, the
-//! actions under it. Both details draw it; an artist's image comes later.
+//! actions under it.
 
 use std::path::PathBuf;
 

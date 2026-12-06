@@ -88,6 +88,7 @@ pub enum TrackSort {
     Artist,
     Duration,
     TrackNumber,
+    Listens,
 }
 
 impl TrackSort {

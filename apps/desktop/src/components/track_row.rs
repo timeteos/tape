@@ -112,7 +112,7 @@ pub(crate) struct ScrubTrackRowElement {
 }
 
 pub(crate) struct ScrubRowPaint {
-    cells: [Option<TextCell>; 6],
+    cells: [Option<TextCell>; 7],
     artwork_bounds: Bounds<Pixels>,
     artwork: Option<AnyElement>,
     indicator: AnyElement,
@@ -301,7 +301,7 @@ struct TextCell {
 
 pub(crate) struct RowPaint {
     hitbox: Hitbox,
-    cells: [Option<TextCell>; 6],
+    cells: [Option<TextCell>; 7],
     artwork_bounds: Bounds<Pixels>,
     artwork: Option<AnyElement>,
     status_bounds: Bounds<Pixels>,
@@ -631,7 +631,7 @@ fn shape_cells(
     row: Bounds<Pixels>,
     styles: &RowTextStyles,
     window: &Window,
-) -> [Option<TextCell>; 6] {
+) -> [Option<TextCell>; 7] {
     let t = theme();
     let main_color = if matches!(track.file, TrackFile::Local(_)) {
         styles.sans.color
@@ -647,6 +647,7 @@ fn shape_cells(
             2 => track.artist.as_str(),
             3 => format_number(&mut buffer, format_args!("{}", track.year?)),
             4 => format_number(&mut buffer, format_args!("{}", track.track_number?)),
+            5 => format_number(&mut buffer, format_args!("{}", track.listen_count)),
             _ => match track.duration_ms {
                 Some(duration) => {
                     let (minutes, seconds) = duration_parts(duration / 1_000);
@@ -663,7 +664,7 @@ fn shape_cells(
         } else {
             &styles.mono
         };
-        let color = if matches!(index, 3 | 4) {
+        let color = if matches!(index, 3 | 4 | 5) {
             t.text_muted.into()
         } else {
             main_color

@@ -11,21 +11,16 @@ pub struct SqlQuery {
     pub params: Vec<Value>,
 }
 
-pub fn tracks_query(query: TrackQuery, listens: bool) -> Result<SqlQuery, CatalogError> {
+pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
     let mut builder = SqlBuilder::new();
     let from = tracks_from(&query.filter, &query.sort, &mut builder)?;
-    let listen_count = if listens {
-        "(SELECT COALESCE(SUM(listens), 0) FROM plays WHERE plays.track_id = tracks.id)"
-    } else {
-        "0"
-    };
     let mut sql = format!(
         r#"
         SELECT tracks.id, tracks.blob_id, tracks.size, tracks.duration_seconds, tracks.title,
                tracks.artist_id, tracks.artist, tracks.album_id, tracks.album, tracks.album_artist,
                tracks.track_number, tracks.disc_number, tracks.year,
                tracks.cover_blob_id, tracks.cover_size,
-               {listen_count},
+               tracks.listens,
                tracks.artist_sort_name, tracks.album_artist_sort_name
         FROM {from}
         "#,
@@ -74,7 +69,8 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
             tracks.duration_seconds,
             tracks.track_number,
             tracks.disc_number,
-            {year_column}
+            {year_column},
+            tracks.listens
         FROM {from}
         "#,
         artist_label = crate::grouping::artist_label("tracks.artist"),
@@ -257,6 +253,10 @@ fn seconds(value: i64) -> SortValue {
     SortValue::Seconds(value.max(0) as u32)
 }
 
+fn count(value: i64) -> SortValue {
+    SortValue::Count(value.max(0) as u64)
+}
+
 /// A text key's columns hold text: a number there is shown as written.
 fn text(value: i64) -> SortValue {
     SortValue::Text(value.to_string())
@@ -281,6 +281,7 @@ pub fn track_rail_query(
             TrackSort::Year => ("tracks.year", year),
             TrackSort::AlbumYear => ("tracks.album_year", year),
             TrackSort::Duration => ("tracks.duration_seconds", seconds),
+            TrackSort::Listens => ("tracks.listens", count),
             TrackSort::TrackNumber | TrackSort::TagOrder => ("NULL", text),
         };
     let order = track_order_fields(sort);
@@ -548,6 +549,7 @@ fn track_order_fields(sort: &[TrackSortOrder]) -> String {
             TrackSort::AlbumYear => fields.push(format!("tracks.album_year {direction}")),
             TrackSort::Artist => fields.push(format!("tracks.artist_sort {direction}")),
             TrackSort::Duration => fields.push(format!("tracks.duration_seconds {direction}")),
+            TrackSort::Listens => fields.push(format!("tracks.listens {direction}")),
             TrackSort::TrackNumber => {
                 // Keep distinct albums that share a title contiguous before
                 // ordering by disc and track number.

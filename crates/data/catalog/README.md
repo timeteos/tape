@@ -49,7 +49,8 @@ blobs, each once with its size, a download would fetch (`audio_to_download`).
 | `operations` | the log, in local appending order (a causal order); each operation in the binary encoding of `tape_core::ops::wire` |
 | `observed` | each author's latest `Observed` clock, needed by untags |
 | `library_info` | the library's id and name |
-| `tracks`, `tags` | current values, each editable field with its version (`*_v`, 16 bytes, compared as bytes); a deleted track or tag has no row; `tracks.availability` (`local` or `remote`, not replicated) says whether this device reported having the track's file |
+| `tracks`, `tags` | current values, each editable field with its version (`*_v`, 16 bytes, compared as bytes); a deleted track or tag has no row; `tracks.availability` (`local` or `remote`, not replicated) says whether this device reported having the track's file; `tracks.listens` projects the track's total listen count from `RecordPlay` operations (indexed by `idx_tracks_listens`) |
+| `artist_images` | last-writer-wins default portrait (`image_*`) and optional header banner (`banner_*`) blobs per derived `artist_id` |
 | `track_tag_associations` | per (track, tag, device), that device's latest addition; `track_tags` is a view over it |
 | `track_tag_positions` | last-writer-wins position per (tag, track), retained while untagged; indexed by (tag, position, track) |
 | `devices` | every membership ever added: device id, key, name; `removed` ones never come back (the device may be paired again under a new id); `local` marks this copy's own |
@@ -90,7 +91,7 @@ search results, playback filters, file totals and artwork lookups use the stored
 identities; queries do not reconstruct keys or union in missing-name groups.
 Album IDs are required throughout the catalog API. Group views supply missing-name
 display labels; the raw track metadata stays unchanged.
-Schema changes require recreating libraries; no migrations are supported.
+Catalogs on schema 29, 30, or 31 are upgraded in place to schema 32 when opened (creating or extending `artist_images` and its indexes, adding and backfilling `tracks.listens` from `plays`, and creating `idx_tracks_listens`); older schemas still require recreating libraries.
 
 ## Tests
 

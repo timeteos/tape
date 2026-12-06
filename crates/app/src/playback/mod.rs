@@ -746,6 +746,7 @@ async fn track_rows_for_queue(
                     artwork_path: None,
                     cover_path: None,
                     duration_ms: None,
+                    listen_count: 0,
                     blob: None,
                     file: crate::FileStatus::Missing,
                     reported_on: Vec::new(),
@@ -777,6 +778,7 @@ async fn track_rows_for_queue(
                 artwork_path,
                 cover_path,
                 duration_ms: Some(duration_ms(track.duration_seconds)),
+                listen_count: track.listen_count,
                 blob: Some(track.blob_id),
                 file,
                 // The tape holds tracks that are here: nothing to report.

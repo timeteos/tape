@@ -149,6 +149,7 @@ export default function CatalogPage({
       ...(loose.length > 0 ? [{ kind: "loose" } as const] : []),
       ...loose.map((track): Item => ({ kind: "track", track })),
     ];
+    artworkPath = page.artworkPath;
     title = page.artist.artistName || title;
     files = page.artist.files;
     subtitle = [plural(page.artist.albumCount, "album"), plural(page.artist.files.tracks, "track")].join(" · ");
@@ -159,7 +160,13 @@ export default function CatalogPage({
   // What the Add music sheet marks of the whole page.
   const pagePick: PickItem = route.kind === "album"
     ? { kind: "album", id: route.id, title, subtitle: lead ?? "", artworkPath, artistId: artistId ?? null }
-    : { kind: "artist", id: route.id, title, subtitle, artworkPath: null };
+    : {
+        kind: "artist",
+        id: route.id,
+        title,
+        subtitle,
+        artworkPath: page?.kind === "artist" ? page.artist.artworkPath : null,
+      };
 
   return (
     <View style={styles.screen}>
@@ -203,6 +210,12 @@ export default function CatalogPage({
               <View style={styles.top}>
                 {route.kind === "album" ? (
                   <Artwork path={artworkPath} size={Math.round(width * COVER_SHARE)} />
+                ) : artworkPath != null ? (
+                  <ArtistBanner
+                    path={artworkPath}
+                    width={width - 2 * GUTTER}
+                    height={Math.round((width - 2 * GUTTER) * 9 / 16)}
+                  />
                 ) : null}
                 <View style={styles.facts}>
                   {lead && leadId != null ? (
@@ -288,6 +301,18 @@ function Artwork({ path, size }: { path: string | null; size: number }) {
     <Image source={{ uri: imageUri(path) }} transition={120} style={[styles.artwork, box]} />
   ) : (
     <View style={[styles.artwork, box]} />
+  );
+}
+
+function ArtistBanner({ path, width, height }: { path: string; width: number; height: number }) {
+  const styles = useStyles();
+  return (
+    <Image
+      source={{ uri: imageUri(path) }}
+      contentFit="cover"
+      transition={120}
+      style={[styles.artistBanner, { width, height }]}
+    />
   );
 }
 
@@ -383,6 +408,7 @@ const useStyles = makeStyles((colors) => ({
   empty: { textAlign: "center", padding: 24 },
   error: { color: colors.error, fontSize: 13 },
   artwork: { backgroundColor: colors.raised, borderRadius: 8 },
+  artistBanner: { backgroundColor: colors.raised, borderRadius: 12 },
   // The Library's album grid, without its rail.
   albumLine: { flexDirection: "row", gap: GRID_GAP, paddingHorizontal: GRID_GUTTER, paddingTop: GRID_ROW_GAP },
   sectionTitle: { color: colors.muted, fontSize: 13, fontWeight: "600", paddingHorizontal: 16, paddingTop: 16, paddingBottom: 4 },

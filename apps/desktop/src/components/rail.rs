@@ -474,6 +474,7 @@ fn tick_label(value: &SortValue) -> String {
             format!("{}:{}", seconds / 3_600, format_seconds(seconds % 3_600))
         }
         SortValue::Seconds(seconds) => format_seconds(u64::from(*seconds)),
+        SortValue::Count(count) => count.to_string(),
     }
 }
 

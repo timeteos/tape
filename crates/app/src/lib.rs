@@ -15,13 +15,14 @@ mod navigation;
 mod notifications;
 #[cfg(feature = "online-lookup")]
 pub use metadata::{
-    AlbumYearCandidate, COVER_SOURCES, CoverCandidate, CoverSearchEvent, CoverSearchSummary,
-    CoverSource, ReleaseTrack, ReleaseTracklist, TrackOrderAssignment, TrackOrderCandidate,
-    TrackOrderResolution, match_release_tracklist, resolve_tracklist_candidates,
+    ARTIST_IMAGE_SOURCES, AlbumYearCandidate, ArtistImageFillEvent, ArtistImageFillSummary,
+    COVER_SOURCES, CoverCandidate, CoverSearchEvent, CoverSearchSummary, CoverSource, ReleaseTrack,
+    ReleaseTracklist, TrackOrderAssignment, TrackOrderCandidate, TrackOrderResolution,
+    match_release_tracklist, resolve_tracklist_candidates,
 };
 pub use metadata::{
-    CareReport, CoverDetails, EditResult, Finding, FindingKind, Fix, FixInput, MIN_COVER_SIDE,
-    Track, TrackDetails, TrackEdit, TrackField, TrackValue,
+    ArtistImageDetails, CareReport, CoverDetails, EditResult, Finding, FindingKind, Fix, FixInput,
+    MIN_COVER_SIDE, Track, TrackDetails, TrackEdit, TrackField, TrackValue,
 };
 mod playback;
 mod projection;
@@ -36,9 +37,9 @@ mod version;
 mod view_models;
 
 pub use commands::{
-    AppCommand, CatalogCommand, DeviceCommand, DownloadScope, FileCommand, GroupBy, ImportCommand,
-    NewTagContent, NotificationCommand, OnboardingCommand, Order, Page, PlaybackCommand,
-    QueueSource, RequestType, TagCommand, TagSelection,
+    AppCommand, ArtistImageSlot, CatalogCommand, DeviceCommand, DownloadScope, FileCommand,
+    GroupBy, ImportCommand, NewTagContent, NotificationCommand, OnboardingCommand, Order, Page,
+    PlaybackCommand, QueueSource, RequestType, TagCommand, TagSelection,
 };
 pub use devices::replication::CatalogLog;
 pub use error::{AppError, AppResult, ErrorNotice};

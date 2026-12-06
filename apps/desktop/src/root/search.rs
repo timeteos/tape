@@ -249,6 +249,7 @@ mod tests {
         let hit = SearchResultViewModel::Artist(SearchArtistViewModel {
             id: "artist:Radiohead".into(),
             name: "Radiohead".into(),
+            artwork_path: None,
         });
         let cached = SearchPaletteViewModel {
             query: "radio".into(),

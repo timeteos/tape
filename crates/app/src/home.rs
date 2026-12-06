@@ -137,13 +137,24 @@ async fn played_artists(
 ) -> AppResult<HashMap<ArtistId, PlayedArtistViewModel>> {
     let artists = library.catalog.artists_by_ids(ids).await?;
     let covers = library.catalog.artist_covers_by_ids(ids).await?;
-    let local = library.local_files(covers.values()).await?;
+    let images = library.catalog.artist_images_by_ids(ids).await?;
+    let local = library
+        .local_files(
+            images
+                .values()
+                .flat_map(|imgs| imgs.image.iter().chain(imgs.banner.iter()))
+                .chain(covers.values()),
+        )
+        .await?;
     let files = library.catalog.artist_files(ids).await?;
     let mut artwork = library.artwork_lookup(ALBUM_ARTWORK_EDGE_PX);
     Ok(artists
         .into_iter()
         .map(|(id, artist)| {
-            let cover = covers.get(&id);
+            let cover = images
+                .get(&id)
+                .and_then(|imgs| imgs.image.as_ref().or(imgs.banner.as_ref()))
+                .or_else(|| covers.get(&id));
             let view = PlayedArtistViewModel {
                 files: files.get(&id).copied().unwrap_or_default(),
                 artwork_path: artwork.path(cover, local.path(cover)),

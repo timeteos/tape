@@ -29,6 +29,11 @@ pub(crate) async fn handle(
         AppCommand::Catalog(command) => crate::catalog::handle(&state, command).await,
         AppCommand::Imports(command) => crate::files::imports::handle(&state, command),
         AppCommand::Tags(command) => tags::handle(app, &state, command).await,
+        AppCommand::SetArtistImage {
+            artist,
+            slot,
+            image,
+        } => app.set_artist_image(artist, slot, image).await,
         AppCommand::Devices(command) => devices::handle(&state, command).await,
         AppCommand::Notifications(command) => crate::notifications::handle(&state, command),
         AppCommand::UpdateDeviceSettings(change) => {

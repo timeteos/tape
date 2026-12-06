@@ -21,6 +21,7 @@ pub(crate) const ROW_PADDING: Pixels = px(12.);
 const LEADING_WIDTH: Pixels = px(20. + 8. + 28.);
 const YEAR_WIDTH: Pixels = px(96.);
 const NUMBER_WIDTH: Pixels = px(44.);
+const LISTENS_WIDTH: Pixels = px(80.);
 pub(crate) const TAG_BUTTON_WIDTH: Pixels = px(28.);
 const BASES: [f32; 3] = [0.38, 0.28, 0.24];
 const HEADER_HEIGHT: Pixels = px(28.);
@@ -34,7 +35,7 @@ pub(crate) struct TrackColumn {
 #[derive(Clone, Copy)]
 pub(crate) struct TrackColumnLayout {
     pub leading: TrackColumn,
-    pub text: [Option<TrackColumn>; 6],
+    pub text: [Option<TrackColumn>; 7],
     pub tags: TrackColumn,
 }
 
@@ -47,6 +48,7 @@ impl TrackColumnLayout {
             columns.artist.then_some(inner * BASES[2]),
             columns.year.then_some(YEAR_WIDTH),
             columns.number.then_some(NUMBER_WIDTH),
+            columns.listens.then_some(LISTENS_WIDTH),
             columns.duration.then_some(duration),
         ];
         let gaps = widths.iter().flatten().count() + 1;
@@ -62,8 +64,8 @@ impl TrackColumnLayout {
             column
         };
         let leading = place(LEADING_WIDTH);
-        let mut text = [None; 6];
-        for i in 0..5 {
+        let mut text = [None; 7];
+        for i in 0..6 {
             text[i] = widths[i].map(|width| {
                 // The old flex items have equal grow factors and shrink in
                 // proportion to their bases. Fixed items never shrink.
@@ -78,7 +80,7 @@ impl TrackColumnLayout {
             });
         }
         let tags = place(TAG_BUTTON_WIDTH);
-        text[5] = widths[5].map(place);
+        text[6] = widths[6].map(place);
         Self {
             leading,
             text,
@@ -120,7 +122,7 @@ pub(crate) fn track_sort_header(
     columns: Rc<TrackColumnsForFrame>,
     inset: Pixels,
     mut leading: Option<AnyElement>,
-    mut text: [Option<AnyElement>; 6],
+    mut text: [Option<AnyElement>; 7],
 ) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {

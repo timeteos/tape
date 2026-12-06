@@ -79,6 +79,8 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::DeleteTrack { .. } => "DeleteTrack",
         OperationKind::RecordPlay { .. } => "RecordPlay",
         OperationKind::RecordPlayIntent { .. } => "RecordPlayIntent",
+        OperationKind::SetArtistImage { .. } => "SetArtistImage",
+        OperationKind::SetArtistBanner { .. } => "SetArtistBanner",
         OperationKind::RegisterTag { .. } => "RegisterTag",
         OperationKind::RenameTag { .. } => "RenameTag",
         OperationKind::SetTagField { .. } => "SetTagField",

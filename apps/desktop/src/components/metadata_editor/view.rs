@@ -30,7 +30,9 @@ impl TapeRoot {
         let count = editor.tracks.len();
         let title = match (&editor.origin, count) {
             (EditorOrigin::Album, _) => "Edit album".to_owned(),
-            (EditorOrigin::Artist { .. }, _) => "Rename artist".to_owned(),
+            (EditorOrigin::Artist { .. } | EditorOrigin::ArtistTracks { .. }, _) => {
+                "Edit artist".to_owned()
+            }
             (EditorOrigin::CareYear(_), _) => "Fill missing year".to_owned(),
             (_, 1) => "Edit track".to_owned(),
             (_, count) => format!("Edit {count} tracks"),
@@ -201,7 +203,16 @@ impl TapeRoot {
             )
         };
         if matches!(editor.origin, EditorOrigin::Artist { .. }) {
-            return field(TrackField::Artist, cx);
+            return v_flex()
+                .gap_4()
+                .child(field(TrackField::Artist, cx))
+                .children(
+                    editor
+                        .artist_images
+                        .as_ref()
+                        .map(|images| self.render_artist_images_section(editor, images, cx)),
+                )
+                .into_any_element();
         }
         if matches!(editor.origin, EditorOrigin::CareYear(_)) {
             return v_flex()
@@ -284,6 +295,13 @@ impl TapeRoot {
 
         v_flex()
             .gap_3()
+            .children(editor.artist_images.as_ref().map(|images| {
+                v_flex()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(t.divider)
+                    .child(self.render_artist_images_section(editor, images, cx))
+            }))
             .child(
                 div()
                     .flex()

@@ -14,7 +14,7 @@ import { imageUri } from "@/src/tape/useAppSnapshot";
 export function resultPick(item: SearchResultDto): PickItem {
   switch (item.kind) {
     case "artist":
-      return { kind: "artist", id: item.id, title: item.name, subtitle: "Artist", artworkPath: null };
+      return { kind: "artist", id: item.id, title: item.name, subtitle: "Artist", artworkPath: item.artworkPath };
     case "album":
       return { kind: "album", id: item.id, title: item.title, subtitle: item.artist, artworkPath: item.artworkPath };
     case "track":
@@ -106,9 +106,13 @@ export default function SearchResultRow({
     >
       <View style={styles.slot}>
         {item.kind === "artist" ? (
-          <View style={styles.artistThumb}>
-            <SharedIcon name="person" size={20} color={colors.secondary} />
-          </View>
+          item.artworkPath ? (
+            <Image source={{ uri: imageUri(item.artworkPath) }} style={styles.artistImage} />
+          ) : (
+            <View style={styles.artistThumb}>
+              <SharedIcon name="person" size={20} color={colors.secondary} />
+            </View>
+          )
         ) : item.kind === "album" ? (
           item.artworkPath ? (
             <Image source={{ uri: imageUri(item.artworkPath) }} style={styles.albumThumb} />
@@ -173,6 +177,12 @@ const useStyles = makeStyles((colors) => ({
     borderRadius: 22,
     height: 44,
     justifyContent: "center",
+    width: 44,
+  },
+  artistImage: {
+    backgroundColor: colors.raised,
+    borderRadius: 22,
+    height: 44,
     width: 44,
   },
   albumThumb: { backgroundColor: colors.raised, borderRadius: 6, height: 52, width: 52 },

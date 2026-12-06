@@ -132,7 +132,11 @@ id while choosing, and the picker names the source on each tile and in its
 attribution line (Deezer and Apple Music images are credited by name). A source
 that fails does not fail the others: the screen says which could not be reached, and
 the search fails only if every source does. Deezer and Apple images come from their
-CDNs (`*.dzcdn.net`, `*.mzstatic.com`).
+CDNs (`*.dzcdn.net`, `*.mzstatic.com`). Artist photo lookup (`ARTIST_IMAGE_SOURCES`)
+queries MusicBrainz/Wikimedia Commons, Deezer, TheAudioDB (`www.theaudiodb.com`,
+`r2.theaudiodb.com`) and YouTube Music (`music.youtube.com`,
+`lh3.googleusercontent.com`, `yt3.googleusercontent.com`, `yt3.ggpht.com`) in
+parallel, keeping only matching artist names.
 
 - HTTPS and a meaningful `Tape/<version> (https://gitlab.com/timete_OS/track)`
   User-Agent identifying the project, without personal library/device data.
@@ -179,6 +183,26 @@ or makes a network call. Online candidates can be absent or ambiguous; local
 image selection remains available. Provenance is shown during selection but is
 not a new replicated field. Fingerprints, persistent dismissals, provider IDs in
 the library, and reversible duplicate merging require later model decisions.
+
+### Artist photos
+
+The desktop metadata editor opens pickers that search MusicBrainz (via artist
+`image` and Wikidata `P18`/`P154` relations on Wikimedia Commons) and Deezer in
+parallel by the artist name (filtering out unrelated artist recommendations),
+using the album artwork preview and download pipeline, and also accept local
+images.
+
+The catalog stores two independent photo slots per derived artist id: a default
+photo (`SetArtistImage`, shown as a round avatar in artist lists and search
+results) and an optional artist view photo (`SetArtistBanner`, shown in the
+artist view, falling back to the default photo when unset). Both replicate and
+devices fetch the artwork blobs after sync. A desktop rename copies each set
+slot in the same transaction if the destination lacks it, and clears the source
+only when no tracks still use that credit.
+
+Library care also offers an explicit bulk action to automatically fill missing
+default artist photos with the first matching Deezer or MusicBrainz result per
+artist without touching existing photos or view photos.
 
 ### Artist sort names
 

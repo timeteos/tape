@@ -167,6 +167,7 @@ pub enum TrackSortAttributeDto {
     AlbumYear,
     TrackNumber,
     Duration,
+    Listens,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,7 +254,7 @@ impl RailRowDto {
                     count => format!("{count} songs"),
                 },
                 detail: None,
-                artwork_path: None,
+                artwork_path: artwork(&artist.artwork_path),
                 file: None,
             }),
             _ => Ok(Vec::new()),
@@ -299,6 +300,7 @@ fn tick_label(value: &SortValue) -> String {
                 format!("{minutes:02}:{seconds:02}")
             }
         }
+        SortValue::Count(count) => count.to_string(),
     }
 }
 
@@ -370,6 +372,7 @@ pub struct AlbumDetailDto {
 pub struct ArtistRowDto {
     pub artist_id: String,
     pub artist_name: String,
+    pub artwork_path: Option<String>,
     pub album_count: u32,
     /// The tracks it is the artist of.
     pub files: CollectionFilesDto,
@@ -403,6 +406,7 @@ pub struct ArtistSectionDto {
 #[serde(rename_all = "camelCase")]
 pub struct ArtistDetailDto {
     pub artist_id: String,
+    pub artwork_path: Option<String>,
     pub artist: ArtistRowDto,
     pub sections: ArtistSectionDto,
 }
@@ -893,6 +897,7 @@ impl From<TrackSort> for TrackSortAttributeDto {
             TrackSort::AlbumYear => Self::AlbumYear,
             TrackSort::Album => Self::Album,
             TrackSort::TrackNumber => Self::TrackNumber,
+            TrackSort::Listens => Self::Listens,
         }
     }
 }
@@ -999,6 +1004,9 @@ impl TryFrom<ArtistRowViewModel> for ArtistRowDto {
         Ok(Self {
             artist_id: value.id.0,
             artist_name: value.name,
+            artwork_path: value
+                .artwork_path
+                .map(|path| path.to_string_lossy().to_string()),
             album_count: 0,
             files: value.files.into(),
         })
@@ -1033,6 +1041,9 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
         let artist = ArtistRowDto {
             artist_id: value.id.0.clone(),
             artist_name: value.name.clone(),
+            artwork_path: value
+                .avatar_path
+                .map(|path| path.to_string_lossy().to_string()),
             album_count: u32::try_from(value.albums.len())?,
             files: value.files.into(),
         };
@@ -1045,6 +1056,9 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
 
         Ok(Self {
             artist_id: artist.artist_id.clone(),
+            artwork_path: value
+                .artwork_path
+                .map(|path| path.to_string_lossy().to_string()),
             artist,
             sections: ArtistSectionDto {
                 albums,

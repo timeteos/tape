@@ -194,6 +194,7 @@ export type AlbumDetailDto = {
 export type ArtistRowDto = {
   artistId: string;
   artistName: string;
+  artworkPath: string | null;
   albumCount: number;
   files: CollectionFilesDto;
 };
@@ -218,6 +219,7 @@ export type ArtistSectionDto = {
 
 export type ArtistDetailDto = {
   artistId: string;
+  artworkPath: string | null;
   artist: ArtistRowDto;
   sections: ArtistSectionDto;
 };
@@ -427,6 +429,7 @@ export type NotificationSettingsDto = {
 export type SearchArtistDto = {
   id: string;
   name: string;
+  artworkPath: string | null;
 };
 
 export type SearchAlbumDto = {

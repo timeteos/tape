@@ -66,13 +66,30 @@ async fn to_view_models(
     if hits.is_empty() {
         return Ok(Vec::new());
     }
-    // The covers, and the tracks' audio files: what of them is on this device.
+    let artist_ids: Vec<_> = hits
+        .iter()
+        .filter_map(|hit| match hit {
+            SearchResult::Artist(artist) => Some(artist.id.clone()),
+            _ => None,
+        })
+        .collect();
+    let artist_images = if artist_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        library.catalog.artist_images_by_ids(&artist_ids).await?
+    };
+    // The covers, artist photos, and the tracks' audio files: what of them is on this device.
     let files = hits
         .iter()
         .flat_map(|hit| match hit {
             SearchResult::Album(album) => [album.cover_art.as_ref(), None],
             SearchResult::Track(track) => [track.cover_art.as_ref(), Some(&track.blob_id)],
-            SearchResult::Artist(_) => [None, None],
+            SearchResult::Artist(artist) => [
+                artist_images
+                    .get(&artist.id)
+                    .and_then(|imgs| imgs.image.as_ref()),
+                None,
+            ],
         })
         .flatten();
     let local = library.local_files(files).await?;
@@ -82,10 +99,16 @@ async fn to_view_models(
     Ok(hits
         .into_iter()
         .map(|hit| match hit {
-            SearchResult::Artist(artist) => SearchResultViewModel::Artist(SearchArtistViewModel {
-                id: artist.id,
-                name: artist.name,
-            }),
+            SearchResult::Artist(artist) => {
+                let blob = artist_images
+                    .get(&artist.id)
+                    .and_then(|imgs| imgs.image.as_ref());
+                SearchResultViewModel::Artist(SearchArtistViewModel {
+                    artwork_path: artwork(blob, TRACK_ARTWORK_EDGE_PX),
+                    id: artist.id,
+                    name: artist.name,
+                })
+            }
             SearchResult::Album(album) => SearchResultViewModel::Album(SearchAlbumViewModel {
                 id: album.id,
                 title: album.title,

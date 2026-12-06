@@ -39,6 +39,7 @@ const TRACK_SORTS: SortOption<TrackSortAttributeDto>[] = [
   { value: "title", label: "Title" },
   { value: "album", label: "Album" },
   { value: "year", label: "Year" },
+  { value: "listens", label: "Listens" },
   { value: "duration", label: "Duration" },
 ];
 const ALBUM_SORTS: SortOption<AlbumSortAttributeDto>[] = [

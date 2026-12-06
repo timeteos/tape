@@ -11,6 +11,7 @@ fn the_answer_keeps_its_query_ids_and_order() {
             SearchResultViewModel::Artist(SearchArtistViewModel {
                 id: "artist:Björk".into(),
                 name: "Björk".into(),
+                artwork_path: None,
             }),
             SearchResultViewModel::Album(SearchAlbumViewModel {
                 id: "Björk\0Post".into(),
@@ -45,6 +46,7 @@ fn the_answer_keeps_its_query_ids_and_order() {
         history: vec![SearchResultViewModel::Artist(SearchArtistViewModel {
             id: "artist:Björk".into(),
             name: "Björk".into(),
+            artwork_path: None,
         })],
     };
     let json = serde_json::to_value(SearchDto::from(view)).unwrap();

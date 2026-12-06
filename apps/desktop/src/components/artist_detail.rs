@@ -1,17 +1,20 @@
-//! Artist detail with selectable artist and album headings.
+//! Artist detail with selectable artist metadata, clickable album headers,
+//! and album-style numbered track rows.
 
 use gpui::prelude::*;
 use gpui::{Context, MouseButton, ScrollHandle, div, px};
-use tape_app::{AlbumViewModel, ArtistViewModel, DownloadScope, Page, TrackRowViewModel};
+use tape_app::{AlbumViewModel, ArtistViewModel, DownloadScope, Page};
 
 use crate::components::detail_header::{detail_header, header_image, title_text};
 use crate::components::rail::catalog_gutters;
 use crate::components::selectable_text::selectable_text;
 use crate::components::track_list::artwork;
-use crate::components::ui::{h_flex, link_button, v_flex};
+use crate::components::ui::{h_flex, v_flex};
 use crate::helpers::with_year;
 use crate::root::TapeRoot;
 use crate::theme::theme;
+
+const ARTIST_ALBUM_COVER_SIZE: f32 = 112.;
 
 impl TapeRoot {
     /// The artist drawn in the side panel, `compact` beside the listing.
@@ -26,17 +29,18 @@ impl TapeRoot {
         let page = Page::Artist(artist.id.clone());
         let track_count: usize = artist.albums.iter().map(|album| album.tracks.len()).sum();
 
-        // No image yet: the one of an album without cover.
-        let image = header_image("artist-image", None, compact).on_mouse_down(
-            MouseButton::Right,
-            Self::collection_context_menu_opener(
-                page.clone(),
-                &artist.name,
-                artist.files,
-                true,
-                cx.entity(),
-            ),
-        );
+        let image = header_image("artist-image", artist.artwork_path.clone(), compact)
+            .on_mouse_down(
+                MouseButton::Right,
+                Self::collection_context_menu_opener(
+                    page.clone(),
+                    &artist.name,
+                    artist.files,
+                    true,
+                    cx.entity(),
+                ),
+            );
+
         let text = v_flex()
             .child(
                 v_flex()
@@ -82,7 +86,7 @@ impl TapeRoot {
                             .when(!compact, catalog_gutters)
                             .when(compact, |body| body.pb(px(12.)))
                             .when(!compact, |body| body.py(px(12.)))
-                            .gap_4()
+                            .gap_6()
                             .child(detail_header(compact, image, text))
                             .children(artist.albums.iter().enumerate().map(|(index, album)| {
                                 let first_row = artist.albums[..index]
@@ -109,50 +113,80 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let artwork = artwork(album.artwork_path.clone(), gpui::ObjectFit::Cover, || {
-            div().w(px(64.)).h(px(64.)).flex_none().rounded_md()
+        let cover_art = artwork(album.artwork_path.clone(), gpui::ObjectFit::Cover, || {
+            div()
+                .w(px(ARTIST_ALBUM_COVER_SIZE))
+                .h(px(ARTIST_ALBUM_COVER_SIZE))
+                .flex_none()
+                .rounded_md()
         });
 
-        let album_id = album.id.clone();
-        let album_name = album.name.clone();
+        let cover_album_id = album.id.clone();
+        let cover_album_name = album.name.clone();
+        let title_album_id = album.id.clone();
+        let title_album_name = album.name.clone();
+
+        let cover_button = div()
+            .id(("artist-album-cover", index))
+            .flex_none()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.82))
+            .child(cover_art)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_detail(
+                    Page::Album(cover_album_id.clone()),
+                    &cover_album_name,
+                    cx,
+                );
+            }));
+
+        let title_button = div()
+            .id(("artist-album-title", index))
+            .cursor_pointer()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_base()
+            .text_color(t.text_primary)
+            .hover(|style| style.text_color(theme().accent).underline())
+            .child(album.name.clone())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_detail(
+                    Page::Album(title_album_id.clone()),
+                    &title_album_name,
+                    cx,
+                );
+            }));
+
         v_flex()
             .id(("artist-album", index))
             .w_full()
-            .gap_2()
+            .gap_3()
             .child(
-                h_flex().gap_3().child(artwork).child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child(selectable_text(
-                                    ("artist-album-name", index),
-                                    album.name.clone(),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(t.text_muted)
-                                .child(selectable_text(
-                                    ("artist-album-meta", index),
-                                    with_year(format!("{} tracks", album.tracks.len()), album.year),
-                                )),
-                        )
-                        .child(link_button(
-                            ("artist-open-album", index),
-                            "Open album",
-                            Some(Box::new(cx.listener(move |this, _, _, cx| {
-                                this.open_detail(Page::Album(album_id.clone()), &album_name, cx);
-                            }))),
-                        )),
-                ),
+                h_flex()
+                    .gap_4()
+                    .items_center()
+                    .child(cover_button)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(h_flex().child(title_button))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(t.text_muted)
+                                    .child(selectable_text(
+                                        ("artist-album-meta", index),
+                                        with_year(
+                                            format!("{} tracks", album.tracks.len()),
+                                            album.year,
+                                        ),
+                                    )),
+                            ),
+                    ),
             )
-            .child(self.render_artist_track_rows(first_row, &album.tracks, page, cx))
+            .child(self.render_artist_track_rows(first_row, album, page, cx))
             .into_any_element()
     }
 
@@ -161,26 +195,66 @@ impl TapeRoot {
     fn render_artist_track_rows(
         &self,
         first_row: usize,
-        tracks: &[TrackRowViewModel],
+        album: &AlbumViewModel,
         page: &Page,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let t = theme();
         v_flex()
             .w_full()
-            .children(tracks.iter().enumerate().map(|(index, track)| {
-                self.detail_track_row(
-                    [
-                        "artist-detail-track",
-                        "artist-detail-file-status",
-                        "artist-detail-track-tags",
-                    ],
-                    first_row + index,
-                    track,
-                    self.track_row_artwork(track),
-                    page,
-                    cx,
-                )
-            }))
+            .children(
+                album
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(index, track)| {
+                        let disc_header = album
+                            .discs
+                            .iter()
+                            .position(|disc| disc.tracks.start == index)
+                            .map(|position| artist_disc_header(&album.discs[position], position));
+                        let leading = div()
+                            .w(px(28.))
+                            .flex_none()
+                            .text_right()
+                            .text_color(t.text_muted)
+                            .children(track.track_number.map(|number| number.to_string()))
+                            .into_any_element();
+                        let row = self.detail_track_row(
+                            [
+                                "artist-detail-track",
+                                "artist-detail-file-status",
+                                "artist-detail-track-tags",
+                            ],
+                            first_row + index,
+                            track,
+                            leading,
+                            page,
+                            cx,
+                        );
+                        disc_header.into_iter().chain([row])
+                    })
+                    .collect::<Vec<_>>(),
+            )
             .into_any_element()
     }
+}
+
+fn artist_disc_header(disc: &tape_app::AlbumDiscViewModel, position: usize) -> gpui::AnyElement {
+    let t = theme();
+    let label = match disc.number {
+        Some(number) => format!("Disc {number}"),
+        None => "No disc number".to_owned(),
+    };
+    div()
+        .w_full()
+        .px(px(12.))
+        .pb(px(8.))
+        .when(position > 0, |header| header.mt_4())
+        .border_b_1()
+        .border_color(t.border)
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(t.text_secondary)
+        .child(label)
+        .into_any_element()
 }

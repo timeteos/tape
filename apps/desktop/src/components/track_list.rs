@@ -27,24 +27,10 @@ use crate::root::{Surface, TagPicker, TagTarget, TapeRoot};
 use crate::theme::{theme, track_row_height};
 
 const ROW_PADDING_Y: Pixels = px(4.);
-const ARTWORK_SIZE: f32 = 28.;
 
 impl TapeRoot {
     fn track_row_height(&self) -> Pixels {
         track_row_height(self.settings.row_density, self.settings.text_size)
-    }
-
-    pub(crate) fn track_row_artwork(&self, track: &TrackRowViewModel) -> gpui::AnyElement {
-        let inner_height = self.track_row_height() - ROW_PADDING_Y * 2.;
-        h_flex()
-            .w(px(ARTWORK_SIZE))
-            .flex_none()
-            .justify_center()
-            .child(track_artwork(
-                track.artwork_path.clone(),
-                inner_height.as_f32().min(ARTWORK_SIZE),
-            ))
-            .into_any_element()
     }
 
     fn track_data(&self) -> Option<&TracksViewModel> {
@@ -802,18 +788,6 @@ fn track_placeholder(index: usize, height: Pixels) -> gpui::AnyElement {
         .border_b_1()
         .border_color(theme().border)
         .into_any_element()
-}
-
-/// A square artwork thumbnail of `size` pixels, with a note as fallback.
-pub(crate) fn track_artwork(path: Option<std::path::PathBuf>, size: f32) -> gpui::AnyElement {
-    artwork(path, ObjectFit::Cover, move || {
-        div()
-            .w(px(size))
-            .h(px(size))
-            .flex_none()
-            .rounded_sm()
-            .text_xs()
-    })
 }
 
 /// Callers keep the frame's sizing and typography for both images and notes;

@@ -8,7 +8,7 @@ use tape_app::{
     AppCommand, CollectionFiles, DownloadPlan, DownloadScope, FileStatus, Page, PlaybackCommand,
     QueueSource, RemovalPlan, TagViewModel, TrackRowViewModel,
 };
-use tape_core::{TagId, TrackId};
+use tape_core::{ArtistId, TagId, TrackId};
 
 use crate::components::metadata_editor::EditorOrigin;
 use crate::components::ui::{anchored_menu, h_flex, v_flex};
@@ -38,8 +38,8 @@ pub(crate) enum MenuAction {
     Edit(Vec<TrackId>),
     /// Edit the tracks of these albums or artists.
     EditCollections(Collections),
-    /// Rename the artist called `name`.
-    RenameArtist(String),
+    /// Rename or edit the photos of the artist called `name`.
+    RenameArtist(ArtistId, String),
     PickTag {
         target: TagTarget,
         position: Point<Pixels>,
@@ -397,7 +397,7 @@ fn collection_entries(
         entries.push(Entry::item(
             "Rename artist…",
             true,
-            MenuAction::RenameArtist(title.clone()),
+            MenuAction::RenameArtist(id.clone(), title.clone()),
         ));
     }
     entries.push(Entry::Separator);
@@ -642,6 +642,13 @@ impl TapeRoot {
                     Ok(tracks) => {
                         let origin = match collections {
                             Collections::Albums(ids) if ids.len() == 1 => EditorOrigin::Album,
+                            Collections::Artists(mut ids)
+                                if ids.len() == 1 && ids[0].0 != "unknown-artist" =>
+                            {
+                                EditorOrigin::ArtistTracks {
+                                    artist: ids.remove(0),
+                                }
+                            }
                             _ => EditorOrigin::Library,
                         };
                         this.open_metadata_editor(tracks, origin, window, cx)
@@ -710,8 +717,13 @@ impl TapeRoot {
             MenuAction::EditCollections(collections) => {
                 self.edit_collections(collections, window, cx);
             }
-            MenuAction::RenameArtist(name) => {
-                self.open_metadata_editor(Vec::new(), EditorOrigin::Artist { name }, window, cx);
+            MenuAction::RenameArtist(artist, name) => {
+                self.open_metadata_editor(
+                    Vec::new(),
+                    EditorOrigin::Artist { artist, name },
+                    window,
+                    cx,
+                );
             }
             MenuAction::PickTag { target, position } => {
                 self.open_tag_picker(target, position, window, cx)

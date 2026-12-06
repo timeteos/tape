@@ -226,7 +226,7 @@ pub(crate) fn shown(settings: &DeviceSettings, request: RequestType) -> Shown {
 pub(crate) const TRACK_ARTWORK_EDGE_PX: u32 = 64;
 pub(crate) const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
 /// An album page shows its cover large.
-const ALBUM_PAGE_ARTWORK_EDGE_PX: u32 = 512;
+pub(crate) const ALBUM_PAGE_ARTWORK_EDGE_PX: u32 = 512;
 /// A tag's picture is shown large on its page (the phone's is 60% of the
 /// screen's width), and tags are few: the same edge as an album page's.
 pub(crate) const TAG_ARTWORK_EDGE_PX: u32 = 512;
@@ -299,11 +299,11 @@ pub(crate) fn album_tracks(id: &AlbumId) -> TrackQuery {
 fn artist_tracks(id: &ArtistId) -> TrackQuery {
     TrackQuery::new()
         .filter(TrackFilter::artist(id.clone()))
-        .sort([
-            TrackSort::AlbumYear,
-            TrackSort::Album,
-            TrackSort::TrackNumber,
-            TrackSort::Title,
+        .sort_orders([
+            TrackSortOrder::new(TrackSort::AlbumYear, false),
+            TrackSortOrder::new(TrackSort::Album, true),
+            TrackSortOrder::new(TrackSort::TrackNumber, true),
+            TrackSortOrder::new(TrackSort::Title, true),
         ])
 }
 
@@ -879,13 +879,24 @@ async fn artist_rows(
     artists: Vec<tape_core::Artist>,
 ) -> AppResult<Vec<ArtistRowViewModel>> {
     let ids: Vec<_> = artists.iter().map(|artist| artist.id.clone()).collect();
-    let files = library.catalog.artist_files(&ids).await?;
+    let (files, images) = tokio::try_join!(
+        library.catalog.artist_files(&ids),
+        library.catalog.artist_images_by_ids(&ids),
+    )?;
+    let local = library
+        .local_files(images.values().filter_map(|imgs| imgs.image.as_ref()))
+        .await?;
+    let mut artwork = library.artwork_lookup(TRACK_ARTWORK_EDGE_PX);
     Ok(artists
         .into_iter()
-        .map(|artist| ArtistRowViewModel {
-            files: files.get(&artist.id).copied().unwrap_or_default(),
-            id: artist.id,
-            name: artist.name,
+        .map(|artist| {
+            let blob = images.get(&artist.id).and_then(|imgs| imgs.image.as_ref());
+            ArtistRowViewModel {
+                files: files.get(&artist.id).copied().unwrap_or_default(),
+                artwork_path: artwork.path(blob, local.path(blob)),
+                id: artist.id,
+                name: artist.name,
+            }
         })
         .collect())
 }
@@ -992,6 +1003,27 @@ pub(crate) async fn artist_view(
         .catalog
         .artist_files(std::slice::from_ref(artist_id))
         .await?;
+    let artist_images = library
+        .catalog
+        .artist_images_by_ids(std::slice::from_ref(artist_id))
+        .await?
+        .remove(artist_id)
+        .unwrap_or_default();
+    let image = artist_images.image;
+    let banner = artist_images.banner;
+    let detail_blob = artist_images.detail();
+    let local_images = library
+        .local_files(image.iter().chain(banner.iter()))
+        .await?;
+    let avatar_path = library
+        .artwork_lookup(ALBUM_ARTWORK_EDGE_PX)
+        .path(image.as_ref(), local_images.path(image.as_ref()));
+    let banner_path = library
+        .artwork_lookup(ALBUM_PAGE_ARTWORK_EDGE_PX)
+        .path(banner.as_ref(), local_images.path(banner.as_ref()));
+    let artwork_path = library
+        .artwork_lookup(ALBUM_PAGE_ARTWORK_EDGE_PX)
+        .path(detail_blob.as_ref(), local_images.path(detail_blob.as_ref()));
     let mut groups = Vec::<Vec<CatalogTrackRow>>::new();
     for track in tracks {
         match groups
@@ -1036,6 +1068,11 @@ pub(crate) async fn artist_view(
     }
 
     Ok(ArtistViewModel {
+        image,
+        avatar_path,
+        banner,
+        banner_path,
+        artwork_path,
         files: files.get(artist_id).copied().unwrap_or_default(),
         id: artist_id.clone(),
         name,
@@ -1177,6 +1214,7 @@ fn track_row_view(
         artwork_path,
         cover_path,
         duration_ms: Some(duration_ms(track.duration_seconds)),
+        listen_count: track.listen_count,
         blob: track.blob_id,
         file,
         reported_on,

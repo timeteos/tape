@@ -14,6 +14,15 @@ pub enum Page {
     Artist(ArtistId),
 }
 
+/// Which image slot on an artist is being updated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtistImageSlot {
+    /// Default photo shown in lists, search, and as fallback in the artist view.
+    Default,
+    /// Optional larger header photo for the artist view.
+    Banner,
+}
+
 /// What a frontend asks of the app, grouped by who handles it.
 #[derive(Debug)]
 pub enum AppCommand {
@@ -22,6 +31,11 @@ pub enum AppCommand {
     Files(FileCommand),
     Imports(ImportCommand),
     Tags(TagCommand),
+    SetArtistImage {
+        artist: ArtistId,
+        slot: ArtistImageSlot,
+        image: Option<PathBuf>,
+    },
     Devices(DeviceCommand),
     Notifications(NotificationCommand),
     UpdateDeviceSettings(crate::DeviceSettingsChange),

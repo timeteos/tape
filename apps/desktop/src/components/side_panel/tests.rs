@@ -47,6 +47,11 @@ fn detail_of(id: u64) -> Detail {
             id: format!("artist:{id}").into(),
             name: String::new(),
             files: Default::default(),
+            image: None,
+            avatar_path: None,
+            banner: None,
+            banner_path: None,
+            artwork_path: None,
             albums: Vec::new(),
         }),
     }

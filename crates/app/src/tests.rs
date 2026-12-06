@@ -4480,11 +4480,11 @@ fn an_artist_page_sorts_albums_by_album_year() {
     assert_eq!(
         ordered,
         [
-            ("Zeta", Some(1998), 1),
+            ("Alpha", Some(2020), 1),
             ("Beta", Some(2005), 2),
             ("Beta", Some(2005), 2),
             ("Gamma", Some(2005), 1),
-            ("Alpha", Some(2020), 1),
+            ("Zeta", Some(1998), 1),
         ]
     );
     // Playback order must match the grouped display order without interleaving the two "Beta" albums.

@@ -34,6 +34,7 @@ pub(crate) struct TrackState {
     pub(crate) blob: BlobId,
     pub(crate) size: u64,
     pub(crate) duration_seconds: u32,
+    pub(crate) listen_count: u64,
     pub(crate) title: Lww<String>,
     pub(crate) artist: Lww<String>,
     pub(crate) album: Lww<Option<String>>,
@@ -127,6 +128,8 @@ pub struct Library {
     pub(crate) remote_storage: BTreeSet<(BlobId, DeviceId)>,
     /// `(kind, id)` to the latest play intent: kind is "album", "artist" or
     /// "tag", id the browsing id or the tag id as text.
+    artist_images: BTreeMap<String, Lww<Option<tape_core::ops::Cover>>>,
+    artist_banners: BTreeMap<String, Lww<Option<tape_core::ops::Cover>>>,
     pub(crate) play_intents: BTreeMap<(&'static str, String), u64>,
     /// Listens and listening time, keyed by the recording operation.
     pub(crate) plays: BTreeMap<OpId, Play>,
@@ -226,6 +229,8 @@ impl Library {
         match &operation.kind {
             OperationKind::Observed { .. }
             | OperationKind::RegisterTrack(_)
+            | OperationKind::SetArtistImage { .. }
+            | OperationKind::SetArtistBanner { .. }
             | OperationKind::RegisterTag { .. }
             | OperationKind::AddDevice { .. }
             | OperationKind::InitializeDiscoverySecret { .. }
@@ -279,7 +284,8 @@ impl Library {
     }
 
     fn record_play(&mut self, operation: &Operation, track: TrackId, listens: u32, seconds: u32) {
-        if self.tracks.contains_key(&track) {
+        if let Some(state) = self.tracks.get_mut(&track) {
+            state.listen_count += u64::from(listens);
             let play = Play {
                 track,
                 device: operation.author(),
@@ -302,6 +308,7 @@ impl Library {
                     blob: new.blob,
                     size: new.size,
                     duration_seconds: new.duration_seconds,
+                    listen_count: 0,
                     title: Lww::new(new.title.clone(), version),
                     artist: Lww::new(new.artist.clone(), version),
                     album: Lww::new(new.album.clone(), version),
@@ -338,6 +345,18 @@ impl Library {
                 seconds,
             } => {
                 self.record_play(operation, *track, *listens, *seconds);
+            }
+            OperationKind::SetArtistImage { artist, image } => {
+                self.artist_images
+                    .entry(artist.0.clone())
+                    .and_modify(|current| current.set(*image, version))
+                    .or_insert_with(|| Lww::new(*image, version));
+            }
+            OperationKind::SetArtistBanner { artist, image } => {
+                self.artist_banners
+                    .entry(artist.0.clone())
+                    .and_modify(|current| current.set(*image, version))
+                    .or_insert_with(|| Lww::new(*image, version));
             }
             OperationKind::RecordPlayIntent { source } => {
                 let key = match source {

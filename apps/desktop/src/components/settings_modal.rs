@@ -187,6 +187,7 @@ impl TapeRoot {
             ("Artist", TrackColumn::Artist, columns.artist),
             ("Album", TrackColumn::Album, columns.album),
             ("Year", TrackColumn::Year, columns.year),
+            ("Listens", TrackColumn::Listens, columns.listens),
             ("Duration", TrackColumn::Duration, columns.duration),
         ];
         chips(options.map(|(label, column, visible)| {

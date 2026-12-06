@@ -347,6 +347,7 @@ pub struct TrackRowViewModel {
     /// shown larger than its thumbnails.
     pub cover_path: Option<PathBuf>,
     pub duration_ms: Option<u64>,
+    pub listen_count: u64,
     /// The audio file:[`DownloadsViewModel::running`] has its bytes while it
     /// downloads (rows are not published again for each byte).
     pub blob: Option<BlobId>,
@@ -419,6 +420,7 @@ pub struct ArtistsViewModel {
 pub struct ArtistRowViewModel {
     pub id: ArtistId,
     pub name: String,
+    pub artwork_path: Option<PathBuf>,
     /// The audio files of the tracks it is the artist of.
     pub files: CollectionFiles,
 }
@@ -427,6 +429,16 @@ pub struct ArtistRowViewModel {
 pub struct ArtistViewModel {
     pub id: ArtistId,
     pub name: String,
+    /// Default artist photo blob (lists + fallback).
+    pub image: Option<BlobId>,
+    /// Resolved path for the default artist photo.
+    pub avatar_path: Option<PathBuf>,
+    /// Optional larger header photo blob for the artist view.
+    pub banner: Option<BlobId>,
+    /// Resolved path for the optional header photo.
+    pub banner_path: Option<PathBuf>,
+    /// Effective artist view image: `banner` when set, falling back to `image`.
+    pub artwork_path: Option<PathBuf>,
     /// All its tracks', not only the rows loaded.
     pub files: CollectionFiles,
     pub albums: Vec<AlbumViewModel>,
@@ -511,6 +523,7 @@ pub enum SearchResultViewModel {
 pub struct SearchArtistViewModel {
     pub id: ArtistId,
     pub name: String,
+    pub artwork_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

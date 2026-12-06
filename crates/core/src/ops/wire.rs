@@ -148,6 +148,8 @@ mod kind {
     pub const SET_TAG_FIELD: u8 = 18;
     pub const CLEAR_TAG_FIELD: u8 = 19;
     pub const RECORD_PLAY_INTENT: u8 = 20;
+    pub const SET_ARTIST_IMAGE: u8 = 21;
+    pub const SET_ARTIST_BANNER: u8 = 22;
 }
 
 /// The byte that identifies an operation's kind in its encoding (the last
@@ -161,6 +163,8 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
         OperationKind::DeleteTrack { .. } => kind::DELETE_TRACK,
         OperationKind::RecordPlay { .. } => kind::RECORD_PLAY,
         OperationKind::RecordPlayIntent { .. } => kind::RECORD_PLAY_INTENT,
+        OperationKind::SetArtistImage { .. } => kind::SET_ARTIST_IMAGE,
+        OperationKind::SetArtistBanner { .. } => kind::SET_ARTIST_BANNER,
         OperationKind::RegisterTag { .. } => kind::REGISTER_TAG,
         OperationKind::RenameTag { .. } => kind::RENAME_TAG,
         OperationKind::SetTagField { .. } => kind::SET_TAG_FIELD,
@@ -406,6 +410,11 @@ impl Encoder {
                         self.u64(*size);
                     }
                 }
+            }
+            OperationKind::SetArtistImage { artist, image }
+            | OperationKind::SetArtistBanner { artist, image } => {
+                self.text(&artist.0)?;
+                self.option_cover(*image);
             }
             OperationKind::RecordPlayIntent { source } => match source {
                 PlaySource::Album(AlbumId(id)) => {
@@ -703,6 +712,14 @@ impl<'a> Decoder<'a> {
                 };
                 OperationKind::SetTagField { tag, value }
             }
+            kind::SET_ARTIST_IMAGE => OperationKind::SetArtistImage {
+                artist: ArtistId(self.text()?),
+                image: self.option(Self::cover)?,
+            },
+            kind::SET_ARTIST_BANNER => OperationKind::SetArtistBanner {
+                artist: ArtistId(self.text()?),
+                image: self.option(Self::cover)?,
+            },
             kind::RECORD_PLAY_INTENT => OperationKind::RecordPlayIntent {
                 source: match self.u8()? {
                     0 => PlaySource::Album(AlbumId(self.text()?)),

@@ -134,15 +134,23 @@ fn queries_are_escaped_and_redirects_cannot_leave_trusted_https_hosts() {
         "https://cdn-images.dzcdn.net/images/cover/x/1000x1000.jpg",
         "https://itunes.apple.com/search",
         "https://is1-ssl.mzstatic.com/image/x/100x100bb.jpg",
+        "https://www.theaudiodb.com/api/v1/json/123/search.php?s=Air",
+        "https://r2.theaudiodb.com/images/media/artist/thumb/x.jpg/preview",
+        "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+        "https://lh3.googleusercontent.com/abc=w1080-h1080-p-l90-rj",
+        "https://yt3.googleusercontent.com/abc=s1080-c-k-c0x00ffffff-no-rj",
+        "https://yt3.ggpht.com/abc=s1080-c-k-c0x00ffffff-no-rj",
     ] {
-        assert!(allowed(&Url::parse(url).unwrap()));
+        assert!(allowed(&Url::parse(url).unwrap()), "{url}");
     }
     for url in [
         "https://evildzcdn.net/a",
         "https://mzstatic.com.evil.test/a",
         "http://itunes.apple.com/search",
+        "https://evil.theaudiodb.com/a",
+        "https://googleusercontent.com.evil.test/a",
     ] {
-        assert!(!allowed(&Url::parse(url).unwrap()));
+        assert!(!allowed(&Url::parse(url).unwrap()), "{url}");
     }
 }
 
@@ -160,6 +168,11 @@ fn each_service_has_its_own_gate() {
     gate("https://itunes.apple.com/search", &ITUNES);
     gate("https://e-cdns-images.dzcdn.net/a", &DEEZER_IMAGES);
     gate("https://is3-ssl.mzstatic.com/a", &APPLE_IMAGES);
+    gate("https://www.theaudiodb.com/api/v1/json/123/search.php", &AUDIODB);
+    gate("https://r2.theaudiodb.com/images/x.jpg", &AUDIODB_IMAGES);
+    gate("https://music.youtube.com/youtubei/v1/search", &YOUTUBE_MUSIC);
+    gate("https://lh3.googleusercontent.com/abc", &YOUTUBE_IMAGES);
+    gate("https://yt3.ggpht.com/abc", &YOUTUBE_IMAGES);
 }
 
 #[test]
@@ -464,4 +477,308 @@ async fn album_tracklists_fetch_recordings_order_by_expected_count_and_parse_mul
     assert_eq!(found[1].disambiguation, "2-CD Deluxe");
     assert_eq!(found[1].tracks[2].disc_number, 2);
     assert_eq!(found[1].tracks[2].track_number, 1);
+}
+
+#[test]
+fn deezer_artist_images_drops_related_artists_and_keeps_exact_matches() {
+    let body = serde_json::json!({"data": [
+        {
+            "id": 369,
+            "name": "Air",
+            "picture_medium": "https://cdn-images.dzcdn.net/images/artist/aaa/250x250.jpg",
+            "picture_xl": "https://cdn-images.dzcdn.net/images/artist/aaa/1000x1000.jpg"
+        },
+        {
+            "id": 230605645,
+            "name": "L'air",
+            "picture_medium": "https://cdn-images.dzcdn.net/images/artist/bbb/250x250.jpg",
+            "picture_xl": "https://cdn-images.dzcdn.net/images/artist/bbb/1000x1000.jpg"
+        },
+        {
+            "id": 493,
+            "name": "Moby",
+            "picture_medium": "https://cdn-images.dzcdn.net/images/artist/ccc/250x250.jpg",
+            "picture_xl": "https://cdn-images.dzcdn.net/images/artist/ccc/1000x1000.jpg"
+        },
+        {
+            "id": 630,
+            "name": "Björk",
+            "picture_medium": "https://cdn-images.dzcdn.net/images/artist/ddd/250x250.jpg",
+            "picture_xl": "https://cdn-images.dzcdn.net/images/artist/ddd/1000x1000.jpg"
+        },
+        {
+            "id": 385265361,
+            "name": "Air & Tur",
+            "picture_medium": "https://cdn-images.dzcdn.net/images/artist/eee/250x250.jpg",
+            "picture_xl": "https://cdn-images.dzcdn.net/images/artist/eee/1000x1000.jpg"
+        }
+    ]});
+    let air = deezer_artist_images(&body, "Air").unwrap();
+    assert_eq!(air.len(), 1);
+    assert_eq!(air[0].title, "Air");
+
+    // Accent folding matches "Bjork" to "Björk".
+    let bjork = deezer_artist_images(&body, "Bjork").unwrap();
+    assert_eq!(bjork.len(), 1);
+    assert_eq!(bjork[0].title, "Björk");
+
+    // Searching an unrelated artist name returns empty instead of Deezer's padding.
+    let missing = deezer_artist_images(&body, "Boards of Canada").unwrap();
+    assert!(missing.is_empty());
+}
+
+#[test]
+fn musicbrainz_artist_relations_and_wikimedia_commons_parsing() {
+    let search = serde_json::json!({"artists": [
+        {"id": "cb67438a-7f50-4f2b-a6f1-2bb2729fd538", "name": "Air", "disambiguation": "French band", "country": "FR"},
+        {"id": "df9a1914-7fad-4900-bdd4-d7811712a2a8", "name": "Air Supply", "disambiguation": ""},
+        {"id": "e9e740ac-6e9d-460a-a04d-74c5a42b96c0", "name": "AIR", "disambiguation": "Japanese band", "country": "JP"}
+    ]});
+    let artists = musicbrainz_artist_summaries(&search, "Air");
+    assert_eq!(artists.len(), 2);
+    assert_eq!(artists[0].disambiguation, "French band");
+    assert_eq!(artists[1].disambiguation, "Japanese band");
+
+    let rels = serde_json::json!({"relations": [
+        {"type": "image", "url": {"resource": "https://commons.wikimedia.org/wiki/File:Air_%28band%29_playing_in_2010.jpg"}},
+        {"type": "wikidata", "url": {"resource": "https://www.wikidata.org/wiki/Q318452"}}
+    ]});
+    let (files, qids) = parse_mb_artist_relations(&rels);
+    assert_eq!(files, vec!["Air_(band)_playing_in_2010.jpg"]);
+    assert_eq!(qids, vec!["Q318452"]);
+
+    let claims = serde_json::json!({"claims": {
+        "P18": [{"mainsnak": {"datavalue": {"value": "RadioheadO2211125 composite.jpg"}}}],
+        "P154": [{"mainsnak": {"datavalue": {"value": "Radiohead wordmark.svg"}}}]
+    }});
+    assert_eq!(
+        parse_wikidata_image_claims(&claims),
+        vec![
+            "RadioheadO2211125 composite.jpg",
+            "Radiohead wordmark.svg"
+        ]
+    );
+
+    let commons = serde_json::json!({"query": {"pages": {
+        "1": {
+            "title": "File:Radiohead wordmark.svg",
+            "imageinfo": [{
+                "mime": "image/svg+xml",
+                "url": "https://upload.wikimedia.org/wikipedia/commons/e/ed/Radiohead_wordmark.svg",
+                "thumburl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/ed/Radiohead_wordmark.svg/1280px-Radiohead_wordmark.svg.png"
+            }]
+        },
+        "2": {
+            "title": "File:RawOnly.svg",
+            "imageinfo": [{
+                "mime": "image/svg+xml",
+                "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/RawOnly.svg"
+            }]
+        }
+    }}});
+    let infos = parse_commons_image_infos(&commons);
+    let svg_raster = infos["radiohead wordmark.svg"].best_raster_url().unwrap();
+    assert!(allowed(&svg_raster));
+    assert!(svg_raster.as_str().ends_with(".png"));
+    assert!(infos["rawonly.svg"].best_raster_url().is_none());
+}
+
+#[test]
+fn audiodb_artist_images_parses_artwork_previews_and_filters_artist_name() {
+    let empty = serde_json::json!({"artists": null});
+    assert!(audiodb_artist_images(&empty, "Unknown Band").unwrap().is_empty());
+
+    let body = serde_json::json!({"artists": [
+        {
+            "idArtist": "111239",
+            "strArtist": "Daft Punk",
+            "strCountryCode": "FR",
+            "strArtistThumb": "https://r2.theaudiodb.com/images/media/artist/thumb/dp.jpg",
+            "strArtistFanart": "https://r2.theaudiodb.com/images/media/artist/fanart/dp1.jpg",
+            "strArtistFanart2": "https://r2.theaudiodb.com/images/media/artist/fanart/dp2.jpg",
+            "strArtistFanart3": "https://r2.theaudiodb.com/images/media/artist/fanart/dp3.jpg",
+            "strArtistFanart4": "https://r2.theaudiodb.com/images/media/artist/fanart/dp4.jpg",
+            "strArtistWideThumb": "https://r2.theaudiodb.com/images/media/artist/widethumb/dpw.jpg",
+            "strArtistBanner": "https://r2.theaudiodb.com/images/media/artist/banner/dpb.jpg",
+            "strArtistLogo": "https://r2.theaudiodb.com/images/media/artist/logo/dpl.png",
+            "strArtistClearart": "https://r2.theaudiodb.com/images/media/artist/clearart/dpc.png",
+            "strArtistCutout": "https://r2.theaudiodb.com/images/media/artist/cutout/dpcut.png"
+        },
+        {
+            "idArtist": "999999",
+            "strArtist": "Daft Punk Tribute",
+            "strArtistThumb": "https://r2.theaudiodb.com/images/media/artist/thumb/other.jpg"
+        }
+    ]});
+    let found = audiodb_artist_images(&body, "Daft Punk").unwrap();
+    assert_eq!(found.len(), 10);
+    assert_eq!(found[0].source, CoverSource::AudioDb);
+    assert_eq!(found[0].id, "111239:strArtistThumb");
+    assert_eq!(found[0].title, "Daft Punk");
+    assert_eq!(found[0].country.as_deref(), Some("FR"));
+    assert_eq!(
+        found[0].thumbnail_url.as_str(),
+        "https://r2.theaudiodb.com/images/media/artist/thumb/dp.jpg/preview"
+    );
+    assert_eq!(
+        found[0].image_url.as_str(),
+        "https://r2.theaudiodb.com/images/media/artist/thumb/dp.jpg"
+    );
+    assert_eq!(found[1].title, "Daft Punk (fanart)");
+    assert_eq!(found[4].title, "Daft Punk (fanart 4)");
+    assert_eq!(found[5].title, "Daft Punk (wide)");
+    assert_eq!(found[6].title, "Daft Punk (banner)");
+    assert_eq!(found[7].title, "Daft Punk (logo)");
+    assert_eq!(found[8].title, "Daft Punk (clearart)");
+    assert_eq!(found[9].title, "Daft Punk (cutout)");
+}
+
+#[test]
+fn youtube_music_artist_images_parses_renderers_filters_and_rewrites_sizes() {
+    let body = serde_json::json!({
+        "contents": {
+            "tabbedSearchResultsRenderer": {
+                "tabs": [{
+                    "tabRenderer": {
+                        "content": {
+                            "sectionListRenderer": {
+                                "contents": [{
+                                    "musicShelfRenderer": {
+                                        "contents": [
+                                            {
+                                                "musicResponsiveListItemRenderer": {
+                                                    "flexColumns": [{
+                                                        "musicResponsiveListItemFlexColumnRenderer": {
+                                                            "text": {"runs": [{"text": "Air"}]}
+                                                        }
+                                                    }],
+                                                    "navigationEndpoint": {
+                                                        "browseEndpoint": {
+                                                            "browseId": "UC12345",
+                                                            "browseEndpointContextSupportedConfigs": {
+                                                                "browseEndpointContextMusicConfig": {
+                                                                    "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    "thumbnail": {
+                                                        "musicThumbnailRenderer": {
+                                                            "thumbnail": {
+                                                                "thumbnails": [
+                                                                    {"url": "https://lh3.googleusercontent.com/airphoto=w60-h60-p-l90-rj"},
+                                                                    {"url": "https://lh3.googleusercontent.com/airphoto=w120-h120-p-l90-rj"}
+                                                                ]
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "musicResponsiveListItemRenderer": {
+                                                    "flexColumns": [{
+                                                        "musicResponsiveListItemFlexColumnRenderer": {
+                                                            "text": {"runs": [{"text": "Air Supply"}]}
+                                                        }
+                                                    }],
+                                                    "navigationEndpoint": {
+                                                        "browseEndpoint": {
+                                                            "browseId": "UC99999",
+                                                            "browseEndpointContextSupportedConfigs": {
+                                                                "browseEndpointContextMusicConfig": {
+                                                                    "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    "thumbnail": {
+                                                        "musicThumbnailRenderer": {
+                                                            "thumbnail": {
+                                                                "thumbnails": [
+                                                                    {"url": "https://yt3.ggpht.com/airsupply=s176-c-k-c0x00ffffff-no-rj"}
+                                                                ]
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "musicResponsiveListItemRenderer": {
+                                                    "flexColumns": [{
+                                                        "musicResponsiveListItemFlexColumnRenderer": {
+                                                            "text": {"runs": [{"text": "Air"}]}
+                                                        }
+                                                    }],
+                                                    "navigationEndpoint": {
+                                                        "browseEndpoint": {
+                                                            "browseId": "MPREb_not_artist",
+                                                            "browseEndpointContextSupportedConfigs": {
+                                                                "browseEndpointContextMusicConfig": {
+                                                                    "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    "thumbnail": {
+                                                        "musicThumbnailRenderer": {
+                                                            "thumbnail": {
+                                                                "thumbnails": [
+                                                                    {"url": "https://lh3.googleusercontent.com/album=w120-h120-l90-rj"}
+                                                                ]
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                }]
+            }
+        }
+    });
+    let air = youtube_music_artist_images(&body, "Air").unwrap();
+    assert_eq!(air.len(), 1);
+    assert_eq!(air[0].source, CoverSource::YouTubeMusic);
+    assert_eq!(air[0].id, "UC12345");
+    assert_eq!(air[0].title, "Air");
+    assert_eq!(
+        air[0].thumbnail_url.as_str(),
+        "https://lh3.googleusercontent.com/airphoto=w250-h250-p-l90-rj"
+    );
+    assert_eq!(
+        air[0].image_url.as_str(),
+        "https://lh3.googleusercontent.com/airphoto=w1080-h1080-p-l90-rj"
+    );
+
+    let supply = youtube_music_artist_images(&body, "Air Supply").unwrap();
+    assert_eq!(supply.len(), 1);
+    assert_eq!(
+        supply[0].thumbnail_url.as_str(),
+        "https://yt3.ggpht.com/airsupply=s250-c-k-c0x00ffffff-no-rj"
+    );
+    assert_eq!(
+        supply[0].image_url.as_str(),
+        "https://yt3.ggpht.com/airsupply=s1080-c-k-c0x00ffffff-no-rj"
+    );
+}
+
+#[tokio::test]
+async fn post_json_disk_cache_works_without_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let lookup = Lookup::new(dir.path().into()).unwrap();
+    let url = youtube_music_search_url();
+    let body = youtube_music_artist_search_body("Air");
+    let path = lookup.cache_path_post(&url, &body);
+    tokio::fs::write(&path, br#"{"cached":true}"#).await.unwrap();
+    assert_eq!(
+        lookup
+            .cached_post_json(url, body, Some("https://music.youtube.com"), 1024)
+            .await
+            .unwrap(),
+        Some(br#"{"cached":true}"#.to_vec())
+    );
 }

@@ -18,6 +18,25 @@ pub struct CatalogConfig {
     pub library_name: String,
 }
 
+/// An artist's explicit artwork blobs: the default photo (lists + fallback)
+/// and an optional larger header photo for the artist view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ArtistImages {
+    pub image: Option<BlobId>,
+    pub banner: Option<BlobId>,
+}
+
+impl ArtistImages {
+    /// Image for the artist view: the optional header photo, falling back to the default photo.
+    pub fn detail(&self) -> Option<BlobId> {
+        self.banner.or(self.image)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.image.is_none() && self.banner.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryInfo {
     pub library_id: String,
@@ -32,6 +51,7 @@ pub enum SortValue {
     Text(String),
     Year(u32),
     Seconds(u32),
+    Count(u64),
 }
 
 /// A member of the library: a device that may sync it.
@@ -131,6 +151,7 @@ pub struct CatalogTrackRow {
     pub artwork_blob_id: Option<BlobId>,
     pub artwork_size_bytes: Option<u64>,
     pub duration_seconds: u32,
+    pub listen_count: u64,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     /// The year shown in the listing, selected by its sort.

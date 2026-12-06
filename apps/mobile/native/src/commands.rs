@@ -172,6 +172,7 @@ fn track_sort(attribute: TrackSortAttributeDto) -> TrackSort {
         TrackSortAttributeDto::Year => TrackSort::Year,
         TrackSortAttributeDto::AlbumYear => TrackSort::AlbumYear,
         TrackSortAttributeDto::Duration => TrackSort::Duration,
+        TrackSortAttributeDto::Listens => TrackSort::Listens,
     }
 }
 

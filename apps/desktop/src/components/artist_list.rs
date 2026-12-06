@@ -8,8 +8,8 @@ use std::sync::Arc;
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, ContentMask, Context, Element, FontWeight, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, LineLayout, Style, TextStyle, Window, div, fill, point, px, relative,
-    size,
+    IntoElement, LayoutId, LineLayout, ObjectFit, Style, TextStyle, Window, div, fill, img, point,
+    px, relative, size,
 };
 use tape_app::{CatalogViewModel, Page};
 
@@ -17,13 +17,16 @@ use crate::components::drag::{DragPreview, DraggedCollections};
 use crate::components::rail::{HIT_WIDTH, Rail};
 use crate::components::selectable_text::selectable_text;
 use crate::components::track_row::{paint_truncated_line, shape};
-use crate::components::ui::h_flex;
+use crate::components::ui::{h_flex, icon};
 use crate::components::uniform_list::uniform_list;
+use crate::icons::Icon;
 use crate::root::{Surface, TapeRoot};
 use crate::theme::theme;
 
-const ARTIST_ROW_HEIGHT: f32 = 40.;
+const ARTIST_ROW_HEIGHT: f32 = 48.;
 const ARTIST_ROW_PAD_X: f32 = 12.;
+const AVATAR_SIZE: f32 = 32.;
+const AVATAR_GAP: f32 = 12.;
 
 struct ArtistScrubStyles {
     name: TextStyle,
@@ -98,10 +101,11 @@ impl Element for ScrubArtistRowElement {
         if window.content_mask().bounds.intersect(&bounds).is_empty() {
             return None;
         }
+        let text_left = ARTIST_ROW_PAD_X + AVATAR_SIZE + AVATAR_GAP;
         let text_bounds = Bounds::new(
-            point(bounds.left() + px(ARTIST_ROW_PAD_X), bounds.top()),
+            point(bounds.left() + px(text_left), bounds.top()),
             size(
-                (bounds.size.width - px(ARTIST_ROW_PAD_X * 2.)).max(px(0.)),
+                (bounds.size.width - px(text_left + ARTIST_ROW_PAD_X)).max(px(0.)),
                 bounds.size.height - px(1.),
             ),
         );
@@ -124,6 +128,17 @@ impl Element for ScrubArtistRowElement {
         let Some(row) = state else { return };
         let t = theme();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            let avatar_top = bounds.top() + (bounds.size.height - px(AVATAR_SIZE)) / 2.;
+            window.paint_quad(
+                fill(
+                    Bounds::new(
+                        point(bounds.left() + px(ARTIST_ROW_PAD_X), avatar_top),
+                        size(px(AVATAR_SIZE), px(AVATAR_SIZE)),
+                    ),
+                    t.bg_muted,
+                )
+                .corner_radii(px(AVATAR_SIZE / 2.)),
+            );
             window.paint_quad(fill(
                 Bounds::new(
                     point(bounds.left(), bounds.bottom() - px(1.)),
@@ -208,6 +223,7 @@ impl TapeRoot {
                             .w_full()
                             .h(px(ARTIST_ROW_HEIGHT))
                             .px(px(ARTIST_ROW_PAD_X))
+                            .gap(px(AVATAR_GAP))
                             .border_b_1()
                             .border_color(theme().border);
                         let page = Page::Artist(artist.id.clone());
@@ -221,11 +237,13 @@ impl TapeRoot {
                             entity.clone(),
                         );
                         let dragged = DraggedCollections::of(&selection, &page, &artist.name);
+                        let avatar = artist_avatar(artist.artwork_path.as_ref());
                         row.when(selected, |row| row.bg(theme().ghost_selected))
                             .cursor_pointer()
                             .when(!selected, |row| {
                                 row.hover(|style| style.bg(theme().track_bg_hover))
                             })
+                            .child(avatar)
                             .child(
                                 div()
                                     .flex_1()
@@ -272,5 +290,31 @@ impl TapeRoot {
                 .render(),
             )
             .into_any_element()
+    }
+}
+
+fn artist_avatar(path: Option<&std::path::PathBuf>) -> gpui::AnyElement {
+    let fallback = || {
+        let t = theme();
+        div()
+            .flex_none()
+            .size(px(AVATAR_SIZE))
+            .rounded_full()
+            .bg(t.bg_muted)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(Icon::Person, 16., t.icon_muted))
+            .into_any_element()
+    };
+    match path {
+        Some(path) => img(path.clone())
+            .flex_none()
+            .size(px(AVATAR_SIZE))
+            .rounded_full()
+            .object_fit(ObjectFit::Cover)
+            .with_fallback(fallback)
+            .into_any_element(),
+        None => fallback(),
     }
 }

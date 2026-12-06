@@ -380,7 +380,7 @@ impl TapeRoot {
                                     search_id,
                                     (first.track.album_artist.clone())
                                         .unwrap_or_else(|| first.track.artist.clone()),
-                                    first.track.album.clone().unwrap_or_default(),
+                                    Some(first.track.album.clone().unwrap_or_default()),
                                     details.len(),
                                     details.iter().find_map(|d| d.artwork_path.clone()),
                                     current.is_some(),

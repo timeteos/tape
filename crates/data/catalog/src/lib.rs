@@ -20,7 +20,8 @@ pub use catalog::{Catalog, CatalogOperationEvent, RailSample, RailSampling, Trac
 pub use error::CatalogError;
 pub use search::words as normalize_words;
 pub use types::{
-    CatalogConfig, CatalogTrackRow, CollectionFiles, CollectionKind, Device, EditResult, FileRole,
-    FoundAlbum, FoundArtist, FoundTrack, LibraryInfo, ListingTotals, NeededFile, RemovalCounts,
-    SearchItem, SearchResult, SortValue, StoredCollection, Tag, Track, TrackEdit,
+    ArtistImages, CatalogConfig, CatalogTrackRow, CollectionFiles, CollectionKind, Device,
+    EditResult, FileRole, FoundAlbum, FoundArtist, FoundTrack, LibraryInfo, ListingTotals,
+    NeededFile, RemovalCounts, SearchItem, SearchResult, SortValue, StoredCollection, Tag, Track,
+    TrackEdit,
 };

@@ -180,15 +180,15 @@ async fn compute_catalog(
     let projections = state.projections();
     let wanted = state.read_catalog_state(Clone::clone);
     let plays = projections.plays.load(Ordering::Acquire);
-    let home_changed =
-        wanted.shows_home() && shown.as_ref().is_some_and(|shown| shown.plays != plays);
+    let plays_changed = (wanted.shows_home() || wanted.shows_tracks())
+        && shown.as_ref().is_some_and(|shown| shown.plays != plays);
     let top = |catalog: &CatalogState| catalog.navigation.top().map(|e| (e.id, e.route.clone()));
     let top_changed = !files_current
         || shown
             .as_ref()
             .is_none_or(|shown| top(&shown.catalog) != top(&wanted));
     if files_current
-        && !home_changed
+        && !plays_changed
         && !top_changed
         && shown.as_ref().is_some_and(|shown| shown.catalog == wanted)
     {
@@ -206,13 +206,14 @@ async fn compute_catalog(
         resolved.follow_stack(true, |request| catalog::shown(&settings, request));
     }
     let catalog_changed = !files_current
-        || home_changed
+        || plays_changed
         || shown.as_ref().is_none_or(|shown| {
             shown.catalog.version != resolved.version || shown.catalog.library != resolved.library
         });
     let view = if catalog_changed {
-        let known = shown
-            .as_ref()
+        let known = (!plays_changed)
+            .then_some(())
+            .and_then(|()| shown.as_ref())
             .filter(|shown| catalog::same_listing(&shown.catalog, &resolved))
             .filter(|_| files_current || !resolved.library.local_only)
             .and_then(|_| {
@@ -229,7 +230,8 @@ async fn compute_catalog(
     };
     if projections.data.load(Ordering::Acquire) != data
         || projections.files.load(Ordering::Acquire) != files
-        || (resolved.shows_home() && projections.plays.load(Ordering::Acquire) != plays)
+        || ((resolved.shows_home() || resolved.shows_tracks())
+            && projections.plays.load(Ordering::Acquire) != plays)
     {
         return Ok(());
     }

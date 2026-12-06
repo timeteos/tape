@@ -19,9 +19,17 @@ fetches each release's tracklist (`release/{mbid}?inc=recordings`, including mul
 and durations) on explicit user request, publishing each candidate as it arrives.
 Local scans never call any lookup.
 
+`Lookup::find_artist_images_with_progress` searches every service in
+`ARTIST_IMAGE_SOURCES` in parallel: MusicBrainz (following artist `image` and
+Wikidata `P18`/`P154` relations to Wikimedia Commons), Deezer, TheAudioDB and
+YouTube Music, filtering results to the searched artist name instead of keeping
+related-artist expansions. It uses the same bounded preview, cache and
+selected-image download as album artwork. `Lookup::download_first_artist_image`
+checks Deezer, TheAudioDB, YouTube Music and MusicBrainz in turn for bulk fill.
+
 One process-wide gate per service serializes its traffic: 1.1 seconds for MusicBrainz, Cover
-Art Archive and archive.org, 0.2 for the Deezer API, 3 for the iTunes API, 0.1 for their
-image hosts. Every request has
+Art Archive and archive.org, 0.2 for the Deezer and Wikimedia APIs, 0.3 for YouTube Music,
+0.5 for TheAudioDB, 3 for the iTunes API, 0.1 for their image hosts. Every request has
 a project User-Agent, bounded response/timeout/redirect handling, and at most one
 retry respecting Retry-After on overload. A cooldown over 30 seconds makes every
 request fail at once until it ends. Search and negative results are cached on

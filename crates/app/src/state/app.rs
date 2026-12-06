@@ -441,9 +441,10 @@ impl AppState {
         self.projections.files_changed();
     }
 
-    /// A play intent or a listen was recorded: only the home page shows it.
+    /// A play intent or a listen was recorded: Home and track listings show it.
     pub(crate) fn plays_changed(&self) {
-        if self.catalog_state().shows_home() {
+        let state = self.catalog_state();
+        if state.shows_home() || state.shows_tracks() {
             self.projections.plays_changed();
         }
     }

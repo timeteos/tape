@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/9`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/11`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -1064,7 +1064,7 @@ failure: the whole request is answered with `BadRequest`.
 
 #### Messages
 
-Protocol identifier: **`tape.replication/9`**. The version changes with any
+Protocol identifier: **`tape.replication/11`**. The version changes with any
 incompatible change to the messages; a device that does not serve this
 identifier answers `NoHandler` (section 7).
 
@@ -1142,6 +1142,8 @@ the kind's fields:
 | `SetTagField` | 18 | `tag: op_id`, `field: u8`, then the value: `text` for field 0, `blob` and `size: u64` for 1 |
 | `ClearTagField` | 19 | `tag: op_id`, `field: u8` |
 | `RecordPlayIntent` | 20 | `source: u8`, then `id: text` for sources 0 and 1, `tag: op_id` for 2 |
+| `SetArtistImage` | 21 | `artist: text`, `image: optional (blob_id, size: u64)` |
+| `SetArtistBanner` | 22 | `artist: text`, `image: optional (blob_id, size: u64)` |
 
 Track fields: 0 title, 1 artist, 2 album, 3 album artist, 4 track number,
 5 disc number, 6 year, 7 cover, 8 artist sort name, 9 album-artist sort name. Tag fields: 0 description, 1 image. Play

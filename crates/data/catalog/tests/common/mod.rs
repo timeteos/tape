@@ -79,6 +79,7 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
                 blob: track.blob_id,
                 size: track.size_bytes,
                 duration_seconds: track.duration_seconds,
+                listen_count: track.listen_count,
                 title: track.title,
                 artist: track.artist,
                 album: track.album,

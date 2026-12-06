@@ -42,27 +42,84 @@ pub async fn create_tables(
     let schema = &db.schema().db;
     let sql = Serializer::sqlite(schema);
     for table in &schema.tables {
-        let mut create = Statement::create_table(table, &CAPABILITY);
-        if let [key] = table.primary_key.columns.as_slice()
-            && let Statement::CreateTable(ref mut create) = create
-            && let Some(column) = create.columns.get_mut(key.index)
-            && column.ty == Type::Integer(8)
-        {
-            column.ty = Type::Integer(4);
-        }
-        let mut ddl = sql.serialize(&create);
-        // Toasty's table model currently has no SQL CHECK constraints.
-        if let Some(predicate) = check(&table.name) {
-            let end = ddl.rfind(')').expect("CREATE TABLE column list");
-            ddl.insert_str(end, &format!(", CHECK ({predicate})"));
-        }
-        conn.execute(&ddl, ()).await?;
-        for index in table.indices.iter().filter(|index| !index.primary_key) {
+        create_table_ddl(conn, &sql, table, &check).await?;
+    }
+    Ok(())
+}
+
+/// Create one named model table and its ordinary indexes on the caller's
+/// transaction, skipping any table or index that already exists.
+pub async fn create_table_if_missing(
+    conn: &Connection,
+    db: &Db,
+    name: &str,
+    check: impl Fn(&str) -> Option<&'static str>,
+) -> turso::Result<()> {
+    let schema = &db.schema().db;
+    let table = schema
+        .tables
+        .iter()
+        .find(|table| table.name == name)
+        .ok_or_else(|| turso::Error::Misuse(format!("unknown model table {name}")))?;
+    let sql = Serializer::sqlite(schema);
+    if !schema_object_exists(conn, "table", &table.name).await? {
+        conn.execute(&table_create_ddl(&sql, table, &check), ())
+            .await?;
+    }
+    for index in table.indices.iter().filter(|index| !index.primary_key) {
+        if !schema_object_exists(conn, "index", &index.name).await? {
             conn.execute(&sql.serialize(&Statement::create_index(index)), ())
                 .await?;
         }
     }
     Ok(())
+}
+
+async fn create_table_ddl(
+    conn: &Connection,
+    sql: &Serializer<'_>,
+    table: &toasty_core::schema::db::Table,
+    check: &impl Fn(&str) -> Option<&'static str>,
+) -> turso::Result<()> {
+    conn.execute(&table_create_ddl(sql, table, check), ())
+        .await?;
+    for index in table.indices.iter().filter(|index| !index.primary_key) {
+        conn.execute(&sql.serialize(&Statement::create_index(index)), ())
+            .await?;
+    }
+    Ok(())
+}
+
+fn table_create_ddl(
+    sql: &Serializer<'_>,
+    table: &toasty_core::schema::db::Table,
+    check: &impl Fn(&str) -> Option<&'static str>,
+) -> String {
+    let mut create = Statement::create_table(table, &CAPABILITY);
+    if let [key] = table.primary_key.columns.as_slice()
+        && let Statement::CreateTable(ref mut create) = create
+        && let Some(column) = create.columns.get_mut(key.index)
+        && column.ty == Type::Integer(8)
+    {
+        column.ty = Type::Integer(4);
+    }
+    let mut ddl = sql.serialize(&create);
+    // Toasty's table model currently has no SQL CHECK constraints.
+    if let Some(predicate) = check(&table.name) {
+        let end = ddl.rfind(')').expect("CREATE TABLE column list");
+        ddl.insert_str(end, &format!(", CHECK ({predicate})"));
+    }
+    ddl
+}
+
+async fn schema_object_exists(conn: &Connection, kind: &str, name: &str) -> turso::Result<bool> {
+    let mut rows = conn
+        .query(
+            "SELECT 1 FROM sqlite_schema WHERE type = ?1 AND name = ?2 LIMIT 1",
+            [kind, name],
+        )
+        .await?;
+    Ok(rows.next().await?.is_some())
 }
 
 #[derive(Debug, Clone)]

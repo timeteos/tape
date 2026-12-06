@@ -321,7 +321,7 @@ async fn run_sync_loop(
             return;
         }
         let synced = sync_round(&state, &peers, &replicator).await;
-        // After each sync the catalog lists every cover its tracks show: the
+        // After each sync the catalog lists the library's artwork. The
         // missing ones are asked for, whatever was missed meanwhile (an
         // edit received while closed, a member offline, a failed transfer).
         if synced && covers_due {
@@ -546,10 +546,12 @@ impl Change {
                 }) | tape_core::ops::OperationKind::SetTrackField {
                     value: tape_core::ops::TrackValue::Cover { .. },
                     ..
-                } | tape_core::ops::OperationKind::SetTagField {
-                    value: tape_core::ops::TagValue::Image { .. },
-                    ..
-                }
+                } | tape_core::ops::OperationKind::SetArtistImage { image: Some(_), .. }
+                    | tape_core::ops::OperationKind::SetArtistBanner { image: Some(_), .. }
+                    | tape_core::ops::OperationKind::SetTagField {
+                        value: tape_core::ops::TagValue::Image { .. },
+                        ..
+                    }
             );
         }
     }

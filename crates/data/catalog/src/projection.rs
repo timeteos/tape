@@ -111,6 +111,44 @@ pub(crate) async fn apply(
             rename_tag(connection, *tag, name, &version).await
         }
         OperationKind::DeleteTag { tag } => delete_tag(connection, *tag).await,
+        OperationKind::SetArtistImage { artist, image } => {
+            connection
+                .execute(
+                    "INSERT INTO artist_images (artist_id, image_blob_id, image_size, image_v, banner_blob_id, banner_size, banner_v)
+                 VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5)
+                 ON CONFLICT (artist_id) DO UPDATE SET image_blob_id = excluded.image_blob_id,
+                     image_size = excluded.image_size, image_v = excluded.image_v
+                 WHERE excluded.image_v > artist_images.image_v",
+                    params![
+                        artist.0.as_str(),
+                        image.map(|i| blob_key(i.blob)),
+                        image.map(|i| i.size as i64),
+                        version,
+                        Vec::<u8>::new()
+                    ],
+                )
+                .await?;
+            Ok(())
+        }
+        OperationKind::SetArtistBanner { artist, image } => {
+            connection
+                .execute(
+                    "INSERT INTO artist_images (artist_id, image_blob_id, image_size, image_v, banner_blob_id, banner_size, banner_v)
+                 VALUES (?1, NULL, NULL, ?5, ?2, ?3, ?4)
+                 ON CONFLICT (artist_id) DO UPDATE SET banner_blob_id = excluded.banner_blob_id,
+                     banner_size = excluded.banner_size, banner_v = excluded.banner_v
+                 WHERE excluded.banner_v > artist_images.banner_v",
+                    params![
+                        artist.0.as_str(),
+                        image.map(|i| blob_key(i.blob)),
+                        image.map(|i| i.size as i64),
+                        version,
+                        Vec::<u8>::new()
+                    ],
+                )
+                .await?;
+            Ok(())
+        }
         OperationKind::SetTagField { tag, value } => {
             match value {
                 TagValue::Description(text) => {
@@ -383,14 +421,14 @@ async fn register_track(
     let added_at_ms = operation.timestamp.0 as i64;
     let sql = format!(
         r#"INSERT INTO tracks (
-                   id, blob_id, size, duration_seconds,
+                   id, blob_id, size, duration_seconds, listens,
                    title, title_v, artist, artist_v, album, album_v, album_artist, album_artist_v,
                    track_number, track_number_v, disc_number, disc_number_v, year, year_v,
                    cover_blob_id, cover_size, cover_v, created_at_ms, artist_sort, album_artist_sort,
                    artist_sort_name, artist_sort_name_v, album_artist_sort_name, album_artist_sort_name_v,
                    artist_auto_sort, album_artist_auto_sort, album_artist_sort_override, availability,
                    artist_id, album_id, album_artist_id)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
+               VALUES (?1, ?2, ?3, ?4, 0, ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
                        ?21, ?22, ?11, ?13, COALESCE(?19, ?14), CASE WHEN ?8 IS NULL THEN NULL ELSE COALESCE(?20, ?15) END,
                        ?17, ?11, ?18, ?11, ?14, ?15, ?20,
                        CASE WHEN EXISTS (SELECT 1 FROM remote_storage WHERE blob_id = ?2 AND device = ?16)
@@ -901,6 +939,7 @@ async fn record_play(
     listens: i64,
     seconds: i64,
 ) -> Result<(), CatalogError> {
+    let key = track_key(track);
     connection
         .prepare_cached(
             r#"INSERT INTO plays (id, track_id, device, at_ms, listens, seconds)
@@ -910,13 +949,20 @@ async fn record_play(
         .await?
         .execute(params![
             operation.id.to_text(),
-            track_key(track),
+            key.as_str(),
             device_to_sql(operation.author()),
             operation.timestamp.0 as i64,
             listens,
             seconds
         ])
         .await?;
+    if listens != 0 {
+        connection
+            .prepare_cached("UPDATE tracks SET listens = listens + ?1 WHERE id = ?2")
+            .await?
+            .execute(params![listens, key.as_str()])
+            .await?;
+    }
     Ok(())
 }
 

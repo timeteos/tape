@@ -1,11 +1,12 @@
 import React from "react";
+import { Image } from "expo-image";
 import { Pressable, View, type GestureResponderEvent } from "react-native";
 import { Text } from "./Text";
 import type { SharedValue } from "react-native-reanimated";
 import type { ScrollMemory } from "./scrollMemory";
 import CatalogViewport from "./CatalogViewport";
 import { railPadding } from "./Rail";
-import { useRailSide } from "@/src/tape/useAppSnapshot";
+import { imageUri, useRailSide } from "@/src/tape/useAppSnapshot";
 import SharedIcon from "./SharedIcon";
 import { CollectionBadge } from "./Downloads";
 import { plural } from "@/src/tape/format";
@@ -20,7 +21,7 @@ export function artistPick(artist: ArtistRowDto): PickItem {
     id: artist.artistId,
     title: artist.artistName,
     subtitle: plural(artist.albumCount, "album"),
-    artworkPath: null,
+    artworkPath: artist.artworkPath,
   };
 }
 
@@ -85,7 +86,11 @@ export default function ArtistsList({
       )}
       renderScrubRow={(artist) => (
         <View style={[styles.artist, railPadding[railSide]]}>
-          <View style={styles.avatar} />
+          <View style={styles.avatar}>
+            {artist?.artworkPath ? (
+              <Image source={{ uri: imageUri(artist.artworkPath) }} contentFit="cover" style={styles.avatarImage} />
+            ) : null}
+          </View>
           <View style={styles.info}>
             <Text numberOfLines={1} style={styles.name}>{artist ? artist.title || "Unknown artist" : ""}</Text>
             <Text numberOfLines={1} style={[styles.subtitle, styles.scrubSubtitle]}>{artist?.subtitle ?? ""}</Text>
@@ -124,7 +129,16 @@ const ArtistRow = React.memo(function ArtistRow({
       style={({ pressed }) => [styles.artist, railPadding[railSide], pressed && styles.pressed]}
     >
       <View style={styles.avatar}>
-        <SharedIcon name="person" size={20} color={colors.muted} />
+        {artist.artworkPath ? (
+          <Image
+            source={{ uri: imageUri(artist.artworkPath) }}
+            contentFit="cover"
+            transition={120}
+            style={styles.avatarImage}
+          />
+        ) : (
+          <SharedIcon name="person" size={20} color={colors.muted} />
+        )}
       </View>
       <View style={styles.info}>
         <Text numberOfLines={1} style={styles.name}>
@@ -154,9 +168,14 @@ const useStyles = makeStyles((colors) => ({
     width: 44,
     height: 44,
     borderRadius: 22,
+    overflow: "hidden",
     backgroundColor: colors.surface,
     alignItems: "center",
     justifyContent: "center",
+  },
+  avatarImage: {
+    width: 44,
+    height: 44,
   },
   info: { flex: 1, minWidth: 0 },
   name: { color: colors.text, fontSize: 15, fontWeight: "500" },

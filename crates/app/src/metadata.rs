@@ -25,6 +25,15 @@ impl TrackDetails {
     }
 }
 
+/// Current photos of an artist, as the metadata editor loads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArtistImageDetails {
+    pub image: Option<BlobId>,
+    pub avatar_path: Option<PathBuf>,
+    pub banner: Option<BlobId>,
+    pub banner_path: Option<PathBuf>,
+}
+
 /// The original file of a cover, on this device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverDetails {
@@ -172,7 +181,7 @@ impl TapeApp {
                     state
                         .library
                         .catalog
-                        .tracks_with_listens(
+                        .tracks(
                             tape_core::TrackQuery::new()
                                 .filter(tape_core::TrackFilter::album(album_id)),
                         )
@@ -209,7 +218,7 @@ impl TapeApp {
             let tracks = state
                 .library
                 .catalog
-                .tracks_with_listens(tape_core::TrackQuery::new())
+                .tracks(tape_core::TrackQuery::new())
                 .await?;
             let details: Vec<_> = tracks
                 .into_iter()
@@ -271,14 +280,94 @@ impl TapeApp {
         })
         .await
     }
+    pub async fn rename_artist(
+        &self,
+        name: String,
+        edits: Vec<TrackEdit>,
+    ) -> AppResult<EditResult> {
+        let state = self.app_state()?;
+        self.on_app_runtime(async move {
+            let result = state.library.catalog.rename_artist(name, edits).await?;
+            state.data_changed();
+            Ok(result)
+        })
+        .await
+    }
+
+    /// Current photos of an artist, with their resolved local paths.
+    pub async fn artist_image_details(
+        &self,
+        artist_id: tape_core::ArtistId,
+    ) -> AppResult<ArtistImageDetails> {
+        let state = self.app_state()?;
+        self.on_app_runtime(async move {
+            let images = state
+                .library
+                .catalog
+                .artist_images_by_ids(std::slice::from_ref(&artist_id))
+                .await?
+                .remove(&artist_id)
+                .unwrap_or_default();
+            let local = state
+                .library
+                .local_files(images.image.iter().chain(images.banner.iter()))
+                .await?;
+            let avatar_path = state
+                .library
+                .artwork_lookup(crate::catalog::ALBUM_ARTWORK_EDGE_PX)
+                .path(images.image.as_ref(), local.path(images.image.as_ref()));
+            let banner_path = state
+                .library
+                .artwork_lookup(crate::catalog::ALBUM_PAGE_ARTWORK_EDGE_PX)
+                .path(images.banner.as_ref(), local.path(images.banner.as_ref()));
+            Ok(ArtistImageDetails {
+                image: images.image,
+                avatar_path,
+                banner: images.banner,
+                banner_path,
+            })
+        })
+        .await
+    }
+
+    /// Set or clear one photo slot on an artist, placing a local image first.
+    pub async fn set_artist_image(
+        &self,
+        artist: tape_core::ArtistId,
+        slot: crate::ArtistImageSlot,
+        image: Option<PathBuf>,
+    ) -> AppResult<()> {
+        let state = self.app_state()?;
+        let image = match image {
+            Some(path) => {
+                let (blob, size) = self.prepare_image(path).await?;
+                Some(tape_core::ops::Cover { blob, size })
+            }
+            None => None,
+        };
+        self.on_app_runtime(async move {
+            let op = match slot {
+                crate::ArtistImageSlot::Default => {
+                    tape_core::ops::OperationKind::SetArtistImage { artist, image }
+                }
+                crate::ArtistImageSlot::Banner => {
+                    tape_core::ops::OperationKind::SetArtistBanner { artist, image }
+                }
+            };
+            state.library.catalog.write(vec![op]).await?;
+            state.data_changed();
+            Ok(())
+        })
+        .await
+    }
+
     /// Validate and place artwork before a subsequent metadata patch. No track is edited here.
     pub async fn prepare_cover(&self, path: PathBuf) -> AppResult<TrackValue> {
         let (blob, size) = self.prepare_image(path).await?;
         Ok(TrackValue::Cover { blob, size })
     }
 
-    /// Validate and place an image as artwork (a track's cover, a tag's
-    /// image): its blob and size.
+    /// Validate and store artwork, returning its blob and byte size.
     pub(crate) async fn prepare_image(&self, path: PathBuf) -> AppResult<(BlobId, u64)> {
         let state = self.app_state()?;
         let scratch = self.inner.config.import_scratch();
@@ -338,9 +427,36 @@ pub use crate::care::track_order::{
 };
 #[cfg(feature = "online-lookup")]
 pub use tape_lookup::{
-    AlbumYearCandidate, COVER_SOURCES, CoverCandidate, CoverSearchSummary, CoverSource,
-    ReleaseTrack, ReleaseTracklist,
+    ARTIST_IMAGE_SOURCES, AlbumYearCandidate, COVER_SOURCES, CoverCandidate, CoverSearchSummary,
+    CoverSource, ReleaseTrack, ReleaseTracklist,
 };
+/// What a bulk artist-photo fill publishes as it processes missing artists.
+#[cfg(feature = "online-lookup")]
+#[derive(Debug, Clone)]
+pub enum ArtistImageFillEvent {
+    Started {
+        total: usize,
+    },
+    Progress {
+        done: usize,
+        total: usize,
+        artist_name: String,
+        updated: usize,
+        not_found: usize,
+        failed: usize,
+    },
+    Done(ArtistImageFillSummary),
+}
+
+#[cfg(feature = "online-lookup")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ArtistImageFillSummary {
+    pub total: usize,
+    pub updated: usize,
+    pub not_found: usize,
+    pub failed: usize,
+}
+
 /// What a cover search publishes.
 #[cfg(feature = "online-lookup")]
 #[derive(Debug, Clone)]
@@ -416,20 +532,30 @@ impl TapeApp {
     pub fn search_cover_previews(
         &self,
         artist: String,
-        album: String,
+        album: Option<String>,
     ) -> AppResult<tokio::sync::mpsc::UnboundedReceiver<AppResult<CoverSearchEvent>>> {
         self.app_state()?;
         let cache = self.inner.config.files_path.join("lookup-cache");
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         self.inner.runtime.spawn(async move {
             let search = async {
-                tape_lookup::Lookup::new(cache)
-                    .map_err(crate::AppError::Failed)?
-                    .find_covers_with_progress(&artist, &album, |candidate| {
-                        let _ = tx.send(Ok(CoverSearchEvent::Candidate(Box::new(candidate))));
-                    })
-                    .await
-                    .map_err(crate::AppError::Failed)
+                let lookup = tape_lookup::Lookup::new(cache).map_err(crate::AppError::Failed)?;
+                let publish = |candidate| {
+                    let _ = tx.send(Ok(CoverSearchEvent::Candidate(Box::new(candidate))));
+                };
+                match album {
+                    Some(album) => {
+                        lookup
+                            .find_covers_with_progress(&artist, &album, publish)
+                            .await
+                    }
+                    None => {
+                        lookup
+                            .find_artist_images_with_progress(&artist, publish)
+                            .await
+                    }
+                }
+                .map_err(crate::AppError::Failed)
             };
             tokio::select! {
                 _ = tx.closed() => {},
@@ -452,5 +578,117 @@ impl TapeApp {
                 .map_err(crate::AppError::Failed)
         })
         .await
+    }
+
+    /// Automatically fetch and store the first artist photo from the lookup API
+    /// for every named artist that currently lacks a default photo. Dropping
+    /// the returned receiver cancels remaining lookups cleanly.
+    pub fn fill_missing_artist_images(
+        &self,
+    ) -> AppResult<tokio::sync::mpsc::UnboundedReceiver<AppResult<ArtistImageFillEvent>>> {
+        let state = self.app_state()?;
+        let cache = self.inner.config.files_path.join("lookup-cache");
+        let scratch = self.inner.config.import_scratch();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.inner.runtime.spawn(async move {
+            let result = async {
+                let lookup = tape_lookup::Lookup::new(cache).map_err(crate::AppError::Failed)?;
+                let artists = state.library.catalog.artists_missing_image().await?;
+                let total = artists.len();
+                if tx.send(Ok(ArtistImageFillEvent::Started { total })).is_err() {
+                    return Ok(None);
+                }
+                let mut updated = 0usize;
+                let mut not_found = 0usize;
+                let mut failed = 0usize;
+                for (index, artist) in artists.into_iter().enumerate() {
+                    if tx.is_closed() {
+                        return Ok(None);
+                    }
+                    let download = tokio::select! {
+                        _ = tx.closed() => return Ok(None),
+                        result = lookup.download_first_artist_image(&artist.name) => result,
+                    };
+                    match download {
+                        Ok(Some(path)) => {
+                            let scratch = scratch.clone();
+                            let prepared = tokio::task::spawn_blocking(move || {
+                                crate::files::images::prepare(&path, &scratch)
+                            })
+                            .await
+                            .map_err(|e| crate::AppError::Failed(e.to_string()));
+                            match prepared {
+                                Ok(Ok(file)) => {
+                                    let placed = crate::files::imports::place(
+                                        &state.library,
+                                        &file,
+                                        crate::files::imports::Kind::Cover,
+                                    )
+                                    .await;
+                                    match placed {
+                                        Ok(()) => {
+                                            let write = state
+                                                .library
+                                                .catalog
+                                                .write(vec![
+                                                    tape_core::ops::OperationKind::SetArtistImage {
+                                                        artist: artist.id.clone(),
+                                                        image: Some(tape_core::ops::Cover {
+                                                            blob: file.blob,
+                                                            size: file.size,
+                                                        }),
+                                                    },
+                                                ])
+                                                .await;
+                                            match write {
+                                                Ok(_) => {
+                                                    updated += 1;
+                                                    state.data_changed();
+                                                }
+                                                Err(_) => failed += 1,
+                                            }
+                                        }
+                                        Err(_) => failed += 1,
+                                    }
+                                }
+                                Ok(Err(_)) | Err(_) => failed += 1,
+                            }
+                        }
+                        Ok(None) => not_found += 1,
+                        Err(_) => failed += 1,
+                    }
+                    if tx
+                        .send(Ok(ArtistImageFillEvent::Progress {
+                            done: index + 1,
+                            total,
+                            artist_name: artist.name,
+                            updated,
+                            not_found,
+                            failed,
+                        }))
+                        .is_err()
+                    {
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(ArtistImageFillSummary {
+                    total,
+                    updated,
+                    not_found,
+                    failed,
+                }))
+            }
+            .await;
+            match result {
+                Ok(Some(summary)) => {
+                    let _ = tx.send(Ok(ArtistImageFillEvent::Done(summary)));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let _ = tx.send(Err(error));
+                }
+            }
+        });
+        Ok(rx)
     }
 }

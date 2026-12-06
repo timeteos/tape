@@ -44,6 +44,7 @@ fn rail_rows_carry_what_a_rail_drag_shows() {
     let mut artist = ArtistRowViewModel {
         id: tape_core::ArtistId("artist:a".into()),
         name: "Abba".into(),
+        artwork_path: Some("/cache/abba.jpg".into()),
         files: Default::default(),
     };
     artist.files.tracks = 2;
@@ -60,8 +61,8 @@ fn rail_rows_carry_what_a_rail_drag_shows() {
             "title": "Abba",
             "subtitle": "2 songs",
             "detail": null,
-            "artworkPath": null,
-            "remote": false,
+            "artworkPath": "/cache/abba.jpg",
+            "file": null,
         }])
     );
     assert!(

@@ -24,6 +24,7 @@ pub enum SearchResultDto {
 pub struct SearchArtistDto {
     pub id: String,
     pub name: String,
+    pub artwork_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +58,7 @@ fn result_dto(hit: SearchResultViewModel) -> SearchResultDto {
         SearchResultViewModel::Artist(artist) => SearchResultDto::Artist(SearchArtistDto {
             id: artist.id.0,
             name: artist.name,
+            artwork_path: path(artist.artwork_path),
         }),
         SearchResultViewModel::Album(album) => SearchResultDto::Album(SearchAlbumDto {
             id: album.id.0,

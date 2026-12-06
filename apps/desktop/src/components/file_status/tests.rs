@@ -16,6 +16,7 @@ fn track(file: TrackFile, holders: &[(&str, &str)]) -> TrackRowViewModel {
         artwork_path: None,
         cover_path: None,
         duration_ms: None,
+        listen_count: 0,
         blob: Some(BlobId([1; 32])),
         file,
         reported_on: holders

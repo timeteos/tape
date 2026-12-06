@@ -188,6 +188,13 @@ impl TapeRoot {
                 .flex_1()
                 .min_w_0(),
             )
+            .child(secondary_button(
+                "care-fill-artist-photos",
+                "Fill artist photos…",
+                Some(Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.open_artist_image_fill(true, window, cx);
+                }))),
+            ))
             .child(secondary_button("care-scan", scan_label, scan(cx)))
             .child(ghost_icon_button("care-close", Icon::Close, close));
 

@@ -171,15 +171,28 @@ impl TapeRoot {
 
         let (row_height, leading, name, kind_label, detail_rest, trailing) = match item {
             SearchResultViewModel::Artist(artist) => {
-                let badge = div()
-                    .size(px(36.))
-                    .rounded_full()
-                    .bg(t.bg_muted)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(Icon::Person, 18., t.icon_muted))
-                    .into_any_element();
+                let fallback = move || {
+                    let t = theme();
+                    div()
+                        .size(px(36.))
+                        .rounded_full()
+                        .bg(t.bg_muted)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(Icon::Person, 18., t.icon_muted))
+                        .into_any_element()
+                };
+                let badge = match &artist.artwork_path {
+                    Some(path) => img(path.clone())
+                        .flex_none()
+                        .size(px(36.))
+                        .rounded_full()
+                        .object_fit(ObjectFit::Cover)
+                        .with_fallback(fallback)
+                        .into_any_element(),
+                    None => fallback(),
+                };
                 let chevron = Some(icon(Icon::ChevronRight, 14., t.icon_muted));
                 (
                     50.,

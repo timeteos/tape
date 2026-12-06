@@ -5,13 +5,15 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Context, ObjectFit, div, img, px, rems};
 
+use tape_app::ArtistImageSlot;
+
 use super::super::draft::{CoverKind, disc_label, only_missing};
-use super::super::{CoverDraft, MetadataEditor};
+use super::super::{CoverDraft, CoverTarget, EditorArtistImages, MetadataEditor};
 use crate::components::cover_search::{CoverScreen, CoverSearch, OnBack, SearchOwner};
 use crate::components::selectable_text::selectable_text;
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
-    OnClick, checkbox, field_label, ghost_icon_button, h_flex, link_button, secondary_button,
+    OnClick, checkbox, field_label, ghost_icon_button, h_flex, icon, link_button, secondary_button,
     v_flex,
 };
 use crate::helpers::tracks_text;
@@ -37,11 +39,41 @@ impl TapeRoot {
                 cx.notify();
             });
         });
-        // The disc the cover is for, if it is a disc's.
-        let disc = self.editor().and_then(|editor| {
-            let index = editor.cover_target?;
-            editor.disc_covers.get(index).map(|d| d.disc)
-        });
+        let target = self
+            .editor()
+            .map(|editor| editor.cover_target)
+            .unwrap_or(CoverTarget::Album);
+        let (title, summary, use_label) = match target {
+            CoverTarget::Artist(ArtistImageSlot::Default) => (
+                "List photo".to_owned(),
+                "Sets the default artist photo; nothing is saved until you save.".to_owned(),
+                "Use this photo".to_owned(),
+            ),
+            CoverTarget::Artist(ArtistImageSlot::Banner) => (
+                "Artist view photo".to_owned(),
+                "Sets the optional artist view photo; nothing is saved until you save.".to_owned(),
+                "Use this photo".to_owned(),
+            ),
+            CoverTarget::Disc(index) => {
+                let disc = self
+                    .editor()
+                    .and_then(|editor| editor.disc_covers.get(index).map(|d| d.disc));
+                (
+                    match disc {
+                        Some(disc) => format!("Cover · {}", disc_label(disc)),
+                        None => "Cover".to_owned(),
+                    },
+                    "Sets the cover in the album changes; nothing is saved until you save."
+                        .to_owned(),
+                    "Use this cover".to_owned(),
+                )
+            }
+            CoverTarget::Album => (
+                "Cover".to_owned(),
+                "Sets the cover in the album changes; nothing is saved until you save.".to_owned(),
+                "Use this cover".to_owned(),
+            ),
+        };
         let screen = CoverScreen {
             owner: SearchOwner::Editor,
             back_label: back_label.to_owned(),
@@ -52,17 +84,16 @@ impl TapeRoot {
                     this.close_overlay(window, cx);
                 }
             })),
-            title: match disc {
-                Some(disc) => format!("Cover · {}", disc_label(disc)),
-                None => "Cover".to_owned(),
-            },
+            title,
             choose: Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                let target = this.editor().and_then(|editor| editor.cover_target);
+                let target = this
+                    .editor()
+                    .map(|editor| editor.cover_target)
+                    .unwrap_or(CoverTarget::Album);
                 this.choose_cover_file(target, cx)
             }))),
-            summary: "Sets the cover in the album changes; nothing is saved until you save."
-                .to_owned(),
-            use_label: "Use this cover".to_owned(),
+            summary,
+            use_label,
             on_use: Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.download_selected_cover(
                     SearchOwner::Editor,
@@ -85,6 +116,199 @@ impl TapeRoot {
             notice: None,
         };
         self.render_cover_screen(search, screen, cx)
+    }
+
+    /// Both editable images for a single artist: default list photo (round)
+    /// and optional artist view photo (square).
+    pub(super) fn render_artist_images_section(
+        &self,
+        editor: &MetadataEditor,
+        images: &EditorArtistImages,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let default_tile = self.render_artist_photo_tile(
+            editor,
+            images,
+            ArtistImageSlot::Default,
+            "List photo",
+            true,
+            cx,
+        );
+        let banner_tile = self.render_artist_photo_tile(
+            editor,
+            images,
+            ArtistImageSlot::Banner,
+            "Artist view photo",
+            false,
+            cx,
+        );
+        v_flex()
+            .gap_2()
+            .child(field_label("Artist photos"))
+            .child(h_flex().gap_4().items_start().child(default_tile).child(banner_tile))
+            .into_any_element()
+    }
+
+    fn render_artist_photo_tile(
+        &self,
+        editor: &MetadataEditor,
+        images: &EditorArtistImages,
+        slot: ArtistImageSlot,
+        heading: &'static str,
+        round: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        let editable = !editor.is_busy();
+        let draft = images.draft(slot);
+        let kind = draft.kind();
+        let (has_current, current_path) = match slot {
+            ArtistImageSlot::Default => (
+                images.current.image.is_some(),
+                images.current.avatar_path.clone(),
+            ),
+            ArtistImageSlot::Banner => (
+                images.current.banner.is_some(),
+                images.current.banner_path.clone(),
+            ),
+        };
+        let caption = match draft {
+            CoverDraft::Image { source, .. } => Some(match source {
+                Some(source) => format!("New photo · {source}"),
+                None => "New photo".to_owned(),
+            }),
+            CoverDraft::Clear => Some("Will be removed".to_owned()),
+            CoverDraft::Keep => match (slot, has_current) {
+                (ArtistImageSlot::Default, false) => Some("Used in lists and as fallback".into()),
+                (ArtistImageSlot::Default, true) => Some("Used in lists".into()),
+                (ArtistImageSlot::Banner, false) => Some("Optional · uses list photo".into()),
+                (ArtistImageSlot::Banner, true) => Some("Used in artist view".into()),
+            },
+        };
+        let path = match draft {
+            CoverDraft::Image { preview, .. } => Some(preview.clone()),
+            CoverDraft::Keep => current_path,
+            CoverDraft::Clear => None,
+        };
+        let size = 112.;
+        let fallback = move || {
+            let t = theme();
+            h_flex()
+                .size_full()
+                .bg(t.artwork_fallback_bg)
+                .justify_center()
+                .child(icon(Icon::Person, 32., t.artwork_fallback_text))
+                .into_any_element()
+        };
+        let preview = match path {
+            Some(path) => img(path)
+                .size_full()
+                .when(round, |img| img.rounded_full())
+                .object_fit(ObjectFit::Cover)
+                .with_fallback(fallback)
+                .into_any_element(),
+            None => fallback(),
+        };
+        let slot_key: usize = match slot {
+            ArtistImageSlot::Default => 0,
+            ArtistImageSlot::Banner => 1,
+        };
+        let edit: Option<OnClick> = editable.then(|| -> OnClick {
+            Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_editor_cover_search(CoverTarget::Artist(slot), cx)
+            }))
+        });
+        let remove: Option<OnClick> = (editable
+            && (has_current || kind == CoverKind::Set)
+            && kind != CoverKind::Clear)
+            .then(|| -> OnClick {
+                Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if let Some(draft) = this
+                        .editor_mut()
+                        .and_then(|editor| editor.draft_mut(CoverTarget::Artist(slot)))
+                    {
+                        *draft = CoverDraft::Clear;
+                    }
+                    cx.notify();
+                }))
+            });
+        let revert: Option<OnClick> = (editable && kind != CoverKind::Keep).then(|| -> OnClick {
+            Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if let Some(draft) = this
+                    .editor_mut()
+                    .and_then(|editor| editor.draft_mut(CoverTarget::Artist(slot)))
+                {
+                    *draft = CoverDraft::Keep;
+                }
+                cx.notify();
+            }))
+        });
+
+        let image_box = div()
+            .size_full()
+            .when(round, |frame| frame.rounded_full())
+            .when(!round, |frame| frame.rounded_md())
+            .overflow_hidden()
+            .when(kind == CoverKind::Clear, |this| this.opacity(0.5))
+            .child(preview);
+        let tile = div()
+            .size(px(size))
+            .flex_none()
+            .relative()
+            .child(image_box)
+            .children(remove.map(|on_click| {
+                div()
+                    .absolute()
+                    .top_1()
+                    .right_1()
+                    .rounded_sm()
+                    .bg(t.bg_surface)
+                    .child(ghost_icon_button(
+                        ("editor-artist-photo-remove", slot_key),
+                        Icon::Close,
+                        on_click,
+                    ))
+                    .id(("editor-artist-photo-remove-tooltip", slot_key))
+                    .tooltip(Tooltip::builder("Remove photo".into(), Vec::new()))
+            }))
+            .children(edit.map(|on_click| {
+                div()
+                    .absolute()
+                    .bottom_1()
+                    .left_1()
+                    .rounded_sm()
+                    .bg(t.bg_surface)
+                    .child(secondary_button(
+                        ("editor-artist-photo-edit", slot_key),
+                        if has_current || kind == CoverKind::Set {
+                            "Edit"
+                        } else {
+                            "Add"
+                        },
+                        Some(on_click),
+                    ))
+            }));
+
+        v_flex()
+            .w(px(150.))
+            .gap_1()
+            .child(div().text_xs().text_color(t.text_secondary).child(heading))
+            .child(tile)
+            .children(caption.map(|caption| {
+                div()
+                    .min_w_0()
+                    .line_clamp(2)
+                    .text_size(rems(11. / 16.))
+                    .text_color(t.text_muted)
+                    .child(selectable_text(
+                        ("editor-artist-photo-caption", slot_key),
+                        caption,
+                    ))
+            }))
+            .children(revert.map(|on_click| {
+                link_button(("editor-artist-photo-revert", slot_key), "Revert", Some(on_click))
+            }))
+            .into_any_element()
     }
 
     pub(super) fn render_cover_column(
@@ -168,7 +392,11 @@ impl TapeRoot {
     ) -> Vec<gpui::AnyElement> {
         let t = theme();
         let editable = !editor.is_busy();
-        let draft = editor.draft(target).unwrap();
+        let cover_target = match target {
+            None => CoverTarget::Album,
+            Some(index) => CoverTarget::Disc(index),
+        };
+        let draft = editor.draft(cover_target).unwrap();
         let tracks = || {
             editor
                 .loaded
@@ -213,7 +441,7 @@ impl TapeRoot {
         // The cover screen: a local file or an online search.
         let edit: Option<OnClick> = editable.then(|| -> OnClick {
             Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.open_editor_cover_search(target, cx)
+                this.open_editor_cover_search(cover_target, cx)
             }))
         });
         let remove: Option<OnClick> = (editable
@@ -223,7 +451,7 @@ impl TapeRoot {
                 Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if let Some(draft) = this
                         .editor_mut()
-                        .and_then(|editor| editor.draft_mut(target))
+                        .and_then(|editor| editor.draft_mut(cover_target))
                     {
                         *draft = CoverDraft::Clear;
                     }
@@ -234,7 +462,7 @@ impl TapeRoot {
             Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if let Some(draft) = this
                     .editor_mut()
-                    .and_then(|editor| editor.draft_mut(target))
+                    .and_then(|editor| editor.draft_mut(cover_target))
                 {
                     *draft = CoverDraft::Keep;
                 }

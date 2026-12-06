@@ -36,6 +36,7 @@ async fn device_settings_round_trip_after_reopening_the_config_store() {
             artist: false,
             album: false,
             year: false,
+            listens: true,
             duration: false,
         },
         rail_side: RailSide::Right,

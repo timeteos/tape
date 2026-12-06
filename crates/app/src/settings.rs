@@ -7,7 +7,7 @@ use tape_core::{LibraryId, SortOrder, TagId, TrackSort};
 
 use crate::{AlbumSortSpec, GroupBy, TagSelection, TrackSortSpec};
 
-const SETTINGS_VERSION: u32 = 8;
+const SETTINGS_VERSION: u32 = 9;
 
 #[derive(Serialize, Deserialize)]
 struct SettingsEnvelope<T> {
@@ -187,6 +187,7 @@ impl DeviceSettings {
                     TrackColumn::Artist => columns.artist = visible,
                     TrackColumn::Album => columns.album = visible,
                     TrackColumn::Year => columns.year = visible,
+                    TrackColumn::Listens => columns.listens = visible,
                     TrackColumn::Duration => columns.duration = visible,
                 }
             }
@@ -294,6 +295,7 @@ pub struct TrackColumns {
     pub artist: bool,
     pub album: bool,
     pub year: bool,
+    pub listens: bool,
     pub duration: bool,
 }
 
@@ -303,6 +305,7 @@ pub enum TrackColumn {
     Artist,
     Album,
     Year,
+    Listens,
     Duration,
 }
 
@@ -313,6 +316,7 @@ impl Default for TrackColumns {
             artist: true,
             album: true,
             year: true,
+            listens: false,
             duration: true,
         }
     }
