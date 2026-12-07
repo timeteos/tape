@@ -343,6 +343,8 @@ export type DownloadsDto = {
   /** Across the running audio files. */
   bytesPerSecond: number | null;
   running: { blob: string; received: number; size: number }[];
+  /** The audio files downloaded last: their rows may still say `downloading`. */
+  finished: string[];
   failures: { blob: string; reason: string }[];
   /** Why nothing downloads any more (a full disk). */
   paused: string | null;

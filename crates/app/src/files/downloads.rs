@@ -778,6 +778,7 @@ fn show(view: &mut DownloadsViewModel, state: &DownloadState, bytes_per_second: 
         })
         .collect();
     view.running.sort_by_key(|file| file.blob);
+    view.finished = state.finished.clone();
     view.failures = (state.failures.iter())
         .map(|failure| FailedFile {
             blob: failure.blob,

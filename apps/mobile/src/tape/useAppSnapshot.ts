@@ -183,6 +183,7 @@ const NO_DOWNLOADS: DownloadsDto = {
   coversDone: 0,
   bytesPerSecond: null,
   running: [],
+  finished: [],
   failures: [],
   paused: null,
   message: null,
@@ -198,12 +199,14 @@ export function useDownloads(): DownloadsDto {
 }
 
 /**
- * The share received of a running file, 0 to 1, or `null` while it waits for
- * its first byte. Only the rows whose share changed render again.
+ * The share received of a file being downloaded, 0 to 1 (1 once finished,
+ * before its row says it is here), or `null` while it waits for its first
+ * byte. Only the rows whose share changed render again.
  */
 export function useReceived(blob: string | null): number | null {
   return useSyncExternalStore(subscribe, () => {
     if (blob == null || state?.state !== "home") return null;
+    if (state.app.downloads.finished.includes(blob)) return 1;
     const file = state.app.downloads.running.find((running) => running.blob === blob);
     return file == null || file.received === 0 ? null : file.size > 0 ? Math.min(1, file.received / file.size) : 0;
   });

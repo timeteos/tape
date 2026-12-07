@@ -709,6 +709,9 @@ pub struct DownloadsViewModel {
     /// Rolling transfer rate across active audio downloads, in bytes per second.
     pub bytes_per_second: Option<u64>,
     pub running: Vec<RunningFile>,
+    /// The audio files downloaded last (`DownloadState::finished`): their
+    /// rows may still say they are being downloaded.
+    pub finished: Vec<BlobId>,
     /// The latest failures, the most recent last.
     pub failures: Vec<FailedFile>,
     /// Why nothing is downloaded any more (a full disk); downloading again

@@ -459,6 +459,9 @@ pub struct DownloadsDto {
     /// Rolling transfer rate across active audio downloads, in bytes per second.
     pub bytes_per_second: Option<u64>,
     pub running: Vec<RunningFileDto>,
+    /// The audio files downloaded last: their rows may still say
+    /// `downloading`.
+    pub finished: Vec<String>,
     pub failures: Vec<FailedFileDto>,
     /// Why nothing downloads any more (a full disk).
     pub paused: Option<String>,
@@ -502,6 +505,9 @@ impl From<tape_app::DownloadsViewModel> for DownloadsDto {
                     received: file.received,
                     size: file.size,
                 })
+                .collect(),
+            finished: (value.finished.into_iter())
+                .map(|blob| blob.to_text())
                 .collect(),
             failures: (value.failures.into_iter())
                 .map(|file| FailedFileDto {

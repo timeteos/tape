@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState, type ComponentRef, type Ref } from "react";
 import { ActivityIndicator, Image, Pressable, ScrollView, View } from "react-native";
 import { Text } from "@/src/components/Text";
 import { useRouter } from "expo-router";
@@ -80,6 +80,7 @@ export default function HomeScreen() {
   }, []);
 
   const openSettings = useCallback(() => router.push("/settings"), [router]);
+  const sections = useRef<ComponentRef<typeof ScrollView>>(null);
 
   const shownError = error ?? lastError ?? readError;
   if (!ready) {
@@ -131,7 +132,7 @@ export default function HomeScreen() {
           </Text>
         </View>
       ) : (
-        <HomeSections home={home} onOpen={openSubject} onPlay={play} onMenu={setMenu} />
+        <HomeSections ref={sections} home={home} onOpen={openSubject} onPlay={play} onMenu={setMenu} />
       )}
       <CatalogMenu
         target={menu}
@@ -144,7 +145,9 @@ export default function HomeScreen() {
     </View>
   );
   // The pages open over Home, which keeps its scroll for the way back.
-  return <TabStack tab="home" root={root} />;
+  return (
+    <TabStack tab="home" root={root} onRootTop={() => sections.current?.scrollTo({ y: 0, animated: true })} />
+  );
 }
 
 /**
@@ -174,11 +177,13 @@ function HomeHeader({ onSettings }: { onSettings: () => void }) {
 }
 
 function HomeSections({
+  ref,
   home,
   onOpen,
   onPlay,
   onMenu,
 }: {
+  ref: Ref<ComponentRef<typeof ScrollView>>;
   home: HomeDto;
   onOpen: (subject: Subject) => void;
   onPlay: (subject: Subject) => void;
@@ -192,7 +197,7 @@ function HomeSections({
   const tags = home.tags.slice(0, MAX_TAGS);
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView ref={ref} contentContainerStyle={styles.content}>
       <CardRow title="Recently played" cards={played} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
       <CardRow title="Recently imported" cards={added} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
       <CardRow title="Not played in a while" cards={forgotten} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />

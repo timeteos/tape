@@ -335,11 +335,7 @@ impl TrackRowElement {
             frame,
             index,
             columns,
-            status: file_status(
-                track,
-                &root.library_info_view.devices,
-                &root.downloads_view.running,
-            ),
+            status: file_status(track, &root.library_info_view.devices, &root.downloads_view),
             selected: root.selection.contains_track(&track.id, false),
             picker_open: root.tag_picker_on(&track.id),
             playing,
@@ -471,7 +467,7 @@ impl Element for TrackRowElement {
             Some(mark) => mark.indicator(),
             None => self
                 .status
-                .indicator(("track-status", self.index).into(), false),
+                .row_indicator(("track-status", self.index).into(), track.blob),
         };
         prepaint_at(
             &mut indicator,

@@ -29,6 +29,7 @@ import {
   DownloadsButton,
   fileLabel,
   TrackFileIcon,
+  useCompleting,
 } from "@/src/components/Downloads";
 import { tapeMobileClient } from "@/src/tape/client";
 import { usePageReady } from "@/src/navigation/PageStack";
@@ -359,9 +360,10 @@ const TrackRow = React.memo(function TrackRow({
   const local = track.file === "local";
   const pick = trackPick(track);
   const pickA11y = picking != null ? pickRowAccessibility(picking.picks, pick) : null;
+  const completing = useCompleting(track);
   const fileSlot = picking != null ? <PickSlot item={pick} /> : (
     <View style={styles.trackAction}>
-      <TrackFileIcon track={track} />
+      <TrackFileIcon track={track} completing={completing} />
     </View>
   );
   return (

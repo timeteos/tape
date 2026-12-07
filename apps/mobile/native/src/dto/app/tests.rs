@@ -181,6 +181,7 @@ fn downloads_carry_the_running_files_and_the_failures() {
             received: 10,
             size: 20,
         }],
+        finished: vec![tape_core::BlobId([0; 32])],
         done: 4,
         covers_remaining: 5,
         covers_done: 6,
@@ -200,6 +201,7 @@ fn downloads_carry_the_running_files_and_the_failures() {
         "blake3:0000000000000000000000000000000000000000000000000000000000000000"
     );
     assert_eq!(json["running"][0]["received"], 10);
+    assert_eq!(json["finished"][0], json["running"][0]["blob"]);
     assert_eq!(json["coversRemaining"], 5);
     assert_eq!(json["coversDone"], 6);
     assert_eq!(json["failures"][0]["reason"], "peer unavailable");

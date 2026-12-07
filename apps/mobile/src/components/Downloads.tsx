@@ -1,9 +1,10 @@
 import SharedIcon from "./SharedIcon";
-import React, { useEffect, useRef, useState, type ComponentRef } from "react";
+import React, { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import { Alert, Pressable, StyleSheet, View } from "react-native";
 import Animated, {
   cancelAnimation,
   Easing,
+  useAnimatedProps,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
@@ -12,6 +13,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { Text } from "./Text";
 import Svg, { Circle, Path, Rect } from "react-native-svg";
+import { scheduleOnRN } from "react-native-worklets";
 
 import { PopupMenu, type PopupAnchor } from "./PopupMenu";
 
@@ -158,24 +160,122 @@ export const fileMark = {
   local: "✓", remote: "↓", pending: "◷", downloading: "◌", failed: "!", missing: "!",
 } as const;
 
+/** The resting check of a file here, and the ring of one being downloaded. */
+const CHECK_SIZE = 11;
+const RING_SIZE = 16;
+
+/** The shape of `assets/icons/check.svg`, on its 16-unit grid, to draw it. */
+const CHECK_PATH = "M3.6 8.2L6.6 11.2L12.4 4.6";
+const CHECK_LENGTH = Math.hypot(3, 3) + Math.hypot(5.8, 6.6);
+
+const AnimatedPath = Animated.createAnimatedComponent(Path);
+
+const NOT_COMPLETING: Completing = [false, () => {}];
+
+/** How far `t` is from `from` to `to`, 0 to 1, eased out (cubic). */
+function phase(t: number, from: number, to: number) {
+  "worklet";
+  return 1 - (1 - Math.min(1, Math.max(0, (t - from) / (to - from)))) ** 3;
+}
+
+/**
+ * A download completing, in 650ms: the full ring fades and shrinks as a check
+ * draws itself, which then takes the resting check's colour and size.
+ */
+function Completion({ onDone }: { onDone: () => void }) {
+  const colors = useColors();
+  const t = useSharedValue(0);
+  useEffect(() => {
+    t.set(
+      withTiming(1, { duration: 650, easing: Easing.linear }, (finished) => {
+        "worklet";
+        if (finished) scheduleOnRN(onDone);
+      }),
+    );
+    return () => cancelAnimation(t);
+  }, [t, onDone]);
+  const ring = useAnimatedStyle(() => {
+    const gone = phase(t.get(), 0, 0.4);
+    return { opacity: 1 - gone, transform: [{ scale: 1 - 0.3 * gone }] };
+  });
+  const check = useAnimatedStyle(() => ({
+    transform: [{ scale: 1 - (1 - CHECK_SIZE / RING_SIZE) * phase(t.get(), 0.75, 1) }],
+  }));
+  const drawn = useAnimatedProps(() => ({
+    strokeDashoffset: CHECK_LENGTH * (1 - phase(t.get(), 0.25, 0.7)),
+  }));
+  // The resting colour fades in over the accent.
+  const resting = useAnimatedProps(() => ({ opacity: phase(t.get(), 0.75, 1) }));
+  return (
+    <View style={{ width: RING_SIZE, height: RING_SIZE }}>
+      <Animated.View style={[StyleSheet.absoluteFill, ring]}>
+        <ProgressRing size={RING_SIZE} share={1} />
+      </Animated.View>
+      <Animated.View style={[StyleSheet.absoluteFill, check]}>
+        <Svg width={RING_SIZE} height={RING_SIZE} viewBox="0 0 16 16" fill="none">
+          <AnimatedPath
+            d={CHECK_PATH}
+            stroke={colors.accent}
+            strokeWidth={1.2}
+            strokeDasharray={CHECK_LENGTH}
+            animatedProps={drawn}
+          />
+          <AnimatedPath d={CHECK_PATH} stroke={colors.faint} strokeWidth={1.2} animatedProps={resting} />
+        </Svg>
+      </Animated.View>
+    </View>
+  );
+}
+
+/** Whether a row's file just came, and what ends its animation. */
+export type Completing = readonly [boolean, () => void];
+
+/**
+ * Whether this row saw its file asked for or being downloaded and now sees it
+ * here (a slow page may never show it downloading), until `settle`. A list's
+ * cell that now shows another file starts over. Kept by the row, not the icon:
+ * the swipe around a row remounts it when its file comes.
+ */
+export function useCompleting({ blob, file }: TrackRowDto): Completing {
+  const [seen, setSeen] = useState({ blob, file, completing: false });
+  if (seen.blob !== blob || seen.file !== file) {
+    const completing =
+      blob != null && seen.blob === blob && (seen.file === "downloading" || seen.file === "pending") && file === "local";
+    setSeen({ blob, file, completing });
+  }
+  const settle = useCallback(() => setSeen((seen) => ({ ...seen, completing: false })), []);
+  return [seen.completing, settle];
+}
+
 /**
  * Where a track's file is: a small check when here; to download; a spinner while
- * starting or waiting for its first byte, then a ring per byte; failed;
- * missing; or no device can provide it. Only this icon renders again as bytes
- * arrive.
+ * starting or waiting for its first byte, then a ring per byte, full until the
+ * row says the file is here, which `completing` animates (not under reduced
+ * motion); failed; missing; or no device can provide it. Only this icon renders
+ * again as bytes arrive.
  */
-export const TrackFileIcon = React.memo(function TrackFileIcon({ track }: { track: TrackRowDto }) {
+export const TrackFileIcon = React.memo(function TrackFileIcon({
+  track,
+  completing: [completing, settle] = NOT_COMPLETING,
+}: {
+  track: TrackRowDto;
+  completing?: Completing;
+}) {
   const colors = useColors();
-  const received = useReceived(track.file === "downloading" ? track.blob : null);
+  const transferring = track.file === "downloading" || track.file === "pending";
+  const received = useReceived(transferring ? track.blob : null);
   const devices = useDevices();
+  const reduced = useReducedMotion();
   switch (track.file) {
     case "local":
+      if (completing && !reduced) return <Completion onDone={settle} />;
       // As on desktop, smaller and fainter than the icons that ask for a tap.
-      return <SharedIcon name="check" size={11} color={colors.faint} />;
+      return <SharedIcon name="check" size={CHECK_SIZE} color={colors.faint} />;
     case "pending":
-      return <ProgressRing size={16} share={null} />;
+      // Its first byte, or its end, may come before its row says it started.
+      return <ProgressRing size={RING_SIZE} share={received} />;
     case "downloading":
-      return <ProgressRing size={16} share={received} />;
+      return <ProgressRing size={RING_SIZE} share={received} />;
     case "failed":
       return <SharedIcon name="warning" size={14} color={colors.error} />;
     case "missing":

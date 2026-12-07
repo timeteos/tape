@@ -16,7 +16,7 @@ import type { MenuPress } from "./CatalogMenu";
 import TrackPages, { type TrackTouch } from "./TrackPages";
 import CatalogViewport from "./CatalogViewport";
 import { railPadding, RAIL_WIDTH } from "./Rail";
-import { act, fileLabel, fileMark, TrackFileIcon } from "@/src/components/Downloads";
+import { act, fileLabel, fileMark, TrackFileIcon, useCompleting } from "@/src/components/Downloads";
 import { pressFile } from "@/src/tape/downloads";
 import { artworkUri, sameArtwork } from "@/src/tape/artwork";
 import { useRailSide } from "@/src/tape/useAppSnapshot";
@@ -134,10 +134,11 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
     const local = track.file === "local";
     const pick = trackPick(track);
     const pickA11y = picking != null ? pickRowAccessibility(picking.picks, pick) : null;
+    const completing = useCompleting(track);
     // Picking, the slot marks the track; editing a tag, it shows the file.
     const fileSlot = picking != null ? <PickSlot item={pick} /> : (
       <View style={styles.fileIcon}>
-        <TrackFileIcon track={track} />
+        <TrackFileIcon track={track} completing={completing} />
       </View>
     );
 

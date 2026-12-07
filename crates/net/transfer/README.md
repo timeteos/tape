@@ -26,7 +26,8 @@ sections 4 and 5.
   rows the downloader no longer runs are settled by their content.
   `state()` is a `watch` of a small `DownloadState`: a generation bumped at
   each row change, files remaining and done with their bytes, the running
-  files' bytes, this session's failures, the pause; counters kept as files
+  files' bytes, the audio files finished last, this session's failures, the
+  pause; counters kept as files
   change phase, so publishing never walks the queue. `cancel(blobs)` and
   `cancel_all()` stop files; `clear_failures()` forgets the failures.
 - The traits the app implements: `Store` (the device storage and where
@@ -41,7 +42,8 @@ sections 4 and 5.
   in turn (one unreachable), a wrong file never kept, no members, cancelling
   some files then all, each failure kind (`Local`, `Cancelled`, `Peer`), a
   full disk pausing then resuming, the counters and bytes, a file asked
-  again leaving the failures, a background request failing without a
+  again leaving the failures, the audio files finished last listed, a
+  background request failing without a
   failure kept and asked again, leftovers settled at start, a download that
   ended while the app was away, two requests asked of their own members
   for their own library, tickets limited to the library and checked at

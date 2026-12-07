@@ -1,18 +1,18 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, AnyView, App, Context, ElementId, SharedString, Window, div, px};
 use tape_app::{
-    AppCommand, DeviceViewModel, DownloadScope, FileCommand, FileStatus as TrackFile, RunningFile,
-    TrackRowViewModel,
+    AppCommand, DeviceViewModel, DownloadScope, DownloadsViewModel, FileCommand,
+    FileStatus as TrackFile, TrackRowViewModel,
 };
 
-use crate::components::progress::{fraction, progress_ring, spinner};
+use crate::components::progress::{completion, fraction, progress_ring, spinner};
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{h_flex, icon};
 use crate::helpers::format_bytes;
 use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
-use tape_core::TrackId;
+use tape_core::{BlobId, TrackId};
 
 /// Where a track's audio file is, and what a click on its icon does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub(crate) enum FileStatus {
     /// Handed to the downloader: waiting for bytes, or running with bytes
     /// received of its size. A click cancels.
     Downloading { bytes: Option<(u64, u64)> },
+    /// Downloaded, before its row says it is here. No action.
+    Downloaded,
     /// Its download failed in this session. A click retries.
     Failed { reason: String },
     /// It was here and is gone. A click downloads it again.
@@ -66,18 +68,24 @@ pub(crate) fn scrub_indicator(
 pub(crate) fn file_status(
     track: &TrackRowViewModel,
     devices: &[DeviceViewModel],
-    running: &[RunningFile],
+    downloads: &DownloadsViewModel,
 ) -> FileStatus {
     let names = || track.reported_on.iter().map(|h| h.name.clone()).collect();
     match &track.file {
         TrackFile::Local(_) => FileStatus::Local,
+        // A short download may end before its row says it started.
+        TrackFile::Pending | TrackFile::Downloading
+            if (track.blob).is_some_and(|blob| downloads.finished.contains(&blob)) =>
+        {
+            FileStatus::Downloaded
+        }
         TrackFile::Pending => FileStatus::Pending,
         TrackFile::Missing => FileStatus::Missing { holders: names() },
         TrackFile::Failed(reason) => FileStatus::Failed {
             reason: reason.clone(),
         },
         TrackFile::Downloading => FileStatus::Downloading {
-            bytes: (running.iter())
+            bytes: (downloads.running.iter())
                 .find(|file| Some(&file.blob) == track.blob.as_ref())
                 .filter(|file| file.received > 0)
                 .map(|file| (file.received, file.size)),
@@ -125,6 +133,7 @@ fn tooltip_text(status: &FileStatus) -> (&'static str, Vec<String>) {
                 "Click to cancel".to_owned(),
             ],
         ),
+        FileStatus::Downloaded => ("Downloaded", Vec::new()),
         FileStatus::Failed { reason } => (
             "Download failed",
             vec![reason.clone(), "Click to retry".to_owned()],
@@ -149,7 +158,7 @@ fn tooltip_text(status: &FileStatus) -> (&'static str, Vec<String>) {
 
 impl FileStatus {
     pub(crate) fn acts(&self) -> bool {
-        !matches!(self, Self::Unavailable { .. })
+        !matches!(self, Self::Downloaded | Self::Unavailable { .. })
     }
 
     pub(crate) fn is_transferring(&self) -> bool {
@@ -185,11 +194,83 @@ impl FileStatus {
                     13.,
                 );
             }
+            Self::Downloaded => {
+                return (
+                    progress_ring(13., Some(1.), t.accent).into_any_element(),
+                    13.,
+                );
+            }
             Self::Failed { .. } => (Icon::Warning, t.danger_text),
             Self::Missing { .. } => (Icon::CircleAlert, t.warning),
             Self::Unavailable { .. } => (Icon::Disconnected, t.icon_disabled),
         };
         (icon(symbol.0, 14., symbol.1), 14.)
+    }
+
+    /// [`Self::indicator`] as the row of `blob`'s track shows it: a download
+    /// that completes while the row shows it is animated. `id` is the row's.
+    pub(crate) fn row_indicator(&self, id: ElementId, blob: Option<BlobId>) -> (AnyElement, f32) {
+        let (resting, size) = self.indicator(id.clone(), false);
+        let indicator = RowIndicator {
+            id,
+            blob,
+            local: *self == Self::Local,
+            // A slow view may never show it downloading.
+            downloading: matches!(
+                self,
+                Self::Pending | Self::Downloading { .. } | Self::Downloaded
+            ),
+            resting,
+        };
+        (indicator.into_any_element(), size)
+    }
+}
+
+#[derive(IntoElement)]
+struct RowIndicator {
+    id: ElementId,
+    blob: Option<BlobId>,
+    local: bool,
+    downloading: bool,
+    resting: AnyElement,
+}
+
+impl RenderOnce for RowIndicator {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Kept while the row is drawn frame after frame: a row scrolled to
+        // starts over.
+        let seen =
+            window.use_keyed_state((self.id.clone(), "seen"), cx, |_, _| SeenFile::default());
+        let completing = seen.update(cx, |seen, _| {
+            seen.see(self.blob, self.local, self.downloading)
+        });
+        if completing {
+            completion((self.id, "completion")).into_any_element()
+        } else {
+            self.resting
+        }
+    }
+}
+
+/// What a row's icon last saw of its file.
+#[derive(Default)]
+struct SeenFile {
+    blob: Option<BlobId>,
+    downloading: bool,
+    completing: bool,
+}
+
+impl SeenFile {
+    /// Whether the file went from downloading to here while the row showed
+    /// it. A row now showing another file starts over.
+    fn see(&mut self, blob: Option<BlobId>, local: bool, downloading: bool) -> bool {
+        let completing = self.blob == blob && local && (self.downloading || self.completing);
+        *self = Self {
+            blob,
+            downloading,
+            completing,
+        };
+        completing
     }
 }
 
@@ -204,13 +285,9 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let status = file_status(
-            track,
-            &self.library_info_view.devices,
-            &self.downloads_view.running,
-        );
+        let status = file_status(track, &self.library_info_view.devices, &self.downloads_view);
         let id = id.into();
-        let (indicator, _) = status.indicator(id.clone(), false);
+        let (indicator, _) = status.row_indicator(id.clone(), track.blob);
         let indicator = if status.is_transferring() {
             // The ring or spinner gives way to a cross on hover.
             let group = SharedString::from(format!("{id:?}"));
@@ -280,7 +357,7 @@ impl TapeRoot {
             | FileStatus::Missing { .. } => {
                 self.request_download(scope, window, cx);
             }
-            FileStatus::Unavailable { .. } => return,
+            FileStatus::Downloaded | FileStatus::Unavailable { .. } => return,
         }
         cx.notify();
     }

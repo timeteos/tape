@@ -30,8 +30,9 @@ export function useTabFocus(): TabFocus {
 
 /**
  * Runs `onRoot` when the tab's button is pressed while the tab is shown: it
- * comes back to its root (its open page closes, the Library's listing too).
- * From another tab, the button only brings the tab back where it was.
+ * comes back to its root (its open pages close), or, already there, to the
+ * root's top. From another tab, the button only brings the tab back where it
+ * was.
  */
 export function useTabRoot(onRoot: () => void) {
   const navigation = useNavigation();

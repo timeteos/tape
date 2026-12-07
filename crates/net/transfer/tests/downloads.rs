@@ -14,7 +14,8 @@ use tape_network::PeerId;
 use tape_network::sim::{SimConfig, SimNetwork, SimNode};
 use tape_transfer::tickets::{self, Request, Response, TicketDesk};
 use tape_transfer::{
-    DownloadState, Downloads, FileKind, InProgress, Shelf, Sources, Store, TransferFuture, Wanted,
+    DownloadState, Downloads, FileKind, InProgress, MAX_FINISHED, Shelf, Sources, Store,
+    TransferFuture, Wanted,
 };
 use tokio::sync::{Semaphore, mpsc, watch};
 
@@ -1490,6 +1491,34 @@ fn cover(bytes: &[u8]) -> Wanted {
         kind: FileKind::Artwork,
         size: bytes.len() as u64,
     }
+}
+
+#[tokio::test]
+async fn the_audio_files_downloaded_last_are_listed_as_finished() {
+    let network = network();
+    let songs: Vec<Vec<u8>> = (1..=MAX_FINISHED as u8 + 1).map(song).collect();
+    let art = song(200);
+    let mut files: Vec<&[u8]> = songs.iter().map(Vec::as_slice).collect();
+    files.push(&art);
+    let laptop = server(&network.add_node("laptop"), &files, MEMBERS);
+    let mut phone = setup(&network, vec![("laptop", &laptop)]);
+    // A permit for each file, and none for the one asked again.
+    phone.gate = Some(Arc::new(Semaphore::new(files.len())));
+    let phone = phone.start(tempfile::tempdir().unwrap());
+
+    for song in &songs {
+        phone.request(vec![wanted(song)]).await;
+        idle(&phone.downloads).await;
+    }
+    phone.request(vec![cover(&art)]).await;
+    let state = until(&phone.downloads, DownloadState::is_queue_empty).await;
+    let mut latest: Vec<BlobId> = songs[1..].iter().map(|song| blob_of(song)).collect();
+    assert_eq!(state.finished, latest, "audio only, the oldest dropped");
+
+    let again = latest.remove(0);
+    phone.store.rows.lock().unwrap().remove(&again);
+    phone.request(vec![wanted(&songs[1])]).await;
+    assert_eq!(phone.downloads.state().borrow().finished, latest);
 }
 
 #[tokio::test]
