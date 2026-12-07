@@ -319,10 +319,10 @@ CREATE INDEX idx_tracks_default_sort ON tracks(
     artist_sort, album_year, album COLLATE NOCASE, album_id, disc_number, track_number, id
 );
 CREATE INDEX idx_tracks_listens ON tracks(listens, id);
-CREATE INDEX idx_tracks_unmeasured ON tracks(id)
-    WHERE availability = 'local' AND loudness_v = X'';
-
 "#;
+
+const UNMEASURED_TRACKS_INDEX_SQL: &str = "CREATE INDEX idx_tracks_unmeasured ON tracks(id)
+    WHERE availability = 'local' AND loudness_v = X''";
 
 // Year: the earliest of its tracks. Its cover is that of its first track
 // (disc, then number) that has one: looked up for the albums a read returns
@@ -479,6 +479,7 @@ pub(crate) async fn is_bulk(connection: &Connection) -> Result<bool, CatalogErro
 
 pub(crate) async fn create_track_indexes(connection: &Connection) -> Result<(), CatalogError> {
     connection.execute_batch(TRACK_INDEXES_SQL).await?;
+    connection.execute(UNMEASURED_TRACKS_INDEX_SQL, ()).await?;
     Ok(())
 }
 
@@ -514,7 +515,7 @@ pub async fn validate(connection: &Connection, db: &toasty::Db) -> Result<(), Ca
     }
     let version = schema_version(connection).await?;
     match (version.as_str(), CATALOG_SCHEMA_VERSION) {
-        ("34", 35) => migrate_34_to_35(connection).await,
+        ("33" | "34", 35) => migrate_to_35(connection).await,
         _ => require_current_version(&version),
     }
 }
@@ -542,14 +543,30 @@ fn require_current_version(version: &str) -> Result<(), CatalogError> {
 }
 
 /// Temporary upgrade for pre-lyrics development libraries.
-async fn migrate_34_to_35(connection: &Connection) -> Result<(), CatalogError> {
+async fn migrate_to_35(connection: &Connection) -> Result<(), CatalogError> {
     let tx = Transaction::new_unchecked(connection, TransactionBehavior::Immediate).await?;
     let version = schema_version(&tx).await?;
-    if version != "34" {
+    if !matches!(version.as_str(), "33" | "34") {
         // Another opener may have upgraded the catalog while we waited for the lock.
         require_current_version(&version)?;
         tx.commit().await?;
         return Ok(());
+    }
+    if version == "33" {
+        // Two development branches used 33. Only the one that stored
+        // loudness on tracks uses the same operation encoding as 34.
+        let mut rows = tx
+            .query(
+                "SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'loudness_v' AND \"notnull\" = 0",
+                (),
+            )
+            .await?;
+        if rows.next().await?.is_none() {
+            return Err(CatalogError::Schema(
+                "catalog schema version 33 is missing the track loudness layout; expected 35"
+                    .into(),
+            ));
+        }
     }
 
     // Turso refuses to alter a table with dependent materialized views.
@@ -557,6 +574,26 @@ async fn migrate_34_to_35(connection: &Connection) -> Result<(), CatalogError> {
     let bulk = is_bulk(&tx).await?;
     if !bulk {
         drop_views(&tx).await?;
+    }
+    if version == "33" {
+        // The pre-merge track loudness schema used NULL for unmeasured
+        // versions. The current projection and its index use an empty BLOB.
+        if !bulk {
+            tx.execute("DROP INDEX idx_tracks_unmeasured", ()).await?;
+        }
+        tx.execute(
+            "UPDATE tracks SET loudness_v = X'' WHERE loudness_v IS NULL",
+            (),
+        )
+        .await?;
+        tx.execute(
+            "ALTER TABLE tracks ALTER COLUMN loudness_v TO loudness_v BLOB NOT NULL",
+            (),
+        )
+        .await?;
+        if !bulk {
+            tx.execute(UNMEASURED_TRACKS_INDEX_SQL, ()).await?;
+        }
     }
     tx.execute("ALTER TABLE tracks ADD COLUMN lyrics TEXT", ())
         .await?;

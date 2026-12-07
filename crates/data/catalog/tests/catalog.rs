@@ -3766,8 +3766,8 @@ async fn unknown_albums_sort_by_their_displayed_title() {
     }
 }
 
-// Restore the schema 34 differences on a catalog populated by the current API.
-async fn restore_schema_34(connection: &turso::Connection) {
+// Restore the pre-lyrics schema on a catalog populated by the current API.
+async fn restore_pre_lyrics_schema(connection: &turso::Connection, version: &str) {
     let mut views = Vec::new();
     {
         let mut rows = connection
@@ -3791,10 +3791,27 @@ async fn restore_schema_34(connection: &turso::Connection) {
         "ALTER TABLE tracks DROP COLUMN lyrics",
         "ALTER TABLE tracks DROP COLUMN timed_lyrics",
         "UPDATE operations SET body = substr(body, 1, length(body) - 2) WHERE kind = 1",
-        "UPDATE schema_meta SET value = '34' WHERE key = 'catalog_schema_version'",
     ] {
         connection.execute(sql, ()).await.unwrap();
     }
+    if version == "33" {
+        for sql in [
+            "DROP INDEX idx_tracks_unmeasured",
+            "ALTER TABLE tracks ALTER COLUMN loudness_v TO loudness_v BLOB",
+            "UPDATE tracks SET loudness_v = NULL WHERE loudness_v = X''",
+            "CREATE INDEX idx_tracks_unmeasured ON tracks(id)
+                WHERE availability = 'local' AND loudness_v IS NULL",
+        ] {
+            connection.execute(sql, ()).await.unwrap();
+        }
+    }
+    connection
+        .execute(
+            "UPDATE schema_meta SET value = ?1 WHERE key = 'catalog_schema_version'",
+            [version],
+        )
+        .await
+        .unwrap();
     for (_, sql) in views {
         connection.execute(sql, ()).await.unwrap();
     }
@@ -3802,6 +3819,15 @@ async fn restore_schema_34(connection: &turso::Connection) {
 
 #[tokio::test]
 async fn schema_34_lyrics_upgrade_preserves_the_catalog_and_log() {
+    assert_lyrics_upgrade_preserves_catalog_and_log("34").await;
+}
+
+#[tokio::test]
+async fn schema_33_track_loudness_catalog_upgrades_to_current() {
+    assert_lyrics_upgrade_preserves_catalog_and_log("33").await;
+}
+
+async fn assert_lyrics_upgrade_preserves_catalog_and_log(version: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("catalog.db");
     let catalog = Catalog::create(common::config(LAPTOP, &path))
@@ -3813,19 +3839,31 @@ async fn schema_34_lyrics_upgrade_preserves_the_catalog_and_log() {
         size: 128,
     });
     let tracks = catalog
-        .register_tracks(vec![track, new_track("Deleted", "Album", 3)])
+        .register_tracks(vec![
+            track,
+            new_track("Deleted", "Album", 3),
+            new_track("Measured", "Other album", 4),
+        ])
         .await
         .unwrap();
-    catalog.delete_tracks(&tracks[1..]).await.unwrap();
+    catalog.delete_tracks(&tracks[1..2]).await.unwrap();
     let tag = catalog.create_tag("Favorites").await.unwrap();
     catalog.add_tag_to_tracks(&tag, &tracks[..1]).await.unwrap();
-    catalog.acquired_files(vec![BlobId([1; 32])]).await.unwrap();
+    catalog
+        .acquired_files(vec![BlobId([1; 32]), BlobId([4; 32])])
+        .await
+        .unwrap();
     catalog.record_play(&tracks[0], 1, 120).await.unwrap();
+    let loudness = tape_core::Loudness::from_hundredths(-1600);
+    catalog
+        .set_loudness(vec![(tracks[2].clone(), Some(loudness))])
+        .await
+        .unwrap();
 
     let operations = catalog.operations().await.unwrap();
     let state = snapshot(&catalog).await;
     let clock = catalog.clock().await.unwrap();
-    restore_schema_34(catalog.connection_for_tests()).await;
+    restore_pre_lyrics_schema(catalog.connection_for_tests(), version).await;
     drop(catalog);
 
     let upgraded = Catalog::open(&path).await.unwrap();
@@ -3833,10 +3871,20 @@ async fn schema_34_lyrics_upgrade_preserves_the_catalog_and_log() {
     assert_eq!(upgraded.clock().await.unwrap(), clock);
     assert_eq!(upgraded.operations().await.unwrap(), operations);
     assert_eq!(snapshot(&upgraded).await, state);
-    let tracks = upgraded.tracks(TrackQuery::default()).await.unwrap();
-    assert_eq!(tracks.len(), 1);
-    assert!(tracks[0].lyrics.is_none());
-    assert!(tracks[0].timed_lyrics.is_none());
+    let rows = upgraded.tracks(TrackQuery::default()).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert!(row.lyrics.is_none());
+        assert!(row.timed_lyrics.is_none());
+    }
+    assert_eq!(
+        upgraded.tracks_to_measure(None, 10).await.unwrap(),
+        [(tracks[0].clone(), BlobId([1; 32]))]
+    );
+    assert_eq!(
+        upgraded.playback_loudness(&tracks[2]).await.unwrap(),
+        Some(loudness)
+    );
     upgraded.rebuild().await.unwrap();
     assert_eq!(snapshot(&upgraded).await, state);
     drop(upgraded);
@@ -3868,7 +3916,7 @@ async fn an_invalid_registration_rolls_back_the_schema_34_upgrade() {
         .await
         .unwrap();
     let conn = catalog.connection_for_tests();
-    restore_schema_34(conn).await;
+    restore_pre_lyrics_schema(conn, "34").await;
     conn.execute(
         "UPDATE operations SET body = x'00'
          WHERE position = (SELECT MAX(position) FROM operations WHERE kind = 1)",
@@ -3929,7 +3977,8 @@ async fn an_invalid_registration_rolls_back_the_schema_34_upgrade() {
 #[tokio::test]
 async fn unsupported_schema_versions_are_rejected_without_mutating_the_database() {
     let current = tape_catalog::schema::CATALOG_SCHEMA_VERSION;
-    for unsupported in [33, current + 1].map(|version| version.to_string()) {
+    // The mislabeled 33 fixture lacks the nullable loudness version column.
+    for unsupported in [32, 33, current + 1].map(|version| version.to_string()) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("catalog.db");
         let catalog = Catalog::create(common::config(LAPTOP, &path))
