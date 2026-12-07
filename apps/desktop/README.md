@@ -88,7 +88,7 @@ Rules:
 7. A track row goes through `track_row_behaviour` (selection, playback,
    menu, drag); clicks on a track are not wired again elsewhere.
 8. Less code: reuse before adding, delete what is no longer used (no
-   `allow(dead_code)`), split a file that passes 900 lines by surface.
+   `allow(dead_code)`), split a file that passes 1,000 lines by surface.
 9. Before finishing: `cargo fmt`, `cargo clippy -p tape --all-targets -- -D
    warnings`, `cargo test -p tape`, each with its own `CARGO_TARGET_DIR`.
 

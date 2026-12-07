@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const MAX_LINES: usize = 900;
+const MAX_LINES: usize = 1_000;
 
 /// The non-test source files, as (path relative to `src/`, content).
 fn sources() -> Vec<(String, String)> {

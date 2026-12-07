@@ -4,6 +4,7 @@ mod album_card;
 mod album_detail;
 pub(crate) mod album_grid;
 mod artist_detail;
+pub(crate) mod artist_image_fill;
 mod artist_list;
 pub(crate) mod confirmation;
 pub(crate) mod content;
