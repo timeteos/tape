@@ -1234,6 +1234,13 @@ impl Catalog {
                 album_artist: row.get(9)?,
                 artist_sort_name: row.get(16)?,
                 album_artist_sort_name: row.get(17)?,
+                lyrics: row.get(18)?,
+                timed_lyrics: row
+                    .get::<Option<Vec<u8>>>(19)?
+                    .as_deref()
+                    .map(ops::wire::decode_timed_lyrics)
+                    .transpose()
+                    .map_err(|error| CatalogError::Corrupt(format!("timed lyrics: {error}")))?,
                 track_number: row.get::<Option<i64>>(10)?.map(|value| value as u32),
                 disc_number: row.get::<Option<i64>>(11)?.map(|value| value as u32),
                 year: row.get::<Option<i64>>(12)?.map(|value| value as u32),

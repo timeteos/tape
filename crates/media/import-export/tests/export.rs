@@ -43,6 +43,8 @@ fn tags(cover: Option<PathBuf>) -> ExportTags {
         track_number: Some(7),
         disc_number: Some(2),
         year: Some(1999),
+        lyrics: None,
+        timed_lyrics: None,
         cover,
     }
 }
@@ -188,4 +190,159 @@ fn export_layout_playlists_missing_audio_and_existing_files() {
     let report = export(dir.path(), vec![item], vec![], &|_| {}).unwrap();
     assert_eq!(report.exported, 1);
     assert!(album.join("2-07 Edited Title (3).flac").is_file());
+}
+
+#[test]
+fn embedded_lyrics_round_trip_through_normal_import_and_export() {
+    use lofty::TextEncoding;
+    use lofty::config::WriteOptions;
+    use lofty::id3::v2::{
+        BinaryFrame, Frame, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame, TimestampFormat,
+        UnsynchronizedTextFrame,
+    };
+    use lofty::prelude::TagExt;
+    use lofty::tag::{Tag, TagType};
+    use tape_core::lyrics::{LyricCue, LyricTimeUnit, TimedLyrics};
+
+    let lyrics = "  First verse é\r\n\r\n第二行\nFinal line\n";
+    for (name, extension, native_key, time_unit, plain) in [
+        (
+            "sine.mp3",
+            "mp3",
+            b"USLT".as_slice(),
+            Some(LyricTimeUnit::Milliseconds),
+            true,
+        ),
+        (
+            "sine.mp3",
+            "mp3",
+            b"USLT".as_slice(),
+            Some(LyricTimeUnit::MpegFrames),
+            false,
+        ),
+        (
+            "sine.wav",
+            "wav",
+            b"USLT".as_slice(),
+            Some(LyricTimeUnit::Milliseconds),
+            true,
+        ),
+        ("sine.flac", "flac", b"LYRICS=".as_slice(), None, true),
+        ("sine.m4a", "m4a", b"\xa9lyr".as_slice(), None, true),
+        ("sine-alac.m4a", "m4a", b"\xa9lyr".as_slice(), None, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join(name);
+        fs::copy(fixture(name), &source).unwrap();
+        let plain_lyrics = plain.then_some(lyrics);
+        let timed_lyrics = time_unit.map(|unit| TimedLyrics {
+            unit,
+            cues: vec![
+                LyricCue {
+                    timestamp: 0,
+                    text: "First é".into(),
+                },
+                LyricCue {
+                    timestamp: 21,
+                    text: "\n第二行".into(),
+                },
+            ],
+        });
+        if let Some(timed) = &timed_lyrics {
+            // Match ID3v2.3 files with UTF-16 and an explicit language.
+            let options = WriteOptions::default().use_id3v23(true);
+            let mut tag = Id3v2Tag::default();
+            if let Some(text) = plain_lyrics {
+                tag.insert(Frame::UnsynchronizedText(UnsynchronizedTextFrame::new(
+                    TextEncoding::UTF16,
+                    *b"eng",
+                    "Verse",
+                    text,
+                )));
+            }
+            let frame = SynchronizedTextFrame::new(
+                TextEncoding::UTF16,
+                *b"eng",
+                match timed.unit {
+                    LyricTimeUnit::Milliseconds => TimestampFormat::MS,
+                    LyricTimeUnit::MpegFrames => TimestampFormat::MPEG,
+                },
+                SyncTextContentType::Lyrics,
+                Some("Verse".into()),
+                timed
+                    .cues
+                    .iter()
+                    .map(|cue| (cue.timestamp, cue.text.clone()))
+                    .collect(),
+            );
+            tag.insert(Frame::Binary(BinaryFrame::new(
+                frame.id().into_owned(),
+                frame.as_bytes(options).unwrap(),
+            )));
+            tag.save_to_path(&source, options).unwrap();
+        } else {
+            let tag_type = if extension == "flac" {
+                TagType::VorbisComments
+            } else {
+                TagType::Mp4Ilst
+            };
+            let mut tag = Tag::new(tag_type);
+            assert!(tag.insert_text(ItemKey::Lyrics, lyrics.into()));
+            tag.save_to_path(&source, WriteOptions::default()).unwrap();
+        }
+        let source_bytes = fs::read(&source).unwrap();
+        let prepare_path = |path: &Path| {
+            let metadata = fs::metadata(path).unwrap();
+            prepare(
+                &Source {
+                    path: path.into(),
+                    size: metadata.len(),
+                    modified: metadata.modified().unwrap(),
+                    folder_cover: None,
+                },
+                dir.path(),
+            )
+            .unwrap()
+        };
+        let imported = prepare_path(&source);
+        assert_eq!(imported.track.lyrics.as_deref(), plain_lyrics, "{name}");
+        assert_eq!(imported.track.timed_lyrics, timed_lyrics, "{name}");
+        let mut export_tags = tags(None);
+        export_tags.lyrics = imported.track.lyrics;
+        export_tags.timed_lyrics = imported.track.timed_lyrics;
+        let audio_bytes = fs::read(&imported.audio.path).unwrap();
+        let report = export(
+            dir.path(),
+            vec![ExportTrack {
+                id: TrackId("lyrics".into()),
+                audio: Some(imported.audio.path.clone()),
+                duration_seconds: imported.track.duration_seconds,
+                tags: export_tags,
+            }],
+            vec![],
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(report.exported, 1, "{:?}", report.failed);
+        let output = dir.path().join(format!(
+            "Various/Edited Album/2-07 Edited Title.{extension}"
+        ));
+        let output_bytes = fs::read(&output).unwrap();
+        assert_eq!(
+            output_bytes
+                .windows(native_key.len())
+                .any(|key| key == native_key),
+            plain
+        );
+        assert_eq!(
+            output_bytes.windows(4).any(|key| key == b"SYLT"),
+            timed_lyrics.is_some()
+        );
+        let reimported = prepare_path(&output);
+        assert_eq!(reimported.track.lyrics.as_deref(), plain_lyrics, "{name}");
+        assert_eq!(reimported.track.timed_lyrics, timed_lyrics, "{name}");
+        assert_eq!(reimported.audio.blob, imported.audio.blob, "{name}");
+        assert_eq!(fs::read(&imported.audio.path).unwrap(), audio_bytes);
+        assert_eq!(fs::read(&source).unwrap(), source_bytes);
+    }
 }

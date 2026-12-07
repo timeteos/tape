@@ -3779,6 +3779,8 @@ fn plain_track(blob: u8) -> tape_core::ops::NewTrack {
         track_number: None,
         disc_number: None,
         year: None,
+        lyrics: None,
+        timed_lyrics: None,
         cover: None,
     }
 }
@@ -7994,6 +7996,13 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
 
     // The FLAC, edited after its import.
     let music = music(dir.path(), &["sine.flac"]);
+    let lyrics = "Synthetic opening\n\nFinale é";
+    let original = music.join("sine.flac");
+    let mut tag = lofty::tag::Tag::new(lofty::tag::TagType::VorbisComments);
+    tag.insert_text(lofty::tag::ItemKey::Lyrics, lyrics.into());
+    lofty::prelude::TagExt::save_to_path(&tag, &original, lofty::config::WriteOptions::default())
+        .unwrap();
+    let original_bytes = std::fs::read(&original).unwrap();
     import(&view, &music, |import| import.imported == 1);
     let flac = tracks(&app).remove(0);
     let edit = |field, after| crate::TrackEdit {
@@ -8117,7 +8126,11 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
         std::fs::read(album.join("03 Song_One.flac")).unwrap(),
         b"mine"
     );
-    assert!(album.join("03 Song_One (2).flac").is_file());
+    let exported = album.join("03 Song_One (2).flac");
+    let tagged = lofty::read_from_path(exported).unwrap();
+    let tag = lofty::prelude::TaggedFileExt::primary_tag(&tagged).unwrap();
+    assert_eq!(tag.get_string(lofty::tag::ItemKey::Lyrics), Some(lyrics));
+    assert_eq!(std::fs::read(original).unwrap(), original_bytes);
     let kept_dir = out.join(format!("{}/Unknown Album", kept.artist));
     let kept_file = std::fs::read_dir(&kept_dir)
         .unwrap()

@@ -87,6 +87,11 @@ read once, when the copy is made. Re-importing a file whose tags changed
 gives the same blob, which the library already has: the tags are not read
 again. An export, later, can write the library's metadata into a copy.
 
+The importer stores one plain lyric and one timed lyric stream per track
+when present. Line breaks, whitespace and Unicode are retained. Empty,
+malformed or oversized lyric fields are skipped independently of the audio
+and other tags (see [0001](0001-operation-log-and-replication.md) for limits).
+
 The cover is the front picture embedded in the file, or else the first
 embedded picture, or else an image file next to it (`cover`, `folder`,
 `front`, `album`, `artwork`). It is stored as its own blob, unchanged, as today.
@@ -284,6 +289,18 @@ M3U8 writing, and reports progress after each copied, skipped or failed track.
 Only catalog metadata and available artwork are written, not internal search
 sort keys. Missing audio is reported.
 Every tag becomes a relative M3U8 playlist, including empty tags.
+
+| Audio | Plain lyrics | Timed lyrics |
+|---|---|---|
+| MP3 | ID3v2 USLT | ID3v2 SYLT, milliseconds or MPEG frame indices |
+| WAV | USLT in a RIFF ID3v2 chunk | SYLT in that chunk, milliseconds |
+| FLAC | Vorbis comment `LYRICS` | — |
+| M4A (AAC or ALAC) | MP4 `©lyr` | — |
+
+ID3 exports use v2.4 and the unspecified language code `und`. Tape keeps the
+first usable lyric in each category. Language codes, descriptions and
+alternative versions are discarded. Text containing LRC timecodes stays as
+text. LRC sidecars and MP4 timed text tracks are outside this flow.
 
 Sources remain unchanged. Existing files are never replaced: repeated exports
 create numbered copies. Folder components cannot be symlinks, and exporting

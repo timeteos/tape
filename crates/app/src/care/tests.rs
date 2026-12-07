@@ -20,6 +20,8 @@ fn track(id: u64, title: &str, artist: &str, duration: u32, blob: u8) -> Track {
         track_number: None,
         disc_number: None,
         year: None,
+        lyrics: None,
+        timed_lyrics: None,
         cover_art: None,
         cover_art_size_bytes: None,
         listen_count: 0,

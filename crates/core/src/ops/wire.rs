@@ -23,7 +23,49 @@ use super::operation::{
     TrackValue,
 };
 use super::position::MAX_POSITION_BYTES;
+use crate::lyrics::{LyricCue, LyricTimeUnit, MAX_LYRICS_BYTES, TimedLyrics};
 use crate::{AlbumId, ArtistId, Loudness};
+
+/// Encode the cue stream shared by the operation payload and catalog BLOB.
+pub fn encode_timed_lyrics(lyrics: &TimedLyrics) -> Result<Vec<u8>, EncodeError> {
+    let mut encoder = Encoder::default();
+    encoder.u8(match lyrics.unit {
+        LyricTimeUnit::Milliseconds => 1,
+        LyricTimeUnit::MpegFrames => 2,
+    });
+    for cue in &lyrics.cues {
+        encoder.u32(cue.timestamp);
+        encoder.text(&cue.text)?;
+    }
+    Ok(encoder.finish())
+}
+
+/// Decode a complete cue stream.
+pub fn decode_timed_lyrics(bytes: &[u8]) -> Result<TimedLyrics, DecodeError> {
+    if bytes.len() > MAX_LYRICS_BYTES {
+        return Err(DecodeError::InvalidTimedLyrics);
+    }
+    let mut decoder = Decoder::new(bytes);
+    let unit = match decoder.u8()? {
+        1 => LyricTimeUnit::Milliseconds,
+        2 => LyricTimeUnit::MpegFrames,
+        _ => return Err(DecodeError::InvalidTimedLyrics),
+    };
+    let mut lyrics = TimedLyrics {
+        unit,
+        cues: Vec::new(),
+    };
+    while !decoder.bytes.is_empty() {
+        lyrics.cues.push(LyricCue {
+            timestamp: decoder.u32()?,
+            text: decoder.text()?,
+        });
+    }
+    if !lyrics.is_valid() {
+        return Err(DecodeError::InvalidTimedLyrics);
+    }
+    Ok(lyrics)
+}
 
 /// Size of the fields every operation starts with.
 pub const HEADER_SIZE: usize = 21;
@@ -58,6 +100,7 @@ pub enum DecodeError {
         tag: u8,
     },
     InvalidText,
+    InvalidTimedLyrics,
     TrailingBytes(usize),
     /// A clock whose devices are not strictly increasing or that has a zero
     /// sequence: a value `encode` never produces.
@@ -72,6 +115,7 @@ impl fmt::Display for DecodeError {
             Self::InvalidPosition => f.write_str("invalid position"),
             Self::Truncated => f.write_str("input ends in the middle of a value"),
             Self::UnknownTag { what, tag } => write!(f, "unknown {what} {tag}"),
+            Self::InvalidTimedLyrics => f.write_str("invalid timed lyrics"),
             Self::InvalidText => f.write_str("text is not valid UTF-8"),
             Self::TrailingBytes(count) => write!(f, "{count} unexpected bytes after the value"),
             Self::NonCanonicalClock => {
@@ -359,6 +403,14 @@ impl Encoder {
                 self.option_text(track.artist_sort_name.as_deref())?;
                 self.option_text(track.album_artist_sort_name.as_deref())?;
                 self.option_cover(track.cover);
+                self.option_text(track.lyrics.as_deref())?;
+                match &track.timed_lyrics {
+                    Some(lyrics) => {
+                        self.u8(1);
+                        self.bytes(&encode_timed_lyrics(lyrics)?);
+                    }
+                    None => self.u8(0),
+                }
             }
             OperationKind::SetTrackField { track, value } => {
                 self.op_id(track.0);
@@ -670,6 +722,8 @@ impl<'a> Decoder<'a> {
                     disc_number,
                     year,
                     cover: self.option(Self::cover)?,
+                    lyrics: self.option(Self::text)?,
+                    timed_lyrics: self.option(|decoder| decode_timed_lyrics(decoder.bytes()?))?,
                 })
             }
             kind::SET_TRACK_FIELD => {

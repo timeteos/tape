@@ -6,11 +6,16 @@ use std::path::Path;
 use std::time::Duration;
 
 use lofty::config::ParseOptions;
+use lofty::file::FileType;
+use lofty::id3::v2::{
+    Frame, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame, TimestampFormat,
+};
 use lofty::picture::PictureType;
 use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
-use lofty::tag::{ItemKey, Tag};
+use lofty::tag::{ItemKey, Tag, TagType};
 use tape_core::Loudness;
+use tape_core::lyrics::{LyricCue, LyricTimeUnit, TimedLyrics, valid_lyrics};
 
 /// A track's fields, without its file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +29,8 @@ pub(crate) struct Fields {
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     pub year: Option<u32>,
+    pub lyrics: Option<String>,
+    pub timed_lyrics: Option<TimedLyrics>,
     pub duration_seconds: Option<u32>,
     /// The loudness the file's own gain tags say (ADR 0007).
     pub loudness: Option<Loudness>,
@@ -42,7 +49,7 @@ pub(crate) fn read(path: &Path) -> Fields {
             .read()
             .ok()
     });
-    let Some(tagged) = tagged else {
+    let Some(mut tagged) = tagged else {
         return fields(path, None, None, None);
     };
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
@@ -54,7 +61,53 @@ pub(crate) fn read(path: &Path) -> Fields {
         .or_else(|| pictures.clone().next())
         .map(|picture| picture.data().to_vec())
         .filter(|data| !data.is_empty());
-    fields(path, tag, duration, picture)
+    let mut fields = fields(path, tag, duration, picture);
+    fields.lyrics = tag.and_then(|tag| {
+        [ItemKey::Lyrics, ItemKey::UnsyncLyrics]
+            .into_iter()
+            .flat_map(|key| tag.get_strings(key))
+            .find(|text| valid_lyrics(text))
+            .map(str::to_owned)
+    });
+    let file_type = tagged.file_type();
+    if matches!(file_type, FileType::Mpeg | FileType::Wav) {
+        fields.timed_lyrics = tagged
+            // Lofty keeps SYLT as a binary frame in the ID3 companion tag.
+            .remove(TagType::Id3v2)
+            .map(Id3v2Tag::from)
+            .and_then(|tag| {
+                tag.into_iter()
+                    .find_map(|frame| read_timed_lyrics(frame, file_type))
+            });
+    }
+    fields
+}
+
+fn read_timed_lyrics(frame: Frame<'_>, file_type: FileType) -> Option<TimedLyrics> {
+    let Frame::Binary(frame) = frame else {
+        return None;
+    };
+    if frame.id().as_str() != "SYLT" {
+        return None;
+    }
+    let frame = SynchronizedTextFrame::parse(&frame.data, frame.flags()).ok()?;
+    if frame.content_type != SyncTextContentType::Lyrics {
+        return None;
+    }
+    let unit = match frame.timestamp_format {
+        TimestampFormat::MS => LyricTimeUnit::Milliseconds,
+        TimestampFormat::MPEG if file_type == FileType::Mpeg => LyricTimeUnit::MpegFrames,
+        TimestampFormat::MPEG => return None,
+    };
+    let lyrics = TimedLyrics {
+        unit,
+        cues: frame
+            .content
+            .into_iter()
+            .map(|(timestamp, text)| LyricCue { timestamp, text })
+            .collect(),
+    };
+    lyrics.is_valid().then_some(lyrics)
 }
 
 /// Read properties from the normalized copy if the source probe failed.
@@ -132,6 +185,8 @@ fn fields(
             })
         }),
         duration_seconds,
+        lyrics: None,
+        timed_lyrics: None,
         loudness: tag.and_then(tag_loudness),
         picture,
     }

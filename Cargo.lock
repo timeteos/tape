@@ -7367,6 +7367,7 @@ dependencies = [
  "image",
  "jpeg-encoder",
  "libc",
+ "lofty",
  "log",
  "notify",
  "rand 0.10.3",

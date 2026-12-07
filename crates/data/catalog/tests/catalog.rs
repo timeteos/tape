@@ -229,6 +229,8 @@ fn new_track(title: &str, album: &str, blob: u8) -> NewTrack {
         track_number: Some(u32::from(blob)),
         disc_number: None,
         year: Some(2001),
+        lyrics: None,
+        timed_lyrics: None,
         cover: None,
     }
 }

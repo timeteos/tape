@@ -57,6 +57,8 @@ fn track(title: &str, blob: u8) -> NewTrack {
         track_number: None,
         disc_number: None,
         year: None,
+        lyrics: None,
+        timed_lyrics: None,
         cover: None,
     }
 }
@@ -83,10 +85,18 @@ async fn catalogs_replicate_through_the_protocol() {
     let (phone, phone_sync) = device(&net, "phone", 2).await;
     let (tablet, tablet_sync) = device(&net, "tablet", 3).await;
 
-    let tracks = laptop
-        .register_tracks((0..5).map(|i| track(&format!("Song {i}"), i)).collect())
-        .await
-        .unwrap();
+    let mut songs: Vec<_> = (0..5).map(|i| track(&format!("Song {i}"), i)).collect();
+    let lyrics = "Synthetic first line\n\nDernière ligne";
+    let timed_lyrics = tape_core::lyrics::TimedLyrics {
+        unit: tape_core::lyrics::LyricTimeUnit::Milliseconds,
+        cues: vec![tape_core::lyrics::LyricCue {
+            timestamp: 125,
+            text: "Synthetic first line".into(),
+        }],
+    };
+    songs[0].lyrics = Some(lyrics.into());
+    songs[0].timed_lyrics = Some(timed_lyrics.clone());
+    let tracks = laptop.register_tracks(songs).await.unwrap();
     let jazz = laptop.create_tag("jazz").await.unwrap();
     laptop.add_tag_to_tracks(&jazz, &tracks).await.unwrap();
 
@@ -132,6 +142,10 @@ async fn catalogs_replicate_through_the_protocol() {
     assert_eq!(phone.clock().await.unwrap(), clock);
     assert_eq!(tablet.clock().await.unwrap(), clock);
     for catalog in [&laptop, &phone, &tablet] {
+        let tracks = catalog.tracks(TrackQuery::new()).await.unwrap();
+        let song = tracks.iter().find(|track| track.title == "Song 0").unwrap();
+        assert_eq!(song.lyrics.as_deref(), Some(lyrics));
+        assert_eq!(song.timed_lyrics.as_ref(), Some(&timed_lyrics));
         // Track 0: the laptop's new addition survives the untag; track 1
         // is untagged; tracks 2..5 keep the tag.
         let tagged = catalog

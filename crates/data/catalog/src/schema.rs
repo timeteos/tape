@@ -31,7 +31,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 34;
+pub const CATALOG_SCHEMA_VERSION: i64 = 35;
 
 #[derive(toasty::Model)]
 #[table = "schema_meta"]
@@ -98,6 +98,8 @@ pub(crate) struct Track {
     pub(crate) album_v: Vec<u8>,
     pub(crate) album_artist: Option<String>,
     pub(crate) album_artist_v: Vec<u8>,
+    pub(crate) lyrics: Option<String>,
+    pub(crate) timed_lyrics: Option<Vec<u8>>,
     pub(crate) track_number: Option<i64>,
     pub(crate) track_number_v: Vec<u8>,
     pub(crate) disc_number: Option<i64>,

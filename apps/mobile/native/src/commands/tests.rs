@@ -209,6 +209,8 @@ impl tape_app::Importer for TestImporter {
                 track_number: Some(index + 1),
                 disc_number: None,
                 year: None,
+                lyrics: None,
+                timed_lyrics: None,
                 cover: None,
             },
             audio: tape_app::PreparedFile {

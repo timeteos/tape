@@ -420,6 +420,8 @@ pub fn new_track(blob: u8) -> OperationKind {
         track_number: None,
         disc_number: None,
         year: Some(2000),
+        lyrics: None,
+        timed_lyrics: None,
         cover: None,
     })
 }

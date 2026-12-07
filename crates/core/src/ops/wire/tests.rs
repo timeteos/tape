@@ -64,6 +64,14 @@ fn every_kind() -> Vec<OperationKind> {
             track_number: Some(3),
             disc_number: None,
             year: Some(1999),
+            lyrics: Some("First line\n\nÚltima línea".into()),
+            timed_lyrics: Some(TimedLyrics {
+                unit: LyricTimeUnit::Milliseconds,
+                cues: vec![LyricCue {
+                    timestamp: 100,
+                    text: "First line".into(),
+                }],
+            }),
             cover: Some(Cover {
                 blob: BlobId([8; 32]),
                 size: 4096,
@@ -82,6 +90,8 @@ fn every_kind() -> Vec<OperationKind> {
             track_number: None,
             disc_number: None,
             year: None,
+            lyrics: None,
+            timed_lyrics: None,
             cover: None,
         }),
         OperationKind::SetTrackField {
@@ -568,13 +578,24 @@ fn record_play_validation_and_max_op_size_invariants() {
         track_number: Some(u32::MAX),
         disc_number: Some(u32::MAX),
         year: Some(u32::MAX),
+        lyrics: Some("l".repeat(MAX_LYRICS_BYTES)),
+        timed_lyrics: Some(TimedLyrics {
+            unit: LyricTimeUnit::MpegFrames,
+            cues: vec![LyricCue {
+                timestamp: u32::MAX,
+                text: "t".repeat(MAX_LYRICS_BYTES - 7),
+            }],
+        }),
         cover: Some(Cover {
             blob: BlobId([2; 32]),
             size: u64::MAX,
         }),
     }));
     assert!(max_track.validate().is_ok());
-    assert!(encode(&max_track).unwrap().len() <= MAX_OP_BYTES);
+    let encoded = encode(&max_track).unwrap();
+    assert!(encoded.len() <= MAX_OP_BYTES);
+    assert_eq!(decode(&encoded).unwrap(), max_track);
+    assert!(decode(&encoded[..encoded.len() - 1]).is_err());
 
     let mut max_clock = Clock::new();
     for i in 1..=(MAX_DEVICES as u64) {
