@@ -137,10 +137,10 @@ tempfile = "3.27.0"
 # Pre-release, pinned exactly: its SQL dialect (materialized views, FTS) is what
 # the catalog schema is written for. No mimalloc: a library does not pick the
 # application's global allocator.
-turso = { version = "=0.9.0-pre.2", default-features = false, features = ["fts"] }
-toasty = { version = "=0.11.0", default-features = false }
-toasty-core = "=0.11.0"
-toasty-sql = "=0.11.0"
+turso = { version = "=0.9.0-pre.8", default-features = false, features = ["fts"] }
+toasty = { version = "=0.12.0", default-features = false }
+toasty-core = "=0.12.0"
+toasty-sql = "=0.12.0"
 unicode-normalization = "0.1"
 zbus = "5.19.0"
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

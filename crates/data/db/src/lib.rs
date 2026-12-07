@@ -1,4 +1,4 @@
-//! Toasty on Tape's pinned Turso engine. The upstream driver targets Turso 0.7.
+//! Toasty on Tape's pinned Turso engine. The upstream driver targets Turso 0.8.
 //! Models use SQLite's integer, text and blob storage classes. Native SQL can
 //! use the same database for Turso-specific views, indexes and bulk operations.
 
@@ -9,10 +9,7 @@ pub use toasty_core::driver::operation::TransactionMode;
 use toasty_core::{
     Schema,
     driver::{self, Capability, ConnectContext, ExecResponse, Operation, operation::RawSqlRet},
-    schema::{
-        db::{AppliedMigration, Migration, Type},
-        diff,
-    },
+    schema::db::{AppliedMigration, Migration, Type},
     stmt::{Value, ValueRecord, ValueStream},
 };
 use toasty_sql::{Serializer, Statement};
@@ -82,15 +79,6 @@ impl driver::Driver for Session {
 
     async fn connect(&self, _: &ConnectContext) -> Result<Box<dyn driver::Connection>> {
         Ok(Box::new(self.clone()))
-    }
-
-    fn generate_migration(&self, diff: &diff::Schema<'_>) -> Migration {
-        let statements = toasty_sql::MigrationStatement::from_diff(diff, &Capability::SQLITE);
-        let sql = statements
-            .iter()
-            .map(|stmt| Serializer::sqlite(stmt.schema()).serialize(stmt.statement()))
-            .collect::<Vec<_>>();
-        Migration::new_sql_with_breakpoints(&sql)
     }
 
     async fn reset_db(&self) -> Result<()> {
