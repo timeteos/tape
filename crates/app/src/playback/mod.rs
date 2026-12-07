@@ -21,7 +21,6 @@ use tape_core::{TrackFilter, TrackId, TrackQuery, TrackSort, ops};
 use tape_player::{Command, PlaybackEvent, PlaybackState};
 use tokio::sync::{broadcast, watch};
 
-use crate::catalog::TRACK_ARTWORK_EDGE_PX;
 use crate::files::importer::Importer;
 use crate::playback::source::LibraryTracks;
 use crate::state::app::AppState;
@@ -30,7 +29,6 @@ use crate::{
     TrackRowViewModel, TracklistVersion, TracklistViewModel, duration_ms,
 };
 
-const PLAYER_ARTWORK_EDGE_PX: u32 = 256;
 /// How many entries of the tape the tracklist view holds.
 const TRACKLIST_ROWS: usize = 50;
 
@@ -450,8 +448,7 @@ struct CachedTrack {
     album: Option<String>,
     album_id: tape_core::AlbumId,
     duration_ms: Option<u64>,
-    artwork_path: Option<std::path::PathBuf>,
-    cover_path: Option<std::path::PathBuf>,
+    artwork: Option<crate::Artwork>,
     artwork_blob: Option<ops::BlobId>,
     /// The audio file `audio` was read from.
     audio_blob: ops::BlobId,
@@ -600,8 +597,7 @@ async fn player_view_model(
         state: playback_state(snapshot.status),
         position: snapshot.position,
         duration_ms: known.duration_ms,
-        artwork_path: known.artwork_path.clone(),
-        cover_path: known.cover_path.clone(),
+        artwork: known.artwork.clone(),
         audio: known.audio.clone(),
     }))
 }
@@ -625,21 +621,16 @@ async fn current_track(
         }
         _ => None,
     };
-    let (artwork_path, cover_path) = match track.cover_art.as_ref() {
+    let artwork = match track.cover_art.as_ref() {
         Some(blob_id) => {
-            let original_path = state
+            let original = state
                 .library
                 .local_files([blob_id])
                 .await?
                 .path(Some(blob_id));
-            let thumbnail = state.library.artwork_path_for_view(
-                Some(blob_id),
-                original_path.clone(),
-                PLAYER_ARTWORK_EDGE_PX,
-            );
-            (thumbnail, original_path)
+            state.library.artwork_lookup().get(Some(blob_id), original)
         }
-        None => (None, None),
+        None => None,
     };
     Ok(Some(CachedTrack {
         id: current,
@@ -650,8 +641,7 @@ async fn current_track(
         album: track.album,
         album_id: track.album_id,
         duration_ms: Some(duration_ms(track.duration_seconds)),
-        artwork_path,
-        cover_path,
+        artwork,
         artwork_blob: track.cover_art,
         audio_blob: track.blob_id,
         audio,
@@ -745,6 +735,7 @@ async fn track_rows_for_queue(
                 .flatten(),
         )
         .await?;
+    let mut artwork = state.library.artwork_lookup();
     Ok(queue
         .iter()
         .map(|id| {
@@ -759,8 +750,7 @@ async fn track_rows_for_queue(
                     track_number: None,
                     disc_number: None,
                     year: None,
-                    artwork_path: None,
-                    cover_path: None,
+                    artwork: None,
                     duration_ms: None,
                     listen_count: 0,
                     blob: None,
@@ -768,14 +758,8 @@ async fn track_rows_for_queue(
                     reported_on: Vec::new(),
                 };
             };
-            let cover_path = local.path(track.cover_art.as_ref());
-            let artwork_path = track.cover_art.as_ref().and_then(|blob_id| {
-                state.library.artwork_path_for_view(
-                    Some(blob_id),
-                    cover_path.clone(),
-                    TRACK_ARTWORK_EDGE_PX,
-                )
-            });
+            let cover = track.cover_art.as_ref();
+            let artwork = artwork.get(cover, local.path(cover));
             // The tape holds tracks that were here: no pending or failure to show.
             let file = local.file_status(
                 Some(&track.blob_id),
@@ -791,8 +775,7 @@ async fn track_rows_for_queue(
                 track_number: track.track_number,
                 disc_number: track.disc_number,
                 year: track.year,
-                artwork_path,
-                cover_path,
+                artwork,
                 duration_ms: Some(duration_ms(track.duration_seconds)),
                 listen_count: track.listen_count,
                 blob: Some(track.blob_id),

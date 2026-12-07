@@ -25,8 +25,20 @@ import { tagScope, tapeMobileClient, type Scope } from "@/src/tape/client";
 import { confirmDeleteTracks, confirmRemoval, formatBytes, requestDownload, tracksText } from "@/src/tape/downloads";
 import { listText, plural } from "@/src/tape/format";
 import { confirmDeleteTag, MAX_TAG_NAME_CHARS, normalizeTagName, useTagText } from "@/src/tape/tags";
-import type { AppDto, DownloadPlanDto, RemovalPlanDto, SearchTrackDto, TagSummaryDto, TrackRowDto } from "@/src/tape/types";
-import { errorMessage, imageUri, useApp } from "@/src/tape/useAppSnapshot";
+import type {
+  AppDto,
+  ArtworkDto,
+  DownloadPlanDto,
+  RemovalPlanDto,
+  SearchTrackDto,
+  TagSummaryDto,
+  TrackRowDto,
+} from "@/src/tape/types";
+import { artworkUri } from "@/src/tape/artwork";
+import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
+
+/** The cover in the menu's heading, in dp. */
+const COVER_SIZE = 58;
 
 /** What a menu is about: a track, or an album. */
 export type MenuSubject =
@@ -39,12 +51,12 @@ export type MenuSubject =
       album: string;
       albumId: string | null;
       artistId: string | null;
-      artworkPath: string | null;
+      artwork: ArtworkDto | null;
     }
-  | { kind: "album"; id: string; title: string; artist: string; artworkPath: string | null }
-  | { kind: "tag"; id: string; title: string; trackCount: number; artworkPath: string | null }
+  | { kind: "album"; id: string; title: string; artist: string; artwork: ArtworkDto | null }
+  | { kind: "tag"; id: string; title: string; trackCount: number; artwork: ArtworkDto | null }
   /** An artist's files only: the core queues no artist and tags none. */
-  | { kind: "artist"; id: string; title: string; albumCount: number; artworkPath: null };
+  | { kind: "artist"; id: string; title: string; albumCount: number; artwork: null };
 
 /**
  * A menu, where the long press was. `start: "tags"` opens it on its tags
@@ -69,33 +81,23 @@ export function trackSubject(track: TrackRowDto | SearchTrackDto): MenuSubject {
     album: "album" in track ? (track.album ?? "") : "",
     albumId: track.albumId,
     artistId: track.artistId,
-    artworkPath: track.artworkPath,
+    artwork: track.artwork,
   };
 }
 
 /** The menu subject of an album. */
-export function albumSubject(id: string, title: string, artist: string, artworkPath: string | null): MenuSubject {
-  return { kind: "album", id, title, artist, artworkPath };
+export function albumSubject(id: string, title: string, artist: string, artwork: ArtworkDto | null): MenuSubject {
+  return { kind: "album", id, title, artist, artwork };
 }
 
 /** The menu subject of a tag. */
 export function tagSubject(tag: TagSummaryDto): MenuSubject {
-  return { kind: "tag", id: tag.id, title: tag.name, trackCount: tag.files.tracks, artworkPath: tag.imageUri };
+  return { kind: "tag", id: tag.id, title: tag.name, trackCount: tag.files.tracks, artwork: tag.artwork };
 }
 
 /** The menu subject of an artist. */
 export function artistSubject(id: string, name: string, albumCount: number): MenuSubject {
-  return { kind: "artist", id, title: name, albumCount, artworkPath: null };
-}
-
-/**
- * The 256 px thumbnail of a cover given as a track row's 64 px one, which
- * would blur at the menu's size; the rows keep the small one to scroll light.
- * The sizes are written together, side by side (`artwork_thumbnail_path` in
- * `native/src/lib.rs`); any other path is left as it is.
- */
-function largerCover(path: string): string {
-  return path.replace("/thumbs/64/", "/thumbs/256/");
+  return { kind: "artist", id, title: name, albumCount, artwork: null };
 }
 
 /** What the files of a subject are about, for its plans and its download. */
@@ -306,19 +308,15 @@ function Actions({
       : [subject.artist, subject.kind === "track" ? subject.album : ""].filter(Boolean).join(" · ") || "Unknown artist";
   // The tag as it is now: renamed, or kept, since the long press.
   const tag = subject.kind === "tag" ? app?.tags.tags.find((known) => known.id === subject.id) : undefined;
+  const cover = artworkUri(subject.artwork, COVER_SIZE);
 
   return (
     // Never scrolls: the card slides to stay whole on the screen.
     <Animated.View entering={FadeIn.duration(140)} style={styles.page}>
       {/* What the menu is about: the screen behind it is blurred. */}
       <View style={styles.heading}>
-        {subject.artworkPath ? (
-          <Image
-            source={{ uri: imageUri(largerCover(subject.artworkPath)) }}
-            placeholder={{ uri: imageUri(subject.artworkPath) }}
-            placeholderContentFit="cover"
-            style={styles.cover}
-          />
+        {cover ? (
+          <Image source={{ uri: cover }} style={styles.cover} />
         ) : (
           <View style={styles.cover}>
             <SharedIcon name="waveform" size={24} color={colors.faint} />
@@ -699,7 +697,7 @@ function Back({ title, onBack, trailing }: { title: string; onBack: (() => void)
 const useStyles = makeStyles((colors) => ({
   page: { flexShrink: 1 },
   heading: { alignItems: "center", flexDirection: "row", gap: 12, paddingHorizontal: 14, paddingTop: 8, paddingBottom: 10 },
-  cover: { alignItems: "center", backgroundColor: colors.raised, borderRadius: 7, height: 58, justifyContent: "center", width: 58 },
+  cover: { alignItems: "center", backgroundColor: colors.raised, borderRadius: 7, height: COVER_SIZE, justifyContent: "center", width: COVER_SIZE },
   headingText: { flex: 1, gap: 2, minWidth: 0 },
   title: { color: colors.text, fontSize: 16, fontWeight: "600" },
   subtitle: { color: colors.muted, fontSize: 13 },

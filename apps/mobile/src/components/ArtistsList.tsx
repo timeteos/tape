@@ -6,7 +6,8 @@ import type { SharedValue } from "react-native-reanimated";
 import type { ScrollMemory } from "./scrollMemory";
 import CatalogViewport from "./CatalogViewport";
 import { railPadding } from "./Rail";
-import { imageUri, useRailSide } from "@/src/tape/useAppSnapshot";
+import { artworkUri } from "@/src/tape/artwork";
+import { useRailSide } from "@/src/tape/useAppSnapshot";
 import SharedIcon from "./SharedIcon";
 import { CollectionBadge } from "./Downloads";
 import { plural } from "@/src/tape/format";
@@ -21,12 +22,13 @@ export function artistPick(artist: ArtistRowDto): PickItem {
     id: artist.artistId,
     title: artist.artistName,
     subtitle: plural(artist.albumCount, "album"),
-    artworkPath: artist.artworkPath,
+    artwork: artist.artwork,
   };
 }
 
 /** An artist's row: fixed, so that the rail knows where a row is. */
 const ARTIST_HEIGHT = 64;
+const AVATAR_SIZE = 44;
 const LIST_PADDING_TOP = 6;
 const LIST_PADDING_BOTTOM = 24;
 
@@ -84,19 +86,20 @@ export default function ArtistsList({
       ) : (
         <ArtistRow artist={artist} railSide={railSide} onOpen={onOpen} onLongPress={onLongPress} />
       )}
-      renderScrubRow={(artist) => (
-        <View style={[styles.artist, railPadding[railSide]]}>
-          <View style={styles.avatar}>
-            {artist?.artworkPath ? (
-              <Image source={{ uri: imageUri(artist.artworkPath) }} contentFit="cover" style={styles.avatarImage} />
-            ) : null}
+      renderScrubRow={(artist) => {
+        const uri = artworkUri(artist?.artwork, AVATAR_SIZE);
+        return (
+          <View style={[styles.artist, railPadding[railSide]]}>
+            <View style={styles.avatar}>
+              {uri ? <Image source={{ uri }} contentFit="cover" style={styles.avatarImage} /> : null}
+            </View>
+            <View style={styles.info}>
+              <Text numberOfLines={1} style={styles.name}>{artist ? artist.title || "Unknown artist" : ""}</Text>
+              <Text numberOfLines={1} style={[styles.subtitle, styles.scrubSubtitle]}>{artist?.subtitle ?? ""}</Text>
+            </View>
           </View>
-          <View style={styles.info}>
-            <Text numberOfLines={1} style={styles.name}>{artist ? artist.title || "Unknown artist" : ""}</Text>
-            <Text numberOfLines={1} style={[styles.subtitle, styles.scrubSubtitle]}>{artist?.subtitle ?? ""}</Text>
-          </View>
-        </View>
-      )}
+        );
+      }}
       empty={<Text style={styles.empty}>{localOnly ? "Nothing on this phone yet." : "No artists match this selection."}</Text>}
     />
   );
@@ -119,6 +122,7 @@ const ArtistRow = React.memo(function ArtistRow({
   const picking = usePicking() != null;
   const pick = artistPick(artist);
   const pickAction = usePickAction(pick);
+  const uri = artworkUri(artist.artwork, AVATAR_SIZE);
   return (
     <Pressable
       {...pickAction}
@@ -129,9 +133,9 @@ const ArtistRow = React.memo(function ArtistRow({
       style={({ pressed }) => [styles.artist, railPadding[railSide], pressed && styles.pressed]}
     >
       <View style={styles.avatar}>
-        {artist.artworkPath ? (
+        {uri ? (
           <Image
-            source={{ uri: imageUri(artist.artworkPath) }}
+            source={{ uri }}
             contentFit="cover"
             transition={120}
             style={styles.avatarImage}
@@ -165,17 +169,17 @@ const useStyles = makeStyles((colors) => ({
     paddingHorizontal: 16,
   },
   avatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: AVATAR_SIZE,
+    height: AVATAR_SIZE,
+    borderRadius: AVATAR_SIZE / 2,
     overflow: "hidden",
     backgroundColor: colors.surface,
     alignItems: "center",
     justifyContent: "center",
   },
   avatarImage: {
-    width: 44,
-    height: 44,
+    width: AVATAR_SIZE,
+    height: AVATAR_SIZE,
   },
   info: { flex: 1, minWidth: 0 },
   name: { color: colors.text, fontSize: 15, fontWeight: "500" },

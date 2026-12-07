@@ -8,7 +8,7 @@ use tape_app::{
 use tape_core::{AlbumSort, TrackSort};
 
 use crate::MobileBridgeResult;
-use crate::dto::HomeDto;
+use crate::dto::{ArtworkDto, HomeDto};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -182,7 +182,7 @@ pub struct TrackRowDto {
     /// The pages "Go to album" and "Go to artist" open; `None` when it has none.
     pub album_id: Option<String>,
     pub artist_id: Option<String>,
-    pub artwork_path: Option<String>,
+    pub artwork: Option<ArtworkDto>,
     pub duration_label: String,
     /// The audio file: the downloads' `running` is keyed by it.
     pub blob: Option<String>,
@@ -205,7 +205,7 @@ pub struct RailRowDto {
     pub subtitle: String,
     /// A track's duration.
     pub detail: Option<String>,
-    pub artwork_path: Option<String>,
+    pub artwork: Option<ArtworkDto>,
     /// Last known file status for a track; collections have none.
     pub file: Option<FileStatusDto>,
 }
@@ -221,9 +221,7 @@ impl RailRowDto {
                 .map(|entry| Ok(to_dto(u32::try_from(entry.index)?, &entry.row)))
                 .collect()
         }
-        let artwork = |path: &Option<std::path::PathBuf>| {
-            path.as_ref().map(|path| path.display().to_string())
-        };
+        let artwork = |artwork: &Option<tape_app::Artwork>| artwork.as_ref().map(ArtworkDto::from);
         match view {
             CatalogViewModel::Tracks(view) => rows(&view.window.rail_rows, |index, track| Self {
                 index,
@@ -235,7 +233,7 @@ impl RailRowDto {
                     .collect::<Vec<_>>()
                     .join(" · "),
                 detail: Some(duration_label(track.duration_ms)),
-                artwork_path: artwork(&track.artwork_path),
+                artwork: artwork(&track.artwork),
                 file: Some((&track.file).into()),
             }),
             CatalogViewModel::Albums(view) => rows(&view.window.rail_rows, |index, album| Self {
@@ -243,7 +241,7 @@ impl RailRowDto {
                 title: album.title.clone(),
                 subtitle: album.artist.clone(),
                 detail: None,
-                artwork_path: artwork(&album.artwork_path),
+                artwork: artwork(&album.artwork),
                 file: None,
             }),
             CatalogViewModel::Artists(view) => rows(&view.window.rail_rows, |index, artist| Self {
@@ -254,7 +252,7 @@ impl RailRowDto {
                     count => format!("{count} songs"),
                 },
                 detail: None,
-                artwork_path: artwork(&artist.artwork_path),
+                artwork: artwork(&artist.artwork),
                 file: None,
             }),
             _ => Ok(Vec::new()),
@@ -338,7 +336,7 @@ pub struct AlbumRowDto {
     pub album_id: String,
     pub album_title: String,
     pub artist_name: String,
-    pub artwork_path: Option<String>,
+    pub artwork: Option<ArtworkDto>,
     /// All its tracks'.
     pub files: CollectionFilesDto,
 }
@@ -365,6 +363,18 @@ pub struct AlbumDetailDto {
     /// The tracks' length together, as "1 h 13 min" or "42 min".
     pub length_label: String,
     pub tracks: Vec<TrackRowDto>,
+    /// Its discs when it has several, in order; none for one disc.
+    pub discs: Vec<AlbumDiscDto>,
+}
+
+/// One disc of an album of several.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumDiscDto {
+    /// `None`: its tracks have no disc number.
+    pub number: Option<u32>,
+    /// Its first track, in `AlbumDetailDto::tracks`.
+    pub start: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,7 +382,7 @@ pub struct AlbumDetailDto {
 pub struct ArtistRowDto {
     pub artist_id: String,
     pub artist_name: String,
-    pub artwork_path: Option<String>,
+    pub artwork: Option<ArtworkDto>,
     pub album_count: u32,
     /// The tracks it is the artist of.
     pub files: CollectionFilesDto,
@@ -406,7 +416,7 @@ pub struct ArtistSectionDto {
 #[serde(rename_all = "camelCase")]
 pub struct ArtistDetailDto {
     pub artist_id: String,
-    pub artwork_path: Option<String>,
+    pub artwork: Option<ArtworkDto>,
     pub artist: ArtistRowDto,
     pub sections: ArtistSectionDto,
 }
@@ -719,10 +729,7 @@ pub struct TracklistEntryDto {
     pub id: String,
     pub title: String,
     pub artist: String,
-    pub artwork_path: Option<String>,
-    /// The cover's original file, when it is on this phone: the player's
-    /// swipe shows it beside the current cover.
-    pub cover_path: Option<String>,
+    pub artwork: Option<ArtworkDto>,
     pub duration_ms: Option<u64>,
     pub file: FileStatusDto,
     pub position: u32,
@@ -834,7 +841,7 @@ impl From<TrackRowViewModel> for TrackRowDto {
             artist: value.artist,
             album_id: value.album_id.map(|id| id.0),
             artist_id: value.artist_id.map(|id| id.0),
-            artwork_path: value.artwork_path.map(|path| path.display().to_string()),
+            artwork: value.artwork.as_ref().map(ArtworkDto::from),
             duration_label: duration_label(value.duration_ms),
             blob: value.blob.map(|blob| blob.to_text()),
             failure: match &value.file {
@@ -913,7 +920,7 @@ impl From<AlbumRowViewModel> for AlbumRowDto {
             album_id: value.id.0,
             album_title: value.title,
             artist_name: value.artist,
-            artwork_path: value.artwork_path.map(|path| path.display().to_string()),
+            artwork: value.artwork.as_ref().map(ArtworkDto::from),
             files: value.files.into(),
         }
     }
@@ -968,6 +975,14 @@ impl TryFrom<AlbumViewModel> for AlbumDetailDto {
         let length_ms = (value.tracks.iter())
             .filter_map(|track| track.duration_ms)
             .sum();
+        let discs = (value.discs.iter())
+            .map(|disc| {
+                Ok(AlbumDiscDto {
+                    number: disc.number,
+                    start: u32::try_from(disc.tracks.start)?,
+                })
+            })
+            .collect::<MobileBridgeResult<_>>()?;
         let (album, tracks) = album_and_tracks(value);
         Ok(Self {
             album_id: album.album_id.clone(),
@@ -976,6 +991,7 @@ impl TryFrom<AlbumViewModel> for AlbumDetailDto {
             year,
             length_label: length_label(length_ms),
             tracks,
+            discs,
         })
     }
 }
@@ -995,7 +1011,7 @@ fn album_and_tracks(value: AlbumViewModel) -> (AlbumRowDto, Vec<TrackRowDto>) {
         album_id: value.id.0,
         album_title: value.name,
         artist_name: value.artist_name,
-        artwork_path: value.artwork_path.map(|path| path.display().to_string()),
+        artwork: value.artwork.as_ref().map(ArtworkDto::from),
         files: value.files.into(),
     };
     let tracks = value.tracks.into_iter().map(TrackRowDto::from).collect();
@@ -1009,9 +1025,7 @@ impl TryFrom<ArtistRowViewModel> for ArtistRowDto {
         Ok(Self {
             artist_id: value.id.0,
             artist_name: value.name,
-            artwork_path: value
-                .artwork_path
-                .map(|path| path.to_string_lossy().to_string()),
+            artwork: value.artwork.as_ref().map(ArtworkDto::from),
             album_count: 0,
             files: value.files.into(),
         })
@@ -1043,12 +1057,11 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
     type Error = crate::MobileBridgeError;
 
     fn try_from(value: ArtistViewModel) -> MobileBridgeResult<Self> {
+        let detail_artwork = value.artwork().map(ArtworkDto::from);
         let artist = ArtistRowDto {
             artist_id: value.id.0.clone(),
             artist_name: value.name.clone(),
-            artwork_path: value
-                .avatar_path
-                .map(|path| path.to_string_lossy().to_string()),
+            artwork: value.avatar_artwork.as_ref().map(ArtworkDto::from),
             album_count: u32::try_from(value.albums.len())?,
             files: value.files.into(),
         };
@@ -1061,9 +1074,7 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
 
         Ok(Self {
             artist_id: artist.artist_id.clone(),
-            artwork_path: value
-                .artwork_path
-                .map(|path| path.to_string_lossy().to_string()),
+            artwork: detail_artwork,
             artist,
             sections: ArtistSectionDto {
                 albums,
@@ -1138,8 +1149,7 @@ fn tracklist_entries(
             id: track.id.0,
             title: track.title,
             artist: track.artist,
-            artwork_path: track.artwork_path.map(|path| path.display().to_string()),
-            cover_path: track.cover_path.map(|path| path.display().to_string()),
+            artwork: track.artwork.as_ref().map(ArtworkDto::from),
             duration_ms: track.duration_ms,
             file: (&track.file).into(),
             position,

@@ -8,16 +8,16 @@ use std::sync::Arc;
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, ContentMask, Context, Element, FontWeight, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, LineLayout, ObjectFit, Style, TextStyle, Window, div, fill, img, point,
-    px, relative, size,
+    IntoElement, LayoutId, LineLayout, ObjectFit, Style, TextStyle, Window, div, fill, point, px,
+    relative, size,
 };
-use tape_app::{CatalogViewModel, Page};
+use tape_app::{Artwork, CatalogViewModel, Page};
 
 use crate::components::drag::{DragPreview, DraggedCollections};
 use crate::components::rail::{HIT_WIDTH, Rail};
 use crate::components::selectable_text::selectable_text;
 use crate::components::track_row::{paint_truncated_line, shape};
-use crate::components::ui::{h_flex, icon};
+use crate::components::ui::{artwork_img, h_flex, icon};
 use crate::components::uniform_list::uniform_list;
 use crate::icons::Icon;
 use crate::root::{Surface, TapeRoot};
@@ -237,7 +237,7 @@ impl TapeRoot {
                             entity.clone(),
                         );
                         let dragged = DraggedCollections::of(&selection, &page, &artist.name);
-                        let avatar = artist_avatar(artist.artwork_path.as_ref());
+                        let avatar = artist_avatar(artist.artwork.as_ref());
                         row.when(selected, |row| row.bg(theme().ghost_selected))
                             .cursor_pointer()
                             .when(!selected, |row| {
@@ -293,7 +293,7 @@ impl TapeRoot {
     }
 }
 
-fn artist_avatar(path: Option<&std::path::PathBuf>) -> gpui::AnyElement {
+fn artist_avatar(artwork: Option<&Artwork>) -> gpui::AnyElement {
     let fallback = || {
         let t = theme();
         div()
@@ -307,13 +307,16 @@ fn artist_avatar(path: Option<&std::path::PathBuf>) -> gpui::AnyElement {
             .child(icon(Icon::Person, 16., t.icon_muted))
             .into_any_element()
     };
-    match path {
-        Some(path) => img(path.clone())
+    match artwork {
+        Some(artwork) => div()
             .flex_none()
             .size(px(AVATAR_SIZE))
-            .rounded_full()
-            .object_fit(ObjectFit::Cover)
-            .with_fallback(fallback)
+            .child(artwork_img(artwork, move |image| {
+                image
+                    .rounded_full()
+                    .object_fit(ObjectFit::Cover)
+                    .with_fallback(fallback)
+            }))
             .into_any_element(),
         None => fallback(),
     }

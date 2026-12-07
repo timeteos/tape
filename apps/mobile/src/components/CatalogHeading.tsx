@@ -4,7 +4,7 @@ import { Text } from "./Text";
 import { CollectionSummary } from "./Downloads";
 import { GUTTER } from "./ScreenHeader";
 import SharedIcon from "./SharedIcon";
-import { imageUri } from "@/src/tape/useAppSnapshot";
+import { artworkUri } from "@/src/tape/artwork";
 import type { TagDto } from "@/src/tape/types";
 import { makeStyles, useColors } from "./theme";
 
@@ -40,13 +40,14 @@ export default function CatalogHeading({
   const styles = useStyles();
   const { width } = useWindowDimensions();
   const size = Math.round(width * COVER_SHARE);
+  const cover = artworkUri(tag?.artwork, size);
   return (
     <View pointerEvents="box-none">
       <View pointerEvents="box-none" style={styles.top}>
-        {tag?.imageUri ? (
+        {cover ? (
           <Image
             accessibilityIgnoresInvertColors
-            source={{ uri: imageUri(tag.imageUri) }}
+            source={{ uri: cover }}
             style={[styles.picture, styles.inert, { width: size, height: size }]}
           />
         ) : null}

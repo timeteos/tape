@@ -14,8 +14,9 @@ use crate::components::drag::{DragPreview, DraggedCollections};
 use crate::components::rail::{HIT_WIDTH, Rail, catalog_gutters};
 use crate::components::selectable_text::selectable_text;
 use crate::components::sort_header::{sort_header_cell, sort_mark, sort_row};
-use crate::components::track_list::artwork;
-use crate::components::ui::{CARD_CAPTION_HEIGHT, card_caption, h_flex, picture_card, v_flex};
+use crate::components::ui::{
+    CARD_CAPTION_HEIGHT, artwork, card_caption, h_flex, picture_card, v_flex,
+};
 use crate::components::uniform_grid::uniform_grid;
 use crate::root::{Selection, Surface, TapeRoot};
 use crate::theme::theme;
@@ -184,7 +185,7 @@ pub(crate) fn album_card(
     let title = album.title.clone();
     picture_card(id, in_panel)
         .child(artwork(
-            album.artwork_path.clone(),
+            album.artwork.as_ref(),
             gpui::ObjectFit::Cover,
             frame,
         ))

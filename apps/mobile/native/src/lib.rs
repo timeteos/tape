@@ -18,8 +18,8 @@ use std::sync::Arc;
 pub use commands::MobileBridge;
 pub use dto::{AppDto, AppStateDto};
 use tape_app::{
-    AppError, ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageService, PlayerFactory,
-    TapeApp, TapeAppConfig, TapeAppServices,
+    AppError, ArtworkThumbnailSpec, LibraryStorageService, PlayerFactory, TapeApp, TapeAppConfig,
+    TapeAppServices,
 };
 use tape_core::BlobId;
 use tape_player::NewPlayer;
@@ -104,21 +104,6 @@ impl PlayerFactory for MobilePlayerFactory {
     }
 }
 
-const THUMBNAILS: &[ArtworkThumbnailSpec] = &[
-    ArtworkThumbnailSpec {
-        edge_px: 64,
-        format: ArtworkImageFormat::Jpeg,
-    },
-    ArtworkThumbnailSpec {
-        edge_px: 256,
-        format: ArtworkImageFormat::Jpeg,
-    },
-    ArtworkThumbnailSpec {
-        edge_px: 512,
-        format: ArtworkImageFormat::Jpeg,
-    },
-];
-
 struct MobileLibraryStorageService {
     files_root: PathBuf,
     artwork_cache_root: PathBuf,
@@ -146,10 +131,6 @@ impl MobileLibraryStorageService {
 }
 
 impl LibraryStorageService for MobileLibraryStorageService {
-    fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
-        THUMBNAILS.to_vec()
-    }
-
     fn audio_path(&self, blob_id: &BlobId, file_extension: Option<&str>) -> PathBuf {
         blob_path(&self.audio_root(), blob_id, file_extension)
     }

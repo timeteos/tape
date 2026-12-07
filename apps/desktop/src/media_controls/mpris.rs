@@ -1,7 +1,7 @@
 //! Linux media keys and desktop playback controls via MPRIS.
 use std::collections::HashMap;
 
-use tape_app::{PlaybackCommand, PlaybackState, TapeApp};
+use tape_app::{PlaybackCommand, PlaybackState, SYSTEM_ARTWORK_EDGE, TapeApp};
 use zbus::{
     object_server::InterfaceRef,
     zvariant::{ObjectPath, Value},
@@ -241,8 +241,9 @@ impl Player {
                 metadata.insert("mpris:length", Value::from(micros(length)));
             }
             if let Some(art) = track
-                .artwork_path
+                .artwork
                 .as_ref()
+                .and_then(|artwork| artwork.path(SYSTEM_ARTWORK_EDGE))
                 .and_then(|path| url::Url::from_file_path(path).ok())
             {
                 metadata.insert("mpris:artUrl", Value::from(art.to_string()));

@@ -13,7 +13,7 @@ use tape_storage::{Status, Storage, StoredFile};
 use crate::store::library_storage::{
     ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageService,
 };
-use crate::{AppError, AppResult};
+use crate::{AppError, AppResult, Artwork};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryInfo {
@@ -42,10 +42,10 @@ pub struct Library {
 // references so they can invalidate that blob wherever it is cached.
 static THUMBNAIL_CACHES: Mutex<Vec<Weak<Mutex<ThumbnailCache>>>> = Mutex::new(Vec::new());
 
+/// The thumbnails that exist, by blob.
 #[derive(Default)]
 struct ThumbnailCache {
-    specs: HashMap<u32, Vec<ArtworkThumbnailSpec>>,
-    paths: HashMap<BlobId, HashMap<u32, Option<PathBuf>>>,
+    paths: HashMap<BlobId, Vec<(u32, PathBuf)>>,
 }
 
 pub(crate) fn invalidate_thumbnail(blob: BlobId) {
@@ -63,35 +63,47 @@ pub(crate) fn invalidate_thumbnail(blob: BlobId) {
     });
 }
 
-/// One lookup guard for a batch of rows and a target thumbnail size.
+/// One lookup guard for a batch of rows.
 pub(crate) struct ArtworkLookup<'a> {
     storage: &'a dyn LibraryStorageService,
-    edge_px: u32,
+    /// The thumbnail sizes, smallest first.
+    specs: Vec<ArtworkThumbnailSpec>,
     cache: MutexGuard<'a, ThumbnailCache>,
 }
 
 impl ArtworkLookup<'_> {
-    pub(crate) fn path(
+    /// The files of a cover: its thumbnails that exist, and its original
+    /// when it is on this device. `None` when there is neither.
+    ///
+    /// A view is never given a file that is not on the disk. The original's
+    /// row may say present for a file deleted while the app was closed, until
+    /// the check at startup marks it missing, so it is looked for on the disk
+    /// too: a view given a missing file may not retry it once it is back.
+    pub(crate) fn get(
         &mut self,
         blob: Option<&BlobId>,
         original: Option<PathBuf>,
-    ) -> Option<PathBuf> {
-        let Some(blob) = blob else {
-            return original;
+    ) -> Option<Artwork> {
+        let thumbnails = match blob {
+            Some(blob) => self
+                .cache
+                .paths
+                .entry(*blob)
+                .or_insert_with(|| {
+                    self.specs
+                        .iter()
+                        .map(|&spec| (spec.edge_px, self.storage.artwork_thumbnail_path(blob, spec)))
+                        .filter(|(_, path)| path.exists())
+                        .collect()
+                })
+                .clone(),
+            None => Vec::new(),
         };
-        let ThumbnailCache { paths, specs, .. } = &mut *self.cache;
-        paths
-            .entry(*blob)
-            .or_default()
-            .entry(self.edge_px)
-            .or_insert_with(|| {
-                specs[&self.edge_px]
-                    .iter()
-                    .map(|&spec| self.storage.artwork_thumbnail_path(blob, spec))
-                    .find(|path| path.exists())
-            })
-            .clone()
-            .or(original)
+        let original = original.filter(|path| path.exists());
+        (!thumbnails.is_empty() || original.is_some()).then_some(Artwork {
+            thumbnails,
+            original,
+        })
     }
 }
 
@@ -165,7 +177,8 @@ impl Library {
     /// What this device has of these files, as its storage records it (one
     /// query, no look at the disk: a file gone from it is found by
     /// `files::watch` where the app's files are watched, else by
-    /// `Storage::locate` when it is opened). The blobs are read before the
+    /// `Storage::locate` when it is opened; `ArtworkLookup::get` checks the
+    /// disk for the covers it hands to a view). The blobs are read before the
     /// future starts, so that it holds no borrow of them.
     pub(crate) fn local_files<'a>(
         &self,
@@ -176,26 +189,13 @@ impl Library {
         Box::pin(async move { Ok(LocalFiles(files.get_many(&blobs).await?)) })
     }
 
-    pub(crate) fn artwork_path_for_view(
-        &self,
-        blob_id: Option<&BlobId>,
-        original_path: Option<PathBuf>,
-        edge_px: u32,
-    ) -> Option<PathBuf> {
-        self.artwork_lookup(edge_px).path(blob_id, original_path)
-    }
-
-    pub(crate) fn artwork_lookup(&self, edge_px: u32) -> ArtworkLookup<'_> {
-        let mut cache = self.thumbnails.lock().unwrap_or_else(|e| e.into_inner());
-        cache.specs.entry(edge_px).or_insert_with(|| {
-            let mut specs = self.storage.artwork_thumbnail_specs();
-            specs.sort_by_key(|spec| spec.edge_px.abs_diff(edge_px));
-            specs
-        });
+    pub(crate) fn artwork_lookup(&self) -> ArtworkLookup<'_> {
+        let mut specs = self.storage.artwork_thumbnail_specs();
+        specs.sort_by_key(|spec| spec.edge_px);
         ArtworkLookup {
             storage: &*self.storage,
-            edge_px,
-            cache,
+            specs,
+            cache: self.thumbnails.lock().unwrap_or_else(|e| e.into_inner()),
         }
     }
 }
@@ -341,17 +341,19 @@ pub(crate) fn discard_staged_artwork_thumbnails_blocking(staged: &[(PathBuf, Pat
     }
 }
 
+/// Writes the thumbnails among `specs` (all of the cover's) that are not
+/// there yet and are smaller than the cover: for a larger size, views draw
+/// the original, which has all its pixels.
 fn write_thumbnails(
     blob_id: BlobId,
     bytes: &[u8],
-    mut missing: Vec<(PathBuf, ArtworkThumbnailSpec)>,
+    mut specs: Vec<(PathBuf, ArtworkThumbnailSpec)>,
     mode: ThumbnailMode,
 ) -> AppResult<Vec<(PathBuf, PathBuf)>> {
-    missing.retain(|(path, _)| !path.exists());
-    if missing.is_empty() {
+    specs.retain(|(path, _)| !path.exists());
+    if specs.is_empty() {
         return Ok(Vec::new());
     }
-    missing.sort_unstable_by_key(|(_, spec)| std::cmp::Reverse(spec.edge_px));
     let (width, height) = match image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|error| error.to_string())
@@ -369,6 +371,11 @@ fn write_thumbnails(
         );
         return Ok(Vec::new());
     };
+    let shortest = width.min(height);
+    specs.retain(|(_, spec)| spec.edge_px < shortest);
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
     let _budget = DECODE_BUDGET.acquire(decoded_bytes);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_THUMBNAIL_SOURCE_DIMENSION);
@@ -390,24 +397,22 @@ fn write_thumbnails(
             return Ok(Vec::new());
         }
     };
-    // Each size is shrunk from the previous, larger one.
-    let mut image = if decoded.color().has_alpha() {
+    let image = if decoded.color().has_alpha() {
         image::DynamicImage::ImageRgba8(decoded.into_rgba8())
     } else {
         image::DynamicImage::ImageRgb8(decoded.into_rgb8())
     };
     let mut resizer = fast_image_resize::Resizer::new();
     let mut staged = Vec::new();
-    for (path, spec) in missing {
+    for (path, spec) in specs {
         let failed = |error: &dyn std::fmt::Display| {
             AppError::Failed(format!(
                 "failed to write artwork thumbnail {}: {error}",
                 path.display()
             ))
         };
-        if image.width().max(image.height()) > spec.edge_px {
-            image = shrink(&mut resizer, &image, spec.edge_px).map_err(|error| failed(&error))?;
-        }
+        let thumbnail =
+            shrink(&mut resizer, &image, spec.edge_px).map_err(|error| failed(&error))?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 AppError::Failed(format!("failed to create {}: {error}", parent.display()))
@@ -415,7 +420,7 @@ fn write_thumbnails(
         }
         // Encoded in memory, so that a write error (a full disk) is
         // seen, not lost in a buffer dropped without its flush.
-        let encoded = encode(&image, spec.format).map_err(|error| failed(&error))?;
+        let encoded = encode(&thumbnail, spec.format).map_err(|error| failed(&error))?;
         match mode {
             ThumbnailMode::Publish => {
                 // Written aside, then renamed: views look for thumbnails while
@@ -517,8 +522,8 @@ fn unique_temp_thumbnail_path(path: &std::path::Path) -> PathBuf {
     PathBuf::from(temp)
 }
 
-/// `image` fitted within `edge` pixels, its proportions kept. A box filter
-/// averages the pixels each one covers.
+/// `image` shrunk so that its shorter side is `edge` pixels, its proportions
+/// kept, with a Lanczos filter.
 fn shrink(
     resizer: &mut fast_image_resize::Resizer,
     image: &image::DynamicImage,
@@ -526,12 +531,12 @@ fn shrink(
 ) -> Result<image::DynamicImage, fast_image_resize::ResizeError> {
     use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions};
 
-    let scale = f64::from(edge) / f64::from(image.width().max(image.height()));
-    let side = |length: u32| ((f64::from(length) * scale).round() as u32).clamp(1, edge);
+    let scale = f64::from(edge) / f64::from(image.width().min(image.height()));
+    let side = |length: u32| ((f64::from(length) * scale).round() as u32).max(1);
     let mut shrunk =
         image::DynamicImage::new(side(image.width()), side(image.height()), image.color());
     let options = ResizeOptions::new()
-        .resize_alg(ResizeAlg::Convolution(FilterType::Box))
+        .resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3))
         .use_alpha(true);
     resizer.resize(image, &mut shrunk, &options)?;
     Ok(shrunk)
@@ -661,6 +666,41 @@ mod tests {
                 decoded.get_pixel(24, 8).0
             );
         }
+    }
+
+    #[test]
+    fn only_sizes_smaller_than_the_cover_are_written() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(300, 200)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let specs: Vec<_> = [32, 64, 128, 256, 512, 1024]
+            .into_iter()
+            .map(|edge_px| {
+                let spec = ArtworkThumbnailSpec {
+                    edge_px,
+                    format: ArtworkImageFormat::Jpeg,
+                };
+                (dir.path().join(format!("{edge_px}.jpg")), spec)
+            })
+            .collect();
+        write_thumbnails(
+            BlobId([8; 32]),
+            png.get_ref(),
+            specs.clone(),
+            ThumbnailMode::Publish,
+        )
+        .unwrap();
+        let sizes: Vec<_> = specs
+            .iter()
+            .map(|(path, _)| image::image_dimensions(path).ok())
+            .collect();
+        // The shorter side is the edge; from 256 on, views draw the original.
+        assert_eq!(
+            sizes,
+            [Some((48, 32)), Some((96, 64)), Some((192, 128)), None, None, None]
+        );
     }
 
     #[test]

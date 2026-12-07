@@ -6,9 +6,13 @@ import { Text } from "./Text";
 import { act } from "@/src/components/Downloads";
 import { tapeMobileClient } from "@/src/tape/client";
 import { usePlayerPosition } from "@/src/tape/usePlayerPosition";
-import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
+import { artworkUri } from "@/src/tape/artwork";
+import { useApp } from "@/src/tape/useAppSnapshot";
 import SharedIcon from "./SharedIcon";
 import { makeStyles, useColors } from "./theme";
+
+/** The bar's cover, in dp: the player opens from it (`NowPlaying`). */
+export const PLAYER_BAR_ARTWORK_SIZE = 44;
 
 /** A view's place in the window, in px. */
 export type WindowRect = { x: number; y: number; width: number; height: number };
@@ -55,6 +59,7 @@ export default function PlayerBar({ inert = false }: { inert?: boolean }) {
       ? Math.max(0, Math.min(1, position / player.durationMs))
       : 0;
   const subtitle = [player.artist, player.album].filter(Boolean).join(" · ");
+  const barCover = artworkUri(player.artwork, PLAYER_BAR_ARTWORK_SIZE);
 
   return (
     <View
@@ -75,9 +80,9 @@ export default function PlayerBar({ inert = false }: { inert?: boolean }) {
           style={({ pressed }) => [styles.open, pressed && styles.pressed]}
         >
           <View ref={artwork} collapsable={false}>
-            {player.artworkPath ? (
+            {barCover ? (
               <Image
-                source={{ uri: imageUri(player.artworkPath) }}
+                source={{ uri: barCover }}
                 style={styles.artwork}
               />
             ) : (
@@ -159,8 +164,8 @@ const useStyles = makeStyles((colors) => ({
     height: 64,
   },
   artwork: {
-    width: 44,
-    height: 44,
+    width: PLAYER_BAR_ARTWORK_SIZE,
+    height: PLAYER_BAR_ARTWORK_SIZE,
     borderRadius: 4,
     backgroundColor: colors.raised,
     alignItems: "center",

@@ -18,7 +18,7 @@ use crate::components::sort_header::{
 };
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
-    Key, OnClick, StripForm, ghost_icon_button, h_flex, key_strip, mono, v_flex,
+    Key, OnClick, StripForm, artwork_img, ghost_icon_button, h_flex, key_strip, mono, v_flex,
 };
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -234,11 +234,8 @@ impl TapeRoot {
     /// The tag's picture in the minimized header: small, and not editable.
     fn render_tag_thumbnail(&self, tag: &tape_app::TagViewModel) -> gpui::AnyElement {
         let t = theme();
-        let picture = match tag.image_path.clone() {
-            Some(path) => gpui::img(path)
-                .size_full()
-                .object_fit(gpui::ObjectFit::Cover)
-                .into_any_element(),
+        let picture = match &tag.artwork {
+            Some(cover) => artwork_img(cover, |image| image.object_fit(gpui::ObjectFit::Cover)),
             None => empty_picture(
                 div().size_full(),
                 mono(div())
@@ -273,11 +270,8 @@ impl TapeRoot {
         let t = theme();
         let tag_id = tag.id.clone();
         let remove_id = tag.id.clone();
-        let picture = match tag.image_path.clone() {
-            Some(path) => gpui::img(path)
-                .size_full()
-                .object_fit(gpui::ObjectFit::Cover)
-                .into_any_element(),
+        let picture = match &tag.artwork {
+            Some(cover) => artwork_img(cover, |image| image.object_fit(gpui::ObjectFit::Cover)),
             None => empty_picture(
                 div().size_full(),
                 mono(div())

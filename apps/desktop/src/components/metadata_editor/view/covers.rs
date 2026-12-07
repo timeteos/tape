@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{App, ClickEvent, Context, ObjectFit, div, img, px, rems};
+use gpui::{App, ClickEvent, Context, Img, ObjectFit, div, img, px, rems};
 
 use tape_app::ArtistImageSlot;
 
@@ -13,8 +13,8 @@ use crate::components::cover_search::{CoverScreen, CoverSearch, OnBack, SearchOw
 use crate::components::selectable_text::selectable_text;
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
-    OnClick, checkbox, field_label, ghost_icon_button, h_flex, icon, link_button, secondary_button,
-    v_flex,
+    OnClick, artwork_img, checkbox, field_label, ghost_icon_button, h_flex, icon, link_button,
+    secondary_button, v_flex,
 };
 use crate::helpers::tracks_text;
 use crate::icons::Icon;
@@ -162,14 +162,14 @@ impl TapeRoot {
         let editable = !editor.is_busy();
         let draft = images.draft(slot);
         let kind = draft.kind();
-        let (has_current, current_path) = match slot {
+        let (has_current, current_artwork) = match slot {
             ArtistImageSlot::Default => (
                 images.current.image.is_some(),
-                images.current.avatar_path.clone(),
+                images.current.avatar_artwork.as_ref(),
             ),
             ArtistImageSlot::Banner => (
                 images.current.banner.is_some(),
-                images.current.banner_path.clone(),
+                images.current.banner_artwork.as_ref(),
             ),
         };
         let caption = match draft {
@@ -185,11 +185,6 @@ impl TapeRoot {
                 (ArtistImageSlot::Banner, true) => Some("Used in artist view".into()),
             },
         };
-        let path = match draft {
-            CoverDraft::Image { preview, .. } => Some(preview.clone()),
-            CoverDraft::Keep => current_path,
-            CoverDraft::Clear => None,
-        };
         let size = 112.;
         let fallback = move || {
             let t = theme();
@@ -200,14 +195,18 @@ impl TapeRoot {
                 .child(icon(Icon::Person, 32., t.artwork_fallback_text))
                 .into_any_element()
         };
-        let preview = match path {
-            Some(path) => img(path)
-                .size_full()
+        let style = move |image: Img| {
+            image
                 .when(round, |img| img.rounded_full())
                 .object_fit(ObjectFit::Cover)
                 .with_fallback(fallback)
-                .into_any_element(),
-            None => fallback(),
+        };
+        let preview = match (draft, current_artwork) {
+            (CoverDraft::Image { preview, .. }, _) => {
+                style(img(preview.clone()).size_full()).into_any_element()
+            }
+            (CoverDraft::Keep, Some(artwork)) => artwork_img(artwork, style),
+            _ => fallback(),
         };
         let slot_key: usize = match slot {
             ArtistImageSlot::Default => 0,
@@ -425,18 +424,13 @@ impl TapeRoot {
                 .child("♪")
                 .into_any_element()
         };
-        let path = match draft {
-            CoverDraft::Image { preview, .. } => Some(preview.clone()),
-            CoverDraft::Keep => tracks().find_map(|d| d.artwork_path.clone()),
-            CoverDraft::Clear => None,
-        };
-        let preview = match path {
-            Some(path) => img(path)
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .with_fallback(fallback)
-                .into_any_element(),
-            None => fallback(),
+        let style = move |image: Img| image.object_fit(ObjectFit::Cover).with_fallback(fallback);
+        let preview = match (draft, tracks().find_map(|d| d.artwork.as_ref())) {
+            (CoverDraft::Image { preview, .. }, _) => {
+                style(img(preview.clone()).size_full()).into_any_element()
+            }
+            (CoverDraft::Keep, Some(artwork)) => artwork_img(artwork, style),
+            _ => fallback(),
         };
         // The cover screen: a local file or an online search.
         let edit: Option<OnClick> = editable.then(|| -> OnClick {

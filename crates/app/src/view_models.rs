@@ -1,5 +1,5 @@
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use tape_catalog::{
@@ -12,6 +12,37 @@ use tape_core::{
 /// The position in the playing track, so frontends do not depend on
 /// tape-player for it.
 pub use tape_player::Position;
+
+/// A cover's files on this device, to draw it at any size.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Artwork {
+    /// Its thumbnails by edge in pixels, smallest first: the thumbnail's
+    /// shorter side. Only those smaller than the cover exist.
+    pub thumbnails: Vec<(u32, PathBuf)>,
+    /// The cover itself, when it is on this device.
+    pub original: Option<PathBuf>,
+}
+
+impl Artwork {
+    /// The file to draw the cover with its shorter side `edge` device pixels
+    /// long (a cropping frame's side): the smallest
+    /// thumbnail at least that big, else the original, else the largest
+    /// thumbnail.
+    pub fn path(&self, edge: u32) -> Option<&Path> {
+        self.thumbnails
+            .iter()
+            .find(|(thumbnail, _)| *thumbnail >= edge)
+            .map(|(_, path)| path)
+            .or(self.original.as_ref())
+            .or(self.thumbnails.last().map(|(_, path)| path))
+            .map(PathBuf::as_path)
+    }
+}
+
+/// The edge to ask [`Artwork::path`] for when the file goes to the system
+/// (notifications, media controls, widgets), which draws the cover at a size
+/// this app does not know.
+pub const SYSTEM_ARTWORK_EDGE: u32 = 256;
 
 /// Track sort keys, each breaking ties left by the preceding keys.
 pub type TrackSortSpec = [TrackSortOrder; 4];
@@ -108,10 +139,7 @@ pub struct PlayerViewModel {
     /// The position in the current track.
     pub position: Position,
     pub duration_ms: Option<u64>,
-    pub artwork_path: Option<PathBuf>,
-    /// The cover's original file, when it is on this device: for a cover
-    /// shown larger than its thumbnails.
-    pub cover_path: Option<PathBuf>,
+    pub artwork: Option<Artwork>,
     /// The audio file's properties, when this device can read them.
     pub audio: Option<tape_core::import::AudioProperties>,
 }
@@ -203,7 +231,7 @@ pub struct PlayedArtistViewModel {
     pub id: ArtistId,
     pub name: String,
     /// The cover of the artist's most recent album.
-    pub artwork_path: Option<PathBuf>,
+    pub artwork: Option<Artwork>,
     /// The audio files of the artist's tracks.
     pub files: CollectionFiles,
 }
@@ -342,10 +370,7 @@ pub struct TrackRowViewModel {
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     pub year: Option<u32>,
-    pub artwork_path: Option<PathBuf>,
-    /// The cover's original file, when it is on this device: for a cover
-    /// shown larger than its thumbnails.
-    pub cover_path: Option<PathBuf>,
+    pub artwork: Option<Artwork>,
     pub duration_ms: Option<u64>,
     pub listen_count: u64,
     /// The audio file:[`DownloadsViewModel::running`] has its bytes while it
@@ -392,8 +417,8 @@ pub struct AlbumViewModel {
     /// The artist's page; `None` for an album the catalog no longer has.
     pub artist_id: Option<ArtistId>,
     pub year: Option<u32>,
-    pub artwork_path: Option<PathBuf>,
-    /// The blob `artwork_path` is the thumbnail of: its original is the cover.
+    pub artwork: Option<Artwork>,
+    /// The blob `artwork` is the cover of.
     pub cover: Option<BlobId>,
     /// All its tracks', not only the rows loaded.
     pub files: CollectionFiles,
@@ -420,7 +445,7 @@ pub struct ArtistsViewModel {
 pub struct ArtistRowViewModel {
     pub id: ArtistId,
     pub name: String,
-    pub artwork_path: Option<PathBuf>,
+    pub artwork: Option<Artwork>,
     /// The audio files of the tracks it is the artist of.
     pub files: CollectionFiles,
 }
@@ -431,17 +456,27 @@ pub struct ArtistViewModel {
     pub name: String,
     /// Default artist photo blob (lists + fallback).
     pub image: Option<BlobId>,
-    /// Resolved path for the default artist photo.
-    pub avatar_path: Option<PathBuf>,
+    /// The default artist photo's files.
+    pub avatar_artwork: Option<Artwork>,
     /// Optional larger header photo blob for the artist view.
     pub banner: Option<BlobId>,
-    /// Resolved path for the optional header photo.
-    pub banner_path: Option<PathBuf>,
-    /// Effective artist view image: `banner` when set, falling back to `image`.
-    pub artwork_path: Option<PathBuf>,
+    /// The optional header photo's files.
+    pub banner_artwork: Option<Artwork>,
     /// All its tracks', not only the rows loaded.
     pub files: CollectionFiles,
     pub albums: Vec<AlbumViewModel>,
+}
+
+impl ArtistViewModel {
+    /// The artist view's image: the header photo when one is set (even when
+    /// its files are not on this device), else the default photo.
+    pub fn artwork(&self) -> Option<&Artwork> {
+        if self.banner.is_some() {
+            self.banner_artwork.as_ref()
+        } else {
+            self.avatar_artwork.as_ref()
+        }
+    }
 }
 
 /// A track's audio file on this device (ADR 0005). The same for both apps.
@@ -470,7 +505,7 @@ pub struct AlbumRowViewModel {
     pub title: String,
     pub artist: String,
     pub year: Option<u32>,
-    pub artwork_path: Option<PathBuf>,
+    pub artwork: Option<Artwork>,
     /// All its tracks', whatever the listing's filter.
     pub files: CollectionFiles,
 }
@@ -523,7 +558,7 @@ pub enum SearchResultViewModel {
 pub struct SearchArtistViewModel {
     pub id: ArtistId,
     pub name: String,
-    pub artwork_path: Option<PathBuf>,
+    pub artwork: Option<Artwork>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -533,7 +568,7 @@ pub struct SearchAlbumViewModel {
     /// The album artist, or the artist when there is none.
     pub artist: String,
     pub year: Option<u32>,
-    pub artwork_path: Option<PathBuf>,
+    pub artwork: Option<Artwork>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -546,7 +581,7 @@ pub struct SearchTrackViewModel {
     pub album: Option<String>,
     pub duration_seconds: u32,
     /// The track's cover, or its album's.
-    pub artwork_path: Option<PathBuf>,
+    pub artwork: Option<Artwork>,
     /// Its audio file is on this device: it can be queued.
     pub local: bool,
 }
@@ -563,7 +598,7 @@ pub struct TagsViewModel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagViewModel {
     pub description: Option<String>,
-    pub image_path: Option<PathBuf>,
+    pub artwork: Option<Artwork>,
     /// The image may exist in the catalog before its local download finishes.
     pub has_image: bool,
     pub id: TagId,
@@ -833,4 +868,37 @@ pub enum SyncProblem {
     ClockAhead,
     /// Anything else, as a message.
     Failed(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn artwork(edges: &[u32], original: Option<&str>) -> Artwork {
+        Artwork {
+            thumbnails: edges
+                .iter()
+                .map(|&edge| (edge, PathBuf::from(format!("{edge}.jpg"))))
+                .collect(),
+            original: original.map(PathBuf::from),
+        }
+    }
+
+    #[test]
+    fn artwork_path_is_the_smallest_file_that_is_big_enough() {
+        let art = artwork(&[64, 256, 1024], Some("original.png"));
+        assert_eq!(art.path(64), Some(Path::new("64.jpg")));
+        assert_eq!(art.path(65), Some(Path::new("256.jpg")));
+        assert_eq!(art.path(1024), Some(Path::new("1024.jpg")));
+        assert_eq!(art.path(1025), Some(Path::new("original.png")));
+        assert_eq!(
+            artwork(&[64, 256], None).path(1000),
+            Some(Path::new("256.jpg"))
+        );
+        assert_eq!(artwork(&[], None).path(64), None);
+        assert_eq!(
+            artwork(&[], Some("original.png")).path(64),
+            Some(Path::new("original.png"))
+        );
+    }
 }

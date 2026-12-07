@@ -26,7 +26,18 @@ pub struct ArtworkThumbnailSpec {
 }
 
 pub trait LibraryStorageService: Send + Sync {
-    fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec>;
+    /// The thumbnails made of a cover: powers of two, the edge being the
+    /// cover's shorter side, so that for any size a cover is drawn at, up to
+    /// 1024 pixels, a file is at least that big and less than twice it.
+    fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
+        [32, 64, 128, 256, 512, 1024]
+            .into_iter()
+            .map(|edge_px| ArtworkThumbnailSpec {
+                edge_px,
+                format: ArtworkImageFormat::Jpeg,
+            })
+            .collect()
+    }
 
     fn audio_path(&self, blob_id: &BlobId, file_extension: Option<&str>) -> PathBuf;
 

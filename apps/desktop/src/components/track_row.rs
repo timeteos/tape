@@ -24,7 +24,7 @@ use super::{
     file_status::{FileStatus, file_status, scrub_indicator},
     now_playing::NowPlaying,
     sort_header::{ARTWORK_WIDTH, COLUMN_GAP, STATUS_WIDTH, TrackColumnLayout},
-    ui::icon,
+    ui::{artwork_file, icon},
 };
 use crate::{
     assets::MONO_FONT_FAMILY, helpers::duration_parts, icons::Icon, root::TapeRoot, theme::theme,
@@ -198,8 +198,11 @@ impl Element for ScrubTrackRowElement {
             status_bounds.right() + COLUMN_GAP + (ARTWORK_WIDTH - artwork_size) / 2.,
             artwork_size,
         );
-        let mut artwork =
-            track_artwork_element(track.artwork_path.as_ref(), artwork_size, &text_style.note);
+        let mut artwork = track_artwork_element(
+            artwork_file(track.artwork.as_ref(), artwork_size.as_f32(), window),
+            artwork_size,
+            &text_style.note,
+        );
         if let Some(artwork) = &mut artwork {
             prepaint_at(artwork, artwork_bounds, window, cx);
         }
@@ -266,13 +269,13 @@ impl Element for ScrubTrackRowElement {
 }
 
 fn track_artwork_element(
-    path: Option<&std::path::PathBuf>,
+    path: Option<std::path::PathBuf>,
     artwork_size: Pixels,
     note: &Arc<LineLayout>,
 ) -> Option<AnyElement> {
     path.map(|path| {
         let note = note.clone();
-        img(path.clone())
+        img(path)
             .size(artwork_size)
             .rounded_sm()
             .object_fit(ObjectFit::Cover)
@@ -456,8 +459,11 @@ impl Element for TrackRowElement {
             }
         }
 
-        let mut artwork =
-            track_artwork_element(track.artwork_path.as_ref(), artwork_size, &text_style.note);
+        let mut artwork = track_artwork_element(
+            artwork_file(track.artwork.as_ref(), artwork_size.as_f32(), window),
+            artwork_size,
+            &text_style.note,
+        );
         if let Some(artwork) = &mut artwork {
             prepaint_at(artwork, artwork_bounds, window, cx);
         }

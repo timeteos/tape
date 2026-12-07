@@ -70,26 +70,26 @@ Instruments yet.
 ## Player
 
 Opening the player is smooth on the phone and on the simulator. Once it has
-landed, `NowPlaying` loads the full covers: the current one and its two
-neighbours. They are the original files, 1500 px for a typical album.
-expo-image then downscales each to the screen's width on the main thread
+landed, `NowPlaying` loads the covers: the current one and its two
+neighbours. Each is the smallest thumbnail (32 to 1024 px, on the shorter
+side) that covers the drawn size in pixels (`artworkUri`). That does not
+avoid the original on most phones: a 390 dp cover at 3x asks for 1170 px,
+more than the largest thumbnail, so the original is still loaded for the
+current cover and its neighbours there. The thumbnails only help smaller
+covers (a 390 dp cover at 2x gets the 1024 file). The measurements below
+were taken with the originals, which expo-image downscales to the screen's
+width on the main thread
 (`ImageView.processImage` → `resize(image:toSize:scale:)`):
 
 - **On the simulator:** three bursts of about 10 ms.
 - **On the phone:** about 34 ms, followed by JPEG decoding at commit
   (`CA::Render::prepare_image`).
 
-This does not touch the opening animation, which has ended by then. It can
-delay a gesture made at that moment. Two possible fixes:
+The thumbnails have not been measured.
 
-- Pass `allowDownscaling={false}` on the full covers. The image is then held
-  at full size in memory and scaled on the GPU.
-- Make a screen-sized thumbnail for them.
-
-Neither was done.
-
-The tracklist rows use the 64 px thumbnails. The rows are 40 pt (120 px), so
-nothing is downscaled there.
+The tracklist rows are 40 pt, so they use the smallest thumbnail that covers
+40 pt in pixels: 128 px at 2x and at 3x (120 px). The file is slightly
+larger than the drawn size, so the image is downscaled a little there.
 
 ## Library scroll
 

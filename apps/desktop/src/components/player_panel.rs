@@ -7,8 +7,9 @@ use gpui::{
 };
 use tape_app::{Page, PlaybackState, Repeat};
 
-use crate::components::track_list::artwork;
-use crate::components::ui::{FLUSH_KEY_SIZE, Key, StripForm, h_flex, key_strip, mono, v_flex};
+use crate::components::ui::{
+    FLUSH_KEY_SIZE, Key, StripForm, artwork, h_flex, key_strip, mono, v_flex,
+};
 use crate::helpers::{format_audio_info, format_millis};
 use crate::icons::Icon;
 use crate::root::{Overlay, ProgressInteractionState, Surface, TagTarget, TapeRoot};
@@ -117,16 +118,12 @@ impl TapeRoot {
                 ],
             ))
             // ── Album artwork (square, full height) ──
-            .child(artwork(
-                player.artwork_path.clone(),
-                ObjectFit::Contain,
-                || {
-                    div()
-                        .size(px(FLUSH_KEY_SIZE))
-                        .flex_none()
-                        .bg(theme().artwork_fallback_bg)
-                },
-            ))
+            .child(artwork(player.artwork.as_ref(), ObjectFit::Contain, || {
+                div()
+                    .size(px(FLUSH_KEY_SIZE))
+                    .flex_none()
+                    .bg(theme().artwork_fallback_bg)
+            }))
             // ── Track info + progress bar (fills remaining space) ──
             .child(
                 v_flex()

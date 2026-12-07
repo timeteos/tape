@@ -327,14 +327,12 @@ impl Store for AppStore {
                 .await;
             }
             for (row, finished) in files.iter().zip(finished) {
-                if row.kind == FileKind::Audio {
-                    let change = if finished {
-                        RowChange::Finished(row.blob)
-                    } else {
-                        RowChange::Abandoned(row.blob)
-                    };
-                    let _ = self.changes.send(change);
-                }
+                let change = if finished {
+                    RowChange::Finished(row.blob)
+                } else {
+                    RowChange::Abandoned(row.blob)
+                };
+                let _ = self.changes.send(change);
                 if !finished {
                     // Its row went elsewhere meanwhile. Remove our copy
                     // only if the new row does not use this path.
@@ -380,9 +378,7 @@ impl Store for AppStore {
                 Ok(None) => {}
                 Err(error) => log::warn!("cannot abandon a download: {error}"),
             }
-            if kind == FileKind::Audio {
-                let _ = self.changes.send(RowChange::Abandoned(blob));
-            }
+            let _ = self.changes.send(RowChange::Abandoned(blob));
         })
     }
 
@@ -1171,7 +1167,7 @@ mod tests {
             .await
             .unwrap();
         let paths: Arc<dyn LibraryStorageService> = Arc::new(TestPaths(files_root));
-        let (changes, _) = broadcast::channel(8);
+        let (changes, mut sent) = broadcast::channel(8);
         let store = AppStore {
             files: files.clone(),
             paths: Arc::clone(&paths),
@@ -1225,6 +1221,8 @@ mod tests {
         // Abandoning (as `cancel_all` / `pause` does via `abandon_stopped`)
         // removes the original, the row, and every staged `.part` file.
         store.abandon(blob, FileKind::Artwork).await;
+        // A cover's row changes are sent like audio's: the views follow them.
+        assert_eq!(sent.try_recv().unwrap(), RowChange::Abandoned(blob));
         assert!(!orig.exists());
         assert!(files.get(blob).await.unwrap().is_none());
         for spec in &specs {
@@ -1246,6 +1244,7 @@ mod tests {
             .unwrap();
         assert!(store.verify(&row).await);
         store.finish_many(&[row]).await.unwrap();
+        assert_eq!(sent.try_recv().unwrap(), RowChange::Finished(blob));
         for spec in &specs {
             let thumb = paths.artwork_thumbnail_path(&blob, *spec);
             assert!(thumb.exists(), "thumbnail not published on finish_many");

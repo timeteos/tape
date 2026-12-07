@@ -9,8 +9,8 @@ import { Text } from "./Text";
 import { makeStyles, useColors } from "./theme";
 import { PickButton, usePickAction, usePicking, type PickItem } from "./pick";
 
-import type { CollectionFilesDto } from "@/src/tape/types";
-import { imageUri } from "@/src/tape/useAppSnapshot";
+import type { ArtworkDto, CollectionFilesDto } from "@/src/tape/types";
+import { artworkUri } from "@/src/tape/artwork";
 
 /**
  * An album in a grid of covers: its cover, its title, a second line (the
@@ -21,7 +21,8 @@ import { imageUri } from "@/src/tape/useAppSnapshot";
 const AlbumTile = React.memo(function AlbumTile({
   title,
   subtitle,
-  artworkPath,
+  artwork,
+  size,
   files,
   style,
   pick,
@@ -30,7 +31,9 @@ const AlbumTile = React.memo(function AlbumTile({
 }: {
   title: string;
   subtitle: string;
-  artworkPath: string | null;
+  artwork: ArtworkDto | null;
+  /** The cover's width, in dp. */
+  size: number;
   files: CollectionFilesDto;
   style: StyleProp<ViewStyle>;
   /** What the Add music sheet marks of it. */
@@ -42,6 +45,7 @@ const AlbumTile = React.memo(function AlbumTile({
   const styles = useStyles();
   const picking = usePicking() != null;
   const pickAction = usePickAction(pick);
+  const uri = artworkUri(artwork, size);
   return (
     <Pressable
       {...pickAction}
@@ -52,8 +56,8 @@ const AlbumTile = React.memo(function AlbumTile({
       style={({ pressed }) => [style, pressed && styles.pressed]}
     >
       <View>
-        {artworkPath ? (
-          <Image source={{ uri: imageUri(artworkPath) }} transition={0} style={styles.cover} />
+        {uri ? (
+          <Image source={{ uri }} transition={0} style={styles.cover} />
         ) : (
           <View style={styles.cover}>
             <SharedIcon name="waveform" size={28} color={colors.faint} />

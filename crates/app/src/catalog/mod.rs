@@ -223,14 +223,6 @@ pub(crate) fn shown(settings: &DeviceSettings, request: RequestType) -> Shown {
     }
 }
 
-pub(crate) const TRACK_ARTWORK_EDGE_PX: u32 = 64;
-pub(crate) const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
-/// An album page shows its cover large.
-pub(crate) const ALBUM_PAGE_ARTWORK_EDGE_PX: u32 = 512;
-/// A tag's picture is shown large on its page (the phone's is 60% of the
-/// screen's width), and tags are few: the same edge as an album page's.
-pub(crate) const TAG_ARTWORK_EDGE_PX: u32 = 512;
-
 /// The same tracks, whatever their order and the loaded page.
 pub(crate) fn same_listing(before: &CatalogState, after: &CatalogState) -> bool {
     before.library.local_only == after.library.local_only
@@ -811,7 +803,7 @@ pub(crate) async fn album_rows(
         .await?;
     let ids: Vec<AlbumId> = groups.iter().map(|a| a.album_id.clone()).collect();
     let files = library.catalog.album_files(&ids).await?;
-    let mut artwork = library.artwork_lookup(ALBUM_ARTWORK_EDGE_PX);
+    let mut artwork = library.artwork_lookup();
     Ok(groups
         .into_iter()
         .map(|album| {
@@ -822,7 +814,7 @@ pub(crate) async fn album_rows(
                 title: album.title,
                 year: album_year(album.year),
                 artist: album.artist_name.unwrap_or_default(),
-                artwork_path: artwork.path(
+                artwork: artwork.get(
                     album.cover_art.as_ref(),
                     local.path(album.cover_art.as_ref()),
                 ),
@@ -886,14 +878,14 @@ async fn artist_rows(
     let local = library
         .local_files(images.values().filter_map(|imgs| imgs.image.as_ref()))
         .await?;
-    let mut artwork = library.artwork_lookup(TRACK_ARTWORK_EDGE_PX);
+    let mut artwork = library.artwork_lookup();
     Ok(artists
         .into_iter()
         .map(|artist| {
             let blob = images.get(&artist.id).and_then(|imgs| imgs.image.as_ref());
             ArtistRowViewModel {
                 files: files.get(&artist.id).copied().unwrap_or_default(),
-                artwork_path: artwork.path(blob, local.path(blob)),
+                artwork: artwork.get(blob, local.path(blob)),
                 id: artist.id,
                 name: artist.name,
             }
@@ -918,25 +910,23 @@ pub(crate) async fn album_view(
         .unwrap_or_default();
     let local = local_files(library, &track_rows).await?;
     let reported = reported_on(library, &track_rows, &local).await;
-    let (cover, artwork_path) = {
-        let mut artwork = library.artwork_lookup(ALBUM_PAGE_ARTWORK_EDGE_PX);
-        track_rows
+    let discs = album_discs(&track_rows);
+    let (cover, artwork, tracks) = {
+        let mut lookup = library.artwork_lookup();
+        let (cover, artwork) = track_rows
             .iter()
             .find_map(|track| {
                 let blob = track.artwork_blob_id.as_ref();
-                artwork
-                    .path(blob, local.path(blob))
-                    .map(|path| (track.artwork_blob_id, path))
+                lookup
+                    .get(blob, local.path(blob))
+                    .map(|artwork| (track.artwork_blob_id, artwork))
             })
-            .unzip()
-    };
-    let discs = album_discs(&track_rows);
-    let tracks = {
-        let mut artwork = library.artwork_lookup(TRACK_ARTWORK_EDGE_PX);
-        track_rows
+            .unzip();
+        let tracks = track_rows
             .into_iter()
-            .map(|track| track_row_view(&mut artwork, &local, marks, &reported, track))
-            .collect()
+            .map(|track| track_row_view(&mut lookup, &local, marks, &reported, track))
+            .collect();
+        (cover, artwork, tracks)
     };
     let files = library
         .catalog
@@ -950,7 +940,7 @@ pub(crate) async fn album_view(
         artist_name,
         artist_id,
         year,
-        artwork_path,
+        artwork,
         cover: cover.flatten(),
         tracks,
         discs,
@@ -1011,19 +1001,12 @@ pub(crate) async fn artist_view(
         .unwrap_or_default();
     let image = artist_images.image;
     let banner = artist_images.banner;
-    let detail_blob = artist_images.detail();
     let local_images = library
         .local_files(image.iter().chain(banner.iter()))
         .await?;
-    let avatar_path = library
-        .artwork_lookup(ALBUM_ARTWORK_EDGE_PX)
-        .path(image.as_ref(), local_images.path(image.as_ref()));
-    let banner_path = library
-        .artwork_lookup(ALBUM_PAGE_ARTWORK_EDGE_PX)
-        .path(banner.as_ref(), local_images.path(banner.as_ref()));
-    let artwork_path = library
-        .artwork_lookup(ALBUM_PAGE_ARTWORK_EDGE_PX)
-        .path(detail_blob.as_ref(), local_images.path(detail_blob.as_ref()));
+    let mut artwork = library.artwork_lookup();
+    let avatar_artwork = artwork.get(image.as_ref(), local_images.path(image.as_ref()));
+    let banner_artwork = artwork.get(banner.as_ref(), local_images.path(banner.as_ref()));
     let mut groups = Vec::<Vec<CatalogTrackRow>>::new();
     for track in tracks {
         match groups
@@ -1034,26 +1017,17 @@ pub(crate) async fn artist_view(
             None => groups.push(vec![track]),
         }
     }
-    let mut album_artwork = library.artwork_lookup(ALBUM_ARTWORK_EDGE_PX);
-    let covers: Vec<_> = groups
-        .iter()
-        .map(|rows| {
-            let cover = rows[0].artwork_blob_id.as_ref();
-            album_artwork.path(cover, local.path(cover))
-        })
-        .collect();
-    drop(album_artwork);
-    let mut artwork = library.artwork_lookup(TRACK_ARTWORK_EDGE_PX);
     let mut albums = Vec::new();
-    for (rows, cover_path) in groups.into_iter().zip(covers) {
+    for rows in groups {
         let first = &rows[0];
+        let cover = first.artwork_blob_id.as_ref();
         albums.push(AlbumViewModel {
             id: first.album_id.clone(),
             name: first.album_title.clone(),
             artist_name: first.artist_name.clone(),
             artist_id: first.artist_id.clone(),
             year: first.year,
-            artwork_path: cover_path,
+            artwork: artwork.get(cover, local.path(cover)),
             cover: first.artwork_blob_id,
             files: album_files
                 .get(&first.album_id)
@@ -1069,10 +1043,9 @@ pub(crate) async fn artist_view(
 
     Ok(ArtistViewModel {
         image,
-        avatar_path,
+        avatar_artwork,
         banner,
-        banner_path,
-        artwork_path,
+        banner_artwork,
         files: files.get(artist_id).copied().unwrap_or_default(),
         id: artist_id.clone(),
         name,
@@ -1114,7 +1087,7 @@ async fn track_rows(
 ) -> AppResult<Vec<TrackRowViewModel>> {
     let local = local_files(library, &rows).await?;
     let reported = reported_on(library, &rows, &local).await;
-    let mut artwork = library.artwork_lookup(TRACK_ARTWORK_EDGE_PX);
+    let mut artwork = library.artwork_lookup();
     Ok(rows
         .into_iter()
         .map(|track| track_row_view(&mut artwork, &local, marks, &reported, track))
@@ -1130,7 +1103,7 @@ async fn rail_track_rows(
 ) -> AppResult<Vec<TrackRowViewModel>> {
     let local = local_files(library, &rows).await?;
     let reported = HashMap::new();
-    let mut artwork = library.artwork_lookup(TRACK_ARTWORK_EDGE_PX);
+    let mut artwork = library.artwork_lookup();
     Ok(rows
         .into_iter()
         .map(|track| track_row_view(&mut artwork, &local, marks, &reported, track))
@@ -1199,8 +1172,8 @@ fn track_row_view(
         .cloned()
         .unwrap_or_default();
     let file = local.file_status(track.blob_id.as_ref(), marks);
-    let cover_path = local.path(track.artwork_blob_id.as_ref());
-    let artwork_path = artwork.path(track.artwork_blob_id.as_ref(), cover_path.clone());
+    let cover = track.artwork_blob_id.as_ref();
+    let artwork = artwork.get(cover, local.path(cover));
     TrackRowViewModel {
         id: track.track_id,
         title: track.title,
@@ -1211,8 +1184,7 @@ fn track_row_view(
         track_number: track.track_number,
         disc_number: track.disc_number,
         year: track.year,
-        artwork_path,
-        cover_path,
+        artwork,
         duration_ms: Some(duration_ms(track.duration_seconds)),
         listen_count: track.listen_count,
         blob: track.blob_id,

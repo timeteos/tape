@@ -10,9 +10,8 @@ use tape_app::{AppCommand, PlaybackCommand, TrackRowViewModel, TracklistVersion}
 use crate::components::drag::DragPreview;
 use crate::components::now_playing::NowPlaying;
 use crate::components::scrollbar::Scrollbar;
-use crate::components::track_list::artwork;
 use crate::components::ui::{
-    Key, StripForm, WindowCorners, ghost_icon_button, h_flex, key_strip, mono, v_flex,
+    Key, StripForm, WindowCorners, artwork, ghost_icon_button, h_flex, key_strip, mono, v_flex,
 };
 use crate::components::uniform_list::uniform_list;
 use crate::icons::Icon;
@@ -426,7 +425,7 @@ impl TapeRoot {
                 .text_xs()
                 .when(is_history, |this| this.opacity(0.6))
         };
-        let artwork = artwork(entry.artwork_path.clone(), ObjectFit::Cover, frame);
+        let artwork = artwork(entry.artwork.as_ref(), ObjectFit::Cover, frame);
         let artwork = if is_current {
             let mark = self
                 .player_view

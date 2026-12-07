@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ObjectFit, Task, Window, div, img, px, rems,
 };
 use tape_app::{
-    ARTIST_IMAGE_SOURCES, ArtistImageFillEvent, ArtistImageFillSummary, COVER_SOURCES,
+    ARTIST_IMAGE_SOURCES, ArtistImageFillEvent, ArtistImageFillSummary, Artwork, COVER_SOURCES,
     CoverCandidate, CoverSearchEvent, CoverSearchSummary,
 };
 use tape_core::ops::BlobId;
@@ -37,7 +37,7 @@ pub(crate) struct CoverSearch {
     album: Option<String>,
     /// Number of tracks in the collection shown above the grid.
     tracks: usize,
-    cover: Option<PathBuf>,
+    cover: Option<Artwork>,
     current: CurrentCover,
     state: SearchState,
     /// Only grows during a search, so an index names one candidate.
@@ -71,7 +71,7 @@ impl CoverSearch {
         artist: String,
         album: Option<String>,
         tracks: usize,
-        cover: Option<PathBuf>,
+        cover: Option<Artwork>,
         has_cover: bool,
     ) -> Self {
         Self {
@@ -620,7 +620,7 @@ impl CoverSearch {
             }),
         };
         album_header(
-            self.cover.clone(),
+            self.cover.as_ref(),
             self.album.clone().unwrap_or_else(|| self.artist.clone()),
             match &self.album {
                 Some(_) => format!("{} · {}", self.artist, tracks_text(self.tracks)),
