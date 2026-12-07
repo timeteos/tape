@@ -11,14 +11,19 @@ import { useTabFocus, useTabRoot } from "@/src/tape/useTabFocus";
 /**
  * A tab: its root screen and the pages of its stack over it (ADR 0016). The
  * system's Back closes the page on top while the tab is shown; the tab's
- * button, pressed while it is shown, closes them all.
+ * button, pressed while it is shown, closes them all, or with none open
+ * scrolls the root to its top (`onRootTop`).
  */
-export default function TabStack({ tab, root }: { tab: Tab; root: ReactNode }) {
+export default function TabStack({ tab, root, onRootTop }: {
+  tab: Tab;
+  root: ReactNode;
+  onRootTop: () => void;
+}) {
   const entries = useStack(tab);
   const focus = useTabFocus();
-  useTabRoot(() => toRoot(tab));
-
   const hasPages = entries.length > 0;
+  useTabRoot(() => (hasPages ? toRoot(tab) : onRootTop()));
+
   useEffect(() => {
     if (focus !== "here" || !hasPages) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {

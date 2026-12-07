@@ -5,6 +5,7 @@ import { GUTTER } from "./ScreenHeader";
 import SharedIcon from "./SharedIcon";
 import { Text } from "./Text";
 import { makeStyles, useColors } from "./theme";
+import type { ArtworkDto } from "@/src/tape/types";
 
 /**
  * Picking music to add to a tag: the Library's lists and pages, shown in the
@@ -21,7 +22,7 @@ export type PickItem = {
   id: string;
   title: string;
   subtitle: string;
-  artworkPath: string | null;
+  artwork: ArtworkDto | null;
   /** The album and the artist it is part of: marking one of them marks it too. */
   albumId?: string | null;
   artistId?: string | null;

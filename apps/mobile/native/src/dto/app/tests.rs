@@ -18,8 +18,10 @@ fn tracklist_pages_serialize_rows_with_metadata_and_absolute_positions() {
         track_number: None,
         disc_number: None,
         year: None,
-        artwork_path: Some("/cache/cover.jpg".into()),
-        cover_path: Some("/files/cover.jpg".into()),
+        artwork: Some(tape_app::Artwork {
+            thumbnails: vec![(64, "/cache/cover.jpg".into())],
+            original: Some("/files/cover.jpg".into()),
+        }),
         duration_ms: Some(90_000),
         listen_count: 0,
         blob: None,
@@ -53,8 +55,10 @@ fn tracklist_pages_serialize_rows_with_metadata_and_absolute_positions() {
             "id": "track",
             "title": "Song",
             "artist": "Artist",
-            "artworkPath": "/cache/cover.jpg",
-            "coverPath": "/files/cover.jpg",
+            "artwork": {
+                "thumbnails": [[64, "/cache/cover.jpg"]],
+                "original": "/files/cover.jpg",
+            },
             "durationMs": 90_000,
             "file": "missing",
             "position": 11
@@ -177,6 +181,7 @@ fn downloads_carry_the_running_files_and_the_failures() {
             received: 10,
             size: 20,
         }],
+        finished: vec![tape_core::BlobId([0; 32])],
         done: 4,
         covers_remaining: 5,
         covers_done: 6,
@@ -196,6 +201,7 @@ fn downloads_carry_the_running_files_and_the_failures() {
         "blake3:0000000000000000000000000000000000000000000000000000000000000000"
     );
     assert_eq!(json["running"][0]["received"], 10);
+    assert_eq!(json["finished"][0], json["running"][0]["blob"]);
     assert_eq!(json["coversRemaining"], 5);
     assert_eq!(json["coversDone"], 6);
     assert_eq!(json["failures"][0]["reason"], "peer unavailable");
@@ -229,8 +235,7 @@ fn rows_say_where_their_file_is_with_the_desktop_vocabulary() {
         track_number: None,
         disc_number: None,
         year: None,
-        artwork_path: None,
-        cover_path: None,
+        artwork: None,
         duration_ms: None,
         listen_count: 0,
         blob: Some(tape_core::BlobId([2; 32])),

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useEffectEvent, useRef, useState, type ComponentRef, type ReactElement } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useEffectEvent, useRef, useState, type ComponentRef, type ReactElement, type Ref } from "react";
 import { StyleSheet, useWindowDimensions, View, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollView, type StyleProp, type ViewStyle } from "react-native";
 import Animated, { useAnimatedReaction, useSharedValue, type SharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
@@ -25,6 +25,11 @@ type Scrub = {
   landed: boolean;
 };
 
+export type CatalogViewportHandle = {
+  /** Scrolls to the top, animated, as a drag there would: the offset kept is the top. */
+  showTop: () => void;
+};
+
 const PAGE_SIZE = 128;
 const LINE_STEP = 4;
 const BUFFER_LINES = 8;
@@ -48,6 +53,7 @@ function firstLineAt(offset: number, top: number, rowHeight: number) {
  * release the list jumps once under them, and they go when its rows are there.
  */
 export default function CatalogViewport<Row>({
+  ref,
   total,
   window,
   rail,
@@ -70,6 +76,7 @@ export default function CatalogViewport<Row>({
   scrollToTop,
   onVisibleRangeChange,
 }: {
+  ref?: Ref<CatalogViewportHandle>;
   total: number;
   window: CatalogWindow<Row>;
   rail?: RailDto;
@@ -330,6 +337,15 @@ export default function CatalogViewport<Row>({
     onScrollBeginDrag();
   }, [cancelSettle, onScrollBeginDrag, scrubbing]);
 
+  useImperativeHandle(ref, () => ({
+    showTop() {
+      onListDrag();
+      // A scroll from code may end with no event to keep its offset from.
+      scrollMemory.set(scrollKey, 0, topInset);
+      list.current?.scrollTo({ y: 0, animated: true });
+    },
+  }), [onListDrag, scrollMemory, scrollKey, topInset]);
+
   const lines = new Set<number>();
   const settled = overlayMounted || firstLine > 0;
   const buffer = hasBackdrop ? 1 : settled ? BUFFER_LINES : INITIAL_BUFFER_LINES;
@@ -356,7 +372,6 @@ export default function CatalogViewport<Row>({
         onScrollEndDrag={endDrag}
         onMomentumScrollBegin={() => { cancelSettle(); scrollProps.onMomentumScrollBegin(); }}
         onMomentumScrollEnd={endMomentum}
-        decelerationRate={hasBackdrop ? "normal" : "fast"}
         removeClippedSubviews={false}
         keyboardShouldPersistTaps="handled"
         scrollEventThrottle={16}

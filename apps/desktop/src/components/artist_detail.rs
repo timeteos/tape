@@ -8,8 +8,7 @@ use tape_app::{AlbumViewModel, ArtistViewModel, DownloadScope, Page};
 use crate::components::detail_header::{detail_header, header_image, title_text};
 use crate::components::rail::catalog_gutters;
 use crate::components::selectable_text::selectable_text;
-use crate::components::track_list::artwork;
-use crate::components::ui::{h_flex, v_flex};
+use crate::components::ui::{artwork, h_flex, v_flex};
 use crate::helpers::with_year;
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -29,17 +28,16 @@ impl TapeRoot {
         let page = Page::Artist(artist.id.clone());
         let track_count: usize = artist.albums.iter().map(|album| album.tracks.len()).sum();
 
-        let image = header_image("artist-image", artist.artwork_path.clone(), compact)
-            .on_mouse_down(
-                MouseButton::Right,
-                Self::collection_context_menu_opener(
-                    page.clone(),
-                    &artist.name,
-                    artist.files,
-                    true,
-                    cx.entity(),
-                ),
-            );
+        let image = header_image("artist-image", artist.artwork(), compact).on_mouse_down(
+            MouseButton::Right,
+            Self::collection_context_menu_opener(
+                page.clone(),
+                &artist.name,
+                artist.files,
+                true,
+                cx.entity(),
+            ),
+        );
 
         let text = v_flex()
             .child(
@@ -113,7 +111,7 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let cover_art = artwork(album.artwork_path.clone(), gpui::ObjectFit::Cover, || {
+        let cover_art = artwork(album.artwork.as_ref(), gpui::ObjectFit::Cover, || {
             div()
                 .w(px(ARTIST_ALBUM_COVER_SIZE))
                 .h(px(ARTIST_ALBUM_COVER_SIZE))

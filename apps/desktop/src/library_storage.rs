@@ -1,22 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use tape_app::{ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageService};
+use tape_app::{ArtworkThumbnailSpec, LibraryStorageService};
 use tape_core::BlobId;
-
-const THUMBNAILS: &[ArtworkThumbnailSpec] = &[
-    ArtworkThumbnailSpec {
-        edge_px: 64,
-        format: ArtworkImageFormat::Jpeg,
-    },
-    ArtworkThumbnailSpec {
-        edge_px: 256,
-        format: ArtworkImageFormat::Jpeg,
-    },
-    ArtworkThumbnailSpec {
-        edge_px: 512,
-        format: ArtworkImageFormat::Jpeg,
-    },
-];
 
 pub(crate) struct DesktopLibraryStorageService {
     files_root: PathBuf,
@@ -43,10 +28,6 @@ impl DesktopLibraryStorageService {
 }
 
 impl LibraryStorageService for DesktopLibraryStorageService {
-    fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
-        THUMBNAILS.to_vec()
-    }
-
     fn audio_path(&self, blob_id: &BlobId, file_extension: Option<&str>) -> PathBuf {
         blob_path(&self.audio_root(), blob_id, file_extension)
     }

@@ -10,7 +10,7 @@ pub use tape_core::ops::{TrackField, TrackValue};
 #[derive(Debug, Clone)]
 pub struct TrackDetails {
     pub track: Track,
-    pub artwork_path: Option<PathBuf>,
+    pub artwork: Option<crate::Artwork>,
     pub local: bool,
     pub audio_properties: Option<tape_core::import::AudioProperties>,
 }
@@ -18,7 +18,7 @@ impl TrackDetails {
     fn metadata_only(track: Track) -> Self {
         Self {
             track,
-            artwork_path: None,
+            artwork: None,
             local: false,
             audio_properties: None,
         }
@@ -29,9 +29,9 @@ impl TrackDetails {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ArtistImageDetails {
     pub image: Option<BlobId>,
-    pub avatar_path: Option<PathBuf>,
+    pub avatar_artwork: Option<crate::Artwork>,
     pub banner: Option<BlobId>,
-    pub banner_path: Option<PathBuf>,
+    pub banner_artwork: Option<crate::Artwork>,
 }
 
 /// The original file of a cover, on this device.
@@ -132,13 +132,13 @@ impl TapeApp {
                 } else {
                     None
                 };
-                let artwork_path =
-                    state
-                        .library
-                        .artwork_path_for_view(track.cover_art.as_ref(), original, 256);
+                let artwork = state
+                    .library
+                    .artwork_lookup()
+                    .get(track.cover_art.as_ref(), original);
                 result.push(TrackDetails {
                     track,
-                    artwork_path,
+                    artwork,
                     local,
                     audio_properties,
                 });
@@ -312,19 +312,18 @@ impl TapeApp {
                 .library
                 .local_files(images.image.iter().chain(images.banner.iter()))
                 .await?;
-            let avatar_path = state
-                .library
-                .artwork_lookup(crate::catalog::ALBUM_ARTWORK_EDGE_PX)
-                .path(images.image.as_ref(), local.path(images.image.as_ref()));
-            let banner_path = state
-                .library
-                .artwork_lookup(crate::catalog::ALBUM_PAGE_ARTWORK_EDGE_PX)
-                .path(images.banner.as_ref(), local.path(images.banner.as_ref()));
+            let (avatar_artwork, banner_artwork) = {
+                let mut lookup = state.library.artwork_lookup();
+                (
+                    lookup.get(images.image.as_ref(), local.path(images.image.as_ref())),
+                    lookup.get(images.banner.as_ref(), local.path(images.banner.as_ref())),
+                )
+            };
             Ok(ArtistImageDetails {
                 image: images.image,
-                avatar_path,
+                avatar_artwork,
                 banner: images.banner,
-                banner_path,
+                banner_artwork,
             })
         })
         .await

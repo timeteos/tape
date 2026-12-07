@@ -1,4 +1,5 @@
 pub mod app;
+pub mod artwork;
 pub mod home;
 pub mod library;
 pub mod listening_stats;
@@ -11,6 +12,7 @@ pub use app::{
     AppDto, AppStateDto, NotificationSettingsDto, OnboardingDto, RailSideDto, SetupActivityDto,
     SetupErrorDto, ThemeDto,
 };
+pub use artwork::*;
 pub use home::*;
 pub use library::*;
 pub use listening_stats::*;

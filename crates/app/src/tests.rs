@@ -1001,7 +1001,8 @@ fn tag_description_and_image_commands() {
         let shown = crate::catalog::tags::tags_view(&state.library)
             .await
             .unwrap();
-        assert!(shown.tags[0].image_path.as_ref().unwrap().exists());
+        let artwork = shown.tags[0].artwork.as_ref().unwrap();
+        assert!(artwork.path(64).unwrap().exists());
         let before = state.library.catalog.clock().await.unwrap();
         crate::catalog::tags::handle(
             &app,
@@ -1069,8 +1070,9 @@ fn a_tag_image_needs_no_importer() {
     });
     assert!(
         tags.tags[0]
-            .image_path
+            .artwork
             .as_ref()
+            .and_then(|artwork| artwork.path(64))
             .is_some_and(|path| path.exists())
     );
 }
@@ -2496,7 +2498,10 @@ fn a_cover_that_failed_to_download_comes_at_a_later_sync_and_is_shown() {
     shown.push(file_row(&phone, new_cover).unwrap().path);
     let is_shown = || {
         let rows = rows(&phone_view);
-        rows.len() == 1 && (rows[0].artwork_path.as_ref()).is_some_and(|path| shown.contains(path))
+        rows.len() == 1
+            && (rows[0].artwork.as_ref())
+                .and_then(|artwork| artwork.path(64))
+                .is_some_and(|path| shown.iter().any(|shown| shown == path))
     };
     until_synced("the new cover shown", is_shown);
 }
@@ -4991,8 +4996,8 @@ impl LibraryStorageService for TwoThumbnails {
 }
 
 /// A cover seen while its thumbnails are written (the small one done, not
-/// the large one) is shown with the large one once it is there, not with
-/// the small one for the rest of the session.
+/// the large one) is shown with the large one once it is there too, not with
+/// the small one alone for the rest of the session.
 #[test]
 fn a_view_finds_the_right_thumbnail_once_it_is_written() {
     let dir = tempfile::tempdir().unwrap();
@@ -5006,14 +5011,21 @@ fn a_view_finds_the_right_thumbnail_once_it_is_written() {
     let library = crate::Library::new(active.info, active.catalog, Arc::new(storage), active.files);
     let blob = blob_text(1);
 
-    assert_eq!(library.artwork_path_for_view(Some(&blob), None, 512), None);
+    let thumbnails = |library: &crate::Library| {
+        library
+            .artwork_lookup()
+            .get(Some(&blob), None)
+            .map(|artwork| artwork.thumbnails)
+    };
+    assert_eq!(thumbnails(&library), None);
+    // An original whose row says present but whose file is gone is not given.
+    let gone = Some(dir.path().join("gone.jpg"));
+    assert_eq!(library.artwork_lookup().get(Some(&blob), gone), None);
     std::fs::write(&small, b"t").unwrap();
-    assert_eq!(
-        library.artwork_path_for_view(Some(&blob), None, 256),
-        Some(small)
-    );
+    crate::store::library::invalidate_thumbnail(blob);
+    assert_eq!(thumbnails(&library), Some(vec![(64, small.clone())]));
     let mut image = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::new_rgb8(2, 2)
+    image::DynamicImage::new_rgb8(300, 300)
         .write_to(&mut image, image::ImageFormat::Png)
         .unwrap();
     app.inner
@@ -5025,20 +5037,11 @@ fn a_view_finds_the_right_thumbnail_once_it_is_written() {
         ))
         .unwrap();
     assert!(large.is_file());
-    assert_eq!(
-        library.artwork_path_for_view(Some(&blob), None, 512),
-        Some(large.clone())
-    );
-    assert_eq!(
-        library.artwork_path_for_view(Some(&blob), None, 256),
-        Some(large.clone())
-    );
-    // The right one is kept: found again without a look at the disk.
+    let both = Some(vec![(64, small), (256, large.clone())]);
+    assert_eq!(thumbnails(&library), both);
+    // They are kept: found again without a look at the disk.
     std::fs::remove_file(&large).unwrap();
-    assert_eq!(
-        library.artwork_path_for_view(Some(&blob), None, 256),
-        Some(large)
-    );
+    assert_eq!(thumbnails(&library), both);
 }
 
 #[test]
@@ -7167,7 +7170,7 @@ fn playing_track_metadata_and_late_artwork_refresh_without_restarting_audio() {
     );
     wait_for(view.views.player.updates.clone(), |p| {
         p.as_ref()
-            .is_some_and(|p| p.title == "Now edited" && p.artwork_path.is_none())
+            .is_some_and(|p| p.title == "Now edited" && p.artwork.is_none())
     });
     assert_eq!(real_file(&app, &picture, true), cover);
     app.device()
@@ -7176,7 +7179,10 @@ fn playing_track_metadata_and_late_artwork_refresh_without_restarting_audio() {
         .unwrap();
     wait_for(view.views.player.updates.clone(), |p| {
         p.as_ref().is_some_and(|p| {
-            p.title == "Now edited" && p.artwork_path.as_ref().is_some_and(|p| p.exists())
+            p.title == "Now edited"
+                && (p.artwork.as_ref())
+                    .and_then(|artwork| artwork.path(64))
+                    .is_some_and(|p| p.exists())
         })
     });
     // The tracklist shows the edit and the late artwork of its rows too.
@@ -7184,7 +7190,9 @@ fn playing_track_metadata_and_late_artwork_refresh_without_restarting_audio() {
         t.rows.iter().any(|r| {
             r.id == row.id
                 && r.title == "Now edited"
-                && r.artwork_path.as_ref().is_some_and(|p| p.exists())
+                && (r.artwork.as_ref())
+                    .and_then(|artwork| artwork.path(64))
+                    .is_some_and(|p| p.exists())
         })
     });
     assert_eq!(players.made(), 1);

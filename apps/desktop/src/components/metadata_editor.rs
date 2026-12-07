@@ -909,10 +909,10 @@ impl TapeRoot {
                     .as_ref()
                     .map(|images| match slot {
                         ArtistImageSlot::Default => {
-                            (images.current.image, images.current.avatar_path.clone())
+                            (images.current.image, images.current.avatar_artwork.clone())
                         }
                         ArtistImageSlot::Banner => {
-                            (images.current.banner, images.current.banner_path.clone())
+                            (images.current.banner, images.current.banner_artwork.clone())
                         }
                     })
                     .unwrap_or((None, None));
@@ -946,7 +946,7 @@ impl TapeRoot {
                         artist,
                         Some(album),
                         tracks.len(),
-                        tracks.iter().find_map(|d| d.artwork_path.clone()),
+                        tracks.iter().find_map(|d| d.artwork.clone()),
                         current.is_some(),
                     ),
                     current,

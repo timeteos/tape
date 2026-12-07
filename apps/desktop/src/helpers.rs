@@ -1,5 +1,15 @@
 use chrono::{DateTime, Local};
 
+/// "A", "A and B", "A, B and C".
+pub(crate) fn list_and<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    let items: Vec<_> = items.collect();
+    match items.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => (*last).to_owned(),
+        None => String::new(),
+    }
+}
+
 /// "1 track", "3 tracks".
 pub(crate) fn tracks_text(count: usize) -> String {
     if count == 1 {

@@ -261,7 +261,9 @@ export default function SearchScreen() {
     </View>
   );
   // The pages open over the results, which keep their scroll for the way back.
-  return <TabStack tab="search" root={root} />;
+  return (
+    <TabStack tab="search" root={root} onRootTop={() => listRef.current?.scrollToOffset({ offset: 0, animated: true })} />
+  );
 }
 
 function rowKey(item: SearchResultDto) {

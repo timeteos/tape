@@ -5,7 +5,8 @@ import type { SharedValue } from "react-native-reanimated";
 import type { ScrollMemory } from "./scrollMemory";
 import CatalogViewport from "./CatalogViewport";
 import { RAIL_WIDTH } from "./Rail";
-import { imageUri, useRailSide } from "@/src/tape/useAppSnapshot";
+import { artworkUri } from "@/src/tape/artwork";
+import { useRailSide } from "@/src/tape/useAppSnapshot";
 import {
   CAPTION_HEIGHT,
   COVER_RADIUS,
@@ -28,7 +29,7 @@ export function albumPick(album: AlbumRowDto, artistId: string | null = null): P
     id: album.albumId,
     title: album.albumTitle,
     subtitle: album.artistName,
-    artworkPath: album.artworkPath,
+    artwork: album.artwork,
     artistId,
   };
 }
@@ -98,7 +99,8 @@ export default function AlbumsList({
         <AlbumTile
           title={album.albumTitle}
           subtitle={album.artistName}
-          artworkPath={album.artworkPath}
+          artwork={album.artwork}
+          size={width}
           files={album.files}
           style={cell}
           pick={albumPick(album)}
@@ -106,18 +108,21 @@ export default function AlbumsList({
           onLongPress={(event) => onLongPress(album, event)}
         />
       )}
-      renderScrubRow={(album) => (
-        <View style={cell}>
-          <Image
-            source={album?.artworkPath ? { uri: imageUri(album.artworkPath) } : null}
-            recyclingKey={album && String(album.index)}
-            transition={0}
-            style={styles.art}
-          />
-          <Text numberOfLines={1} style={styles.title}>{album ? album.title || "Unknown album" : ""}</Text>
-          <Text numberOfLines={1} style={styles.subtitle}>{album?.subtitle ?? ""}</Text>
-        </View>
-      )}
+      renderScrubRow={(album) => {
+        const uri = artworkUri(album?.artwork, width);
+        return (
+          <View style={cell}>
+            <Image
+              source={uri ? { uri } : null}
+              recyclingKey={album && String(album.index)}
+              transition={0}
+              style={styles.art}
+            />
+            <Text numberOfLines={1} style={styles.title}>{album ? album.title || "Unknown album" : ""}</Text>
+            <Text numberOfLines={1} style={styles.subtitle}>{album?.subtitle ?? ""}</Text>
+          </View>
+        );
+      }}
       empty={<Text style={styles.empty}>{localOnly ? "Nothing on this phone yet." : "No albums match this selection."}</Text>}
     />
   );

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{Context, Div, ObjectFit, Pixels, Stateful, Task, div, img, px, rems};
+use gpui::{Context, Div, Pixels, Stateful, Task, div, px, rems};
 use tape_app::{
     AppCommand, CatalogCommand, CatalogVersion, CatalogViewModel, MAX_ROWS, Page, PlaybackCommand,
     QueueSource, TrackRowViewModel, TracksViewModel,
@@ -804,39 +804,6 @@ fn track_placeholder(index: usize, height: Pixels) -> gpui::AnyElement {
         .border_b_1()
         .border_color(theme().border)
         .into_any_element()
-}
-
-/// Callers keep the frame's sizing and typography for both images and notes;
-/// `fit` places the image in the frame.
-pub(crate) fn artwork(
-    path: Option<std::path::PathBuf>,
-    fit: ObjectFit,
-    frame: impl Fn() -> Div + Clone + 'static,
-) -> gpui::AnyElement {
-    let fallback_frame = frame.clone();
-    let fallback = move || {
-        let t = theme();
-        fallback_frame()
-            .bg(t.artwork_fallback_bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(t.artwork_fallback_text)
-            .child("♪")
-            .into_any_element()
-    };
-    match path {
-        Some(path) => frame()
-            .overflow_hidden()
-            .child(
-                img(path)
-                    .size_full()
-                    .object_fit(fit)
-                    .with_fallback(fallback),
-            )
-            .into_any_element(),
-        None => fallback(),
-    }
 }
 
 #[cfg(test)]

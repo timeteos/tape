@@ -21,7 +21,7 @@ use crate::components::drag::{DragPreview, DraggedCollections};
 use crate::components::track_row::{
     paint_line, paint_note, paint_truncated_line, prepaint_at, rounded_fill, shape,
 };
-use crate::components::ui::CARD_CAPTION_HEIGHT;
+use crate::components::ui::{CARD_CAPTION_HEIGHT, artwork_file};
 use crate::root::{Selection, TapeRoot};
 use crate::theme::theme;
 
@@ -189,9 +189,10 @@ impl Element for GridAlbumCardContent {
             .min(bounds.size.width)
             .max(px(0.));
         let cover_bounds = Bounds::new(bounds.origin, size(cover_side, cover_side));
-        let mut cover_img = self.album.artwork_path.as_ref().map(|path| {
+        let path = artwork_file(self.album.artwork.as_ref(), cover_side.as_f32(), window);
+        let mut cover_img = path.map(|path| {
             let note = self.styles.note.clone();
-            img(path.clone())
+            img(path)
                 .size(cover_side)
                 .aspect_square()
                 .rounded_sm()

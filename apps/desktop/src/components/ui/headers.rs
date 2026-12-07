@@ -1,12 +1,11 @@
 //! The headers screens inside a dialog share: where the screen sits
 //! (`subscreen_header`) and which album it is about (`album_header`).
 
-use std::path::PathBuf;
-
 use gpui::prelude::*;
-use gpui::{AnyElement, Div, ObjectFit, SharedString, div, img, px};
+use gpui::{AnyElement, Div, ObjectFit, SharedString, div, px};
+use tape_app::Artwork;
 
-use super::{OnClick, clickable, ghost_icon_button, h_flex, icon, v_flex};
+use super::{OnClick, artwork_img, clickable, ghost_icon_button, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::theme;
 
@@ -62,7 +61,7 @@ pub(crate) fn subscreen_header(
 /// The album a screen is about: its cover (64px, a blank tile without one),
 /// title and subtitle, and an optional element at the trailing edge.
 pub(crate) fn album_header(
-    cover: Option<PathBuf>,
+    cover: Option<&Artwork>,
     title: impl Into<SharedString>,
     subtitle: impl Into<SharedString>,
     trailing: Option<AnyElement>,
@@ -74,7 +73,9 @@ pub(crate) fn album_header(
         .rounded_sm()
         .overflow_hidden()
         .bg(t.artwork_fallback_bg)
-        .children(cover.map(|path| img(path).size_full().object_fit(ObjectFit::Cover)));
+        .children(
+            cover.map(|cover| artwork_img(cover, |image| image.object_fit(ObjectFit::Cover))),
+        );
     h_flex()
         .flex_none()
         .gap_3()

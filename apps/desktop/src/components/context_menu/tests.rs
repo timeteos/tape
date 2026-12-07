@@ -228,7 +228,7 @@ fn the_menu_of_a_tag_ends_with_its_deletion() {
             id: TagId("g".to_owned()),
             name: "jazz".to_owned(),
             description: None,
-            image_path: None,
+            artwork: None,
             has_image: false,
             files: files(2, 2),
         },

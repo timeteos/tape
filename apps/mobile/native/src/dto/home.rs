@@ -3,7 +3,7 @@ use tape_app::{
     DatedAlbumViewModel, HomeViewModel, PlayedArtistViewModel, PlayedItem, PlayedViewModel,
 };
 
-use crate::dto::{AlbumRowDto, CollectionFilesDto, TagSummaryDto};
+use crate::dto::{AlbumRowDto, ArtworkDto, CollectionFilesDto, TagSummaryDto};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,7 +35,7 @@ pub enum PlayedItemDto {
 pub struct PlayedArtistDto {
     pub artist_id: String,
     pub artist_name: String,
-    pub artwork_path: Option<String>,
+    pub artwork: Option<ArtworkDto>,
     pub files: CollectionFilesDto,
 }
 
@@ -71,13 +71,13 @@ impl From<PlayedViewModel> for PlayedDto {
             PlayedItem::Artist(PlayedArtistViewModel {
                 id,
                 name,
-                artwork_path,
+                artwork,
                 files,
             }) => PlayedItemDto::Artist {
                 artist: PlayedArtistDto {
                     artist_id: id.0,
                     artist_name: name,
-                    artwork_path: artwork_path.map(|path| path.display().to_string()),
+                    artwork: artwork.as_ref().map(ArtworkDto::from),
                     files: files.into(),
                 },
             },

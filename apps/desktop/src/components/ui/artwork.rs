@@ -1,0 +1,77 @@
+//! Covers drawn at their device-pixel size: GPUI scales images with no
+//! mipmaps, so a cover is drawn from the smallest file at least as big as the
+//! frame it fills.
+
+use gpui::prelude::*;
+use gpui::{AnyElement, Div, Img, ObjectFit, Window, canvas, img};
+use tape_app::Artwork;
+
+use crate::components::track_row::prepaint_at;
+use crate::theme::theme;
+
+/// The file to draw a cover `size` logical pixels wide, for an element that
+/// already knows its size (one that lays itself out).
+pub(crate) fn artwork_file(
+    artwork: Option<&Artwork>,
+    size: f32,
+    window: &Window,
+) -> Option<std::path::PathBuf> {
+    let edge = (size * window.scale_factor()).ceil() as u32;
+    artwork?.path(edge).map(std::path::Path::to_path_buf)
+}
+
+/// An image filling the frame it is in, from the file that suits the size
+/// layout gave that frame. `style` adds the fit and the rounding.
+pub(crate) fn artwork_img(
+    artwork: &Artwork,
+    style: impl FnOnce(Img) -> Img + 'static,
+) -> AnyElement {
+    let artwork = artwork.clone();
+    canvas(
+        move |bounds, window, cx| {
+            let side = bounds.size.width.max(bounds.size.height).as_f32();
+            let path = artwork_file(Some(&artwork), side, window)?;
+            let mut image = style(img(path).size_full()).into_any_element();
+            prepaint_at(&mut image, bounds, window, cx);
+            Some(image)
+        },
+        |_, image, window, cx| {
+            if let Some(mut image) = image {
+                image.paint(window, cx);
+            }
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
+
+/// A cover in `frame`, or a note in its place without one. Callers keep the
+/// frame's sizing and typography for both images and notes; `fit` places the
+/// image in the frame.
+pub(crate) fn artwork(
+    artwork: Option<&Artwork>,
+    fit: ObjectFit,
+    frame: impl Fn() -> Div + Clone + 'static,
+) -> AnyElement {
+    let fallback_frame = frame.clone();
+    let fallback = move || {
+        let t = theme();
+        fallback_frame()
+            .bg(t.artwork_fallback_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(t.artwork_fallback_text)
+            .child("♪")
+            .into_any_element()
+    };
+    match artwork {
+        Some(artwork) => frame()
+            .overflow_hidden()
+            .child(artwork_img(artwork, move |image| {
+                image.object_fit(fit).with_fallback(fallback)
+            }))
+            .into_any_element(),
+        None => fallback(),
+    }
+}

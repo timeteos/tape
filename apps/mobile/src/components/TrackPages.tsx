@@ -1,10 +1,13 @@
 import { memo, useMemo } from "react";
 import { requireNativeView } from "expo";
 import { Platform, processColor, type NativeSyntheticEvent, type ViewProps } from "react-native";
-import { imageUri } from "@/src/tape/useAppSnapshot";
+import { artworkUri } from "@/src/tape/artwork";
 import type { TrackDataDto } from "@/src/tape/types";
 import { fileMark } from "./Downloads";
 import { useColors } from "./theme";
+
+/** A row's cover, in dp: the native page draws it this big (`TrackPage.kt`). */
+const ARTWORK_SIZE = 44;
 
 export type TrackTouch = NativeSyntheticEvent<{ id: string; longPress: boolean; pageX: number; pageY: number }>;
 type TrackTouchHandler = { onTrackTouch: (event: TrackTouch) => void };
@@ -45,7 +48,7 @@ export default memo(function TrackPages({ data, rowHeight, currentId, onTrackTou
         mark: fileMark[row.file], id: row.id, title: row.title || "Unknown Title",
         subtitle: [row.artist, row.album].filter(Boolean).join(" · ") || "Unknown Artist",
         duration: row.durationLabel, remote: row.file !== "local", current: row.id === currentId,
-        artwork: row.artworkPath ? imageUri(row.artworkPath) : null,
+        artwork: artworkUri(row.artwork, ARTWORK_SIZE),
       }));
       groups.push({ first: data.visibleStart + offset, labels });
     }

@@ -318,11 +318,8 @@ impl TrackListFrame {
             }
             root.update(cx, |root, cx| match press.zone {
                 SubZone::File => {
-                    let status = file_status(
-                        track,
-                        &root.library_info_view.devices,
-                        &root.downloads_view.running,
-                    );
+                    let status =
+                        file_status(track, &root.library_info_view.devices, &root.downloads_view);
                     root.track_file_clicked(&status, &track.id, &track.title, window, cx);
                     cx.stop_propagation();
                 }

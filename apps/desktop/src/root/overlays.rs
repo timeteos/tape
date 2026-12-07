@@ -12,8 +12,8 @@ use super::{
     TrackContextMenuContext,
 };
 use crate::Dismiss;
+use crate::components::artist_image_fill::ArtistImageFill;
 use crate::components::confirmation::Confirmation;
-use crate::components::cover_search::ArtistImageFill;
 use crate::components::cover_viewer::CoverViewer;
 use crate::components::library_care::LibraryCare;
 use crate::components::metadata_editor::{EditorOrigin, MetadataEditor};

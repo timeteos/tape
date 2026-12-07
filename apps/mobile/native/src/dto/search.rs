@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use tape_app::{SearchPaletteViewModel, SearchResultViewModel};
 
+use crate::dto::ArtworkDto;
+
 /// The search palette's last answer, as the desktop gets it: `query` is the
 /// text it answers, so a screen ignores it while another text is typed.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -24,7 +26,7 @@ pub enum SearchResultDto {
 pub struct SearchArtistDto {
     pub id: String,
     pub name: String,
-    pub artwork_path: Option<String>,
+    pub artwork: Option<ArtworkDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +36,7 @@ pub struct SearchAlbumDto {
     pub title: String,
     pub artist: String,
     pub year: Option<u32>,
-    pub artwork_path: Option<String>,
+    pub artwork: Option<ArtworkDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,25 +49,25 @@ pub struct SearchTrackDto {
     pub album_id: String,
     pub album: Option<String>,
     pub duration_seconds: u32,
-    pub artwork_path: Option<String>,
+    pub artwork: Option<ArtworkDto>,
     /// Its audio file is on this phone: it can be queued.
     pub local: bool,
 }
 
 fn result_dto(hit: SearchResultViewModel) -> SearchResultDto {
-    let path = |path: Option<std::path::PathBuf>| path.map(|path| path.display().to_string());
+    let artwork = |artwork: Option<tape_app::Artwork>| artwork.as_ref().map(ArtworkDto::from);
     match hit {
         SearchResultViewModel::Artist(artist) => SearchResultDto::Artist(SearchArtistDto {
             id: artist.id.0,
             name: artist.name,
-            artwork_path: path(artist.artwork_path),
+            artwork: artwork(artist.artwork),
         }),
         SearchResultViewModel::Album(album) => SearchResultDto::Album(SearchAlbumDto {
             id: album.id.0,
             title: album.title,
             artist: album.artist,
             year: album.year,
-            artwork_path: path(album.artwork_path),
+            artwork: artwork(album.artwork),
         }),
         SearchResultViewModel::Track(track) => SearchResultDto::Track(SearchTrackDto {
             id: track.id.0,
@@ -75,7 +77,7 @@ fn result_dto(hit: SearchResultViewModel) -> SearchResultDto {
             album_id: track.album_id.0,
             album: track.album,
             duration_seconds: track.duration_seconds,
-            artwork_path: path(track.artwork_path),
+            artwork: artwork(track.artwork),
             local: track.local,
         }),
     }

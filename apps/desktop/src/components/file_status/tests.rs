@@ -1,5 +1,5 @@
 use super::*;
-use tape_app::{DeviceSyncViewModel, FileHolder, SyncProblem, SyncProgressViewModel};
+use tape_app::{DeviceSyncViewModel, FileHolder, RunningFile, SyncProblem, SyncProgressViewModel};
 use tape_core::{BlobId, TrackId};
 
 fn track(file: TrackFile, holders: &[(&str, &str)]) -> TrackRowViewModel {
@@ -13,8 +13,7 @@ fn track(file: TrackFile, holders: &[(&str, &str)]) -> TrackRowViewModel {
         track_number: None,
         disc_number: None,
         year: None,
-        artwork_path: None,
-        cover_path: None,
+        artwork: None,
         duration_ms: None,
         listen_count: 0,
         blob: Some(BlobId([1; 32])),
@@ -65,7 +64,15 @@ fn unavailable(holders: &[&str]) -> FileStatus {
 }
 
 fn status(track: &TrackRowViewModel, devices: &[DeviceViewModel]) -> FileStatus {
-    file_status(track, devices, &[])
+    file_status(track, devices, &DownloadsViewModel::default())
+}
+
+fn status_while_running(track: &TrackRowViewModel, running: &[RunningFile]) -> FileStatus {
+    let downloads = DownloadsViewModel {
+        running: running.to_vec(),
+        ..Default::default()
+    };
+    file_status(track, &[], &downloads)
 }
 
 #[test]
@@ -181,7 +188,7 @@ fn a_download_shows_its_bytes_once_it_runs() {
         size: 120,
     }];
     assert_eq!(
-        file_status(&track, &[], &zero_received),
+        status_while_running(&track, &zero_received),
         FileStatus::Downloading { bytes: None }
     );
     let running = [
@@ -197,13 +204,32 @@ fn a_download_shows_its_bytes_once_it_runs() {
         },
     ];
     assert_eq!(
-        file_status(&track, &[], &running),
+        status_while_running(&track, &running),
         FileStatus::Downloading {
             bytes: Some((30, 120))
         }
     );
     assert_eq!(fraction(30, 120), 0.25);
     assert_eq!(fraction(5, 0), 0.0);
+    let finished = DownloadsViewModel {
+        finished: vec![BlobId([1; 32])],
+        ..Default::default()
+    };
+    assert_eq!(file_status(&track, &[], &finished), FileStatus::Downloaded);
+}
+
+#[test]
+fn only_a_download_seen_completing_is_animated() {
+    let (one, two) = (Some(BlobId([1; 32])), Some(BlobId([2; 32])));
+    let mut seen = SeenFile::default();
+    assert!(!seen.see(one, true, false), "here when first shown");
+    assert!(!seen.see(one, false, true));
+    assert!(!seen.see(two, true, false), "the row shows another file");
+    assert!(!seen.see(two, false, true));
+    assert!(seen.see(two, true, false));
+    assert!(seen.see(two, true, false), "until the row shows otherwise");
+    assert!(!seen.see(two, false, false));
+    assert!(!seen.see(two, true, false), "not downloaded just before");
 }
 
 #[test]

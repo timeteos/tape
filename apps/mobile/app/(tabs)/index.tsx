@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState, type ComponentRef, type Ref } from "react";
 import { ActivityIndicator, Image, Pressable, ScrollView, View } from "react-native";
 import { Text } from "@/src/components/Text";
 import { useRouter } from "expo-router";
@@ -12,12 +12,14 @@ import TabStack from "@/src/navigation/TabStack";
 import { tapeMobileClient } from "@/src/tape/client";
 import { plural, timeAgo } from "@/src/tape/format";
 import type {
+  ArtworkDto,
   DatedAlbumDto,
   HomeDto,
   PlayedDto,
   TagSummaryDto,
 } from "@/src/tape/types";
-import { errorMessage, imageUri, refresh, useSnapshotError, useSnapshotValue } from "@/src/tape/useAppSnapshot";
+import { artworkUri } from "@/src/tape/artwork";
+import { errorMessage, refresh, useSnapshotError, useSnapshotValue } from "@/src/tape/useAppSnapshot";
 import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
 const open = opener("home");
@@ -43,7 +45,7 @@ type CardData = {
   subtitle: string;
   /** Under the subtitle: how long ago, for the sections that have a date. */
   caption: string | null;
-  artworkPath: string | null;
+  artwork: ArtworkDto | null;
   /** The play button plays nothing when none of the tracks is on this phone. */
   playable: boolean;
 };
@@ -78,6 +80,7 @@ export default function HomeScreen() {
   }, []);
 
   const openSettings = useCallback(() => router.push("/settings"), [router]);
+  const sections = useRef<ComponentRef<typeof ScrollView>>(null);
 
   const shownError = error ?? lastError ?? readError;
   if (!ready) {
@@ -129,7 +132,7 @@ export default function HomeScreen() {
           </Text>
         </View>
       ) : (
-        <HomeSections home={home} onOpen={openSubject} onPlay={play} onMenu={setMenu} />
+        <HomeSections ref={sections} home={home} onOpen={openSubject} onPlay={play} onMenu={setMenu} />
       )}
       <CatalogMenu
         target={menu}
@@ -142,7 +145,9 @@ export default function HomeScreen() {
     </View>
   );
   // The pages open over Home, which keeps its scroll for the way back.
-  return <TabStack tab="home" root={root} />;
+  return (
+    <TabStack tab="home" root={root} onRootTop={() => sections.current?.scrollTo({ y: 0, animated: true })} />
+  );
 }
 
 /**
@@ -172,11 +177,13 @@ function HomeHeader({ onSettings }: { onSettings: () => void }) {
 }
 
 function HomeSections({
+  ref,
   home,
   onOpen,
   onPlay,
   onMenu,
 }: {
+  ref: Ref<ComponentRef<typeof ScrollView>>;
   home: HomeDto;
   onOpen: (subject: Subject) => void;
   onPlay: (subject: Subject) => void;
@@ -190,7 +197,7 @@ function HomeSections({
   const tags = home.tags.slice(0, MAX_TAGS);
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView ref={ref} contentContainerStyle={styles.content}>
       <CardRow title="Recently played" cards={played} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
       <CardRow title="Recently imported" cards={added} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
       <CardRow title="Not played in a while" cards={forgotten} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
@@ -219,7 +226,7 @@ function playedCard({ atMs, item }: PlayedDto): CardData {
         title: album.albumTitle,
         subtitle: album.artistName,
         caption,
-        artworkPath: album.artworkPath,
+        artwork: album.artwork,
         playable: album.files.local > 0,
       };
     }
@@ -231,7 +238,7 @@ function playedCard({ atMs, item }: PlayedDto): CardData {
         title: artist.artistName,
         subtitle: "Artist",
         caption,
-        artworkPath: artist.artworkPath,
+        artwork: artist.artwork,
         playable: artist.files.local > 0,
       };
     }
@@ -243,7 +250,7 @@ function playedCard({ atMs, item }: PlayedDto): CardData {
         title: `#${tag.name}`,
         subtitle: plural(tag.files.tracks, "track"),
         caption,
-        artworkPath: tag.imageUri,
+        artwork: tag.artwork,
         playable: tag.files.local > 0,
       };
     }
@@ -257,7 +264,7 @@ function datedAlbumCard(section: string, { atMs, album }: DatedAlbumDto): CardDa
     title: album.albumTitle,
     subtitle: album.artistName,
     caption: timeAgo(atMs),
-    artworkPath: album.artworkPath,
+    artwork: album.artwork,
     playable: album.files.local > 0,
   };
 }
@@ -320,7 +327,7 @@ function Card({
         // An album's menu; an artist and a tag have none.
         onLongPress={
           subject.kind === "album"
-            ? (event) => onMenu(menuAt(albumSubject(subject.id, subject.title, card.subtitle, card.artworkPath), event))
+            ? (event) => onMenu(menuAt(albumSubject(subject.id, subject.title, card.subtitle, card.artwork), event))
             : undefined
         }
         style={({ pressed }) => pressed && styles.pressed}
@@ -347,8 +354,9 @@ function Card({
 function Picture({ card }: { card: CardData }) {
   const colors = useColors();
   const styles = useStyles();
-  if (card.artworkPath != null) {
-    return <Image source={{ uri: imageUri(card.artworkPath) }} style={styles.picture} />;
+  const uri = artworkUri(card.artwork, CARD_WIDTH);
+  if (uri != null) {
+    return <Image source={{ uri }} style={styles.picture} />;
   }
   const kind = card.subject.kind;
   return (
@@ -375,6 +383,7 @@ function TagTile({
   const subject: Subject = { kind: "tag", id: tag.id, title: tag.name };
   const tracks = plural(tag.files.tracks, "track");
   const name = tag.name || "Unknown";
+  const uri = artworkUri(tag.artwork, TILE_THUMB);
   return (
     <View style={styles.tile}>
       <Pressable
@@ -383,8 +392,8 @@ function TagTile({
         onPress={() => onOpen(subject)}
         style={({ pressed }) => [styles.tilePress, pressed && styles.pressed]}
       >
-        {tag.imageUri != null ? (
-          <Image source={{ uri: imageUri(tag.imageUri) }} style={styles.tileThumb} />
+        {uri != null ? (
+          <Image source={{ uri }} style={styles.tileThumb} />
         ) : (
           <View style={[styles.tileThumb, styles.emptyPicture]}>
             <Text style={styles.hashSmall}>#</Text>

@@ -1,5 +1,5 @@
-//! How far something is: rings and spinners, bars with what they count, and
-//! the share they draw.
+//! How far something is: rings and spinners, a download's completion, bars
+//! with what they count, and the share they draw.
 
 use std::f32::consts::PI;
 use std::time::Duration;
@@ -10,7 +10,8 @@ use gpui::{
     canvas, div, point, px, relative,
 };
 
-use crate::components::ui::{h_flex, mono};
+use crate::components::ui::{h_flex, icon, mono};
+use crate::icons::Icon;
 use crate::theme::theme;
 
 const STROKE: f32 = 1.6;
@@ -181,6 +182,80 @@ pub(crate) fn spinner(id: impl Into<ElementId>, size: f32, color: Rgba) -> impl 
             )
         },
     )
+}
+
+/// A download completing, in 650ms: the full ring of 13 pixels fades and
+/// shrinks while a check draws itself, which then takes the colour and size of
+/// the resting [`Icon::Check`] of 14 pixels, shown at the end (at once under
+/// reduced motion).
+pub(crate) fn completion(id: impl Into<ElementId>) -> impl IntoElement {
+    h_flex().size(px(14.)).flex_none().with_animation(
+        id,
+        Animation::new(Duration::from_millis(650)),
+        |this, at| {
+            if at >= 1. {
+                return this.child(icon(Icon::Check, 14., theme().icon_muted));
+            }
+            this.child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| paint_completion(bounds.center(), at, window),
+                )
+                .size_full(),
+            )
+        },
+    )
+}
+
+/// The frame of [`completion`] at `at`, 0 to 1.
+fn paint_completion(center: Point<Pixels>, at: f32, window: &mut Window) {
+    // How far `at` is from `from` to `to`, 0 to 1, eased out (cubic).
+    let phase = |from: f32, to: f32| 1. - (1. - ((at - from) / (to - from)).clamp(0., 1.)).powi(3);
+    let t = theme();
+    let gone = phase(0., 0.4);
+    if gone < 1. {
+        let scale = 1. - 0.3 * gone;
+        let mut ring = PathBuilder::stroke(px(STROKE * scale));
+        circle(&mut ring, center, px((13. / 2. - STROKE) * scale));
+        let color = Rgba {
+            a: t.accent.a * (1. - gone),
+            ..t.accent
+        };
+        paint(ring, color, window);
+    }
+
+    // The shape of `assets/icons/check.svg`, on its 16-unit grid.
+    let [start, corner, end] = [(3.6_f32, 8.2_f32), (6.6, 11.2), (12.4, 4.6)];
+    let first = (corner.0 - start.0).hypot(corner.1 - start.1);
+    let second = (end.0 - corner.0).hypot(end.1 - corner.1);
+    let drawn = phase(0.25, 0.7) * (first + second);
+    if drawn <= 0. {
+        return;
+    }
+    let settled = phase(0.75, 1.);
+    let side = 18. - 4. * settled;
+    let place =
+        |(x, y): (f32, f32)| center + point(px((x - 8.) * side / 16.), px((y - 8.) * side / 16.));
+    let toward = |from: (f32, f32), to: (f32, f32), share: f32| {
+        place((
+            from.0 + (to.0 - from.0) * share,
+            from.1 + (to.1 - from.1) * share,
+        ))
+    };
+    let mut check = PathBuilder::stroke(px(1.2 * side / 16.));
+    check.move_to(place(start));
+    check.line_to(toward(start, corner, (drawn / first).min(1.)));
+    if drawn > first {
+        check.line_to(toward(corner, end, (drawn - first) / second));
+    }
+    let mix = |from: f32, to: f32| from + (to - from) * settled;
+    let color = Rgba {
+        r: mix(t.accent.r, t.icon_muted.r),
+        g: mix(t.accent.g, t.icon_muted.g),
+        b: mix(t.accent.b, t.icon_muted.b),
+        a: mix(t.accent.a, t.icon_muted.a),
+    };
+    paint(check, color, window);
 }
 
 fn circle_in(bounds: Bounds<Pixels>) -> (Point<Pixels>, Pixels) {

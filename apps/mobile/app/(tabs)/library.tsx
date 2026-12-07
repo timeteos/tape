@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState, type ComponentRef } from "react";
 import { Image, PixelRatio, Pressable, StyleSheet, View } from "react-native";
 import { useSharedValue } from "react-native-reanimated";
-import CatalogViewport from "@/src/components/CatalogViewport";
+import CatalogViewport, { type CatalogViewportHandle } from "@/src/components/CatalogViewport";
 import { ScrollMemory } from "@/src/components/scrollMemory";
 import { Text } from "@/src/components/Text";
 
@@ -16,7 +16,8 @@ import { openEditingTag, opener } from "@/src/navigation/navigation";
 import TabStack from "@/src/navigation/TabStack";
 import { tapeMobileClient } from "@/src/tape/client";
 import { plural } from "@/src/tape/format";
-import { errorMessage, imageUri, refresh, useSnapshotError, useSnapshotValue } from "@/src/tape/useAppSnapshot";
+import { artworkUri } from "@/src/tape/artwork";
+import { errorMessage, refresh, useSnapshotError, useSnapshotValue } from "@/src/tape/useAppSnapshot";
 import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
 const open = opener("library");
@@ -37,6 +38,7 @@ export default function LibraryScreen() {
   const tileWidth = Math.max(0, Math.floor((width - 2 * HOME_GUTTER - GRID_GAP) * density / GRID_COLUMNS) / density);
   const scrollY = useSharedValue(0);
   const [scrollMemory] = useState(() => new ScrollMemory());
+  const list = useRef<CatalogViewportHandle>(null);
   const runAction = useCallback((action: () => Promise<void>) => {
     setActionError(null);
     action().catch((error) => setActionError(errorMessage(error)));
@@ -53,6 +55,7 @@ export default function LibraryScreen() {
       <ScreenHeader title="Library" trailing={<DownloadsButton />} />
       {tags ? (
         <CatalogViewport
+          ref={list}
           total={tags.length}
           window={{ visibleStart: 0, rows: tags }}
           columns={GRID_COLUMNS}
@@ -91,7 +94,7 @@ export default function LibraryScreen() {
           </View>}
           renderRow={(tag) => {
             if (tag === undefined) return <View style={{ width: tileWidth }} />;
-            const uri = tag.imageUri ? imageUri(tag.imageUri) : null;
+            const uri = artworkUri(tag.artwork, tileWidth);
             return (
               <Pressable accessibilityRole="button"
                 accessibilityLabel={tag.name}
@@ -130,7 +133,7 @@ export default function LibraryScreen() {
     </View>
   );
   // Listings, tags, albums and artists open over the menu, which keeps its scroll.
-  return <TabStack tab="library" root={root} />;
+  return <TabStack tab="library" root={root} onRootTop={() => list.current?.showTop()} />;
 }
 
 const useStyles = makeStyles((colors) => ({

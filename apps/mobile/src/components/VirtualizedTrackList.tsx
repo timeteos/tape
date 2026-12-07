@@ -16,15 +16,19 @@ import type { MenuPress } from "./CatalogMenu";
 import TrackPages, { type TrackTouch } from "./TrackPages";
 import CatalogViewport from "./CatalogViewport";
 import { railPadding, RAIL_WIDTH } from "./Rail";
-import { act, fileLabel, fileMark, TrackFileIcon } from "@/src/components/Downloads";
+import { act, fileLabel, fileMark, TrackFileIcon, useCompleting } from "@/src/components/Downloads";
 import { pressFile } from "@/src/tape/downloads";
-import { imageUri, useRailSide } from "@/src/tape/useAppSnapshot";
+import { artworkUri, sameArtwork } from "@/src/tape/artwork";
+import { useRailSide } from "@/src/tape/useAppSnapshot";
 import type { RailRowDto, RailSideDto, TrackDataDto, TrackRowDto } from "@/src/tape/types";
 import { fonts, makeStyles, useColors } from "./theme";
 import { pickRowAccessibility, PickSlot, usePicking, type PickItem } from "./pick";
 import { RemoveButton, useRemoval } from "./TagEdit";
 
 const TRACK_ROW_HEIGHT = 64;
+
+/** A row's cover, in dp (as the native page draws it: `TrackPage.kt`). */
+const ARTWORK_SIZE = 44;
 
 function pressTrack(track: TrackRowDto, onPlay: (track: TrackRowDto) => void) {
   if (track.file === "local") onPlay(track);
@@ -81,6 +85,7 @@ const ScrubTrackRow = React.memo<{ track: RailRowDto | undefined; index: number;
   ({ track, index, railSide, live }) => {
     const styles = useStyles();
     if (track === undefined) return <PlaceholderRow index={index} />;
+    const uri = artworkUri(track.artwork, ARTWORK_SIZE);
     const status = <View style={styles.fileIcon}>{live ? <TrackFileIcon track={live} />
       : <Text style={styles.trackSubtitle}>{track.file && fileMark[track.file]}</Text>}</View>;
     return (
@@ -89,9 +94,9 @@ const ScrubTrackRow = React.memo<{ track: RailRowDto | undefined; index: number;
         <View style={styles.rowBody}>
           <View style={styles.artwork}>
             <Image
-              source={track.artworkPath ? { uri: imageUri(track.artworkPath) } : null}
+              source={uri ? { uri } : null}
               cachePolicy="memory-disk"
-              recyclingKey={track.artworkPath ?? undefined}
+              recyclingKey={uri ?? undefined}
               transition={0}
               style={styles.artworkImage}
             />
@@ -123,15 +128,17 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
     const removal = useRemoval();
     const nativePage = Platform.OS === "android" && picking == null && removal == null;
     const [displayedCover, setDisplayedCover] = useState<string | null>(null);
-    const coverReady = nativePage && track.artworkPath != null ? () => setDisplayedCover(track.artworkPath) : undefined;
+    const uri = artworkUri(track.artwork, ARTWORK_SIZE);
+    const coverReady = nativePage && uri != null ? () => setDisplayedCover(uri) : undefined;
     const removed = removal?.removed.has(track.id) ?? false;
     const local = track.file === "local";
     const pick = trackPick(track);
     const pickA11y = picking != null ? pickRowAccessibility(picking.picks, pick) : null;
+    const completing = useCompleting(track);
     // Picking, the slot marks the track; editing a tag, it shows the file.
     const fileSlot = picking != null ? <PickSlot item={pick} /> : (
       <View style={styles.fileIcon}>
-        <TrackFileIcon track={track} />
+        <TrackFileIcon track={track} completing={completing} />
       </View>
     );
 
@@ -164,11 +171,11 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
         <View style={styles.artwork}>
           {/* As the rail's rows show it: no fade, so a cover they loaded shows at once. */}
           <Image
-            source={track.artworkPath ? { uri: imageUri(track.artworkPath) } : null}
+            source={uri ? { uri } : null}
             onDisplay={coverReady}
             onError={coverReady}
             cachePolicy="memory-disk"
-            recyclingKey={track.artworkPath ?? undefined}
+            recyclingKey={uri ?? undefined}
             transition={0}
             style={styles.artworkImage}
           />
@@ -204,7 +211,7 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
     );
     if (!nativePage) return row;
     // Keep the native page visible while the interactive row decodes its cover.
-    return <View style={[styles.rowBacking, track.artworkPath !== null && displayedCover !== track.artworkPath && styles.awaitingCover]}>{row}</View>;
+    return <View style={[styles.rowBacking, uri !== null && displayedCover !== uri && styles.awaitingCover]}>{row}</View>;
 
   },
   (prev, next) =>
@@ -216,7 +223,7 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
     prev.track.album === next.track.album &&
     prev.track.albumId === next.track.albumId &&
     prev.track.artistId === next.track.artistId &&
-    prev.track.artworkPath === next.track.artworkPath &&
+    sameArtwork(prev.track.artwork, next.track.artwork) &&
     prev.track.durationLabel === next.track.durationLabel &&
     prev.track.blob === next.track.blob &&
     prev.track.file === next.track.file &&
@@ -232,7 +239,7 @@ export function trackPick(track: TrackRowDto): PickItem {
     id: track.id,
     title: track.title,
     subtitle: [track.artist, track.album].filter(Boolean).join(" · "),
-    artworkPath: track.artworkPath,
+    artwork: track.artwork,
     albumId: track.albumId,
     artistId: track.artistId,
   };
@@ -317,8 +324,8 @@ const useStyles = makeStyles((colors) => ({
   awaitingCover: { opacity: 0 },
   trackRowCurrent: { backgroundColor: colors.accentTint },
   artwork: {
-    width: 44,
-    height: 44,
+    width: ARTWORK_SIZE,
+    height: ARTWORK_SIZE,
     borderRadius: 6,
     overflow: "hidden",
     backgroundColor: colors.surface,

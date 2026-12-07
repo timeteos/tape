@@ -28,7 +28,7 @@ use std::pin::Pin;
 use tape_core::ops::BlobId;
 use tape_network::PeerId;
 
-pub use downloads::{DownloadState, Downloads, FailedFile, MAX_FAILURES, NO_SPACE};
+pub use downloads::{DownloadState, Downloads, FailedFile, MAX_FAILURES, MAX_FINISHED, NO_SPACE};
 pub use tickets::TicketDesk;
 
 pub type TransferFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

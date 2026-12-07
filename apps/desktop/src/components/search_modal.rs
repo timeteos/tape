@@ -1,11 +1,11 @@
 use gpui::prelude::*;
-use gpui::{FontWeight, MouseButton, ObjectFit, Pixels, Window, div, img, px};
-use tape_app::SearchResultViewModel;
+use gpui::{FontWeight, MouseButton, ObjectFit, Pixels, Window, div, px};
+use tape_app::{Artwork, SearchResultViewModel};
 
 use crate::components::now_playing::NowPlaying;
 use crate::components::ui::{
-    card, dialog_footer, dialog_header, h_flex, icon, modal_card, modal_layer, modal_layer_at,
-    mono, primary_button, secondary_button, v_flex,
+    artwork_img, card, dialog_footer, dialog_header, h_flex, icon, modal_card, modal_layer,
+    modal_layer_at, mono, primary_button, secondary_button, v_flex,
 };
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -28,7 +28,7 @@ fn format_track_duration(seconds: u32) -> Option<String> {
 }
 
 fn cover_box(
-    path: Option<&std::path::PathBuf>,
+    artwork: Option<&Artwork>,
     size: f32,
     radius: f32,
     fallback_icon_size: f32,
@@ -53,13 +53,16 @@ fn cover_box(
     // here would nest a clip inside the scrolling list, and for rows scrolled
     // out of the list gpui snaps the empty intersection to a 1px strip that
     // leaks a line of the cover below the palette.
-    match path {
-        Some(path) => img(path.clone())
+    match artwork {
+        Some(artwork) => div()
             .flex_none()
             .size(px(size))
-            .rounded(px(radius))
-            .object_fit(ObjectFit::Cover)
-            .with_fallback(fallback)
+            .child(artwork_img(artwork, move |image| {
+                image
+                    .rounded(px(radius))
+                    .object_fit(ObjectFit::Cover)
+                    .with_fallback(fallback)
+            }))
             .into_any_element(),
         None => fallback(),
     }
@@ -186,13 +189,16 @@ impl TapeRoot {
                         .child(icon(Icon::Person, 18., t.icon_muted))
                         .into_any_element()
                 };
-                let badge = match &artist.artwork_path {
-                    Some(path) => img(path.clone())
+                let badge = match &artist.artwork {
+                    Some(artwork) => div()
                         .flex_none()
                         .size(px(36.))
-                        .rounded_full()
-                        .object_fit(ObjectFit::Cover)
-                        .with_fallback(fallback)
+                        .child(artwork_img(artwork, move |image| {
+                            image
+                                .rounded_full()
+                                .object_fit(ObjectFit::Cover)
+                                .with_fallback(fallback)
+                        }))
                         .into_any_element(),
                     None => fallback(),
                 };
@@ -207,14 +213,14 @@ impl TapeRoot {
                 )
             }
             SearchResultViewModel::Album(album) => {
-                let cover = cover_box(album.artwork_path.as_ref(), 44., 3., 18.);
+                let cover = cover_box(album.artwork.as_ref(), 44., 3., 18.);
                 let year = album.year.map(|y| y.to_string());
                 let rest = join_detail(&[Some(album.artist.as_str()), year.as_deref()]);
                 let chevron = Some(icon(Icon::ChevronRight, 14., t.icon_muted));
                 (60., cover, album.title.clone(), "Album", rest, chevron)
             }
             SearchResultViewModel::Track(track) => {
-                let cover = cover_box(track.artwork_path.as_ref(), 28., 2., 13.);
+                let cover = cover_box(track.artwork.as_ref(), 28., 2., 13.);
                 let cover = match playing {
                     Some(mark) => div()
                         .relative()

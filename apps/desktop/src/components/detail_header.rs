@@ -1,15 +1,12 @@
 //! The header of an album or an artist: an image beside the text, the
 //! actions under it.
 
-use std::path::PathBuf;
-
 use gpui::prelude::*;
 use gpui::{ClickEvent, Context, Div, ObjectFit, Stateful, div, px};
-use tape_app::{CollectionFiles, Page};
+use tape_app::{Artwork, CollectionFiles, Page};
 
 use crate::components::selectable_text::selectable_text;
-use crate::components::track_list::artwork;
-use crate::components::ui::{Key, StripForm, h_flex, key_strip};
+use crate::components::ui::{Key, StripForm, artwork, h_flex, key_strip};
 use crate::icons::Icon;
 use crate::root::{Collections, TapeRoot};
 
@@ -19,15 +16,15 @@ pub(crate) const IMAGE_SIZE: f32 = 256.;
 /// The width the text and play buttons need, in pixels.
 const TEXT_MIN_WIDTH: f32 = 172.;
 
-/// The image slot: `path` in the frame of an album's cover, or its fallback
+/// The image slot: `cover` in the frame of an album's cover, or its fallback
 /// (as an album without cover). In `compact` it fills the panel's width when
 /// the text wraps under it, and keeps its size beside the text otherwise.
 pub(crate) fn header_image(
     id: &'static str,
-    path: Option<PathBuf>,
+    cover: Option<&Artwork>,
     compact: bool,
 ) -> Stateful<Div> {
-    let image = artwork(path, ObjectFit::Cover, move || {
+    let image = artwork(cover, ObjectFit::Cover, move || {
         div()
             .when(compact, |frame| frame.w_full().aspect_ratio(1.))
             .when(!compact, |frame| frame.size(px(IMAGE_SIZE)).rounded_lg())

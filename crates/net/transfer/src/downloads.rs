@@ -36,6 +36,9 @@ use crate::{FileKind, InProgress, Sources, Store, Wanted};
 /// Failures kept in [`DownloadState::failures`].
 pub const MAX_FAILURES: usize = 20;
 
+/// Files kept in [`DownloadState::finished`].
+pub const MAX_FINISHED: usize = 32;
+
 /// Where the downloads stand. Small whatever the queue's size: no per-file
 /// map of the queue.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -59,6 +62,10 @@ pub struct DownloadState {
     /// The running files: bytes received (as far as the downloader reports
     /// them), of their size. A handful of entries.
     pub running: HashMap<BlobId, (u64, u64)>,
+    /// The audio files downloaded last, the latest last, at most
+    /// [`MAX_FINISHED`]: no longer running, while their rows may not say yet
+    /// that they are here. A file asked for again leaves them.
+    pub finished: Vec<BlobId>,
     /// This session's failures, the latest last, at most [`MAX_FAILURES`].
     /// A file asked for again leaves them.
     pub failures: Vec<FailedFile>,
@@ -745,12 +752,17 @@ impl<N: Network> Engine<N> {
             return;
         };
         match event {
-            Event::Finished(_) => self.verify(InProgress {
-                blob,
-                kind,
-                path,
-                size,
-            }),
+            Event::Finished(_) => {
+                // Every byte is here, whatever the last report said: the
+                // file shows complete while it is checked.
+                self.on_progress(&Progress::from([(blob, size)]));
+                self.verify(InProgress {
+                    blob,
+                    kind,
+                    path,
+                    size,
+                });
+            }
             Event::Failed { failure, .. } => {
                 self.abandon(blob, kind).await;
                 match failure {
@@ -920,6 +932,7 @@ impl<N: Network> Engine<N> {
             if self.state.failures.len() != before {
                 self.state.generation += 1;
             }
+            self.state.finished.retain(|blob| *blob != wanted.blob);
             self.state.remaining += 1;
             self.state.remaining_bytes += wanted.size;
         } else {
@@ -988,8 +1001,12 @@ impl<N: Network> Engine<N> {
             self.state.covers_done += 1;
             return;
         }
+        // Not running: it was here already, nothing was downloaded.
         if matches!(tracked.phase, Phase::Running { .. }) {
             self.state.transferred_bytes += tracked.wanted.size.saturating_sub(already);
+            self.state.finished.push(blob);
+            let excess = self.state.finished.len().saturating_sub(MAX_FINISHED);
+            self.state.finished.drain(..excess);
         }
         self.state.done += 1;
         self.state.done_bytes += tracked.wanted.size;

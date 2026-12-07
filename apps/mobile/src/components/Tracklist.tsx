@@ -20,7 +20,7 @@ import { act } from "@/src/components/Downloads";
 import { tapeMobileClient } from "@/src/tape/client";
 import { formatTime } from "@/src/tape/format";
 import type { PlayerDto, TracklistDto, TracklistEntryDto } from "@/src/tape/types";
-import { imageUri } from "@/src/tape/useAppSnapshot";
+import { artworkUri, sameArtwork } from "@/src/tape/artwork";
 import type { OpenPage } from "@/src/navigation/routes";
 import PlayerClose, { PLAYER_TOP_HEIGHT } from "./PlayerClose";
 import Fade from "./Fade";
@@ -30,6 +30,8 @@ import Transport from "./Transport";
 import { fonts, makeStyles, useColors } from "./theme";
 
 const ROW_HEIGHT = 56;
+/** A row's cover, in dp. */
+export const ROW_ARTWORK_SIZE = 40;
 /** The repeat modes, as the button reads them out, and the one a tap turns to. */
 const REPEAT_LABELS: Record<RepeatDto, string> = { off: "Repeat off", all: "Repeat all", one: "Repeat one" };
 const NEXT_REPEAT: Record<RepeatDto, RepeatDto> = { off: "all", all: "one", one: "off" };
@@ -973,7 +975,7 @@ const TracklistRow = React.memo(
     prev.entry.id === next.entry.id &&
     prev.entry.title === next.entry.title &&
     prev.entry.artist === next.entry.artist &&
-    prev.entry.artworkPath === next.entry.artworkPath &&
+    sameArtwork(prev.entry.artwork, next.entry.artwork) &&
     prev.entry.durationMs === next.entry.durationMs &&
     prev.entry.file === next.entry.file &&
     prev.entry.position === next.entry.position,
@@ -985,11 +987,12 @@ function RowBody({ entry, role, paused }: { entry: TracklistEntryDto; role: Role
   const styles = useStyles();
   const current = role === "current";
   const here = entry.file === "local";
+  const uri = artworkUri(entry.artwork, ROW_ARTWORK_SIZE);
   return (
     <>
       <View style={[styles.artwork, !here && styles.dimmed]}>
-        {entry.artworkPath ? (
-          <Image source={{ uri: imageUri(entry.artworkPath) }} style={styles.artworkImage} />
+        {uri ? (
+          <Image source={{ uri }} style={styles.artworkImage} />
         ) : (
           <View accessible={false} style={styles.artworkImage}>
             <SharedIcon name="waveform" size={16} color={colors.faint} />
@@ -1276,8 +1279,8 @@ const useStyles = makeStyles((colors) => ({
     elevation: 8,
   },
   artwork: {
-    width: 40,
-    height: 40,
+    width: ROW_ARTWORK_SIZE,
+    height: ROW_ARTWORK_SIZE,
     borderRadius: 6,
     overflow: "hidden",
     backgroundColor: colors.surface,
