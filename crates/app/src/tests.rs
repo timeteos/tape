@@ -9117,3 +9117,232 @@ fn an_imported_tracks_loudness_is_measured_and_never_boosted() {
     let item = app.inner.runtime.block_on(source.item(track_id(&row.id)));
     assert_eq!(item.unwrap().gain, 1.0);
 }
+
+#[test]
+fn tracklist_remaining_count_excludes_current_and_history() {
+    let view = |total_count, head, queue_len| crate::TracklistViewModel {
+        total_count,
+        head,
+        queue_len,
+        ..crate::TracklistViewModel::default()
+    };
+
+    assert_eq!(view(0, None, 0).remaining_count(), 0);
+    assert_eq!(view(1, Some(0), 0).remaining_count(), 0);
+    assert_eq!(view(5, Some(0), 0).remaining_count(), 4);
+    assert_eq!(view(5, Some(2), 0).remaining_count(), 2);
+    assert_eq!(view(7, Some(2), 2).remaining_count(), 4);
+    assert_eq!(view(5, Some(4), 0).remaining_count(), 0);
+    assert_eq!(view(5, Some(10), 0).remaining_count(), 0);
+    assert_eq!(view(3, None, 0).remaining_count(), 3);
+}
+
+#[test]
+fn track_lyrics_from_stored_handles_all_forms_and_ignores_blank_entries() {
+    assert_eq!(crate::TrackLyrics::from_stored(None, None), None);
+    assert_eq!(
+        crate::TrackLyrics::from_stored(Some("  \r\n\t ".into()), None),
+        None
+    );
+
+    let blank_timed = crate::TimedLyrics {
+        unit: crate::LyricTimeUnit::Milliseconds,
+        cues: vec![crate::LyricCue {
+            timestamp: 0,
+            text: "   ".into(),
+        }],
+    };
+    assert_eq!(
+        crate::TrackLyrics::from_stored(None, Some(blank_timed)),
+        None
+    );
+
+    let plain_only = crate::TrackLyrics::from_stored(Some("Line 1".into()), None).unwrap();
+    assert_eq!(plain_only.plain.as_deref(), Some("Line 1"));
+    assert_eq!(plain_only.timed, None);
+
+    let timed_ms = crate::TimedLyrics {
+        unit: crate::LyricTimeUnit::Milliseconds,
+        cues: vec![crate::LyricCue {
+            timestamp: 500,
+            text: "Hello".into(),
+        }],
+    };
+    let both =
+        crate::TrackLyrics::from_stored(Some("Plain".into()), Some(timed_ms.clone())).unwrap();
+    assert_eq!(both.plain.as_deref(), Some("Plain"));
+    assert_eq!(both.timed, Some(timed_ms));
+
+    let timed_frames = crate::TimedLyrics {
+        unit: crate::LyricTimeUnit::MpegFrames,
+        cues: vec![crate::LyricCue {
+            timestamp: 42,
+            text: "Frame cue".into(),
+        }],
+    };
+    let frames_only =
+        crate::TrackLyrics::from_stored(Some("   ".into()), Some(timed_frames.clone())).unwrap();
+    assert_eq!(frames_only.plain, None);
+    assert_eq!(frames_only.timed, Some(timed_frames));
+}
+
+#[test]
+fn player_view_tracks_lyrics_and_remaining_count_across_track_changes() {
+    use lofty::TextEncoding;
+    use lofty::config::WriteOptions;
+    use lofty::id3::v2::{
+        BinaryFrame, Frame, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame, TimestampFormat,
+        UnsynchronizedTextFrame,
+    };
+    use lofty::prelude::{Accessor, TagExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/import-export/tests/fixtures");
+    let audio_dir = dir.path().join("music");
+    std::fs::create_dir_all(&audio_dir).unwrap();
+    let options = WriteOptions::default();
+
+    let insert_sylt = |tag: &mut Id3v2Tag, format: TimestampFormat, cues: Vec<(u32, String)>| {
+        let frame = SynchronizedTextFrame::new(
+            TextEncoding::UTF8,
+            *b"eng",
+            format,
+            SyncTextContentType::Lyrics,
+            None,
+            cues,
+        );
+        let bytes = frame.as_bytes(options).unwrap();
+        tag.insert(Frame::Binary(BinaryFrame::new(
+            frame.id().into_owned(),
+            bytes,
+        )));
+    };
+
+    // Track 1: WAV with both plain USLT and millisecond SYLT lyrics.
+    let track1_path = audio_dir.join("01_both.wav");
+    std::fs::copy(fixtures.join("sine.wav"), &track1_path).unwrap();
+    {
+        let mut tag = Id3v2Tag::default();
+        tag.set_artist("Artist A".into());
+        tag.set_title("01 Both".into());
+        tag.insert(Frame::UnsynchronizedText(UnsynchronizedTextFrame::new(
+            TextEncoding::UTF8,
+            *b"eng",
+            String::new(),
+            "Plain verse 1",
+        )));
+        insert_sylt(
+            &mut tag,
+            TimestampFormat::MS,
+            vec![(1_000, "Synced line 1".into())],
+        );
+        tag.save_to_path(&track1_path, options).unwrap();
+    }
+
+    // Track 2: FLAC with no lyrics.
+    let track2_path = audio_dir.join("02_none.flac");
+    std::fs::copy(fixtures.join("sine.flac"), &track2_path).unwrap();
+    {
+        let mut tagged = lofty::read_from_path(&track2_path).unwrap();
+        let tag = lofty::prelude::TaggedFileExt::primary_tag_mut(&mut tagged).unwrap();
+        tag.set_artist("Artist B".into());
+        tag.set_title("02 None".into());
+        tag.save_to_path(&track2_path, options).unwrap();
+    }
+
+    // Track 3: MP3 with MPEG-frame SYLT lyrics only.
+    let track3_path = audio_dir.join("03_frames.mp3");
+    std::fs::copy(fixtures.join("sine.mp3"), &track3_path).unwrap();
+    {
+        let mut tag = Id3v2Tag::default();
+        tag.set_artist("Artist C".into());
+        tag.set_title("03 Frames".into());
+        insert_sylt(
+            &mut tag,
+            TimestampFormat::MPEG,
+            vec![(12, "Frame line 1".into()), (48, "Frame line 2".into())],
+        );
+        tag.save_to_path(&track3_path, options).unwrap();
+    }
+
+    let players = Arc::new(SimPlayers::default());
+    let app = open_app(
+        TapeAppConfig::new("test-device", dir.path().join("tape.db")),
+        TapeAppServices {
+            player: players,
+            ..storage_services(dir.path(), Some(Arc::default()))
+        },
+    );
+    let view = app_with_library(&app);
+    import(&view, &audio_dir, |progress| progress.imported == 3);
+    view.commands
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
+        .unwrap();
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).len() == 3
+    });
+    let all = rows(&view);
+    assert_eq!(all.len(), 3);
+
+    // Play from Track 1 (Artist A -> Artist B -> Artist C in default track sort).
+    play(&view, &all[0]);
+
+    let p1 = wait_for(view.views.player.updates.clone(), |p| {
+        p.as_ref()
+            .is_some_and(|p| p.track_id.as_ref() == Some(&all[0].id))
+    })
+    .unwrap();
+    assert!(p1.has_lyrics());
+    let l1 = p1.lyrics.as_deref().unwrap();
+    assert_eq!(l1.plain.as_deref(), Some("Plain verse 1"));
+    assert_eq!(
+        l1.timed.as_ref().map(|t| (t.unit, t.cues.len())),
+        Some((crate::LyricTimeUnit::Milliseconds, 1))
+    );
+    let tl1 = wait_for(view.views.tracklist.updates.clone(), |t| {
+        t.total_count == 3 && t.head == Some(0)
+    });
+    assert_eq!(tl1.remaining_count(), 2);
+
+    // Skip to Track 2 (no lyrics): lyrics must clear immediately, remaining count drops to 1.
+    dispatch(
+        &view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::Skip),
+    );
+    let p2 = wait_for(view.views.player.updates.clone(), |p| {
+        p.as_ref()
+            .is_some_and(|p| p.track_id.as_ref() == Some(&all[1].id))
+    })
+    .unwrap();
+    assert!(!p2.has_lyrics());
+    assert_eq!(p2.lyrics, None);
+    let tl2 = wait_for(view.views.tracklist.updates.clone(), |t| {
+        t.total_count == 3 && t.head == Some(1)
+    });
+    assert_eq!(tl2.remaining_count(), 1);
+
+    // Skip to Track 3 (MPEG-frame timed lyrics only): remaining count drops to 0.
+    dispatch(
+        &view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::Skip),
+    );
+    let p3 = wait_for(view.views.player.updates.clone(), |p| {
+        p.as_ref()
+            .is_some_and(|p| p.track_id.as_ref() == Some(&all[2].id))
+    })
+    .unwrap();
+    assert!(p3.has_lyrics());
+    let l3 = p3.lyrics.as_deref().unwrap();
+    assert_eq!(l3.plain, None);
+    assert_eq!(
+        l3.timed.as_ref().map(|t| (t.unit, t.cues.len())),
+        Some((crate::LyricTimeUnit::MpegFrames, 2))
+    );
+    let tl3 = wait_for(view.views.tracklist.updates.clone(), |t| {
+        t.total_count == 3 && t.head == Some(2)
+    });
+    assert_eq!(tl3.remaining_count(), 0);
+}

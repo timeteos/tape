@@ -43,6 +43,7 @@ icons! {
     ListPlay => "list_play",
     LogOut => "log_out",
     MagnifyingGlass => "magnifying_glass",
+    MessageLines => "message_lines",
     MonitorSmartphone => "monitor_smartphone",
     OsAndroid => "os_android",
     OsApple => "os_apple",
