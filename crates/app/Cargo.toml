@@ -35,6 +35,10 @@ tokio.workspace = true
 unicode-normalization.workspace = true
 uuid.workspace = true
 
+# Lowering the priority of the measuring threads (`files::loudness`).
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc.workspace = true
+
 # Watching the app's files for deletions (`files::watch`): desktop only.
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 notify.workspace = true

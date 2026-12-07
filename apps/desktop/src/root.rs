@@ -280,6 +280,9 @@ pub(crate) enum ImportState {
         playlists: usize,
         tag_images: usize,
         problems: usize,
+        /// Audio files that will not be imported, by format: its name and
+        /// how many, the most first.
+        unsupported: Vec<(&'static str, usize)>,
     },
     /// The import runs, or has ended: the modal shows its progress, then
     /// what came of it. Closing the modal does not stop it.

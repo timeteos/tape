@@ -3,14 +3,7 @@ use std::path::Path;
 
 #[test]
 fn probes_extensionless_audio() {
-    for name in [
-        "sine.mp3",
-        "sine.flac",
-        "sine.wav",
-        "sine.m4a",
-        "sine.ogg",
-        "sine.opus",
-    ] {
+    for name in ["sine.mp3", "sine.flac", "sine.wav", "sine.m4a"] {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(name);

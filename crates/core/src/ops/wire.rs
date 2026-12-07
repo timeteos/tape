@@ -23,7 +23,7 @@ use super::operation::{
     TrackValue,
 };
 use super::position::MAX_POSITION_BYTES;
-use crate::{AlbumId, ArtistId};
+use crate::{AlbumId, ArtistId, Loudness};
 
 /// Size of the fields every operation starts with.
 pub const HEADER_SIZE: usize = 21;
@@ -197,6 +197,7 @@ fn field_tag(field: TrackField) -> u8 {
         TrackField::Cover => 7,
         TrackField::ArtistSortName => 8,
         TrackField::AlbumArtistSortName => 9,
+        TrackField::Loudness => 10,
     }
 }
 
@@ -240,6 +241,10 @@ impl Encoder {
 
     pub fn u8(&mut self, value: u8) {
         self.bytes.push(value);
+    }
+
+    pub fn i16(&mut self, value: i16) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
     }
 
     pub fn u32(&mut self, value: u32) {
@@ -372,6 +377,7 @@ impl Encoder {
                         self.bytes.extend_from_slice(&blob.0);
                         self.u64(*size);
                     }
+                    TrackValue::Loudness(loudness) => self.i16(loudness.hundredths()),
                 }
             }
             OperationKind::ClearTrackField { track, field } => {
@@ -519,6 +525,10 @@ impl<'a> Decoder<'a> {
 
     pub fn u8(&mut self) -> Result<u8, DecodeError> {
         Ok(self.take::<1>()?[0])
+    }
+
+    pub fn i16(&mut self) -> Result<i16, DecodeError> {
+        Ok(i16::from_le_bytes(self.take()?))
     }
 
     pub fn u32(&mut self) -> Result<u32, DecodeError> {
@@ -680,6 +690,9 @@ impl<'a> Decoder<'a> {
                         blob: self.blob()?,
                         size: self.u64()?,
                     },
+                    TrackField::Loudness => {
+                        TrackValue::Loudness(Loudness::from_hundredths(self.i16()?))
+                    }
                 };
                 OperationKind::SetTrackField { track, value }
             }

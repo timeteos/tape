@@ -1,13 +1,59 @@
+//! How far something is: rings and spinners, bars with what they count, and
+//! the share they draw.
+
 use std::f32::consts::PI;
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt, Bounds, ElementId, PathBuilder, Pixels, Point, Rgba, Window, canvas,
-    div, point, px,
+    Animation, AnimationExt, Bounds, Div, ElementId, PathBuilder, Pixels, Point, Rgba, Window,
+    canvas, div, point, px, relative,
 };
 
+use crate::components::ui::{h_flex, mono};
+use crate::theme::theme;
+
 const STROKE: f32 = 1.6;
+
+/// The share done, 0 to 1; 0 when there is nothing to do.
+pub(crate) fn fraction(done: u64, total: u64) -> f32 {
+    if total == 0 {
+        0.0
+    } else {
+        (done as f64 / total as f64).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// A bar of `height` pixels filled to `share` (0 to 1) in `color`.
+pub(crate) fn progress_bar(height: f32, share: f32, color: Rgba) -> Div {
+    div()
+        .w_full()
+        .h(px(height))
+        .rounded_sm()
+        .bg(theme().divider)
+        .child(div().h_full().rounded_sm().bg(color).w(relative(share)))
+}
+
+/// What a bar counts, and how far it is: "Covers   12 of 40".
+pub(crate) fn progress_count(
+    label: &'static str,
+    label_color: Rgba,
+    done: usize,
+    total: usize,
+) -> Div {
+    let t = theme();
+    h_flex()
+        .justify_between()
+        .gap_2()
+        .child(div().text_color(label_color).child(label))
+        .child(
+            mono(h_flex())
+                .gap_1()
+                .text_xs()
+                .child(div().text_color(t.text_primary).child(done.to_string()))
+                .child(div().text_color(t.text_faint).child(format!("of {total}"))),
+        )
+}
 
 /// A ring of `size` pixels for a download: the arc of `fraction` (0 to 1)
 /// clockwise from the top over a faint full circle, or, for `None`, a

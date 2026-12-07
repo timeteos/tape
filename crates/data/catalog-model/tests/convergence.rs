@@ -49,6 +49,9 @@ fn check_seed(seed: u64) -> BTreeMap<&'static str, usize> {
             "seed {seed}: replay {round} in another causal order disagrees on the reported files"
         );
     }
+    // Loudness sets and clears are among the field operations: counted apart.
+    let loudness = log.iter().filter(|op| op.kind.is_loudness()).count();
+    sim.written.insert("Loudness", loudness);
     sim.written
 }
 
@@ -87,6 +90,7 @@ fn every_device_converges_on_random_histories() {
         "InitializeDiscoverySecret",
         "AcquiredFile",
         "ReleasedFile",
+        "Loudness",
     ] {
         assert!(
             totals.get(kind).copied().unwrap_or(0) > 50,

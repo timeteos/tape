@@ -431,6 +431,7 @@ fn op_id(track_id: &TrackId) -> Result<ops::TrackId, AppError> {
 async fn ensure_here(state: &AppState, track: ops::TrackId) -> Result<(), AppError> {
     let tracks = LibraryTracks {
         library: state.library.clone(),
+        settings: state.device.settings.clone(),
     };
     match tracks.item(track).await {
         Some(_) => Ok(()),
@@ -466,7 +467,7 @@ pub(crate) async fn publish_loop(
     mut states: watch::Receiver<PlaybackState>,
     importer: Option<Arc<dyn Importer>>,
 ) {
-    let mut operations = state.library.catalog.subscribe_operations();
+    let mut commits = state.library.catalog.subscribe_commits();
     let mut files = state.device.row_changes.subscribe();
     let mut pages = state.tracklist_page.subscribe();
     let mut cached: Option<CachedTrack> = None;
@@ -523,25 +524,45 @@ pub(crate) async fn publish_loop(
                     _ => {}
                 }
             }
-            event = operations.recv() => {
-                match event {
-                    Ok(event) if matches!(event.operation.kind,
-                        ops::OperationKind::SetTrackField { .. } |
-                        ops::OperationKind::ClearTrackField { .. } |
-                        ops::OperationKind::DeleteTrack { .. }) => {
+            event = commits.recv() => {
+                // The commits queued meanwhile are one reload, not many.
+                let mut event = event;
+                loop {
+                    match &event {
+                        Ok(commit) if commit.operations.iter().any(changes_a_track) => {
                             cached = None;
                             version = u64::MAX;
                         }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        cached = None;
-                        version = u64::MAX;
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            cached = None;
+                            version = u64::MAX;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                        _ => {}
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                    _ => {}
+                    match commits.try_recv() {
+                        Ok(next) => event = Ok(next),
+                        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(n)) => {
+                            event = Err(tokio::sync::broadcast::error::RecvError::Lagged(n));
+                        }
+                        Err(tokio::sync::broadcast::error::TryRecvError::Closed) => return,
+                        Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+                    }
                 }
             }
         }
     }
+}
+
+/// Whether `operation` changes what the player and tracklist show of a
+/// track. Not its loudness: the gain follows at the next window (ADR 0007).
+fn changes_a_track(operation: &ops::Operation) -> bool {
+    matches!(
+        operation.kind,
+        ops::OperationKind::SetTrackField { .. }
+            | ops::OperationKind::ClearTrackField { .. }
+            | ops::OperationKind::DeleteTrack { .. }
+    ) && !operation.kind.is_loudness()
 }
 
 async fn player_view_model(

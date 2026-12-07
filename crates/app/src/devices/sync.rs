@@ -19,7 +19,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
-use tape_catalog::{CatalogOperationEvent, Device};
+use tape_catalog::{CatalogCommit, Device};
 use tape_core::ops::{DeviceId, DeviceKey, DiscoverySecret};
 use tape_network::NetworkError;
 use tape_network::PeerId;
@@ -306,7 +306,7 @@ async fn run_sync_loop(
 ) {
     let library = &state.library;
     let own = library.device_id();
-    let mut events = library.catalog.subscribe_operations();
+    let mut events = library.catalog.subscribe_commits();
     // Not after a round a failed download started: it would ask again, at
     // once, for what just failed.
     let mut covers_due = true;
@@ -352,8 +352,17 @@ async fn run_sync_loop(
                 return;
             };
             tokio::time::sleep(CHANGE_DELAY).await;
-            while let Ok(event) = events.try_recv() {
-                change.add(&event, own);
+            loop {
+                match events.try_recv() {
+                    Ok(event) => change.add(&event, own),
+                    // Operations were missed: any of them may have been any.
+                    Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                        change.local = true;
+                        change.remote = true;
+                        change.covers = true;
+                    }
+                    Err(_) => break,
+                }
             }
             if change.remote {
                 if library
@@ -533,13 +542,33 @@ struct Change {
 }
 
 impl Change {
-    fn add(&mut self, event: &CatalogOperationEvent, own: tape_core::ops::DeviceId) {
-        if event.operation.author() == own {
+    /// The loudness changes no view and can wait for the next round: it
+    /// neither sends nor shows anything early (ADR 0007). Nor does an
+    /// `Observed`, which only comes before the operation that matters.
+    fn add(&mut self, commit: &CatalogCommit, own: tape_core::ops::DeviceId) {
+        for operation in commit.operations.iter() {
+            let bookkeeping = operation.kind.is_loudness()
+                || matches!(
+                    operation.kind,
+                    tape_core::ops::OperationKind::Observed { .. }
+                );
+            if !bookkeeping {
+                self.add_operation(operation, own);
+            }
+        }
+    }
+
+    fn add_operation(
+        &mut self,
+        operation: &tape_core::ops::Operation,
+        own: tape_core::ops::DeviceId,
+    ) {
+        if operation.author() == own {
             self.local = true;
         } else {
             self.remote = true;
             self.covers |= matches!(
-                event.operation.kind,
+                operation.kind,
                 tape_core::ops::OperationKind::RegisterTrack(tape_core::ops::NewTrack {
                     cover: Some(_),
                     ..
@@ -571,10 +600,10 @@ async fn next_found(found: &mut Option<broadcast::Receiver<PeerId>>) {
     }
 }
 
-/// Wait for the next operation appended to the catalog. `None` when the
-/// catalog is gone.
+/// Wait for the next commit to the catalog. `None` when the catalog is
+/// gone.
 async fn next_change(
-    events: &mut broadcast::Receiver<CatalogOperationEvent>,
+    events: &mut broadcast::Receiver<CatalogCommit>,
     own: tape_core::ops::DeviceId,
 ) -> Option<Change> {
     let mut change = Change::default();

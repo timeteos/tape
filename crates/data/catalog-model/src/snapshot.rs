@@ -4,6 +4,8 @@ use tape_core::ops::{
     BlobId, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret, OpId, TagId, TrackId,
 };
 
+use tape_core::Loudness;
+
 use crate::library::{Library, Play};
 
 /// The replicated content of a library, as views would show it. Two devices
@@ -47,6 +49,7 @@ pub struct TrackView {
     pub disc_number: Option<u32>,
     pub year: Option<u32>,
     pub cover: Option<(BlobId, u64)>,
+    pub loudness: Option<Loudness>,
     pub tags: BTreeSet<TagId>,
 }
 
@@ -96,6 +99,7 @@ pub(crate) fn build(library: &Library) -> Snapshot {
                 disc_number: track.disc_number.value,
                 year: track.year.value,
                 cover: track.cover.value,
+                loudness: track.loudness.as_ref().and_then(|loudness| loudness.value),
                 tags: BTreeSet::new(),
             };
             (*id, view)

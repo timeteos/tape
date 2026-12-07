@@ -290,6 +290,7 @@ fn window(path: std::path::PathBuf) -> Window {
             album: None,
             cover: None,
             duration_ms: Some(4000),
+            gain: 1.0,
         }],
         current: 0,
         if_playing: None,

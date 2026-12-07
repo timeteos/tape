@@ -27,7 +27,7 @@ final class TapePlayerTests: XCTestCase {
       data.append(contentsOf: "data".utf8); word(count); data.append(Data(count: Int(count)))
     } else { data = Data("broken audio".utf8) }
     try data.write(to: url)
-    return WindowItem(id: id, path: url.path, title: "Track \(id)", artist: "Tape", album: nil, cover: nil, durationMs: UInt64(seconds * 1000))
+    return WindowItem(id: id, path: url.path, title: "Track \(id)", artist: "Tape", album: nil, cover: nil, durationMs: UInt64(seconds * 1000), gain: 1)
   }
   private func window(_ items: [WindowItem], seq: UInt64 = 1, generation: UInt64 = 1, condition: UInt64? = nil, current: UInt64 = 0) {
     engine.setWindow(PlayerWindow(seq: seq, generation: generation, ifPlaying: condition, current: current, items: items))

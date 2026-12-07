@@ -40,7 +40,7 @@ class TapePlayerTest {
     private fun window(seq: Int, ids: List<Pair<Int, File>>, current: Int = 0, condition: Int? = null): PlayerWindow =
         PlayerWindow(seq.toULong(), 7uL, condition?.toULong(), current.toULong(),
             ids.map { (id, file) -> WindowItem(id.toULong(), file.absolutePath,
-                "Track $id", "Tape", "Tests", null, 1000uL) })
+                "Track $id", "Tape", "Tests", null, 1000uL, 1f) })
     private fun await(kind: Int, id: Long, timeout: Long = 12): NativePlayerEvent {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeout)
         while (true) {

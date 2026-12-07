@@ -3,7 +3,7 @@ use std::fmt;
 
 use super::clock::{Clock, Timestamp, Version};
 use super::ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
-use crate::{AlbumId, ArtistId};
+use crate::{AlbumId, ArtistId, Loudness};
 
 /// A device's operating system. These codes are shared by the log and catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +107,9 @@ impl Operation {
                     if text.trim().is_empty() =>
                 {
                     return Err(InvalidOperation::EmptyRequiredText);
+                }
+                TrackValue::Loudness(loudness) if !loudness.is_plausible() => {
+                    return Err(InvalidOperation::ImplausibleLoudness(loudness.hundredths()));
                 }
                 _ => {}
             },
@@ -423,10 +426,13 @@ pub enum TrackField {
     Year,
     /// The cover art: an image blob and its size, one version for both.
     Cover,
+    /// The integrated loudness, measured by the app, never edited by a user
+    /// (ADR 0007). Set: the loudness. Cleared: measured, and there is none.
+    Loudness,
 }
 
 impl TrackField {
-    pub const ALL: [TrackField; 10] = [
+    pub const ALL: [TrackField; 11] = [
         TrackField::Title,
         TrackField::Artist,
         TrackField::Album,
@@ -437,6 +443,7 @@ impl TrackField {
         TrackField::Cover,
         TrackField::ArtistSortName,
         TrackField::AlbumArtistSortName,
+        TrackField::Loudness,
     ];
 
     /// Title and artist cannot be empty.
@@ -458,6 +465,7 @@ pub enum TrackValue {
     DiscNumber(u32),
     Year(u32),
     Cover { blob: BlobId, size: u64 },
+    Loudness(Loudness),
 }
 
 impl TrackValue {
@@ -473,7 +481,25 @@ impl TrackValue {
             TrackValue::DiscNumber(_) => TrackField::DiscNumber,
             TrackValue::Year(_) => TrackField::Year,
             TrackValue::Cover { .. } => TrackField::Cover,
+            TrackValue::Loudness(_) => TrackField::Loudness,
         }
+    }
+}
+
+impl OperationKind {
+    /// A set or clear of a track's loudness: the app's measure, which changes
+    /// nothing a view shows, so nothing is refreshed for it.
+    pub fn is_loudness(&self) -> bool {
+        matches!(
+            self,
+            OperationKind::SetTrackField {
+                value: TrackValue::Loudness(_),
+                ..
+            } | OperationKind::ClearTrackField {
+                field: TrackField::Loudness,
+                ..
+            }
+        )
     }
 }
 
@@ -489,6 +515,8 @@ pub enum InvalidOperation {
     BadDeviceKey,
     DescribeOtherDevice,
     NotClearable(TrackField),
+    /// A loudness (hundredths of LUFS) outside [`Loudness::is_plausible`].
+    ImplausibleLoudness(i16),
     EmptyPlay,
     TextTooLong(usize),
     BrowsingIdTooLong(usize),
@@ -511,6 +539,12 @@ impl fmt::Display for InvalidOperation {
             Self::DescribeOtherDevice => f.write_str("a device can only describe itself"),
             Self::BadDeviceKey => f.write_str("not a compressed P-256 public key"),
             Self::NotClearable(field) => write!(f, "{field:?} cannot be cleared"),
+            Self::ImplausibleLoudness(hundredths) => {
+                write!(
+                    f,
+                    "a loudness of {hundredths} hundredths of LUFS is not real audio"
+                )
+            }
             Self::EmptyPlay => f.write_str("a play must record a listen or listening seconds"),
             Self::TextTooLong(len) => write!(f, "text of {len} bytes exceeds {MAX_TEXT_BYTES}"),
             Self::BrowsingIdTooLong(len) => write!(

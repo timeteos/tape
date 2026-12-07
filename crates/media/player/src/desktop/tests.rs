@@ -14,6 +14,7 @@ fn item(id: u64) -> Item {
         album: None,
         cover: None,
         duration_ms: Some(1000),
+        gain: 1.0,
     }
 }
 fn idle() -> watch::Receiver<Vec<Speaker>> {

@@ -12,7 +12,6 @@ use tape_core::import::ImportError;
 mod flac;
 mod mp3;
 mod mp4;
-pub(crate) mod ogg;
 mod wav;
 
 #[cfg(test)]
@@ -24,8 +23,6 @@ pub enum Format {
     Flac,
     Mp3,
     Mp4,
-    Vorbis,
-    Opus,
     Wav,
 }
 
@@ -36,8 +33,6 @@ impl Format {
             Self::Flac => "flac",
             Self::Mp3 => "mp3",
             Self::Mp4 => "m4a",
-            Self::Vorbis => "ogg",
-            Self::Opus => "opus",
             Self::Wav => "wav",
         }
     }
@@ -59,7 +54,7 @@ pub fn normalize<R: Read + Seek>(
         return Ok(Format::Flac);
     }
     if head.starts_with(b"OggS") {
-        return ogg::normalize(input, start, len, out);
+        return Err(ImportError::Unsupported("Ogg".to_owned()));
     }
     if head.len() == 12 && head.starts_with(b"RIFF") && &head[8..12] == b"WAVE" {
         wav::normalize(input, start, len, out)?;

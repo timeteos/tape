@@ -47,7 +47,7 @@ pub use tape_tracklist::{Repeat, Source, SourceBuilder, Tracklist};
 /// A track to play: a file of this device, present. It says everything the
 /// player needs, without asking back (the title and the rest are for the
 /// lock screen).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     /// This entry of the window. Unique for the life of the [`Playback`]:
     /// two occurrences of a track (a list holding it twice, the copies
@@ -62,6 +62,9 @@ pub struct Item {
     pub album: Option<String>,
     pub cover: Option<PathBuf>,
     pub duration_ms: Option<u64>,
+    /// Linear factor the player applies to this item (volume normalization,
+    /// ADR 0007): 1.0 leaves the audio unchanged, and it is never above 1.0.
+    pub gain: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

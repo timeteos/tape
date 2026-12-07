@@ -8,27 +8,59 @@ use std::time::SystemTime;
 use tape_core::import::{ImportError, Source};
 use walkdir::WalkDir;
 
-/// Extensions of files that may be audio. The copy tells the format by the
-/// content; formats it does not handle are listed anyway, so the user is
-/// told they were not imported rather than not see them.
-const AUDIO: &[&str] = &[
-    "aac", "aif", "aiff", "ape", "flac", "m4a", "m4b", "mka", "mp3", "mp4", "oga", "ogg", "opus",
-    "wav", "webm", "wma", "wv",
+/// Extensions of the audio files the copy may be made of; it tells the
+/// format by the content.
+const AUDIO: &[&str] = &["flac", "m4a", "m4b", "mp3", "mp4", "wav"];
+
+/// Extensions of audio formats the copy cannot be made of, and their names:
+/// such files are listed apart, so that the user is told they are not
+/// imported rather than not see them.
+const UNSUPPORTED: &[(&str, &str)] = &[
+    ("aac", "Raw AAC (.aac)"),
+    ("aif", "AIFF"),
+    ("aiff", "AIFF"),
+    ("ape", "Monkey's Audio"),
+    ("mka", "Matroska audio"),
+    ("oga", "Ogg"),
+    ("ogg", "Ogg"),
+    ("opus", "Opus"),
+    ("webm", "WebM"),
+    ("wma", "WMA"),
+    ("wv", "WavPack"),
 ];
+
+/// The name of the format of `path` if its extension says it cannot be
+/// imported.
+pub(crate) fn unsupported_format(path: &Path) -> Option<&'static str> {
+    let extension = extension(path)?;
+    UNSUPPORTED
+        .iter()
+        .find(|(unsupported, _)| *unsupported == extension)
+        .map(|(_, name)| *name)
+}
+
+/// What [`list`] found.
+pub(crate) struct Listing {
+    pub(crate) sources: Vec<Source>,
+    /// Audio files of a format that cannot be imported, with its name.
+    pub(crate) unsupported: Vec<(PathBuf, &'static str)>,
+}
 
 /// Names of a folder's cover, best first.
 const COVER_NAMES: &[&str] = &["cover", "folder", "front", "album", "artwork"];
 const COVER_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif"];
 
 /// The files under `root` (or `root` itself, if it is a file) that may be
-/// audio, sorted by path. Links are followed (a loop is skipped), folders
-/// that cannot be read are skipped.
-pub fn list(root: &Path) -> Result<Vec<Source>, ImportError> {
+/// audio, and those of an audio format that cannot be imported, each sorted
+/// by path. Links are followed (a loop is skipped), folders that cannot be
+/// read are skipped.
+pub(crate) fn list(root: &Path) -> Result<Listing, ImportError> {
     let root = root
         .canonicalize()
         .map_err(|error| ImportError::Failed(format!("cannot open {}: {error}", root.display())))?;
 
     let mut audio = Vec::new();
+    let mut unsupported = Vec::new();
     // For each folder, its cover and that cover's rank.
     let mut covers: HashMap<PathBuf, (usize, PathBuf)> = HashMap::new();
     for entry in WalkDir::new(&root).follow_links(true).sort_by_file_name() {
@@ -45,6 +77,8 @@ pub fn list(root: &Path) -> Result<Vec<Source>, ImportError> {
                 continue;
             };
             audio.push((path.to_owned(), metadata.len(), metadata.modified().ok()));
+        } else if let Some(format) = unsupported_format(path) {
+            unsupported.push((path.to_owned(), format));
         } else if let Some(rank) = cover_rank(path, &extension)
             && let Some(folder) = path.parent()
         {
@@ -76,7 +110,11 @@ pub fn list(root: &Path) -> Result<Vec<Source>, ImportError> {
         })
         .collect();
     sources.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(sources)
+    unsupported.sort();
+    Ok(Listing {
+        sources,
+        unsupported,
+    })
 }
 
 fn extension(path: &Path) -> Option<String> {

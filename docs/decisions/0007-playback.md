@@ -10,7 +10,7 @@
   Native confirmation UI
   has not been validated on devices.
 - Date: 2026-11-04
-- Revised: 2026-11-26
+- Revised: 2026-12-06 (volume normalization)
 
 ## Context
 
@@ -467,9 +467,8 @@ is specified with the operations that record it
 | Linux, Windows, macOS | ours: symphonia decodes, cpal plays; one thread decodes ahead into a ring buffer, the next item is opened and its decoder ready before the current one ends, so tracks follow without a gap | the desktop app's media controls: MPRIS on Linux, Now Playing and remote commands (`MPNowPlayingInfoCenter`, `MPRemoteCommandCenter`) on macOS, from the player and queue views; Windows is planned |
 | Tests | simulated: items "play" in a virtual time the test advances, events in order, deterministic | |
 
-The desktop player plays FLAC, MP3, AAC and ALAC (in MP4) and WAV. Ogg
-(Vorbis, Opus) is not a goal on desktop; Apple's players do not read it
-either.
+The desktop player plays FLAC, MP3, AAC and ALAC (in MP4) and WAV. The
+import refuses Ogg and Opus ([0006](0006-importing-files.md)).
 
 **Output device.** The desktop player plays to this computer's default output
 or, when speakers are selected, to every selected AirPlay speaker together,
@@ -545,6 +544,74 @@ background starts are not handled. An exception or explicit release from Rust
 releases the engine and closes its event channel; the app can create a new
 player after an exception. Kotlin callbacks only send channel events.
 
+### 6. Volume normalization
+
+Albums mastered loud and quiet play at about the same loudness. The device
+setting `volume_normalization` ([0013](0013-device-settings.md)) is on by default.
+
+**The loudness is a field of the track.** `Loudness` is the integrated loudness
+(EBU R128 / ITU BS.1770) in hundredths of LUFS, an `i16`, from −70 to +10 LUFS:
+outside it is not a loudness (below −70 is the absolute gate, silence; above +10
+is not real audio). It is the track field `Loudness`
+([0001](0001-operation-log-and-replication.md)): replicated like the others, last
+writer wins, and `None` ("measured, and there is none") is a clear, so nothing
+measures it again. A track whose `loudness_v` is empty is not measured yet; a
+measure only fills those, so it never overwrites another device's. It is the
+app's, never a user's: the metadata editor refuses it, and Library care, lookup,
+export tags and search ignore it. Replication and the views take no notice of
+it: the catalog announces each commit with its operations, and the sync and the
+player skip the loudness ones, so they wake no early sync and refresh nothing.
+Two sources:
+
+- **Tags, at import.** `prepare` ([0006](0006-importing-files.md)) never decodes.
+  It reads the source's ReplayGain track gain (loudness = −18 − gain), and the
+  import writes the field with the track, in the same transaction. Without a
+  tag, it writes nothing.
+- **Measuring, on the desktop.** A background task of the library session, only
+  on a device with an importer (the phone has none and receives the field by
+  sync), decodes the files of this device whose track is not measured yet and
+  feeds `ebur128` (symphonia decoding, planar samples). A pass runs when the
+  library opens and after each import ends. It goes through the tracks by
+  batches of 64 keyed by track id, on `max(1, cores / 4)` dedicated threads at
+  the lowest priority (nice 19 on Linux, the background quality of service on
+  macOS, nothing elsewhere), and writes each batch. A file that cannot be opened
+  or read, or whose track is gone, is skipped until the next pass; one that
+  cannot be decoded, or is silent, is measured "none". The desktop shows
+  "Measuring volume — N of M" under its import's button, apart from the
+  downloads, while a pass runs. Tracks pick
+  up their gain as the fields arrive (at the next window).
+
+**Album gain, attenuation only.** `LibraryTracks::item` asks the catalog
+(`playback_loudness`) for the loudness of the track's album: the
+duration-weighted power average of its measured tracks, downloaded or not,
+
+    L_album = 10·log10( Σ dᵢ·10^(Lᵢ/10) / Σ dᵢ )
+
+A track without an album (or with a blank one, which the catalog groups by
+artist, not as an album) uses its own loudness; an unmeasured track in an
+album with measured ones uses the album's. The gain is
+`min(0, −18 − L_album)` dB, as the linear factor `Item.gain` (`Loudness::gain`;
+reference −18 LUFS). Without a loudness, or with the setting off, it is 1.0.
+It never boosts: no clipping to manage, and every platform can attenuate. One
+gain for the whole album keeps its dynamics between tracks, and means
+consecutive tracks of an album share a gain.
+
+**Applying it.** The desktop engine multiplies each item's samples by its
+gain as it hands them out: sample-accurate at track boundaries, and for the
+local output and AirPlay alike. Android and iOS cannot scale one item of a
+queue, so the player's volume (`ExoPlayer.volume`, `AVPlayer.volume`) is set
+to the current item's gain when the current item changes. Inside an album that
+changes nothing, so the instant being a little late is not heard; between
+albums with different gains it is a short step.
+
+**When it changes.** Gains are read each time a window is built, for every
+item in it: at each refill (the next track starts, the tracklist is edited),
+and when the setting is toggled, which asks `Playback::refresh_items` for a
+refill. Every player takes the new gains of the items it keeps: the toggle is
+heard at once (on the desktop, after the half second already queued). A
+measure that arrives from the measuring task or a sync applies at the next
+refill.
+
 ## Alternatives considered
 
 - **An in-memory tracklist with a database-backed main source only.** This
@@ -570,8 +637,6 @@ player after an exception. Kotlin callbacks only send channel events.
 
 ## Open questions
 
-- **Ogg at import**: the desktop and Apple players do not play it; only
-  Android does. Import keeps accepting it, or refuses it?
 - **Restart playback policy**: the logical tracklist must survive and be
   restored stopped. Whether and how often to save
   the seek offset, and media-button receivers / `onPlaybackResumption` remain

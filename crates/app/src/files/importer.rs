@@ -35,4 +35,9 @@ pub trait Importer: Send + Sync {
     /// Reads `source` without changing it, and writes its normalized copy,
     /// and its cover if any, into `scratch`.
     fn prepare(&self, source: &Source, scratch: &Path) -> Result<Prepared, ImportError>;
+
+    /// The loudness of the audio file at `path`: `Ok(None)` if it has none
+    /// (not decodable, silent), `Err` if the file could not be read (no
+    /// verdict). Blocking, and slow: a whole decode.
+    fn measure_loudness(&self, path: &Path) -> std::io::Result<Option<tape_core::Loudness>>;
 }

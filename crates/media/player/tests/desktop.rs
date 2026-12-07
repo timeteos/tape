@@ -19,6 +19,7 @@ fn item(n: u32, file: &str) -> Item {
         album: None,
         cover: None,
         duration_ms: Some(1000),
+        gain: 1.0,
     }
 }
 fn set_window(engine: &mut Engine, window: Window) {
@@ -250,8 +251,7 @@ fn failures_and_repeat() {
             generation: 1,
             items: vec![
                 item(1, "missing.flac"),
-                // Opus: symphonia has no decoder for it, whatever features the
-                // workspace turns on (Vorbis may decode).
+                // Opus: symphonia has no decoder for it.
                 item(2, "sine.opus"),
                 item(4, "sine.opus"),
                 repeated.clone(),

@@ -31,7 +31,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 32;
+pub const CATALOG_SCHEMA_VERSION: i64 = 34;
 
 #[derive(toasty::Model)]
 #[table = "schema_meta"]
@@ -84,6 +84,11 @@ pub(crate) struct Track {
     pub(crate) blob_id: String,
     pub(crate) size: i64,
     pub(crate) duration_seconds: i64,
+    // Integrated loudness in hundredths of LUFS (NULL: there is none), with
+    // its version. An empty version, lower than any other: not measured yet
+    // (ADR 0007).
+    pub(crate) loudness: Option<i64>,
+    pub(crate) loudness_v: Vec<u8>,
     pub(crate) listens: i64,
     pub(crate) title: String,
     pub(crate) title_v: Vec<u8>,
@@ -310,6 +315,8 @@ CREATE INDEX idx_tracks_default_sort ON tracks(
     artist_sort, album_year, album COLLATE NOCASE, album_id, disc_number, track_number, id
 );
 CREATE INDEX idx_tracks_listens ON tracks(listens, id);
+CREATE INDEX idx_tracks_unmeasured ON tracks(id)
+    WHERE availability = 'local' AND loudness_v = X'';
 
 "#;
 
@@ -452,7 +459,8 @@ pub(crate) async fn begin_bulk(connection: &Connection) -> Result<(), CatalogErr
          DROP INDEX idx_tracks_album;
          DROP INDEX idx_tracks_album_cover;
          DROP INDEX idx_tracks_default_sort;
-         DROP INDEX idx_tracks_listens;",
+         DROP INDEX idx_tracks_listens;
+         DROP INDEX idx_tracks_unmeasured;",
         )
         .await?;
     Ok(())

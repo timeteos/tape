@@ -363,6 +363,13 @@ pub fn native_set_rail_side(side: String) -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
+pub fn native_set_volume_normalization(on: bool) -> MobileBridgeResult<()> {
+    run_catching("nativeSetVolumeNormalization", || {
+        with_bridge(|bridge| bridge.set_volume_normalization(on))
+    })
+}
+
+#[uniffi::export]
 pub fn native_set_auto_download_margin(bytes: f64) -> MobileBridgeResult<()> {
     run_catching("nativeSetAutoDownloadMargin", || {
         const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;

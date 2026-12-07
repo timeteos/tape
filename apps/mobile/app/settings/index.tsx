@@ -130,6 +130,15 @@ export default function Settings() {
               </StackedRow>
             </Section>
 
+            <Section title="Playback">
+              <SwitchRow
+                label="Normalize volume"
+                detail="Plays loud albums quieter, so every album sounds about as loud."
+                value={app.volumeNormalization}
+                onChange={(on) => void run(() => tapeMobileClient.setVolumeNormalization(on))}
+              />
+            </Section>
+
             <Section
               title="Downloads"
               footer={stopped != null ? (

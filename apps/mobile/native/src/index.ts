@@ -267,6 +267,9 @@ export async function setTheme(theme: "system" | "light" | "dark"): Promise<void
 export async function setRailSide(side: RailSideDto): Promise<void> {
   await TapeMobileBridgeModule.setRailSide(side);
 }
+export async function setVolumeNormalization(on: boolean): Promise<void> {
+  await TapeMobileBridgeModule.setVolumeNormalization(on);
+}
 /** Set the free-space margin in whole bytes. */
 export async function setAutoDownloadMargin(bytes: number): Promise<void> {
   await TapeMobileBridgeModule.setAutoDownloadMargin(bytes);

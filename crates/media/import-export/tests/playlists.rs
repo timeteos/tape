@@ -90,3 +90,26 @@ fn standalone_playlist_adds_only_referenced_audio_with_the_parent_cover() {
             .all(|source| source.path.file_name().unwrap() != "unreferenced.mp3")
     );
 }
+
+#[test]
+fn a_playlist_entry_of_an_unsupported_format_is_told_once_with_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("one.mp3"), b"audio").unwrap();
+    fs::write(dir.path().join("two.opus"), b"audio").unwrap();
+    fs::write(
+        dir.path().join("List.m3u8"),
+        "one.mp3\ntwo.opus\nmissing.wma\n",
+    )
+    .unwrap();
+    // The folder, whose listing finds two.opus too.
+    let plan = scan(dir.path()).unwrap();
+    let two = dir.path().join("two.opus").canonicalize().unwrap();
+    assert_eq!(plan.unsupported, [(two.clone(), "Opus")]);
+    assert_eq!(plan.playlists[0].tracks.len(), 1);
+    // A missing file stays a problem of the playlist.
+    assert_eq!(plan.problems.len(), 1);
+    assert!(plan.problems[0].1.starts_with("missing.wma"));
+    // The playlist alone: its entry is found through it.
+    let plan = scan(&dir.path().join("List.m3u8")).unwrap();
+    assert_eq!(plan.unsupported, [(two, "Opus")]);
+}

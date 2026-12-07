@@ -272,6 +272,8 @@ impl Track {
                 .cover_art
                 .zip(self.cover_art_size_bytes)
                 .map(|(blob, size)| V::Cover { blob, size }),
+            // App-only: not carried by `Track`, never edited.
+            F::Loudness => None,
         }
     }
 }

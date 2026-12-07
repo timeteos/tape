@@ -8,7 +8,7 @@ use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::prelude::{Accessor, TagExt};
 use lofty::tag::{Tag, TagType};
 use tape_core::import::{ImportError, Source};
-use tape_import_export::{prepare, scan};
+use tape_import_export::{measure, prepare, scan};
 
 const JPEG: &[u8] = &[0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4];
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 9, 9];
@@ -51,23 +51,25 @@ fn list_finds_audio_files_sorted_with_the_cover_of_their_folder() {
     fs::write(album.join("cover.jpg"), JPEG).unwrap();
     fs::write(album.join("scan.jpg"), JPEG).unwrap();
     fs::write(disc.join("01.wma"), b"").unwrap();
+    fs::write(album.join("03.ogg"), b"").unwrap();
 
-    let sources = scan(root.path()).unwrap().sources;
+    let plan = scan(root.path()).unwrap();
+    let sources = plan.sources;
 
     let album = album.canonicalize().unwrap();
     let paths: Vec<_> = sources.iter().map(|source| source.path.clone()).collect();
-    assert_eq!(
-        paths,
-        [
-            album.join("01.MP3"),
-            album.join("02.flac"),
-            album.join("CD2/01.wma")
-        ]
-    );
+    assert_eq!(paths, [album.join("01.MP3"), album.join("02.flac")]);
     assert_eq!(sources[0].folder_cover, Some(album.join("cover.jpg")));
     assert_eq!(sources[1].folder_cover, Some(album.join("cover.jpg")));
-    assert_eq!(sources[2].folder_cover, None);
     assert_eq!(sources[0].size, 0);
+    // A format that cannot be imported is listed apart, with its name.
+    assert_eq!(
+        plan.unsupported,
+        [
+            (album.join("03.ogg"), "Ogg"),
+            (album.join("CD2/01.wma"), "WMA")
+        ]
+    );
 }
 
 #[test]
@@ -156,12 +158,12 @@ fn prepare_names_an_untagged_file_after_it_and_takes_its_folder_cover() {
 fn the_format_is_told_by_the_content_not_the_extension() {
     let dir = tempfile::tempdir().unwrap();
     let scratch = tempfile::tempdir().unwrap();
-    let path = dir.path().join("actually-ogg.mp3");
-    fs::copy(fixture("sine.ogg"), &path).unwrap();
+    let path = dir.path().join("actually-flac.mp3");
+    fs::copy(fixture("sine.flac"), &path).unwrap();
 
     let prepared = prepare(&source(&path), scratch.path()).unwrap();
 
-    assert_eq!(prepared.audio.extension, "ogg");
+    assert_eq!(prepared.audio.extension, "flac");
 }
 
 #[test]
@@ -207,4 +209,80 @@ fn a_refused_file_leaves_nothing_in_the_scratch_folder() {
 
     assert!(matches!(error, ImportError::Unsupported(_)), "{error}");
     assert!(files_in(scratch.path()).is_empty());
+}
+
+#[test]
+fn measure_gives_the_loudness_of_what_it_can_decode() {
+    // A sine of amplitude 0.125: about -21.8 LUFS.
+    for name in ["sine.flac", "sine.mp3", "sine.wav"] {
+        let lufs = measure(&fixture(name))
+            .unwrap()
+            .map(|loudness| loudness.lufs());
+        assert!(
+            lufs.is_some_and(|lufs| (-24.0..-20.0).contains(&lufs)),
+            "{name}: {lufs:?}"
+        );
+    }
+    // A file that cannot be opened has no verdict.
+    assert!(measure(&fixture("missing.flac")).is_err());
+}
+
+#[test]
+fn prepare_reads_the_loudness_from_the_gain_tags_and_never_decodes() {
+    use lofty::tag::ItemKey;
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let tagged = |name: &str, tag_type: TagType, key: ItemKey, value: &str| {
+        let path = dir.path().join(name);
+        fs::copy(fixture(name), &path).unwrap();
+        let mut tag = Tag::new(tag_type);
+        tag.insert_text(key, value.to_owned());
+        tag.save_to_path(&path, WriteOptions::default()).unwrap();
+        let prepared = prepare(&source(&path), scratch.path()).unwrap();
+        prepared.loudness.map(|loudness| loudness.lufs())
+    };
+    let near = |found: Option<f64>, expected: f64| {
+        assert!((found.unwrap() - expected).abs() < 0.01, "{found:?}")
+    };
+    near(
+        tagged(
+            "sine.flac",
+            TagType::VorbisComments,
+            ItemKey::ReplayGainTrackGain,
+            "-6.52 dB",
+        ),
+        -11.48,
+    );
+    near(
+        tagged(
+            "sine.mp3",
+            TagType::Id3v2,
+            ItemKey::ReplayGainTrackGain,
+            "+2.00 dB",
+        ),
+        -20.0,
+    );
+    // An untagged file is not measured: no loudness.
+    let untagged = prepare(&source(&fixture("sine.wav")), scratch.path()).unwrap();
+    assert_eq!(untagged.loudness, None);
+}
+
+#[test]
+fn measure_gives_silence_no_loudness() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = vec![0u8; 8000 * 2];
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    for field in [16u32, 0x0001_0001, 8000, 16_000, 0x0010_0002] {
+        wav.extend_from_slice(&field.to_le_bytes());
+    }
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&data);
+    let path = dir.path().join("silence.wav");
+    fs::write(&path, wav).unwrap();
+
+    assert_eq!(measure(&path).unwrap(), None);
 }

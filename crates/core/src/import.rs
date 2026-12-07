@@ -8,6 +8,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use crate::Loudness;
 use crate::ops::{BlobId, NewTrack};
 
 /// A file found under the folder being imported, not opened yet.
@@ -37,6 +38,9 @@ pub struct Playlist {
 #[derive(Debug, Clone, Default)]
 pub struct ImportPlan {
     pub sources: Vec<Source>,
+    /// Audio files of a format that cannot be imported, told by their
+    /// extension, with the format's name ("Opus").
+    pub unsupported: Vec<(PathBuf, &'static str)>,
     pub playlists: Vec<Playlist>,
     /// Tag names and paths of standalone tag images.
     pub tag_images: Vec<(String, PathBuf)>,
@@ -60,6 +64,8 @@ pub struct Prepared {
     /// The fields of `RegisterTrack`, read from the tags. `track.blob` and
     /// `track.size` are `audio`'s.
     pub track: NewTrack,
+    /// Of `audio`; `None`: it has none (not decodable, silent).
+    pub loudness: Option<Loudness>,
     pub audio: PreparedFile,
     pub cover: Option<PreparedFile>,
 }
@@ -72,7 +78,7 @@ pub struct PreparedFile {
     /// The BLAKE3 hash of the bytes at `path`.
     pub blob: BlobId,
     pub size: u64,
-    /// "flac", "mp3", "m4a", "ogg", "opus", "wav"; "jpg", "png", "gif",
+    /// "flac", "mp3", "m4a", "wav"; "jpg", "png", "gif",
     /// "webp" for a cover.
     pub extension: &'static str,
 }

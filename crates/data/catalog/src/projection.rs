@@ -421,14 +421,14 @@ async fn register_track(
     let added_at_ms = operation.timestamp.0 as i64;
     let sql = format!(
         r#"INSERT INTO tracks (
-                   id, blob_id, size, duration_seconds, listens,
+                   id, blob_id, size, duration_seconds, listens, loudness_v,
                    title, title_v, artist, artist_v, album, album_v, album_artist, album_artist_v,
                    track_number, track_number_v, disc_number, disc_number_v, year, year_v,
                    cover_blob_id, cover_size, cover_v, created_at_ms, artist_sort, album_artist_sort,
                    artist_sort_name, artist_sort_name_v, album_artist_sort_name, album_artist_sort_name_v,
                    artist_auto_sort, album_artist_auto_sort, album_artist_sort_override, availability,
                    artist_id, album_id, album_artist_id)
-               VALUES (?1, ?2, ?3, ?4, 0, ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
+               VALUES (?1, ?2, ?3, ?4, 0, X'', ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
                        ?21, ?22, ?11, ?13, COALESCE(?19, ?14), CASE WHEN ?8 IS NULL THEN NULL ELSE COALESCE(?20, ?15) END,
                        ?17, ?11, ?18, ?11, ?14, ?15, ?20,
                        CASE WHEN EXISTS (SELECT 1 FROM remote_storage WHERE blob_id = ?2 AND device = ?16)
@@ -582,6 +582,7 @@ fn field_assignments(field: TrackField) -> (String, usize, &'static str) {
             2,
             "cover_v",
         ),
+        TrackField::Loudness => ("loudness = ?3, loudness_v = ?1", 1, "loudness_v"),
     };
     let (artist, album, album_artist) = match field {
         TrackField::Artist => ("?3", "album", "album_artist"),
@@ -624,6 +625,7 @@ async fn set_field(
         TrackValue::Cover { blob, size } => {
             vec![Value::Text(blob_key(*blob)), Value::Integer(*size as i64)]
         }
+        TrackValue::Loudness(loudness) => vec![Value::Integer(i64::from(loudness.hundredths()))],
     };
     write_field(
         connection,

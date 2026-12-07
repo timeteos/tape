@@ -123,6 +123,14 @@ fn every_kind() -> Vec<OperationKind> {
             track: TRACK,
             field: TrackField::AlbumArtistSortName,
         },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Loudness(Loudness::from_hundredths(-1234)),
+        },
+        OperationKind::ClearTrackField {
+            track: TRACK,
+            field: TrackField::Loudness,
+        },
         OperationKind::DeleteTrack { track: TRACK },
         OperationKind::RecordPlay {
             track: TRACK,
@@ -324,6 +332,43 @@ fn file_kinds_have_their_bytes() {
     let blob = BlobId([5; 32]);
     assert_eq!(kind_byte(OperationKind::AcquiredFile { blob }), 15);
     assert_eq!(kind_byte(OperationKind::ReleasedFile { blob }), 16);
+}
+
+#[test]
+fn loudness_is_track_field_10_with_an_i16() {
+    let set = encode(&op(OperationKind::SetTrackField {
+        track: TRACK,
+        value: TrackValue::Loudness(Loudness::from_hundredths(-1234)),
+    }))
+    .unwrap();
+    // The field byte, then -1234 little-endian.
+    assert_eq!(set[HEADER_SIZE + 12..], [10, 0x2e, 0xfb]);
+    let clear = encode(&op(OperationKind::ClearTrackField {
+        track: TRACK,
+        field: TrackField::Loudness,
+    }))
+    .unwrap();
+    assert_eq!(clear[HEADER_SIZE + 12..], [10]);
+}
+
+#[test]
+fn an_implausible_loudness_is_invalid() {
+    let set = |hundredths| {
+        op(OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Loudness(Loudness::from_hundredths(hundredths)),
+        })
+    };
+    assert_eq!(set(-7000).validate(), Ok(()));
+    assert_eq!(set(1000).validate(), Ok(()));
+    for hundredths in [-7001, 1001, i16::MIN, i16::MAX] {
+        assert_eq!(
+            set(hundredths).validate(),
+            Err(crate::ops::InvalidOperation::ImplausibleLoudness(
+                hundredths
+            ))
+        );
+    }
 }
 
 #[test]

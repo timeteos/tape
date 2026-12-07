@@ -117,6 +117,19 @@ impl TapeRoot {
                 ),
             ],
         );
+        let playback = section(
+            "Playback",
+            [check_row(
+                "volume-normalization",
+                "Normalize volume",
+                Some("Plays loud albums quieter, so every album sounds about as loud."),
+                settings.volume_normalization,
+                Box::new(cx.listener(|this, _, _, _| {
+                    let on = !this.settings.volume_normalization;
+                    this.update_settings(DeviceSettingsChange::SetVolumeNormalization(on));
+                })),
+            )],
+        );
         let body = card(560.)
             .child(dialog_header("Settings", None::<&str>, None))
             .child(
@@ -128,6 +141,7 @@ impl TapeRoot {
                     .gap_4()
                     .child(appearance)
                     .child(browsing)
+                    .child(playback)
                     .child(self.download_settings(cx))
                     .child(self.files_dir_settings(cx))
                     .child(self.notification_settings(cx)),

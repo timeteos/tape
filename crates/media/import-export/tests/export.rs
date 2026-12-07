@@ -56,8 +56,6 @@ fn export_copies_each_format_with_the_library_fields_and_cover() {
         ("sine.flac", "flac"),
         ("sine.mp3", "mp3"),
         ("sine.m4a", "m4a"),
-        ("sine.ogg", "ogg"),
-        ("sine.opus", "opus"),
         ("sine.wav", "wav"),
     ] {
         let audio = stored(fixture, dir.path());

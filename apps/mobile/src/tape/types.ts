@@ -510,6 +510,8 @@ export type AppDto = {
   autoDownloadLibrary: boolean;
   /** Free space automatic downloads leave, in bytes. */
   autoDownloadMarginBytes: number;
+  /** Loud albums play quieter. */
+  volumeNormalization: boolean;
   /** The theme this device chose, as the desktop's setting. */
   theme: ThemeChoiceDto;
   railSide: RailSideDto;

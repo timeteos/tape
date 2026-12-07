@@ -1,19 +1,22 @@
 //! Download controls and selectable progress, failures and disk-space warnings.
 
 use gpui::prelude::*;
-use gpui::{Context, SharedString, Window, div, px, relative, rems};
+use gpui::{Context, SharedString, Window, div, px};
 use tape_app::{
     AppCommand, CollectionAvailability, CollectionFiles, CollectionState, DownloadPlan,
     DownloadScope, DownloadsViewModel, FileCommand,
 };
 
-use crate::components::file_status::fraction;
-use crate::components::progress_ring::{half_disc, progress_ring, spinner};
+use crate::components::progress::{
+    fraction, half_disc, progress_bar, progress_count, progress_ring, spinner,
+};
 use crate::components::selectable_text::selectable_text;
-use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
     anchored_menu, card, dialog_footer, dialog_header, h_flex, icon, link_button, modal_layer,
     mono, muted_text, primary_button, v_flex,
+};
+use crate::components::window_header::{
+    header_popover, header_popover_footer, header_progress_button,
 };
 use crate::helpers::{format_bytes, format_speed, tracks_text};
 use crate::icons::Icon;
@@ -210,53 +213,28 @@ impl TapeRoot {
         if !downloads.failures.is_empty() {
             lines.push(format!("{} failed", tracks_text(downloads.failures.len())).into());
         }
-        let open = matches!(self.overlays.last(), Some(Overlay::Downloads(_)));
-        h_flex()
-            .id("header-downloads")
-            .flex_none()
-            .w(px(22.))
-            .h(px(22.))
-            .relative()
-            .rounded_sm()
-            .cursor_pointer()
-            .justify_center()
-            .when(open, |this| this.bg(t.ghost_selected))
-            .hover(|style| style.bg(theme().ghost_hover))
-            .active(|style| style.bg(theme().ghost_selected))
-            .child(ring)
-            .child(h_flex().absolute().size_full().justify_center().child(icon(
-                Icon::ArrowDown,
-                10.,
-                t.icon,
-            )))
-            .when(!downloads.failures.is_empty(), |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top(px(1.))
-                        .right(px(1.))
-                        .w(px(6.))
-                        .h(px(6.))
-                        .rounded_full()
-                        .bg(t.danger_text),
-                )
-            })
-            .tooltip(Tooltip::builder("Downloads".into(), lines))
-            .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
-                cx.stop_propagation();
-                if matches!(this.overlays.last(), Some(Overlay::Downloads(_))) {
-                    this.close_overlay(window, cx);
-                    return;
-                }
-                // Centered under the button, below the header; the menu
-                // snaps inside the window near its edges.
-                let position = gpui::point(
-                    event.position().x - px(POPOVER_WIDTH / 2.),
-                    theme().title_bar_height + px(4.),
-                );
-                this.open_overlay(Overlay::Downloads(position), window, cx);
-            }))
-            .into_any_element()
+        header_progress_button(
+            "header-downloads",
+            ring,
+            icon(Icon::ArrowDown, 10., t.icon),
+            ("Downloads", lines),
+            matches!(self.overlays.last(), Some(Overlay::Downloads(_))),
+            Overlay::Downloads,
+            cx,
+        )
+        .when(!downloads.failures.is_empty(), |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .top(px(1.))
+                    .right(px(1.))
+                    .w(px(6.))
+                    .h(px(6.))
+                    .rounded_full()
+                    .bg(t.danger_text),
+            )
+        })
+        .into_any_element()
     }
 
     /// A small menu under the header's button: a bar for the tracks and one
@@ -308,29 +286,6 @@ impl TapeRoot {
             )
             .children(status.map(|status| div().text_xs().child(status)));
 
-        let bar = |height: f32, share: f32, color: gpui::Rgba| {
-            div()
-                .w_full()
-                .h(px(height))
-                .rounded_sm()
-                .bg(t.divider)
-                .child(div().h_full().rounded_sm().bg(color).w(relative(share)))
-        };
-        let count_line =
-            |label: &'static str, label_color: gpui::Rgba, done: usize, total: usize| {
-                h_flex()
-                    .justify_between()
-                    .gap_2()
-                    .child(div().text_color(label_color).child(label))
-                    .child(
-                        mono(h_flex())
-                            .gap_1()
-                            .text_xs()
-                            .child(div().text_color(t.text_primary).child(done.to_string()))
-                            .child(div().text_color(t.text_faint).child(format!("of {total}"))),
-                    )
-            };
-
         let tracks = (downloads.remaining > 0).then(|| {
             let left = if summary.paused || downloads.bytes_per_second.is_none() {
                 format!("{} left", downloads.remaining)
@@ -342,13 +297,13 @@ impl TapeRoot {
             };
             v_flex()
                 .gap(px(5.))
-                .child(count_line(
+                .child(progress_count(
                     "Tracks",
                     t.text_primary,
                     downloads.done,
                     downloads.done + downloads.remaining,
                 ))
-                .child(bar(
+                .child(progress_bar(
                     4.,
                     summary.tracks_progress,
                     if summary.paused { t.warning } else { t.accent },
@@ -374,13 +329,13 @@ impl TapeRoot {
         let covers = (downloads.covers_remaining > 0).then(|| {
             v_flex()
                 .gap(px(5.))
-                .child(count_line(
+                .child(progress_count(
                     "Covers",
                     t.text_muted,
                     downloads.covers_done,
                     downloads.covers_done + downloads.covers_remaining,
                 ))
-                .child(bar(3., summary.covers_progress, t.text_faint))
+                .child(progress_bar(3., summary.covers_progress, t.text_faint))
         });
 
         let paused =
@@ -459,36 +414,17 @@ impl TapeRoot {
 
         let any_left = downloads.remaining > 0 || downloads.covers_remaining > 0;
         let footer = any_left.then(|| {
-            h_flex()
-                .justify_end()
-                .pt(px(6.))
-                .mr(px(-6.))
-                .border_t_1()
-                .border_color(t.divider)
-                .child(link_button(
-                    "cancel-all-downloads",
-                    "Cancel all",
-                    Some(Box::new(cx.listener(|this, _, _, cx| {
-                        this.dispatch(AppCommand::Files(FileCommand::CancelAllDownloads));
-                        cx.notify();
-                    }))),
-                ))
+            header_popover_footer(link_button(
+                "cancel-all-downloads",
+                "Cancel all",
+                Some(Box::new(cx.listener(|this, _, _, cx| {
+                    this.dispatch(AppCommand::Files(FileCommand::CancelAllDownloads));
+                    cx.notify();
+                }))),
+            ))
         });
 
-        let card = v_flex()
-            .id("downloads-popover")
-            .w(px(POPOVER_WIDTH))
-            .px(px(12.))
-            .pt(px(10.))
-            .pb(px(if footer.is_some() { 4. } else { 10. }))
-            .gap(px(12.))
-            .bg(t.bg_surface)
-            .border_1()
-            .border_color(t.border_modal)
-            .rounded_lg()
-            .shadow_lg()
-            .text_size(rems(13. / 16.))
-            .text_color(t.text_primary)
+        let card = header_popover("downloads-popover", footer.is_some())
             .child(header)
             .children(nothing)
             .children(tracks)
@@ -554,8 +490,6 @@ impl TapeRoot {
         modal_layer("no-space-modal", card, Some(Box::new(close())))
     }
 }
-
-const POPOVER_WIDTH: f32 = 280.;
 
 /// What the header's button draws.
 #[derive(Debug, Clone, Copy, PartialEq)]

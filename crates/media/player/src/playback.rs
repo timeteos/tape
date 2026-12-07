@@ -319,6 +319,16 @@ impl Playback {
         self.execute_locked(&mut core, command).await;
     }
 
+    /// Gives the player the window again, its items read again from
+    /// [`Tracks`], without changing what plays: an item's fields (its gain)
+    /// may have changed. Ignored after close and when nothing plays.
+    pub async fn refresh_items(&self) {
+        let mut core = self.inner.core.lock().await;
+        if !core.closed {
+            self.inner.refresh(&mut core).await;
+        }
+    }
+
     /// Run `command` only if the tracklist is still at `expected_version` under
     /// the core lock. Returns whether the command was accepted (false if stale
     /// or closed).

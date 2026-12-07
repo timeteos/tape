@@ -10,7 +10,7 @@ yet says so in its status.
 
 | # | Title | Status |
 |---|-------|--------|
-| [0001](0001-operation-log-and-replication.md) | Operation log and replication | Accepted, implemented (`tape.replication/11`), including tag order; rebuild on schema change and snapshot start not implemented |
+| [0001](0001-operation-log-and-replication.md) | Operation log and replication | Accepted, implemented (`tape.replication/12`), including tag order; rebuild on schema change and snapshot start not implemented |
 | [0002](0002-crate-layout.md) | Crate layout and dependency rules | Accepted; Android and iOS bindings implemented; layout not fully implemented (`data/libraries` does not exist yet; some platform code still in the mobile bridge) |
 | [0003](0003-device-storage.md) | One storage per device, shared by all its libraries | Accepted; the `storage` table is implemented, the `libraries` table is still in the config store; the storage is one concrete type, not a trait |
 | [0004](0004-network-and-pairing.md) | Network and pairing | Accepted; transport, pairing and both mobile downloaders implemented; peer address exchange and interface choice pending; real-iPhone validation and multicast entitlement question open |

@@ -151,6 +151,7 @@ impl Engine {
             }
             let mut count = 0;
             let mut failure = None;
+            let gain = self.items[index].item.gain;
             if let Some(Ok(audio)) = &mut self.items[index].audio {
                 while count < capacity {
                     if let Err(reason) = try_decode(|| audio.refill()) {
@@ -162,7 +163,7 @@ impl Engine {
                     }
                     let available = (capacity - count).min(audio.samples.len());
                     for value in &mut out[count..count + available] {
-                        *value = audio.samples.pop_front().expect("available sample");
+                        *value = audio.samples.pop_front().expect("available sample") * gain;
                     }
                     count += available;
                 }

@@ -16,7 +16,7 @@ pub use stats::*;
 mod types;
 mod util;
 
-pub use catalog::{Catalog, CatalogOperationEvent, RailSample, RailSampling, TrackIdRows};
+pub use catalog::{Catalog, CatalogCommit, RailSample, RailSampling, TrackIdRows};
 pub use error::CatalogError;
 pub use search::words as normalize_words;
 pub use types::{

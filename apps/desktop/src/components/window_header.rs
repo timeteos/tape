@@ -1,12 +1,16 @@
 use gpui::prelude::*;
-use gpui::{Context, MouseButton, Window, WindowControlArea, div, px};
+use gpui::{
+    Context, Div, MouseButton, Pixels, Point, SharedString, Stateful, Window, WindowControlArea,
+    div, px, rems,
+};
 use tape_app::TapeMode;
 
+use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
-    WindowCorners, ghost_icon_button, h_flex, icon, link_button, window_button,
+    WindowCorners, ghost_icon_button, h_flex, icon, link_button, v_flex, window_button,
 };
 use crate::icons::Icon;
-use crate::root::{LibraryOnboardingModal, TapeRoot};
+use crate::root::{LibraryOnboardingModal, Overlay, TapeRoot};
 use crate::theme::theme;
 
 /// Room for the macOS window buttons drawn over the left of the header
@@ -127,6 +131,7 @@ impl TapeRoot {
         // Only a device with an importer can import (ADR 0006).
         let can_import = library_open && self.status_view.can_import;
         let downloads = self.downloads_view.active;
+        let importing = self.shows_import_button();
         let macos = cfg!(target_os = "macos");
 
         h_flex()
@@ -137,6 +142,9 @@ impl TapeRoot {
             // elsewhere), so that its coming and going moves no other button.
             .when(downloads && macos, |d| {
                 d.child(self.render_downloads_button(cx))
+            })
+            .when(importing && macos, |d| {
+                d.child(self.render_import_button(cx))
             })
             .when(
                 matches!(self.app_mode, TapeMode::App | TapeMode::Onboarding),
@@ -196,9 +204,98 @@ impl TapeRoot {
                         .child(icon(Icon::ChevronDown, 12., t.icon)),
                 )
             })
+            .when(importing && !macos, |d| {
+                d.child(self.render_import_button(cx))
+            })
             .when(downloads && !macos, |d| {
                 d.child(self.render_downloads_button(cx))
             })
             .into_any_element()
     }
+}
+
+/// A header button showing how far something is, the downloads or the
+/// import: `ring` around `glyph`, a tooltip of a title and lines. It opens
+/// `popover` centered under it, below the header (the menu snaps inside the
+/// window near its edges), or closes it if `open`.
+pub(crate) fn header_progress_button(
+    id: &'static str,
+    ring: gpui::AnyElement,
+    glyph: impl IntoElement,
+    tooltip: (&'static str, Vec<SharedString>),
+    open: bool,
+    popover: fn(Point<Pixels>) -> Overlay,
+    cx: &mut Context<TapeRoot>,
+) -> Stateful<Div> {
+    let t = theme();
+    h_flex()
+        .id(id)
+        .flex_none()
+        .w(px(22.))
+        .h(px(22.))
+        .relative()
+        .rounded_sm()
+        .cursor_pointer()
+        .justify_center()
+        .when(open, |this| this.bg(t.ghost_selected))
+        .hover(|style| style.bg(theme().ghost_hover))
+        .active(|style| style.bg(theme().ghost_selected))
+        .child(ring)
+        .child(
+            h_flex()
+                .absolute()
+                .size_full()
+                .justify_center()
+                .child(glyph),
+        )
+        .tooltip(Tooltip::builder(tooltip.0.into(), tooltip.1))
+        .on_click(
+            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if open {
+                    this.close_overlay(window, cx);
+                    return;
+                }
+                let position = gpui::point(
+                    event.position().x - px(POPOVER_WIDTH / 2.),
+                    theme().title_bar_height + px(4.),
+                );
+                this.open_overlay(popover(position), window, cx);
+            }),
+        )
+}
+
+/// The width of a header button's popover.
+const POPOVER_WIDTH: f32 = 280.;
+
+/// The card of a header button's popover, a little less padded at the
+/// bottom when its last row is a [`header_popover_footer`].
+pub(crate) fn header_popover(id: &'static str, footer: bool) -> Stateful<Div> {
+    let t = theme();
+    v_flex()
+        .id(id)
+        .w(px(POPOVER_WIDTH))
+        .px(px(12.))
+        .pt(px(10.))
+        .pb(px(if footer { 4. } else { 10. }))
+        .gap(px(12.))
+        .bg(t.bg_surface)
+        .border_1()
+        .border_color(t.border_modal)
+        .rounded_lg()
+        .shadow_lg()
+        .text_size(rems(13. / 16.))
+        .text_color(t.text_primary)
+}
+
+/// The last row of a header button's popover: its links, at the right,
+/// under a divider.
+pub(crate) fn header_popover_footer(links: impl IntoElement) -> Div {
+    h_flex()
+        .justify_end()
+        .pt(px(6.))
+        .mr(px(-6.))
+        .border_t_1()
+        .border_color(theme().divider)
+        .child(links)
 }

@@ -15,7 +15,7 @@ use tape_app::{
 };
 use tape_core::ops::BlobId;
 
-use crate::components::progress_ring::spinner;
+use crate::components::progress::spinner;
 use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{
     OnClick, album_header, badge, card, dialog_footer, dialog_header, h_flex, link_button,

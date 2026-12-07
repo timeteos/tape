@@ -52,6 +52,9 @@ pub(crate) async fn handle(
             if previous.auto_download_margin_bytes != next.auto_download_margin_bytes {
                 state.auto_download_wanted();
             }
+            if previous.volume_normalization != next.volume_normalization {
+                state.playback.refresh_items().await;
+            }
             Ok(())
         }
         AppCommand::LeaveLibrary => {

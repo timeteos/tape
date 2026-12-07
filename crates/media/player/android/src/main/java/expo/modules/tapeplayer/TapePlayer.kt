@@ -61,6 +61,8 @@ class TapePlayer(
     private var interrupted = false
     private data class Failure(val id: String, val reason: String)
     private var failure: Failure? = null
+    // The gain of each item of the window, by media id (volume normalization).
+    private var gains = mapOf<String, Float>()
     private val tick = object : Runnable {
         override fun run() {
             if (!released) { publishPosition(); handler.postDelayed(this, 100) }
@@ -72,6 +74,7 @@ class TapePlayer(
         player.shuffleModeEnabled = false
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                applyGain()
                 if (item?.mediaId != announced) announce()
                 publishPosition()
             }
@@ -108,6 +111,10 @@ class TapePlayer(
         handler.post(tick)
     }
 
+    /** The player's volume is the current item's gain: albums share one, so skips inside an album do not change it. */
+    private fun applyGain() {
+        player.volume = gains[player.currentMediaItem?.mediaId] ?: 1f
+    }
     private fun reconcile() {
         if (editing || released) return
         val pending = failure
@@ -153,6 +160,7 @@ class TapePlayer(
         // Acknowledge before any synchronous listener invoked by playlist edits.
         emit(NativePlayerEvent.Window(seq, true))
         generation = window.generation.toLong()
+        gains = window.items.associate { it.id.toString() to it.gain }
         val next = window.items.map { mediaItem(it) }
         val selected = window.current.toInt()
         val same = currentId != null && currentId == next.getOrNull(selected)?.mediaId
@@ -187,6 +195,7 @@ class TapePlayer(
         } finally {
             editing = false
         }
+        applyGain()
         reconcile()
         publishPosition()
     }

@@ -27,7 +27,7 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for HostError {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct WindowItem {
     pub id: u64,
     pub path: String,
@@ -36,8 +36,10 @@ pub struct WindowItem {
     pub album: Option<String>,
     pub cover: Option<String>,
     pub duration_ms: Option<u64>,
+    /// Linear volume of the item, at most 1.0.
+    pub gain: f32,
 }
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct PlayerWindow {
     pub seq: u64,
     pub generation: u64,
@@ -63,6 +65,7 @@ impl From<Window> for PlayerWindow {
                     album: item.album,
                     cover: item.cover.map(|path| path.to_string_lossy().into_owned()),
                     duration_ms: item.duration_ms,
+                    gain: item.gain,
                 })
                 .collect(),
         }

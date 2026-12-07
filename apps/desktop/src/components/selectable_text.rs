@@ -58,13 +58,34 @@ pub(crate) fn selectable_text(
     SelectableText {
         id: id.into(),
         text: text.into(),
+        emphasis: Vec::new(),
         styled: None,
+    }
+}
+
+/// Text to read and select, made of `parts` whose odd ones are emphasized:
+/// bold, in the color of the text rather than the muted one around it.
+pub(crate) fn emphasized_text(id: impl Into<ElementId>, parts: &[&str]) -> SelectableText {
+    let mut text = String::new();
+    let mut emphasis = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        let start = text.len();
+        text.push_str(part);
+        if index % 2 == 1 {
+            emphasis.push(start..text.len());
+        }
+    }
+    SelectableText {
+        emphasis,
+        ..selectable_text(id, text)
     }
 }
 
 pub(crate) struct SelectableText {
     id: ElementId,
     text: SharedString,
+    /// Byte ranges drawn bold, in the text's color.
+    emphasis: Vec<Range<usize>>,
     /// Made by `request_layout`, once the selection to draw is known.
     styled: Option<StyledText>,
 }
@@ -292,16 +313,28 @@ impl Element for SelectableText {
             },
         );
         let range = state.visible_selection(&self.text, window);
-        let highlights = (!range.is_empty()).then(|| {
+        let t = theme();
+        let selection = (!range.is_empty()).then(|| {
             (
                 range,
                 HighlightStyle {
-                    background_color: Some(theme().selection.into()),
+                    background_color: Some(t.selection.into()),
                     ..Default::default()
                 },
             )
         });
-        let mut styled = StyledText::new(self.text.clone()).with_highlights(highlights);
+        let emphasis = self.emphasis.iter().map(|range| {
+            (
+                range.clone(),
+                HighlightStyle {
+                    color: Some(t.text_primary.into()),
+                    font_weight: Some(gpui::FontWeight::BOLD),
+                    ..Default::default()
+                },
+            )
+        });
+        let mut styled = StyledText::new(self.text.clone())
+            .with_highlights(gpui::combine_highlights(emphasis, selection));
         let (layout_id, ()) = styled.request_layout(None, inspector_id, window, cx);
         self.styled = Some(styled);
         (layout_id, state)

@@ -586,6 +586,9 @@ pub struct StatusViewModel {
     pub can_import: bool,
     /// The import running, or the last one.
     pub import: Option<ImportProgressViewModel>,
+    /// The loudness of the tracks of this device is being measured (ADR 0007;
+    /// desktop only).
+    pub measuring: Option<MeasuringProgress>,
 }
 
 /// An error or a warning published for the user ([`StatusViewModel::notice`]).
@@ -686,6 +689,13 @@ pub struct DownloadsViewModel {
     /// space would fall under the margin of the device's settings): the bytes of
     /// the files they still want. Cleared by a run that fits them all.
     pub auto_download_stopped: Option<u64>,
+}
+
+/// A measuring pass: tracks measured (or skipped) of those it began with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeasuringProgress {
+    pub done: usize,
+    pub total: usize,
 }
 
 /// An audio file being downloaded: bytes received of its size.

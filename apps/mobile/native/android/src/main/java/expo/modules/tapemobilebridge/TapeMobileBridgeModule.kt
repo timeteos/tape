@@ -126,6 +126,7 @@ class TapeMobileBridgeModule : Module() {
         }
         AsyncFunction("setTheme") { theme: String -> bridge { ensureOpen(); nativeSetTheme(theme) } }
         AsyncFunction("setRailSide") { side: String -> bridge { ensureOpen(); nativeSetRailSide(side) } }
+        AsyncFunction("setVolumeNormalization") { on: Boolean -> bridge { ensureOpen(); nativeSetVolumeNormalization(on) } }
         AsyncFunction("setAutoDownloadMargin") { bytes: Double -> bridge { ensureOpen(); nativeSetAutoDownloadMargin(bytes) } }
         AsyncFunction("cancelDownloads") { scope: String, id: String -> bridge { ensureOpen(); nativeCancelDownloads(scope, id) } }
         AsyncFunction("cancelAllDownloads") { bridge { ensureOpen(); nativeCancelAllDownloads() } }

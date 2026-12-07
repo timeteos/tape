@@ -1,8 +1,9 @@
 #!/bin/sh
 # Regenerates the audio fixtures of tape-import-export's tests: one second of a
 # sine wave per format, without any metadata. Tests add tags to copies of
-# them, as a tagger would (ADR 0006). Needs ffmpeg with libmp3lame,
-# libvorbis and libopus.
+# them, as a tagger would (ADR 0006). sine.opus is of a format Tape does not
+# support: the import refuses it, as it does sine.ogg (any Ogg). Needs ffmpeg
+# with libmp3lame, libvorbis and libopus.
 set -eu
 cd "$(dirname "$0")"
 

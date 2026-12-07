@@ -6,11 +6,12 @@ version.workspace = true
 
 [dependencies]
 blake3.workspace = true
+ebur128.workspace = true
 image.workspace = true
 lofty.workspace = true
+symphonia = { workspace = true, features = ["opt-simd", "aac", "alac", "flac", "isomp4", "mp3", "pcm", "wav"] }
 tape-core.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
-symphonia = { workspace = true, features = ["aac", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 tempfile.workspace = true

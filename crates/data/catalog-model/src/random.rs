@@ -9,6 +9,8 @@ use tape_core::ops::{
     readiness,
 };
 
+use tape_core::Loudness;
+
 use crate::{Library, Replica};
 
 /// SplitMix64: small, deterministic, good enough to explore histories.
@@ -269,7 +271,7 @@ impl Sim {
                     name: rng.pick(&DEVICE_NAMES)?.to_string(),
                 }
             }
-            82 | 91 if snapshot.devices.contains_key(&own) => OperationKind::DescribeDevice {
+            82 | 92 if snapshot.devices.contains_key(&own) => OperationKind::DescribeDevice {
                 device: own,
                 name: rng.pick(&DEVICE_NAMES)?.to_string(),
                 platform: *rng.pick(&[
@@ -278,7 +280,24 @@ impl Sim {
                     DevicePlatform::Android,
                 ])?,
             },
-            82 | 91 => return None,
+            82 | 92 => return None,
+            // Several authors measure the same track, to different values.
+            91 => {
+                let track = *rng.pick(&tracks)?;
+                if rng.below(4) > 0 {
+                    OperationKind::SetTrackField {
+                        track,
+                        value: TrackValue::Loudness(Loudness::from_hundredths(
+                            -2000 - rng.below(500) as i16,
+                        )),
+                    }
+                } else {
+                    OperationKind::ClearTrackField {
+                        track,
+                        field: TrackField::Loudness,
+                    }
+                }
+            }
             83 => OperationKind::RemoveDevice {
                 // Not its own: a device that left no longer describes itself.
                 device: *rng

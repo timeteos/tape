@@ -152,6 +152,7 @@ pub struct AppDto {
     pub notification_settings: NotificationSettingsDto,
     pub auto_download_library: bool,
     pub auto_download_margin_bytes: u64,
+    pub volume_normalization: bool,
     pub theme: ThemeDto,
     pub rail_side: RailSideDto,
     pub player: Option<PlayerDto>,
@@ -231,6 +232,7 @@ impl TryFrom<AppView> for AppDto {
                 .auto_download_libraries
                 .contains(&value.library_info.view.library_id),
             auto_download_margin_bytes: settings.auto_download_margin_bytes,
+            volume_normalization: settings.volume_normalization,
             theme: settings.theme.into(),
             rail_side: settings.rail_side.into(),
             player: value.player.view.map(PlayerDto::from),

@@ -6,13 +6,22 @@ desktop only: the desktop app adapts these functions to the app's
 
 - `scan(root)`: audio sources with their sizes, modification times and folder
   covers, plus M3U/M3U8 playlists and their local
-  referenced audio files. Reports malformed playlists and unavailable/remote
-  references while keeping the rest of the import usable. Playlist names come
+  referenced audio files. Audio files of a format that cannot be imported
+  (Opus, WMA...), told by their extension, are listed apart with the
+  format's name, so the user is told before importing. Reports malformed
+  playlists and unavailable/remote references while keeping the rest of
+  the import usable. Playlist names come
   from `#PLAYLIST:` or the filename; playlist entries never recurse.
 - `prepare(source, scratch)`: reads the source without changing it and
   writes into `scratch` its normalized copy (its audio, without its
   metadata), hashed as it is written, and its cover; returns them with the
-  track metadata and required duration, read with `lofty`.
+  track metadata and required duration, read with `lofty`, and the loudness
+  the source's ReplayGain track gain tag says (`None` without one; `prepare`
+  never decodes the audio).
+- `measure(path)`: the integrated loudness of an audio file (`ebur128` over
+  symphonia's decoding), for the app's background measuring: `Ok(None)` for
+  damaged audio and silence, `Err` when
+  the file cannot be opened or read.
 - `export(folder, tracks, playlists, progress)`: writes a catalog snapshot into
   artist/album folders, tags copies of the stored audio, and creates M3U8
   playlists. This crate owns the layout, safe names, collision numbering and
@@ -21,8 +30,7 @@ desktop only: the desktop app adapts these functions to the app's
 
 ## Normalized copies
 
-One module per format in `src/formats/`: FLAC, MP3, MP4 (AAC, ALAC), Ogg
-Vorbis and Opus, WAV. What each keeps and drops is in the ADR, section 1.
+One module per format in `src/formats/`: FLAC, MP3, MP4 (AAC, ALAC), WAV. What each keeps and drops is in the ADR, section 1.
 The format is told by the content; any other is refused as `Unsupported`,
 a damaged file as `Failed`, never a panic.
 
