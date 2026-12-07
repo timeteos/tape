@@ -21,7 +21,8 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
                tracks.track_number, tracks.disc_number, tracks.year,
                tracks.cover_blob_id, tracks.cover_size,
                tracks.listens,
-               tracks.artist_sort_name, tracks.album_artist_sort_name
+               tracks.artist_sort_name, tracks.album_artist_sort_name,
+               tracks.lyrics, tracks.timed_lyrics
         FROM {from}
         "#,
     );

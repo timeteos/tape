@@ -409,6 +409,8 @@ mod tests {
             track_number: None,
             disc_number: None,
             year: Some(1998),
+            lyrics: None,
+            timed_lyrics: None,
             cover_art: None,
             cover_art_size_bytes: None,
             listen_count: 0,

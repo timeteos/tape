@@ -453,6 +453,7 @@ struct CachedTrack {
     /// The audio file `audio` was read from.
     audio_blob: ops::BlobId,
     audio: Option<tape_core::import::AudioProperties>,
+    lyrics: Option<Arc<crate::TrackLyrics>>,
 }
 
 /// Watches the state and publishes the player and tracklist views. The only
@@ -599,6 +600,7 @@ async fn player_view_model(
         duration_ms: known.duration_ms,
         artwork: known.artwork.clone(),
         audio: known.audio.clone(),
+        lyrics: known.lyrics.clone(),
     }))
 }
 
@@ -632,6 +634,7 @@ async fn current_track(
         }
         None => None,
     };
+    let lyrics = crate::TrackLyrics::from_stored(track.lyrics, track.timed_lyrics).map(Arc::new);
     Ok(Some(CachedTrack {
         id: current,
         track_id,
@@ -645,6 +648,7 @@ async fn current_track(
         artwork_blob: track.cover_art,
         audio_blob: track.blob_id,
         audio,
+        lyrics,
     }))
 }
 

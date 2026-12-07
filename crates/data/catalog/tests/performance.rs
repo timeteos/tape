@@ -90,6 +90,8 @@ fn artist_tracks(artist: usize, random: &mut Lcg) -> Vec<NewTrack> {
                 track_number: Some(number as u32 + 1),
                 disc_number: Some(1),
                 year: Some(1980 + (random.next() % 40) as u32),
+                lyrics: None,
+                timed_lyrics: None,
                 cover,
             });
         }

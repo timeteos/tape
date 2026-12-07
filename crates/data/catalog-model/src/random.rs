@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use tape_core::lyrics::{LyricCue, LyricTimeUnit, TimedLyrics};
 use tape_core::ops::{
     BlobId, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret, NewTrack, Operation,
     OperationKind, PlaySource, Readiness, TagField, TagValue, Timestamp, TrackField, TrackValue,
@@ -420,6 +421,18 @@ pub fn new_track(blob: u8) -> OperationKind {
         track_number: None,
         disc_number: None,
         year: Some(2000),
+        lyrics: (blob & 1 != 0).then(|| format!("Verse {blob}\nRefrain")),
+        timed_lyrics: (blob & 2 != 0).then(|| TimedLyrics {
+            unit: if blob & 4 == 0 {
+                LyricTimeUnit::Milliseconds
+            } else {
+                LyricTimeUnit::MpegFrames
+            },
+            cues: vec![LyricCue {
+                timestamp: u32::from(blob),
+                text: format!("Verse {blob}"),
+            }],
+        }),
         cover: None,
     })
 }

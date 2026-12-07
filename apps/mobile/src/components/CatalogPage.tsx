@@ -181,7 +181,7 @@ export default function CatalogPage({
   return (
     <View style={styles.screen}>
       <ScreenHeader
-        title={title}
+        title={route.kind === "album" ? undefined : title}
         onBack={onBack}
         backLabel={backLabel}
         trailing={picking ? <PickDoneButton /> :
@@ -232,6 +232,9 @@ export default function CatalogPage({
                   />
                 ) : null}
                 <View style={styles.facts}>
+                  {route.kind === "album" ? (
+                    <Text accessibilityRole="header" style={styles.albumTitle}>{title}</Text>
+                  ) : null}
                   {lead && leadId != null ? (
                     <Pressable
                       accessibilityRole="link"
@@ -417,6 +420,7 @@ const useStyles = makeStyles((colors) => ({
   listContent: { paddingBottom: 24 },
   top: { alignItems: "center", gap: 12, paddingHorizontal: GUTTER, paddingTop: 8 },
   facts: { alignItems: "center", gap: 4 },
+  albumTitle: { color: colors.text, fontSize: 24, fontWeight: "700", textAlign: "center" },
   lead: { color: colors.text, fontSize: 16, fontWeight: "600" },
   subtitle: { color: colors.secondary, fontSize: 13 },
   divider: { backgroundColor: colors.line, height: StyleSheet.hairlineWidth },

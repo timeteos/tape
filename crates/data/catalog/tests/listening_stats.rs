@@ -22,6 +22,8 @@ async fn tops_group_current_metadata_and_keep_five_by_listens() {
                 track_number: None,
                 disc_number: None,
                 year: None,
+                lyrics: None,
+                timed_lyrics: None,
                 cover: None,
             }])
             .await
@@ -46,6 +48,8 @@ async fn tops_group_current_metadata_and_keep_five_by_listens() {
             track_number: None,
             disc_number: None,
             year: None,
+            lyrics: None,
+            timed_lyrics: None,
             cover: None,
         }])
         .await
@@ -98,6 +102,8 @@ async fn local_boundaries_tops_devices_and_deletion() {
             track_number: None,
             disc_number: None,
             year: None,
+            lyrics: None,
+            timed_lyrics: None,
             cover: None,
         }])
         .await

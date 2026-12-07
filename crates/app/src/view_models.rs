@@ -5,6 +5,7 @@ use std::sync::Arc;
 pub use tape_catalog::{
     CollectionFiles, CollectionKind, ListingTotals, SortValue, StoredCollection,
 };
+pub use tape_core::lyrics::{LyricCue, LyricTimeUnit, TimedLyrics};
 use tape_core::{
     AlbumId, AlbumSort, AlbumSortOrder, ArtistId, BlobId, LibraryId, SortOrder, TagId, TrackId,
     TrackSort, TrackSortOrder,
@@ -123,6 +124,23 @@ pub enum PlaybackState {
     Playing,
     Paused,
 }
+/// Embedded lyrics of a track. At least one form has displayable text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackLyrics {
+    pub plain: Option<String>,
+    pub timed: Option<TimedLyrics>,
+}
+
+impl TrackLyrics {
+    /// Returns `Some` when at least one stored form has non-whitespace text.
+    pub fn from_stored(plain: Option<String>, timed: Option<TimedLyrics>) -> Option<Self> {
+        let plain = plain.filter(|text| !text.trim().is_empty());
+        let timed =
+            timed.filter(|lyrics| lyrics.cues.iter().any(|cue| !cue.text.trim().is_empty()));
+        (plain.is_some() || timed.is_some()).then_some(Self { plain, timed })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PlayerViewModel {
     /// Version of the loaded track occurrence (ADR 0015).
@@ -142,6 +160,14 @@ pub struct PlayerViewModel {
     pub artwork: Option<Artwork>,
     /// The audio file's properties, when this device can read them.
     pub audio: Option<tape_core::import::AudioProperties>,
+    /// Embedded lyrics of the current track, when present.
+    pub lyrics: Option<Arc<TrackLyrics>>,
+}
+
+impl PlayerViewModel {
+    pub fn has_lyrics(&self) -> bool {
+        self.lyrics.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -526,6 +552,15 @@ pub struct TracklistViewModel {
     pub queue_len: usize,
     /// Current repeat mode of the tracklist.
     pub repeat: crate::Repeat,
+}
+
+impl TracklistViewModel {
+    /// Tracks still to come (Queue and Next up), excluding the current track
+    /// and history.
+    pub fn remaining_count(&self) -> usize {
+        self.total_count
+            .saturating_sub(self.head.map_or(0, |head| head + 1))
+    }
 }
 
 /// The tags of the track a menu shows, as asked by `LoadTrackTags`.

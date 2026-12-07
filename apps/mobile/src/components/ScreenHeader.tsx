@@ -10,9 +10,8 @@ export const HEADER_HEIGHT = 56;
 export const GUTTER = 16;
 
 /**
- * The title of a screen, at the same place and size on every screen: the
- * title on the left, after a back button on a page over a tab, and optional
- * accessories (buttons) on the right. A long title shrinks to fit its line.
+ * The top bar with an optional back button and title on the left and
+ * accessories on the right. A long title shrinks to fit its line.
  */
 export default function ScreenHeader({
   title,
@@ -20,7 +19,7 @@ export default function ScreenHeader({
   onBack,
   backLabel,
 }: {
-  title: string;
+  title?: string;
   trailing?: ReactNode;
   onBack?: () => void;
   /** Where the back button goes: "Library", "Search". */
@@ -42,10 +41,14 @@ export default function ScreenHeader({
           </View>
         </Pressable>
       ) : null}
-      <Text accessibilityRole="header" style={styles.title}
-        adjustsFontSizeToFit minimumFontScale={0.7} numberOfLines={1}>
-        {title}
-      </Text>
+      {title === undefined ? (
+        <View style={styles.spacer} />
+      ) : (
+        <Text accessibilityRole="header" style={styles.title}
+          adjustsFontSizeToFit minimumFontScale={0.7} numberOfLines={1}>
+          {title}
+        </Text>
+      )}
       {trailing ? <View style={styles.trailing}>{trailing}</View> : null}
     </View>
   );
@@ -66,6 +69,7 @@ const useStyles = makeStyles((colors) => ({
   backIcon: { transform: [{ rotate: "180deg" }] },
   trailing: { alignItems: "center", flexDirection: "row", gap: 4 },
   pressed: { opacity: 0.6 },
+  spacer: { flex: 1 },
   title: {
     color: colors.text,
     flex: 1,
