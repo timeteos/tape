@@ -23,6 +23,7 @@ pub(crate) mod library_export;
 pub(crate) mod library_info_modal;
 pub(crate) mod library_onboarding_modal;
 mod listening_stats;
+pub(crate) mod lyrics_modal;
 pub(crate) mod metadata_editor;
 pub(crate) mod now_playing;
 pub(crate) mod onboarding;

@@ -2,6 +2,7 @@ pub mod album;
 pub mod artist;
 pub mod import;
 mod loudness;
+pub mod lyrics;
 pub mod ops;
 pub mod query;
 

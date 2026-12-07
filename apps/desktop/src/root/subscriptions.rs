@@ -118,6 +118,7 @@ impl TapeRoot {
             app.player.updates,
             |this, next_view, cx| {
                 this.player_view = next_view;
+                this.sync_lyrics_overlay();
                 this.local_error = None;
                 cx.notify();
             },
@@ -125,7 +126,7 @@ impl TapeRoot {
         );
 
         // The position moves between publishes; repaint the player bar, only,
-        // while playing.
+        // while playing (and the root while synced lyrics follow playback).
         self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -140,7 +141,11 @@ impl TapeRoot {
                     .unwrap_or(false);
                 if playing {
                     let _ = this.update(cx, |this, cx| {
-                        this.surfaces.notify(Surface::PlayerBar, cx);
+                        if this.lyrics_overlay_follows_playback() {
+                            cx.notify();
+                        } else {
+                            this.surfaces.notify(Surface::PlayerBar, cx);
+                        }
                     });
                 }
             }

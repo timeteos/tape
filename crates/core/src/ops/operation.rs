@@ -3,6 +3,7 @@ use std::fmt;
 
 use super::clock::{Clock, Timestamp, Version};
 use super::ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
+use crate::lyrics::{TimedLyrics, valid_lyrics};
 use crate::{AlbumId, ArtistId, Loudness};
 
 /// A device's operating system. These codes are shared by the log and catalog.
@@ -86,6 +87,20 @@ impl Operation {
                 }
             }
             OperationKind::RegisterTrack(track) => {
+                if track
+                    .lyrics
+                    .as_deref()
+                    .is_some_and(|text| !valid_lyrics(text))
+                {
+                    return Err(InvalidOperation::InvalidLyrics);
+                }
+                if track
+                    .timed_lyrics
+                    .as_ref()
+                    .is_some_and(|lyrics| !lyrics.is_valid())
+                {
+                    return Err(InvalidOperation::InvalidTimedLyrics);
+                }
                 if track.title.is_empty()
                     || track.artist.is_empty()
                     || [
@@ -244,7 +259,7 @@ pub const MAX_DEVICES: usize = 1_024;
 /// Maximum wire-encoded byte size of any single valid operation, including
 /// its 21-byte header. Guaranteed by the per-field caps above and verified
 /// by unit tests in `wire`.
-pub const MAX_OP_BYTES: usize = 16_384;
+pub const MAX_OP_BYTES: usize = 30 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperationKind {
@@ -409,6 +424,8 @@ pub struct NewTrack {
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     pub year: Option<u32>,
+    pub lyrics: Option<String>,
+    pub timed_lyrics: Option<TimedLyrics>,
     pub cover: Option<Cover>,
 }
 
@@ -519,6 +536,8 @@ pub enum InvalidOperation {
     ImplausibleLoudness(i16),
     EmptyPlay,
     TextTooLong(usize),
+    InvalidLyrics,
+    InvalidTimedLyrics,
     BrowsingIdTooLong(usize),
     /// A tag name longer than [`MAX_TAG_NAME_CHARS`], with its length.
     TagNameTooLong(usize),
@@ -547,6 +566,12 @@ impl fmt::Display for InvalidOperation {
             }
             Self::EmptyPlay => f.write_str("a play must record a listen or listening seconds"),
             Self::TextTooLong(len) => write!(f, "text of {len} bytes exceeds {MAX_TEXT_BYTES}"),
+            Self::InvalidLyrics => {
+                f.write_str("plain lyrics are empty, contain NUL or exceed the byte limit")
+            }
+            Self::InvalidTimedLyrics => {
+                f.write_str("timed lyrics have no cues, contain NUL or exceed the byte limit")
+            }
             Self::BrowsingIdTooLong(len) => write!(
                 f,
                 "browsing id of {len} bytes exceeds {MAX_BROWSING_ID_BYTES}"

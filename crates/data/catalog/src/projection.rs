@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 use tape_core::ops::{
     BlobId, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, PlaySource, TagField, TagId,
-    TagValue, TrackField, TrackId, TrackValue, Version,
+    TagValue, TrackField, TrackId, TrackValue, Version, wire,
 };
 use turso::{Connection, Value, params};
 
@@ -427,13 +427,13 @@ async fn register_track(
                    cover_blob_id, cover_size, cover_v, created_at_ms, artist_sort, album_artist_sort,
                    artist_sort_name, artist_sort_name_v, album_artist_sort_name, album_artist_sort_name_v,
                    artist_auto_sort, album_artist_auto_sort, album_artist_sort_override, availability,
-                   artist_id, album_id, album_artist_id)
+                   artist_id, album_id, album_artist_id, lyrics, timed_lyrics)
                VALUES (?1, ?2, ?3, ?4, 0, X'', ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
                        ?21, ?22, ?11, ?13, COALESCE(?19, ?14), CASE WHEN ?8 IS NULL THEN NULL ELSE COALESCE(?20, ?15) END,
                        ?17, ?11, ?18, ?11, ?14, ?15, ?20,
                        CASE WHEN EXISTS (SELECT 1 FROM remote_storage WHERE blob_id = ?2 AND device = ?16)
                             THEN 'local' ELSE 'remote' END,
-                       {artist_id}, {album_id}, {album_artist_id}){returning}"#,
+                       {artist_id}, {album_id}, {album_artist_id}, ?23, ?24){returning}"#,
         artist_id = grouping::artist_key("?6"),
         album_id = grouping::album_key("?6", "?7", "?8"),
         album_artist_id = grouping::artist_key("?8"),
@@ -472,6 +472,13 @@ async fn register_track(
             .map(|s| s.trim().to_lowercase()),
         track.cover.map(|cover| blob_key(cover.blob)),
         track.cover.map(|cover| cover.size as i64),
+        track.lyrics.as_deref(),
+        track
+            .timed_lyrics
+            .as_ref()
+            .map(wire::encode_timed_lyrics)
+            .transpose()
+            .map_err(|error| CatalogError::Corrupt(format!("timed lyrics: {error}")))?,
     ];
     let mut statement = connection.prepare_cached(sql).await?;
     if let Some(album_years) = album_years {

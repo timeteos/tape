@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/12`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/13`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -147,9 +147,9 @@ Operation {
   e.g. `laptop/42`. Devices number their own operations, so ids never collide
   even when devices are offline, where a single incremental integer would (both
   would create track 57).
-- **Size:** every field is fixed-size except text (names, titles), positions
+- **Size:** every field is fixed-size except text, lyric cue streams, positions
   and `Observed` clocks, each bounded so that any valid operation encodes in at
-  most `MAX_OP_BYTES` (16,384 bytes). Operations are encoded in binary, not
+  most `MAX_OP_BYTES` (30 KiB). Operations are encoded in binary, not
   JSON (section 5, "Encoding"); pages of operations are not compressed.
 
 #### What an operation's author had seen (its basis)
@@ -259,6 +259,7 @@ there are no file paths (section 1).
 
 ```text
 tracks          id, blob_id, size, duration_seconds,  set once, by the import
+                lyrics, timed_lyrics,                 nullable TEXT and BLOB
                 title,         title_v,               one version per
                 artist,        artist_v,              editable field
                 album,         album_v,
@@ -359,7 +360,10 @@ can conflict.
 
 Emitted once per imported audio file. Fields: blob id and size, duration,
 title, artist, album, album artist, optional artist and album-artist sort names,
-track and disc number, year, and optional cover (`blob` and `size`).
+track and disc number, year, optional cover (`blob` and `size`), optional
+plain multiline lyrics and an independent optional timed lyric cue stream.
+Both lyric fields are set at registration. The timed stream keeps the source's
+timestamp unit and the original cue order and text.
 
 - Inserts a `tracks` row whose id is this operation's id, including its cover
   when present. Every editable field (including `cover_v`) starts with this
@@ -1055,6 +1059,8 @@ The validity checks, which depend on no other operation:
 - the sequence is not 0;
 - every ordinary text field holds at most `MAX_TEXT_BYTES` (2,048 bytes of UTF-8);
   browsing ids in `RecordPlayIntent` hold at most `MAX_BROWSING_ID_BYTES` (4,224 bytes);
+- each lyric field holds at most 8 KiB (UTF-8 for plain text and encoded bytes
+  for timed lyrics), has no NUL in its text and is absent or nonempty;
 - titles and artists (`RegisterTrack`, `SetTrackField`), tag names and
   device names are not empty;
 - `ClearTrackField` does not clear the title or the artist;
@@ -1064,7 +1070,7 @@ The validity checks, which depend on no other operation:
   (1,024) devices;
 - an `AddDevice` key starts with `0x02` or `0x03` (a compressed P-256
   point);
-- every encoded operation fits within `MAX_OP_BYTES` (16,384 bytes), so a full
+- every encoded operation fits within `MAX_OP_BYTES` (30 KiB), so a full
   `MAX_PAGE` (1,024) page fits comfortably inside `tape-network`'s 32 MiB
   message limit.
 
@@ -1073,7 +1079,7 @@ failure: the whole request is answered with `BadRequest`.
 
 #### Messages
 
-Protocol identifier: **`tape.replication/12`**. The version changes with any
+Protocol identifier: **`tape.replication/13`**. The version changes with any
 incompatible change to the messages; a device that does not serve this
 identifier answers `NoHandler` (section 7).
 
@@ -1132,7 +1138,7 @@ the kind's fields:
 | Kind | Byte | Fields |
 |------|------|--------|
 | `Observed` | 0 | `clock` |
-| `RegisterTrack` | 1 | `blob`, `size: u64`, `duration_seconds: u32`, `track_number: option<u32>`, `disc_number: option<u32>`, `year: option<u32>`, `title: text`, `artist: text`, `album: option<text>`, `album_artist: option<text>`, `artist_sort_name: option<text>`, `album_artist_sort_name: option<text>`, `cover: option<(blob, u64)>` |
+| `RegisterTrack` | 1 | `blob`, `size: u64`, `duration_seconds: u32`, `track_number: option<u32>`, `disc_number: option<u32>`, `year: option<u32>`, `title: text`, `artist: text`, `album: option<text>`, `album_artist: option<text>`, `artist_sort_name: option<text>`, `album_artist_sort_name: option<text>`, `cover: option<(blob, u64)>`, `lyrics: option<text>`, `timed_lyrics: option<bytes>` |
 | `SetTrackField` | 2 | `track: op_id`, `field: u8`, then the value: `text` for fields 0 to 3 and 8 to 9, `u32` for 4 to 6, `blob` and `size: u64` for 7, `i16` for 10 |
 | `ClearTrackField` | 3 | `track: op_id`, `field: u8` |
 | `DeleteTrack` | 4 | `track: op_id` |
@@ -1165,6 +1171,11 @@ an error.
 The local `operations` table stores the header columns (`device`, `sequence`,
 `timestamp`, `kind`) directly and stores only the kind's encoded payload in
 `body`, using the same field encoding (`wire::encode_payload` / `decode_payload`).
+
+The timed lyrics bytes have a `u32` byte-length prefix. The stream starts
+with one unit byte (1 = milliseconds, 2 = MPEG audio frame index) followed by
+one or more `(timestamp: u32, text)` pairs, ending at the declared length.
+The catalog stores the stream without the length prefix.
 
 #### When the requester gives up
 

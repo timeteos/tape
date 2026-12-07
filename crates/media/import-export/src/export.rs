@@ -7,16 +7,21 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 
+use lofty::TextEncoding;
 use lofty::config::WriteOptions;
 use lofty::file::FileType;
+use lofty::id3::v2::{
+    BinaryFrame, Frame, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame, TimestampFormat,
+};
 use lofty::picture::{Picture, PictureType};
 use lofty::prelude::{Accessor, TagExt};
 use lofty::probe::Probe;
-use lofty::tag::{ItemKey, Tag};
+use lofty::tag::{ItemKey, ItemValue, Tag, TagItem, TagType};
 use tape_core::TrackId;
 use tape_core::import::{
     ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags, ExportTrack, ImportError,
 };
+use tape_core::lyrics::LyricTimeUnit;
 
 /// Copies `audio` to `dir/stem.ext` (the extension told by its content),
 /// or `dir/stem (2).ext`, `(3)`... when that name is taken, and writes
@@ -106,6 +111,15 @@ fn write_tags(path: &Path, file_type: FileType, fields: &ExportTags) -> Result<(
             ..Default::default()
         });
     }
+    if let Some(lyrics) = &fields.lyrics {
+        if tag.tag_type() == TagType::Id3v2 {
+            let mut item = TagItem::new(ItemKey::UnsyncLyrics, ItemValue::Text(lyrics.clone()));
+            item.set_lang(*b"und");
+            tag.insert(item);
+        } else {
+            tag.insert_text(ItemKey::Lyrics, lyrics.clone());
+        }
+    }
     if let Some(cover) = &fields.cover {
         // A cover that cannot be read leaves the copy without one.
         if let Ok(mut picture) = File::open(cover)
@@ -116,7 +130,42 @@ fn write_tags(path: &Path, file_type: FileType, fields: &ExportTags) -> Result<(
             tag.push_picture(picture);
         }
     }
-    tag.save_to_path(path, WriteOptions::default())
+    let options = WriteOptions::default();
+    if let Some(lyrics) = &fields.timed_lyrics {
+        let timestamp_format = match (file_type, lyrics.unit) {
+            (FileType::Mpeg, LyricTimeUnit::MpegFrames) => Some(TimestampFormat::MPEG),
+            (FileType::Mpeg | FileType::Wav, LyricTimeUnit::Milliseconds) => {
+                Some(TimestampFormat::MS)
+            }
+            _ => None,
+        };
+        if let Some(timestamp_format) = timestamp_format {
+            let frame = SynchronizedTextFrame::new(
+                TextEncoding::UTF8,
+                *b"und",
+                timestamp_format,
+                SyncTextContentType::Lyrics,
+                None,
+                lyrics
+                    .cues
+                    .iter()
+                    .map(|cue| (cue.timestamp, cue.text.clone()))
+                    .collect(),
+            );
+            let bytes = frame
+                .as_bytes(options)
+                .map_err(|error| failed(path, error))?;
+            let mut tag = Id3v2Tag::from(tag);
+            tag.insert(Frame::Binary(BinaryFrame::new(
+                frame.id().into_owned(),
+                bytes,
+            )));
+            return tag
+                .save_to_path(path, options)
+                .map_err(|error| failed(path, error));
+        }
+    }
+    tag.save_to_path(path, options)
         .map_err(|error| failed(path, error))
 }
 

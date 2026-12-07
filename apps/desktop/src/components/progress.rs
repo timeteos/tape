@@ -63,7 +63,7 @@ pub(crate) fn progress_ring(size: f32, fraction: Option<f32>, color: Rgba) -> im
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let (center, radius) = circle_in(bounds);
+            let (center, radius) = circle_in(bounds, window);
             match fraction {
                 None => {
                     let dashes = [px(1.6), px(2.4)];
@@ -117,7 +117,7 @@ pub(crate) fn half_disc(size: f32, color: Rgba) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let (center, radius) = circle_in(bounds);
+            let (center, radius) = circle_in(bounds, window);
             let mut outline = PathBuilder::stroke(px(STROKE));
             circle(&mut outline, center, radius);
             paint(outline, color, window);
@@ -150,7 +150,7 @@ pub(crate) fn spinner(id: impl Into<ElementId>, size: f32, color: Rgba) -> impl 
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
-                        let (center, radius) = circle_in(bounds);
+                        let (center, radius) = circle_in(bounds, window);
                         let mut track = PathBuilder::stroke(px(STROKE));
                         circle(&mut track, center, radius);
                         paint(
@@ -258,9 +258,20 @@ fn paint_completion(center: Point<Pixels>, at: f32, window: &mut Window) {
     paint(check, color, window);
 }
 
-fn circle_in(bounds: Bounds<Pixels>) -> (Point<Pixels>, Pixels) {
+/// The center and radius of a circle in `bounds`. The center is that of the
+/// bounds snapped to device pixels, as gpui snaps an icon's: a glyph centered
+/// over the circle stays centered at fractional scale factors, where the
+/// bounds start between two device pixels.
+fn circle_in(bounds: Bounds<Pixels>, window: &Window) -> (Point<Pixels>, Pixels) {
+    let scale = window.scale_factor();
+    // gpui's rounding of a positive coordinate: half toward zero.
+    let snap = |logical: Pixels| px((f32::from(logical) * scale - 0.5).ceil() / scale);
+    let center = point(
+        (snap(bounds.left()) + snap(bounds.right())) / 2.0,
+        (snap(bounds.top()) + snap(bounds.bottom())) / 2.0,
+    );
     let radius = bounds.size.width.min(bounds.size.height) / 2.0 - px(STROKE);
-    (bounds.center(), radius)
+    (center, radius)
 }
 
 fn circle(builder: &mut PathBuilder, center: Point<Pixels>, radius: Pixels) {

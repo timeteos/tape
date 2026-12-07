@@ -180,7 +180,7 @@ impl TapeRoot {
                     }),
                 ))
             }))
-            // ── Repeat + Tracklist keys ──
+            // ── Lyrics, output, repeat and tracklist keys ──
             .child({
                 let repeat = self.tracklist_view.repeat;
                 let repeat_icon = match repeat {
@@ -188,44 +188,57 @@ impl TapeRoot {
                     Repeat::Off | Repeat::All => Icon::Repeat,
                 };
                 let repeat_active = repeat != Repeat::Off;
-                key_strip(
-                    StripForm::FlushRight,
-                    [
+                let lyrics_open = matches!(self.overlays.last(), Some(Overlay::Lyrics(_)));
+                let mut keys = Vec::with_capacity(4);
+                if player.has_lyrics() {
+                    keys.push(
                         Key::new(
-                            "output-picker",
-                            Some(Box::new(cx.listener(
-                                |this, event: &ClickEvent, window, cx| {
-                                    this.open_output_menu(event.position(), window, cx);
-                                },
-                            ))),
-                        )
-                        .icon(Icon::AudioOn)
-                        .down(matches!(self.overlays.last(), Some(Overlay::OutputMenu(_))))
-                        .led(!self.outputs.speakers().is_empty()),
-                        Key::new(
-                            "repeat-toggle",
-                            Some(Box::new(cx.listener(|this, _, _, cx| {
-                                this.cycle_repeat();
-                                cx.notify();
+                            "lyrics-open",
+                            Some(Box::new(cx.listener(|this, _, window, cx| {
+                                this.open_lyrics_modal(window, cx);
                             }))),
                         )
-                        .icon(repeat_icon)
-                        .down(repeat_active)
-                        .led(repeat_active),
-                        Key::new(
-                            "queue-toggle",
-                            Some(Box::new(cx.listener(|this, _, _, cx| {
-                                this.toggle_tracklist_panel();
-                                cx.notify();
-                            }))),
-                        )
-                        .icon(Icon::ListPlay)
-                        .label(self.tracklist_view.total_count.to_string())
-                        .mono()
-                        .down(self.is_tracklist_panel_open)
-                        .led(self.is_tracklist_panel_open),
-                    ],
-                )
+                        .icon(Icon::MessageLines)
+                        .tooltip("Lyrics")
+                        .down(lyrics_open),
+                    );
+                }
+                keys.extend([
+                    Key::new(
+                        "output-picker",
+                        Some(Box::new(cx.listener(
+                            |this, event: &ClickEvent, window, cx| {
+                                this.open_output_menu(event.position(), window, cx);
+                            },
+                        ))),
+                    )
+                    .icon(Icon::AudioOn)
+                    .down(matches!(self.overlays.last(), Some(Overlay::OutputMenu(_))))
+                    .led(!self.outputs.speakers().is_empty()),
+                    Key::new(
+                        "repeat-toggle",
+                        Some(Box::new(cx.listener(|this, _, _, cx| {
+                            this.cycle_repeat();
+                            cx.notify();
+                        }))),
+                    )
+                    .icon(repeat_icon)
+                    .down(repeat_active)
+                    .led(repeat_active),
+                    Key::new(
+                        "queue-toggle",
+                        Some(Box::new(cx.listener(|this, _, _, cx| {
+                            this.toggle_tracklist_panel();
+                            cx.notify();
+                        }))),
+                    )
+                    .icon(Icon::ListPlay)
+                    .label(self.tracklist_view.remaining_count().to_string())
+                    .mono()
+                    .down(self.is_tracklist_panel_open)
+                    .led(self.is_tracklist_panel_open),
+                ]);
+                key_strip(StripForm::FlushRight, keys)
             })
             .into_any_element()
     }
