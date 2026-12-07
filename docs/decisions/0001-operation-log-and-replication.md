@@ -1,8 +1,8 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/13`). Catalog schema 34
-  can upgrade to 35. General schema upgrades and starting a device from a
-  snapshot are not implemented.
+- Status: Accepted, implemented (`tape.replication/13`). Not implemented:
+  rebuilding the tables from the log on a schema change (a catalog of an
+  older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
 
 ## Context
@@ -108,12 +108,6 @@ These rules follow, and must hold in the code:
   membership is not the new device's: it becomes a member under a device id of
   its own, the one marked `local`, and `tracks.availability` is computed again
   for it.
-
-Opening a schema 34 catalog upgrades it to 35 in a single transaction. It adds
-nullable lyrics columns to the track projection and appends the two absent
-lyrics values to each stored `RegisterTrack` payload. Operation IDs, clocks,
-and projected data are preserved. The upgrade is local to the catalog. Paired
-devices must also use `tape.replication/13` to sync.
 
 ### 2. What every operation carries
 

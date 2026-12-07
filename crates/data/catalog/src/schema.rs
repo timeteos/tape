@@ -27,9 +27,7 @@
 //!   for all the libraries of the device (ADR 0003).
 
 use std::sync::Arc;
-use tape_core::ops::wire;
-use turso::transaction::{Transaction, TransactionBehavior};
-use turso::{Connection, params};
+use turso::Connection;
 
 use crate::CatalogError;
 
@@ -319,10 +317,10 @@ CREATE INDEX idx_tracks_default_sort ON tracks(
     artist_sort, album_year, album COLLATE NOCASE, album_id, disc_number, track_number, id
 );
 CREATE INDEX idx_tracks_listens ON tracks(listens, id);
-"#;
+CREATE INDEX idx_tracks_unmeasured ON tracks(id)
+    WHERE availability = 'local' AND loudness_v = X'';
 
-const UNMEASURED_TRACKS_INDEX_SQL: &str = "CREATE INDEX idx_tracks_unmeasured ON tracks(id)
-    WHERE availability = 'local' AND loudness_v = X''";
+"#;
 
 // Year: the earliest of its tracks. Its cover is that of its first track
 // (disc, then number) that has one: looked up for the albums a read returns
@@ -449,10 +447,12 @@ pub(crate) async fn begin_bulk(connection: &Connection) -> Result<(), CatalogErr
     connection
         .execute(&format!("DROP INDEX {SEARCH_INDEX_NAME}"), ())
         .await?;
-    drop_views(connection).await?;
     connection
         .execute_batch(
-            "DROP INDEX idx_tracks_artist;
+            "DROP VIEW albums;
+         DROP VIEW artists;
+         DROP VIEW artist_files;
+         DROP INDEX idx_tracks_artist;
          DROP INDEX idx_tracks_album_artist;
          DROP INDEX idx_tracks_cover;
          DROP INDEX idx_tracks_availability;
@@ -479,7 +479,6 @@ pub(crate) async fn is_bulk(connection: &Connection) -> Result<bool, CatalogErro
 
 pub(crate) async fn create_track_indexes(connection: &Connection) -> Result<(), CatalogError> {
     connection.execute_batch(TRACK_INDEXES_SQL).await?;
-    connection.execute(UNMEASURED_TRACKS_INDEX_SQL, ()).await?;
     Ok(())
 }
 
@@ -490,14 +489,7 @@ pub(crate) async fn create_views(connection: &Connection) -> Result<(), CatalogE
     Ok(())
 }
 
-async fn drop_views(connection: &Connection) -> Result<(), CatalogError> {
-    connection
-        .execute_batch("DROP VIEW albums; DROP VIEW artists; DROP VIEW artist_files;")
-        .await?;
-    Ok(())
-}
-
-/// Check the catalog schema and apply the temporary lyrics upgrade if needed.
+/// An error unless this is a catalog of the current schema version.
 pub async fn validate(connection: &Connection, db: &toasty::Db) -> Result<(), CatalogError> {
     for table in &db.schema().db.tables {
         let table = table.name.as_str();
@@ -513,139 +505,20 @@ pub async fn validate(connection: &Connection, db: &toasty::Db) -> Result<(), Ca
             )));
         }
     }
-    let version = schema_version(connection).await?;
-    match (version.as_str(), CATALOG_SCHEMA_VERSION) {
-        ("33" | "34", 35) => migrate_to_35(connection).await,
-        _ => require_current_version(&version),
-    }
-}
-
-async fn schema_version(connection: &Connection) -> Result<String, CatalogError> {
     let mut rows = connection
         .query(
             "SELECT value FROM schema_meta WHERE key = 'catalog_schema_version'",
             (),
         )
         .await?;
-    match rows.next().await? {
-        Some(row) => Ok(row.get(0)?),
-        None => Ok(String::new()),
-    }
-}
-
-fn require_current_version(version: &str) -> Result<(), CatalogError> {
+    let version = match rows.next().await? {
+        Some(row) => row.get::<String>(0)?,
+        None => String::new(),
+    };
     if version != CATALOG_SCHEMA_VERSION.to_string() {
         return Err(CatalogError::Schema(format!(
             "catalog schema version {version:?} is not supported by this build; expected {CATALOG_SCHEMA_VERSION}"
         )));
     }
-    Ok(())
-}
-
-/// Temporary upgrade for pre-lyrics development libraries.
-async fn migrate_to_35(connection: &Connection) -> Result<(), CatalogError> {
-    let tx = Transaction::new_unchecked(connection, TransactionBehavior::Immediate).await?;
-    let version = schema_version(&tx).await?;
-    if !matches!(version.as_str(), "33" | "34") {
-        // Another opener may have upgraded the catalog while we waited for the lock.
-        require_current_version(&version)?;
-        tx.commit().await?;
-        return Ok(());
-    }
-    if version == "33" {
-        // Two development branches used 33. Only the one that stored
-        // loudness on tracks uses the same operation encoding as 34.
-        let mut rows = tx
-            .query(
-                "SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'loudness_v' AND \"notnull\" = 0",
-                (),
-            )
-            .await?;
-        if rows.next().await?.is_none() {
-            return Err(CatalogError::Schema(
-                "catalog schema version 33 is missing the track loudness layout; expected 35"
-                    .into(),
-            ));
-        }
-    }
-
-    // Turso refuses to alter a table with dependent materialized views.
-    // Interrupted bulk fills already dropped them and recreate them on open.
-    let bulk = is_bulk(&tx).await?;
-    if !bulk {
-        drop_views(&tx).await?;
-    }
-    if version == "33" {
-        // The pre-merge track loudness schema used NULL for unmeasured
-        // versions. The current projection and its index use an empty BLOB.
-        if !bulk {
-            tx.execute("DROP INDEX idx_tracks_unmeasured", ()).await?;
-        }
-        tx.execute(
-            "UPDATE tracks SET loudness_v = X'' WHERE loudness_v IS NULL",
-            (),
-        )
-        .await?;
-        tx.execute(
-            "ALTER TABLE tracks ALTER COLUMN loudness_v TO loudness_v BLOB NOT NULL",
-            (),
-        )
-        .await?;
-        if !bulk {
-            tx.execute(UNMEASURED_TRACKS_INDEX_SQL, ()).await?;
-        }
-    }
-    tx.execute("ALTER TABLE tracks ADD COLUMN lyrics TEXT", ())
-        .await?;
-    tx.execute("ALTER TABLE tracks ADD COLUMN timed_lyrics BLOB", ())
-        .await?;
-
-    // RegisterTrack kept its kind byte (1) and gained two trailing optional fields.
-    // Update the original registrations, including registrations of deleted tracks.
-    const REGISTER_TRACK: u8 = 1;
-    let mut select = tx
-        .prepare(
-            "SELECT position, body FROM operations
-         WHERE position > ?1 AND kind = ?2 ORDER BY position LIMIT 512",
-        )
-        .await?;
-    let mut update = tx
-        .prepare("UPDATE operations SET body = ?1 WHERE position = ?2")
-        .await?;
-    let mut after = 0_i64;
-    let mut page = Vec::new();
-    loop {
-        {
-            let mut rows = select
-                .query(params![after, i64::from(REGISTER_TRACK)])
-                .await?;
-            while let Some(row) = rows.next().await? {
-                page.push((row.get::<i64>(0)?, row.get::<Vec<u8>>(1)?));
-            }
-        }
-        if page.is_empty() {
-            break;
-        }
-        for (position, mut body) in page.drain(..) {
-            body.extend([0, 0]);
-            wire::decode_payload(REGISTER_TRACK, &body).map_err(|error| {
-                CatalogError::Corrupt(format!(
-                    "stored track registration at position {position}: {error}"
-                ))
-            })?;
-            update.execute(params![body, position]).await?;
-            after = position;
-        }
-    }
-
-    if !bulk {
-        create_views(&tx).await?;
-    }
-    tx.execute(
-        "UPDATE schema_meta SET value = '35' WHERE key = 'catalog_schema_version'",
-        (),
-    )
-    .await?;
-    tx.commit().await?;
     Ok(())
 }
