@@ -35,9 +35,11 @@ import { usePageReady } from "@/src/navigation/PageStack";
 import type { Entry, OpenPage, Route } from "@/src/navigation/routes";
 import { pressFile } from "@/src/tape/downloads";
 import { plural } from "@/src/tape/format";
-import { errorMessage, imageUri, useApp } from "@/src/tape/useAppSnapshot";
+import { artworkUri } from "@/src/tape/artwork";
+import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
 import type {
   ArtistAlbumDto,
+  ArtworkDto,
   DetailDto,
   RailSideDto,
   TrackRowDto,
@@ -45,11 +47,11 @@ import type {
 import { fonts, makeStyles, useColors } from "./theme";
 import { railPadding, RAIL_WIDTH } from "./Rail";
 
-/** A line of a page: a track, or on an artist's page a line of its albums' grid, or the title of its other tracks. */
+/** A line of a page: a track, a heading ("Disc 2", "Other tracks"), or on an artist's page a line of its albums' grid. */
 type Item =
   | { kind: "track"; track: TrackRowDto }
   | { kind: "albums"; albums: ArtistAlbumDto[] }
-  | { kind: "loose" };
+  | { kind: "heading"; key: string; title: string };
 
 /** The album or artist the core loaded for a page. */
 type Loaded = DetailDto["item"];
@@ -120,7 +122,7 @@ export default function CatalogPage({
   // Two covers a line, between the screen's margins.
   const tileWidth = PixelRatio.roundToNearestPixel((width - 2 * GRID_GUTTER - GRID_GAP) / GRID_COLUMNS);
   let items: Item[] = [];
-  let artworkPath: string | null = null;
+  let artwork: ArtworkDto | null = null;
   let title = entry.title;
   // The album's artist, over the facts, and the page of that artist if it has one.
   let lead: string | null = null;
@@ -128,8 +130,15 @@ export default function CatalogPage({
   let subtitle = "";
   let files = null;
   if (page?.kind === "album") {
-    items = page.tracks.map((track) => ({ kind: "track", track }));
-    artworkPath = page.album.artworkPath;
+    // An album of several discs has a header before each disc's tracks.
+    items = page.tracks.flatMap((track, index): Item[] => {
+      const disc = page.discs.find((disc) => disc.start === index);
+      const row: Item = { kind: "track", track };
+      if (!disc) return [row];
+      const title = disc.number == null ? "No disc number" : `Disc ${disc.number}`;
+      return [{ kind: "heading", key: `disc:${index}`, title }, row];
+    });
+    artwork = page.album.artwork;
     title = page.album.albumTitle || title;
     files = page.album.files;
     lead = page.album.artistName || null;
@@ -146,10 +155,10 @@ export default function CatalogPage({
     }
     items = [
       ...lines,
-      ...(loose.length > 0 ? [{ kind: "loose" } as const] : []),
+      ...(loose.length > 0 ? [{ kind: "heading", key: "loose", title: "Other tracks" } as const] : []),
       ...loose.map((track): Item => ({ kind: "track", track })),
     ];
-    artworkPath = page.artworkPath;
+    artwork = page.artwork;
     title = page.artist.artistName || title;
     files = page.artist.files;
     subtitle = [plural(page.artist.albumCount, "album"), plural(page.artist.files.tracks, "track")].join(" · ");
@@ -159,13 +168,13 @@ export default function CatalogPage({
   const scope = { kind: route.kind, id: route.id } as const;
   // What the Add music sheet marks of the whole page.
   const pagePick: PickItem = route.kind === "album"
-    ? { kind: "album", id: route.id, title, subtitle: lead ?? "", artworkPath, artistId: artistId ?? null }
+    ? { kind: "album", id: route.id, title, subtitle: lead ?? "", artwork, artistId: artistId ?? null }
     : {
         kind: "artist",
         id: route.id,
         title,
         subtitle,
-        artworkPath: page?.kind === "artist" ? page.artist.artworkPath : null,
+        artwork: page?.kind === "artist" ? page.artist.artwork : null,
       };
 
   return (
@@ -181,7 +190,7 @@ export default function CatalogPage({
             {route.kind === "album" ? (
               <MoreButton
                 label={`${title} actions`}
-                onPress={(event) => setMenu(menuAt(albumSubject(route.id, title, lead ?? "", artworkPath), event))}
+                onPress={(event) => setMenu(menuAt(albumSubject(route.id, title, lead ?? "", artwork), event))}
               />
             ) : null}
           </>
@@ -200,7 +209,11 @@ export default function CatalogPage({
         <FlashList
           data={items}
           keyExtractor={(item) =>
-            item.kind === "track" ? item.track.id : item.kind === "albums" ? `albums:${item.albums[0].album.albumId}` : "loose"
+            item.kind === "track"
+              ? item.track.id
+              : item.kind === "albums"
+                ? `albums:${item.albums[0].album.albumId}`
+                : item.key
           }
           getItemType={(item) => item.kind}
           contentContainerStyle={styles.listContent}
@@ -209,10 +222,10 @@ export default function CatalogPage({
             <>
               <View style={styles.top}>
                 {route.kind === "album" ? (
-                  <Artwork path={artworkPath} size={Math.round(width * COVER_SHARE)} />
-                ) : artworkPath != null ? (
+                  <Artwork artwork={artwork} size={Math.round(width * COVER_SHARE)} />
+                ) : artwork != null ? (
                   <ArtistBanner
-                    path={artworkPath}
+                    artwork={artwork}
                     width={width - 2 * GUTTER}
                     height={Math.round((width - 2 * GUTTER) * 9 / 16)}
                   />
@@ -257,19 +270,20 @@ export default function CatalogPage({
                     key={album.album.albumId}
                     title={album.album.albumTitle}
                     subtitle={plural(album.tracks.length, "track")}
-                    artworkPath={album.album.artworkPath}
+                    artwork={album.album.artwork}
+                    size={tileWidth}
                     files={album.album.files}
                     style={{ width: tileWidth }}
                     pick={albumPick(album.album, route.id)}
                     onPress={() => onOpen({ kind: "album", id: album.album.albumId }, album.album.albumTitle)}
                     onLongPress={(event) =>
-                      setMenu(menuAt(albumSubject(album.album.albumId, album.album.albumTitle, album.album.artistName, album.album.artworkPath), event))
+                      setMenu(menuAt(albumSubject(album.album.albumId, album.album.albumTitle, album.album.artistName, album.album.artwork), event))
                     }
                   />
                 ))}
               </View>
-            ) : item.kind === "loose" ? (
-              <Text accessibilityRole="header" style={styles.sectionTitle}>Other tracks</Text>
+            ) : item.kind === "heading" ? (
+              <Text accessibilityRole="header" style={styles.sectionTitle}>{item.title}</Text>
             ) : (
               <TrackRow
                 track={item.track}
@@ -294,21 +308,22 @@ export default function CatalogPage({
   );
 }
 
-function Artwork({ path, size }: { path: string | null; size: number }) {
+function Artwork({ artwork, size }: { artwork: ArtworkDto | null; size: number }) {
   const styles = useStyles();
   const box = { width: size, height: size };
-  return path ? (
-    <Image source={{ uri: imageUri(path) }} transition={120} style={[styles.artwork, box]} />
+  const uri = artworkUri(artwork, size);
+  return uri ? (
+    <Image source={{ uri }} transition={120} style={[styles.artwork, box]} />
   ) : (
     <View style={[styles.artwork, box]} />
   );
 }
 
-function ArtistBanner({ path, width, height }: { path: string; width: number; height: number }) {
+function ArtistBanner({ artwork, width, height }: { artwork: ArtworkDto; width: number; height: number }) {
   const styles = useStyles();
   return (
     <Image
-      source={{ uri: imageUri(path) }}
+      source={{ uri: artworkUri(artwork, width) ?? undefined }}
       contentFit="cover"
       transition={120}
       style={[styles.artistBanner, { width, height }]}

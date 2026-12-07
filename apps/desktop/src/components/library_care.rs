@@ -382,7 +382,7 @@ impl TapeRoot {
                                         .unwrap_or_else(|| first.track.artist.clone()),
                                     Some(first.track.album.clone().unwrap_or_default()),
                                     details.len(),
-                                    details.iter().find_map(|d| d.artwork_path.clone()),
+                                    details.iter().find_map(|d| d.artwork.clone()),
                                     current.is_some(),
                                 ),
                                 current,

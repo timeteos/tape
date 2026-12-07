@@ -3,7 +3,7 @@
 //! published from the main thread; Apple does not promise which thread calls
 //! the command handlers, so they share the controls behind a mutex.
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr::NonNull,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -20,7 +20,7 @@ use objc2_media_player::{
     MPNowPlayingInfoPropertyPlaybackRate, MPNowPlayingPlaybackState, MPRemoteCommand,
     MPRemoteCommandCenter, MPRemoteCommandEvent, MPRemoteCommandHandlerStatus,
 };
-use tape_app::{PlaybackCommand, PlaybackState, TapeApp};
+use tape_app::{PlaybackCommand, PlaybackState, SYSTEM_ARTWORK_EDGE, TapeApp};
 
 use super::Controls;
 
@@ -152,7 +152,12 @@ impl NowPlaying {
                 MPNowPlayingInfoPropertyPlaybackRate,
                 &NSNumber::new_f64(if moving { 1.0 } else { 0.0 }),
             );
-            if let Some(artwork) = self.artwork(track.artwork_path.as_ref()) {
+            if let Some(artwork) = self.artwork(
+                track
+                    .artwork
+                    .as_ref()
+                    .and_then(|artwork| artwork.path(SYSTEM_ARTWORK_EDGE)),
+            ) {
                 insert(MPMediaItemPropertyArtwork, artwork);
             }
             center.setNowPlayingInfo(Some(&info));
@@ -161,7 +166,7 @@ impl NowPlaying {
     }
 
     /// The artwork for `path`, loaded once per track.
-    fn artwork(&mut self, path: Option<&PathBuf>) -> Option<&MPMediaItemArtwork> {
+    fn artwork(&mut self, path: Option<&Path>) -> Option<&MPMediaItemArtwork> {
         let Some(path) = path else {
             self.artwork = None;
             return None;
@@ -171,7 +176,7 @@ impl NowPlaying {
             .as_ref()
             .is_none_or(|(loaded, _)| loaded != path)
         {
-            self.artwork = Some((path.clone(), load_artwork(path)));
+            self.artwork = Some((path.to_path_buf(), load_artwork(path)));
         }
         self.artwork.as_ref()?.1.as_deref()
     }

@@ -1,6 +1,5 @@
 use tape_catalog::{SearchItem, SearchResult};
 
-use crate::catalog::{ALBUM_ARTWORK_EDGE_PX, TRACK_ARTWORK_EDGE_PX};
 use crate::state::app::AppState;
 use crate::store::Library;
 use crate::{
@@ -93,9 +92,8 @@ async fn to_view_models(
         })
         .flatten();
     let local = library.local_files(files).await?;
-    let artwork = |blob: Option<&tape_core::BlobId>, edge_px: u32| {
-        library.artwork_path_for_view(blob, local.path(blob), edge_px)
-    };
+    let mut lookup = library.artwork_lookup();
+    let mut artwork = |blob: Option<&tape_core::BlobId>| lookup.get(blob, local.path(blob));
     Ok(hits
         .into_iter()
         .map(|hit| match hit {
@@ -104,7 +102,7 @@ async fn to_view_models(
                     .get(&artist.id)
                     .and_then(|imgs| imgs.image.as_ref());
                 SearchResultViewModel::Artist(SearchArtistViewModel {
-                    artwork_path: artwork(blob, TRACK_ARTWORK_EDGE_PX),
+                    artwork: artwork(blob),
                     id: artist.id,
                     name: artist.name,
                 })
@@ -114,7 +112,7 @@ async fn to_view_models(
                 title: album.title,
                 artist: album.artist,
                 year: album.year,
-                artwork_path: artwork(album.cover_art.as_ref(), ALBUM_ARTWORK_EDGE_PX),
+                artwork: artwork(album.cover_art.as_ref()),
             }),
             SearchResult::Track(track) => SearchResultViewModel::Track(SearchTrackViewModel {
                 local: local.path(Some(&track.blob_id)).is_some(),
@@ -125,7 +123,7 @@ async fn to_view_models(
                 album_id: track.album_id,
                 album: track.album,
                 duration_seconds: track.duration_seconds,
-                artwork_path: artwork(track.cover_art.as_ref(), TRACK_ARTWORK_EDGE_PX),
+                artwork: artwork(track.cover_art.as_ref()),
             }),
         })
         .collect())

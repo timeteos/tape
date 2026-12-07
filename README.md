@@ -75,12 +75,13 @@ pinned to the same Zed release revision.
 - [x] Cool scrollbar
 - [x] Good library editing tool
 - [x] Airplay 1
-- [ ] Fast scroll on galaxy A3 2014 (Snapdragon 410 quad-core 1,2 GHz, 1,5 GB RAM) - still flash after a rail scroll + you can scroll faster than it loads
+- [x] Fast scroll on galaxy A3 2014 (Snapdragon 410 quad-core 1,2 GHz, 1,5 GB RAM) - still flash after a rail scroll + you can scroll faster than it loads
 - [x] Better mobile gestures
 - [ ] Make track switching fast on the A3
 - [x] Correct onboarding info
 - [ ] Agent driven tests
 - [x] Artists images
+- [x] Normalize volume
 - [ ] Distribution
 - [ ] Telemetry + bug report
 _________

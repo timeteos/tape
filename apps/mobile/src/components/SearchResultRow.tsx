@@ -8,22 +8,22 @@ import { Text } from "./Text";
 import { fonts, makeStyles, useColors } from "./theme";
 
 import type { SearchResultDto } from "@/src/tape/types";
-import { imageUri } from "@/src/tape/useAppSnapshot";
+import { artworkUri } from "@/src/tape/artwork";
 
 /** A search result as the Add music sheet marks it. */
 export function resultPick(item: SearchResultDto): PickItem {
   switch (item.kind) {
     case "artist":
-      return { kind: "artist", id: item.id, title: item.name, subtitle: "Artist", artworkPath: item.artworkPath };
+      return { kind: "artist", id: item.id, title: item.name, subtitle: "Artist", artwork: item.artwork };
     case "album":
-      return { kind: "album", id: item.id, title: item.title, subtitle: item.artist, artworkPath: item.artworkPath };
+      return { kind: "album", id: item.id, title: item.title, subtitle: item.artist, artwork: item.artwork };
     case "track":
       return {
         kind: "track",
         id: item.id,
         title: item.title,
         subtitle: [item.artist, item.album].filter(Boolean).join(" · "),
-        artworkPath: item.artworkPath,
+        artwork: item.artwork,
         albumId: item.albumId,
         artistId: item.artistId,
       };
@@ -59,6 +59,8 @@ export default function SearchResultRow({
 }) {
   const colors = useColors();
   const styles = useStyles();
+  const thumbnailSize = item.kind === "artist" ? 44 : item.kind === "album" ? 52 : 34;
+  const uri = artworkUri(item.artwork, thumbnailSize);
   const pickingValue = usePicking();
   const picking = pickingValue != null;
   const pick = resultPick(item);
@@ -97,7 +99,7 @@ export default function SearchResultRow({
       onPress={() => onPress(item)}
       onLongPress={
         onMenu == null || picking ? undefined : item.kind === "album"
-          ? (event) => onMenu(menuAt(albumSubject(item.id, item.title, item.artist, item.artworkPath), event))
+          ? (event) => onMenu(menuAt(albumSubject(item.id, item.title, item.artist, item.artwork), event))
           : item.kind === "track"
             ? (event) => onMenu(menuAt(trackSubject(item), event))
             : undefined
@@ -106,23 +108,23 @@ export default function SearchResultRow({
     >
       <View style={styles.slot}>
         {item.kind === "artist" ? (
-          item.artworkPath ? (
-            <Image source={{ uri: imageUri(item.artworkPath) }} style={styles.artistImage} />
+          uri ? (
+            <Image source={{ uri }} style={styles.artistImage} />
           ) : (
             <View style={styles.artistThumb}>
               <SharedIcon name="person" size={20} color={colors.secondary} />
             </View>
           )
         ) : item.kind === "album" ? (
-          item.artworkPath ? (
-            <Image source={{ uri: imageUri(item.artworkPath) }} style={styles.albumThumb} />
+          uri ? (
+            <Image source={{ uri }} style={styles.albumThumb} />
           ) : (
             <View style={styles.albumFallback}>
               <SharedIcon name="waveform" size={22} color={colors.muted} />
             </View>
           )
-        ) : item.artworkPath ? (
-          <Image source={{ uri: imageUri(item.artworkPath) }} style={styles.trackThumb} />
+        ) : uri ? (
+          <Image source={{ uri }} style={styles.trackThumb} />
         ) : (
           <View style={styles.trackFallback}>
             <SharedIcon name="waveform" size={14} color={colors.muted} />

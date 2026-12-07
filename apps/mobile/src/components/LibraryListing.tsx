@@ -129,7 +129,7 @@ export default function LibraryListing({
       ) : listing.kind === "album" ? (
         <AlbumsList {...common} albums={listing}
           onOpen={(album) => onOpen({ kind: "album", id: album.albumId }, album.albumTitle)}
-          onLongPress={(album, event) => onMenu?.(menuAt(albumSubject(album.albumId, album.albumTitle, album.artistName, album.artworkPath), event))} />
+          onLongPress={(album, event) => onMenu?.(menuAt(albumSubject(album.albumId, album.albumTitle, album.artistName, album.artwork), event))} />
       ) : (
         <ArtistsList {...common} artists={listing}
           onOpen={(artist) => onOpen({ kind: "artist", id: artist.artistId }, artist.artistName)}

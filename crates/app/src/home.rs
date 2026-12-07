@@ -8,7 +8,7 @@ use tape_core::ops::PlaySource;
 use tape_core::{AlbumGroup, ArtistId, TagId, TagQuery};
 
 use crate::catalog::tags::tag_views;
-use crate::catalog::{ALBUM_ARTWORK_EDGE_PX, album_rows, join_task};
+use crate::catalog::{album_rows, join_task};
 use crate::store::Library;
 use crate::{
     AppResult, CatalogVersion, DatedAlbumViewModel, HOME_ITEMS, HomeViewModel,
@@ -147,7 +147,7 @@ async fn played_artists(
         )
         .await?;
     let files = library.catalog.artist_files(ids).await?;
-    let mut artwork = library.artwork_lookup(ALBUM_ARTWORK_EDGE_PX);
+    let mut artwork = library.artwork_lookup();
     Ok(artists
         .into_iter()
         .map(|(id, artist)| {
@@ -157,7 +157,7 @@ async fn played_artists(
                 .or_else(|| covers.get(&id));
             let view = PlayedArtistViewModel {
                 files: files.get(&id).copied().unwrap_or_default(),
-                artwork_path: artwork.path(cover, local.path(cover)),
+                artwork: artwork.get(cover, local.path(cover)),
                 id: id.clone(),
                 name: artist.name,
             };

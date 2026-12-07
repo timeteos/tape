@@ -212,8 +212,3 @@ export function useReceived(blob: string | null): number | null {
 export function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
-
-/** An image source for a path from Rust (a plain file path or a URL). */
-export function imageUri(path: string) {
-  return /^[a-z][a-z0-9+.-]*:\/\//i.test(path) ? path : `file://${path}`;
-}

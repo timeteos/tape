@@ -1,14 +1,14 @@
 //! Library care: the tracks of a duplicate group side by side.
 
 use gpui::prelude::*;
-use gpui::{ClickEvent, Context, ObjectFit, div, img, px};
+use gpui::{ClickEvent, Context, ObjectFit, div, px};
 use tape_app::{Finding, TrackDetails, TrackField, TrackValue};
 
 use super::FindingScreen;
 use crate::components::metadata_editor::draft::{display, label};
 use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{
-    album_header, dialog_footer, primary_button, secondary_button, v_flex,
+    album_header, artwork_img, dialog_footer, primary_button, secondary_button, v_flex,
 };
 use crate::helpers::{format_bytes, format_seconds};
 use crate::root::TapeRoot;
@@ -31,7 +31,7 @@ impl TapeRoot {
             .gap_3()
             .child(self.care_subscreen_header("Compare", !screen.busy, cx))
             .child(album_header(
-                details.first().and_then(|d| d.artwork_path.clone()),
+                details.first().and_then(|d| d.artwork.as_ref()),
                 finding.subject.clone(),
                 finding.reason.clone(),
                 None,
@@ -165,9 +165,11 @@ fn duplicate_table(details: &[TrackDetails]) -> gpui::AnyElement {
                     .rounded_sm()
                     .overflow_hidden()
                     .bg(t.artwork_fallback_bg);
-                match &d.artwork_path {
-                    Some(path) => thumb
-                        .child(img(path.clone()).size_full().object_fit(ObjectFit::Cover))
+                match &d.artwork {
+                    Some(cover) => thumb
+                        .child(artwork_img(cover, |image| {
+                            image.object_fit(ObjectFit::Cover)
+                        }))
                         .into_any_element(),
                     None => thumb.into_any_element(),
                 }

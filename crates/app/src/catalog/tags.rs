@@ -212,16 +212,16 @@ pub(crate) async fn tag_views(library: &Library, tags: Vec<Tag>) -> AppResult<Ve
         .await?;
     let ids: Vec<TagId> = tags.iter().map(|tag| tag.id.clone()).collect();
     let files = library.catalog.tag_files(&ids).await?;
-    let mut artwork = library.artwork_lookup(super::TAG_ARTWORK_EDGE_PX);
+    let mut artwork = library.artwork_lookup();
     Ok(tags
         .into_iter()
         .map(|tag| TagViewModel {
             has_image: tag.image.is_some(),
             description: tag.description,
-            image_path: tag
+            artwork: tag
                 .image
                 .as_ref()
-                .and_then(|(blob, _)| artwork.path(Some(blob), local.path(Some(blob)))),
+                .and_then(|(blob, _)| artwork.get(Some(blob), local.path(Some(blob)))),
             files: files.get(&tag.id).copied().unwrap_or_default(),
             id: tag.id,
             name: tag.display_name,
@@ -286,13 +286,13 @@ pub(crate) async fn refresh_files(state: &AppState) -> AppResult<()> {
         .catalog
         .collection_files(&tape_core::TrackFilter::All)
         .await?;
-    let mut artwork = library.artwork_lookup(super::TAG_ARTWORK_EDGE_PX);
+    let mut artwork = library.artwork_lookup();
     state.tags.update(|view| {
         view.library_files = library_files;
         for tag in &mut view.tags {
             tag.files = files.get(&tag.id).copied().unwrap_or_default();
             let blob = images.get(&tag.id);
-            tag.image_path = artwork.path(blob, local.path(blob));
+            tag.artwork = artwork.get(blob, local.path(blob));
         }
     });
     Ok(())

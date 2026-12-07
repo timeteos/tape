@@ -13,8 +13,7 @@ use tape_app::{
 use crate::components::album_grid::{MIN_CARD_SIZE, album_card};
 use crate::components::drag;
 use crate::components::rail::{HIT_WIDTH, catalog_gutters};
-use crate::components::track_list::artwork;
-use crate::components::ui::{card_caption, h_flex, icon, mono, picture_card, v_flex};
+use crate::components::ui::{artwork, card_caption, h_flex, icon, mono, picture_card, v_flex};
 use crate::helpers::{time_ago, tracks_text};
 use crate::icons::Icon;
 use crate::root::{Surface, TapeRoot};
@@ -297,8 +296,8 @@ pub(super) fn empty_picture(frame: Div, mark: gpui::AnyElement) -> gpui::AnyElem
 
 /// The tag's image in `frame`; a box with a "#" without one.
 fn tag_picture(tag: &TagViewModel, frame: impl Fn() -> Div + Clone + 'static) -> gpui::AnyElement {
-    match &tag.image_path {
-        Some(path) => artwork(Some(path.clone()), gpui::ObjectFit::Cover, frame),
+    match &tag.artwork {
+        Some(cover) => artwork(Some(cover), gpui::ObjectFit::Cover, frame),
         None => empty_picture(
             frame(),
             mono(div())
@@ -364,8 +363,8 @@ fn artist_card(
     let id = artist.id.clone();
     let name = artist.name.clone();
     let frame = square(grid.item_width);
-    let picture = match &artist.artwork_path {
-        Some(path) => artwork(Some(path.clone()), gpui::ObjectFit::Cover, frame),
+    let picture = match &artist.artwork {
+        Some(cover) => artwork(Some(cover), gpui::ObjectFit::Cover, frame),
         None => empty_picture(frame(), icon(Icon::Person, 28., t.icon_muted)),
     };
     let subtitle = h_flex()

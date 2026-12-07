@@ -2,15 +2,14 @@
 //! the device storage for their files (ADR 0007, section 4).
 
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 
 use tape_core::{TrackFilter, TrackQuery, ops};
 use tape_player::{Item, Tracks};
 
 use crate::runtime::RuntimeNode;
-use crate::{DeviceSettings, Library, duration_ms};
-
-const COVER_EDGE_PX: u32 = 256;
+use crate::{DeviceSettings, Library, SYSTEM_ARTWORK_EDGE, duration_ms};
 
 pub(crate) struct LibraryTracks {
     pub(crate) library: Library,
@@ -41,7 +40,9 @@ impl LibraryTracks {
                     .ok()?
                     .path(Some(cover));
                 self.library
-                    .artwork_path_for_view(Some(cover), original, COVER_EDGE_PX)
+                    .artwork_lookup()
+                    .get(Some(cover), original)
+                    .and_then(|artwork| artwork.path(SYSTEM_ARTWORK_EDGE).map(Path::to_path_buf))
             }
             None => None,
         };

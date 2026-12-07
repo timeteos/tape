@@ -22,14 +22,16 @@ import type { RepeatDto, TracklistVersion } from "tape-mobile-bridge";
 import { act } from "@/src/components/Downloads";
 import type { OpenPage } from "@/src/navigation/routes";
 import { tapeMobileClient } from "@/src/tape/client";
-import { imageUri, useApp } from "@/src/tape/useAppSnapshot";
-import PlayerBar, { type PlayerBarFrame } from "./PlayerBar";
+import { artworkUri } from "@/src/tape/artwork";
+import type { ArtworkDto } from "@/src/tape/types";
+import { useApp } from "@/src/tape/useAppSnapshot";
+import PlayerBar, { PLAYER_BAR_ARTWORK_SIZE, type PlayerBarFrame } from "./PlayerBar";
 import MarqueeText from "./MarqueeText";
 import PlayerClose, { PLAYER_TOP_HEIGHT } from "./PlayerClose";
 import SeekBar, { COMPACT_SEEK_HEIGHT, COMPACT_SEEK_INSET, SEEK_HEIGHT, SEEK_INSET } from "./SeekBar";
 import SharedIcon from "./SharedIcon";
 import Transport, { COMPACT_TRANSPORT_HEIGHT, TRANSPORT_HEIGHT } from "./Transport";
-import { entryAt } from "./Tracklist";
+import { entryAt, ROW_ARTWORK_SIZE } from "./Tracklist";
 import { usePlayerSwipes, type SwipeDirection } from "./usePlayerSwipes";
 import { makeStyles, useColors } from "./theme";
 
@@ -173,25 +175,6 @@ export default function NowPlaying({
           : repeat === "all"
             ? 0
             : null;
-  // The neighbours show their full covers, as the current one does: the one
-  // swiped in is already decoded when it becomes the current one.
-  const neighbour = (position: number | null): Slot | null => {
-    if (tracklist == null || position == null) return null;
-    const entry = entryAt(tracklist, position);
-    return {
-      key: `t${position}`,
-      artwork: entry?.coverPath ?? entry?.artworkPath ?? null,
-      placeholder: entry?.artworkPath ?? null,
-    };
-  };
-  const previousSlot = neighbour(previousPosition);
-  // The current cover is the entry at the head, as its neighbours are: a new
-  // track's player comes before its tracklist, and the cover changes once,
-  // with the head. The player's, while that entry's page is not loaded.
-  const headSlot =
-    tracklist != null && head != null && entryAt(tracklist, head) != null ? neighbour(head) : null;
-  const nextSlot = neighbour(nextPosition);
-
   const onSwipe = (direction: SwipeDirection) => {
     const target = direction === "next" ? nextPosition : previousPosition;
     if (target == null || tracklistVersion == null) {
@@ -241,7 +224,7 @@ export default function NowPlaying({
   // Set once the full cover is on screen, under the one that flew.
   const covered = useSharedValue(0);
   const showCovered = () => covered.set(1);
-  const noArtwork = (player?.coverPath ?? player?.artworkPath) == null;
+  const noArtwork = player?.artwork == null;
   useEffect(() => {
     if (landed && noArtwork) covered.set(1);
   }, [landed, noArtwork, covered]);
@@ -375,6 +358,30 @@ export default function NowPlaying({
     Math.max(160, Math.min(width, available - lowerContent - MIN_PAD_TOP - MIN_GAP)),
   );
   const coverHeight = coverSize;
+  // The bar's own file, which is already decoded: the flight draws that one.
+  const barCover = artworkUri(player?.artwork, PLAYER_BAR_ARTWORK_SIZE);
+  // The neighbours show their full covers, as the current one does: the one
+  // swiped in is already decoded when it becomes the current one. Their
+  // placeholder is the file their row draws.
+  const slotOf = (
+    position: number,
+    artwork: ArtworkDto | null | undefined,
+    placeholder = artworkUri(artwork, ROW_ARTWORK_SIZE),
+  ): Slot => ({ key: `t${position}`, uri: artworkUri(artwork, coverSize), placeholder });
+  const neighbour = (position: number | null): Slot | null =>
+    tracklist == null || position == null ? null : slotOf(position, entryAt(tracklist, position)?.artwork);
+  const previousSlot = neighbour(previousPosition);
+  // The current cover is the entry at the head, as its neighbours are: a new
+  // track's player comes before its tracklist, and the cover changes once,
+  // with the head. The player's, while that entry's page is not loaded. Its
+  // placeholder is the bar's file when the page grew out of the bar: that is
+  // the one on screen.
+  const headEntry = tracklist != null && head != null ? entryAt(tracklist, head) : null;
+  const headSlot =
+    head != null && headEntry != null
+      ? slotOf(head, headEntry.artwork, frame != null && headEntry.id === trackId ? barCover : undefined)
+      : null;
+  const nextSlot = neighbour(nextPosition);
 
   // Where the page starts: its top on the bar's, or under the screen.
   const from = frame != null && origin != null ? frame.bar.y - origin.y : (pageHeight ?? windowHeight);
@@ -488,8 +495,8 @@ export default function NowPlaying({
                     ? held.slot
                     : (headSlot ?? {
                         key: `t${head}`,
-                        artwork: player.coverPath ?? player.artworkPath,
-                        placeholder: player.artworkPath,
+                        uri: artworkUri(player.artwork, coverSize),
+                        placeholder: barCover,
                       })
                 }
                 next={held == null ? nextSlot : null}
@@ -570,9 +577,9 @@ export default function NowPlaying({
             pointerEvents="none"
             style={[styles.flight, { width: coverSize }, flightStyle]}
           >
-            {player.artworkPath ? (
+            {barCover ? (
               // React Native's image, as the bar's: its decoded artwork is there.
-              <NativeImage source={{ uri: imageUri(player.artworkPath) }} style={{ width: coverSize, height: coverSize }} />
+              <NativeImage source={{ uri: barCover }} style={{ width: coverSize, height: coverSize }} />
             ) : null}
           </Animated.View>
         ) : null}
@@ -611,7 +618,7 @@ function PageLink({
  * the tracklist: a cover keeps its image as it slides from beside to the
  * middle, and from the middle to beside, so that it is not loaded again.
  */
-type Slot = { key: string; artwork: string | null; placeholder: string | null };
+type Slot = { key: string; uri: string | null; placeholder: string | null };
 
 /**
  * The previous, current and next covers in a 3-slot virtual ring around
@@ -690,7 +697,7 @@ function CoverSlot({
       {slot ? (
         <Cover
           key={slot.key}
-          artwork={slot.artwork}
+          uri={slot.uri}
           placeholder={slot.placeholder}
           size={height}
           onDisplay={onDisplay}
@@ -702,33 +709,30 @@ function CoverSlot({
 
 /** A square cover across its page: never crops square artwork. */
 const Cover = React.memo(function Cover({
-  artwork,
+  uri,
   placeholder,
   size,
   onDisplay,
 }: {
-  artwork: string | null;
+  uri: string | null;
   placeholder: string | null;
   size: number;
   onDisplay?: () => void;
 }) {
   const colors = useColors();
   const styles = useStyles();
-  // Latch `placeholder` per `artwork` URI so transitioning from a tracklist
-  // neighbour (64px thumb) to the active player (256px thumb) does not change
-  // `placeholder` on an already-decoded cover and trigger an expo-image reload.
-  const [latched, setLatched] = useState({ artwork, placeholder });
-  if (latched.artwork !== artwork) {
-    setLatched({ artwork, placeholder });
+  // Latch `placeholder` per cover URI so a cover that was a tracklist
+  // neighbour and becomes the active player does not change `placeholder`
+  // on an already-decoded cover and trigger an expo-image reload.
+  const [latched, setLatched] = useState({ uri, placeholder });
+  if (latched.uri !== uri) {
+    setLatched({ uri, placeholder });
   }
-  const stablePlaceholder = latched.artwork === artwork ? latched.placeholder : placeholder;
-  const source = useMemo(() => (artwork ? { uri: imageUri(artwork) } : undefined), [artwork]);
+  const stablePlaceholder = latched.uri === uri ? latched.placeholder : placeholder;
+  const source = useMemo(() => (uri ? { uri } : undefined), [uri]);
   const placeholderSource = useMemo(
-    () =>
-      stablePlaceholder && stablePlaceholder !== artwork
-        ? { uri: imageUri(stablePlaceholder) }
-        : undefined,
-    [stablePlaceholder, artwork],
+    () => (stablePlaceholder && stablePlaceholder !== uri ? { uri: stablePlaceholder } : undefined),
+    [stablePlaceholder, uri],
   );
   return source ? (
     <Image

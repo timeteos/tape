@@ -1,6 +1,10 @@
 //! App policy for local OS notifications. No network messages or catalog ops.
 use crate::runtime::RuntimeNode;
-use crate::{AppResult, DeviceSettings, NotificationPreferences, PlaybackState, PlayerViewModel};
+use crate::{
+    AppResult, DeviceSettings, NotificationPreferences, PlaybackState, PlayerViewModel,
+    SYSTEM_ARTWORK_EDGE,
+};
+use std::path::Path;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -100,7 +104,11 @@ impl AppNotifications {
                         id: NOW_PLAYING.into(),
                         title: player.title.clone(),
                         body: player.artist.clone(),
-                        image: player.artwork_path.clone(),
+                        image: player
+                            .artwork
+                            .as_ref()
+                            .and_then(|artwork| artwork.path(SYSTEM_ARTWORK_EDGE))
+                            .map(Path::to_path_buf),
                     }),
                 );
             }

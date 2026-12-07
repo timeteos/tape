@@ -17,10 +17,13 @@ import {
   tagTextProblem,
 } from "@/src/tape/tags";
 import type { TagDto } from "@/src/tape/types";
-import { errorMessage, imageUri } from "@/src/tape/useAppSnapshot";
+import { artworkUri } from "@/src/tape/artwork";
+import { errorMessage } from "@/src/tape/useAppSnapshot";
 
 /** The picture's share of the screen's width while the tag is edited. */
 const EDIT_PICTURE_SHARE = 0.42;
+/** The cover of a track, album or artist to add, in dp. */
+const ADDED_ART_SIZE = 44;
 
 /**
  * A tag being edited on its page: Edit in its menu makes its picture, name
@@ -211,7 +214,7 @@ export function TagEditHeading({
   const [nameLeft, setNameLeft] = useState(false);
   const shownNameProblem = problems.name != null && (nameLeft || problems.name.startsWith("Too long")) ? problems.name : null;
   const uri = edit.picture.kind === "set" ? edit.picture.uri
-    : edit.picture.kind === "keep" && tag.imageUri ? imageUri(tag.imageUri) : null;
+    : edit.picture.kind === "keep" ? artworkUri(tag.artwork, size) : null;
   const changePicture = () =>
     askPicture(
       uri != null,
@@ -293,7 +296,9 @@ export function TagEditAdded({
   return (
     <View style={styles.added}>
       <Text accessibilityRole="header" style={styles.addedTitle}>To add</Text>
-      {[...edit.added.values()].map((item) => (
+      {[...edit.added.values()].map((item) => {
+        const uri = artworkUri(item.artwork, ADDED_ART_SIZE);
+        return (
         <View key={pickKey(item.kind, item.id)} style={styles.addedRow}>
           <RemoveButton
             label={`Do not add ${item.title || "Unknown"}`}
@@ -305,8 +310,8 @@ export function TagEditAdded({
             })}
           />
           <View style={[styles.addedArt, item.kind === "artist" && styles.addedArtist]}>
-            {item.artworkPath ? (
-              <Image source={{ uri: imageUri(item.artworkPath) }} style={styles.pictureImage} />
+            {uri ? (
+              <Image source={{ uri }} style={styles.pictureImage} />
             ) : (
               <SharedIcon name={item.kind === "artist" ? "person" : "waveform"} size={18} color={colors.faint} />
             )}
@@ -316,7 +321,8 @@ export function TagEditAdded({
             <Text numberOfLines={1} style={styles.addedDetail}>{item.subtitle}</Text>
           </View>
         </View>
-      ))}
+        );
+      })}
     </View>
   );
 }
@@ -408,10 +414,10 @@ const useStyles = makeStyles((colors) => ({
     alignItems: "center",
     backgroundColor: colors.surface,
     borderRadius: 6,
-    height: 44,
+    height: ADDED_ART_SIZE,
     justifyContent: "center",
     overflow: "hidden",
-    width: 44,
+    width: ADDED_ART_SIZE,
   },
   addedArtist: { borderRadius: 22 },
   addedText: { flex: 1, minWidth: 0 },

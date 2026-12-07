@@ -25,7 +25,7 @@ impl TapeRoot {
         let t = theme();
         let page = Page::Album(album.id.clone());
 
-        let image = header_image("album-cover", album.artwork_path.clone(), compact)
+        let image = header_image("album-cover", album.artwork.as_ref(), compact)
             .on_mouse_down(
                 MouseButton::Right,
                 Self::collection_context_menu_opener(
@@ -37,7 +37,12 @@ impl TapeRoot {
                 ),
             )
             .when_some(album.cover, |cover, blob| {
-                let thumbnail = album.artwork_path.clone();
+                // The viewer shows the most there is until it has the original.
+                let thumbnail = album
+                    .artwork
+                    .as_ref()
+                    .and_then(|artwork| artwork.path(u32::MAX))
+                    .map(std::path::Path::to_path_buf);
                 cover
                     .cursor_pointer()
                     .tooltip(Tooltip::builder("View cover".into(), Vec::new()))

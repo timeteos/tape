@@ -48,10 +48,9 @@ fn detail_of(id: u64) -> Detail {
             name: String::new(),
             files: Default::default(),
             image: None,
-            avatar_path: None,
+            avatar_artwork: None,
             banner: None,
-            banner_path: None,
-            artwork_path: None,
+            banner_artwork: None,
             albums: Vec::new(),
         }),
     }

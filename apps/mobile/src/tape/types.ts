@@ -14,6 +14,14 @@ import type {
 
 export type { LibraryGroupByDto, RailSideDto, RouteDto, StackDto } from "tape-mobile-bridge";
 
+/** A cover's files, to draw it at any size (`artworkUri` picks one). */
+export type ArtworkDto = {
+  /** `[edge in pixels, path]`, smallest first. */
+  thumbnails: [number, string][];
+  /** The cover itself, when it is on this phone. */
+  original: string | null;
+};
+
 export type StatsPeriodDto = "week" | "month" | "year" | "allTime";
 
 export type StatsEntryDto = {
@@ -69,9 +77,7 @@ export type PlayerDto = {
   /** Whether the position moves (playing and not interrupted). */
   positionMoving: boolean;
   durationMs: number | null;
-  artworkPath: string | null;
-  /** The cover's original file, when it is on this phone: sharp across the screen. */
-  coverPath: string | null;
+  artwork: ArtworkDto | null;
 };
 
 export type LibraryGroupOptionDto = {
@@ -100,7 +106,7 @@ export type TrackRowDto = {
   /** The pages "Go to album" and "Go to artist" open; `null` when it has none. */
   albumId: string | null;
   artistId: string | null;
-  artworkPath: string | null;
+  artwork: ArtworkDto | null;
   durationLabel: string;
   /** The audio file: `DownloadsDto.running` is keyed by it. */
   blob: string | null;
@@ -148,7 +154,7 @@ export type RailRowDto = {
   subtitle: string;
   /** A track's duration. */
   detail: string | null;
-  artworkPath: string | null;
+  artwork: ArtworkDto | null;
   /** Last known file status for a track; collections have none. */
   file: FileStatusDto | null;
 };
@@ -167,7 +173,7 @@ export type AlbumRowDto = {
   albumId: string;
   albumTitle: string;
   artistName: string;
-  artworkPath: string | null;
+  artwork: ArtworkDto | null;
   files: CollectionFilesDto;
 };
 
@@ -189,12 +195,22 @@ export type AlbumDetailDto = {
   /** The tracks' length together, as "1 h 13 min" or "42 min". */
   lengthLabel: string;
   tracks: TrackRowDto[];
+  /** Its discs when it has several, in order; none for one disc. */
+  discs: AlbumDiscDto[];
+};
+
+/** One disc of an album of several. */
+export type AlbumDiscDto = {
+  /** `null`: its tracks have no disc number. */
+  number: number | null;
+  /** Its first track, in `AlbumDetailDto.tracks`. */
+  start: number;
 };
 
 export type ArtistRowDto = {
   artistId: string;
   artistName: string;
-  artworkPath: string | null;
+  artwork: ArtworkDto | null;
   albumCount: number;
   files: CollectionFilesDto;
 };
@@ -219,7 +235,7 @@ export type ArtistSectionDto = {
 
 export type ArtistDetailDto = {
   artistId: string;
-  artworkPath: string | null;
+  artwork: ArtworkDto | null;
   artist: ArtistRowDto;
   sections: ArtistSectionDto;
 };
@@ -370,9 +386,7 @@ export type TracklistEntryDto = {
   id: string;
   title: string;
   artist: string;
-  artworkPath: string | null;
-  /** The cover's original file, when it is on this phone. */
-  coverPath: string | null;
+  artwork: ArtworkDto | null;
   durationMs: number | null;
   file: FileStatusDto;
   /** Absolute zero-based position on the unified tracklist tape. */
@@ -401,7 +415,7 @@ export type TracklistDto = {
 
 export type TagSummaryDto = {
   description: string | null;
-  imageUri: string | null;
+  artwork: ArtworkDto | null;
   id: string;
   name: string;
   files: CollectionFilesDto;
@@ -435,7 +449,7 @@ export type NotificationSettingsDto = {
 export type SearchArtistDto = {
   id: string;
   name: string;
-  artworkPath: string | null;
+  artwork: ArtworkDto | null;
 };
 
 export type SearchAlbumDto = {
@@ -444,7 +458,7 @@ export type SearchAlbumDto = {
   /** The album artist, or the artist when there is none. */
   artist: string;
   year: number | null;
-  artworkPath: string | null;
+  artwork: ArtworkDto | null;
 };
 
 export type SearchTrackDto = {
@@ -455,7 +469,7 @@ export type SearchTrackDto = {
   albumId: string;
   album: string | null;
   durationSeconds: number;
-  artworkPath: string | null;
+  artwork: ArtworkDto | null;
   /** Its audio file is on this phone: it can be queued. */
   local: boolean;
 };
@@ -475,7 +489,7 @@ export type SearchDto = {
 export type PlayedArtistDto = {
   artistId: string;
   artistName: string;
-  artworkPath: string | null;
+  artwork: ArtworkDto | null;
   files: CollectionFilesDto;
 };
 

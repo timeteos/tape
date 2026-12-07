@@ -4,13 +4,13 @@ use serde::{Deserialize, Serialize};
 use tape_app::{TagViewModel, TagsViewModel, TrackTagsViewModel};
 use tape_core::TagId;
 
-use crate::dto::CollectionFilesDto;
+use crate::dto::{ArtworkDto, CollectionFilesDto};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TagSummaryDto {
     pub description: Option<String>,
-    pub image_uri: Option<String>,
+    pub artwork: Option<ArtworkDto>,
     pub id: String,
     pub name: String,
     /// The tracks carrying it.
@@ -91,9 +91,7 @@ impl From<TagViewModel> for TagSummaryDto {
         Self {
             id: value.id.0,
             description: value.description,
-            image_uri: value
-                .image_path
-                .map(|path| format!("file://{}", path.display())),
+            artwork: value.artwork.as_ref().map(ArtworkDto::from),
             name: value.name,
             files: value.files.into(),
         }

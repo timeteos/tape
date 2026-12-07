@@ -16,7 +16,8 @@ import { openEditingTag, opener } from "@/src/navigation/navigation";
 import TabStack from "@/src/navigation/TabStack";
 import { tapeMobileClient } from "@/src/tape/client";
 import { plural } from "@/src/tape/format";
-import { errorMessage, imageUri, refresh, useSnapshotError, useSnapshotValue } from "@/src/tape/useAppSnapshot";
+import { artworkUri } from "@/src/tape/artwork";
+import { errorMessage, refresh, useSnapshotError, useSnapshotValue } from "@/src/tape/useAppSnapshot";
 import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
 const open = opener("library");
@@ -91,7 +92,7 @@ export default function LibraryScreen() {
           </View>}
           renderRow={(tag) => {
             if (tag === undefined) return <View style={{ width: tileWidth }} />;
-            const uri = tag.imageUri ? imageUri(tag.imageUri) : null;
+            const uri = artworkUri(tag.artwork, tileWidth);
             return (
               <Pressable accessibilityRole="button"
                 accessibilityLabel={tag.name}
