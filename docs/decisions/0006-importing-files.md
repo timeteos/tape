@@ -88,9 +88,13 @@ gives the same blob, which the library already has: the tags are not read
 again. An export, later, can write the library's metadata into a copy.
 
 The importer stores one plain lyric and one timed lyric stream per track
-when present. Line breaks, whitespace and Unicode are retained. Empty,
-malformed or oversized lyric fields are skipped independently of the audio
-and other tags (see [0001](0001-operation-log-and-replication.md) for limits).
+when present. Line breaks, whitespace and Unicode are retained. The importer
+skips decoded lyric fields that are empty or exceed the limits in
+[0001](0001-operation-log-and-replication.md), plain lyrics containing NULs,
+and invalid timed cues. Lofty may fail to decode the entire tag when a
+plain ID3 lyrics frame has invalid text encoding. It can also stop reading
+UTF-16 lyrics at a NUL before the importer can validate the field. The audio
+can still be imported.
 
 The cover is the front picture embedded in the file, or else the first
 embedded picture, or else an image file next to it (`cover`, `folder`,

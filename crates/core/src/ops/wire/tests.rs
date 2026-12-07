@@ -670,3 +670,86 @@ fn blank_sort_names_are_rejected_in_registration_and_edits() {
         }
     }
 }
+
+#[test]
+fn track_operations_reject_invalid_lyrics() {
+    use crate::ops::InvalidOperation;
+
+    let OperationKind::RegisterTrack(mut track) = every_kind()
+        .into_iter()
+        .find(|kind| matches!(kind, OperationKind::RegisterTrack(_)))
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    track.timed_lyrics = None;
+    for text in [
+        String::new(),
+        "é".repeat(MAX_LYRICS_BYTES / 2 + 1),
+        "line\0tail".into(),
+    ] {
+        track.lyrics = Some(text);
+        assert!(matches!(
+            op(OperationKind::RegisterTrack(track.clone())).validate(),
+            Err(InvalidOperation::InvalidLyrics)
+        ));
+    }
+    track.lyrics = None;
+
+    let cue = |text| LyricCue {
+        timestamp: 100,
+        text,
+    };
+    for cues in [vec![], vec![cue("line\0tail".into())]] {
+        track.timed_lyrics = Some(TimedLyrics {
+            unit: LyricTimeUnit::Milliseconds,
+            cues,
+        });
+        assert!(matches!(
+            op(OperationKind::RegisterTrack(track.clone())).validate(),
+            Err(InvalidOperation::InvalidTimedLyrics)
+        ));
+    }
+
+    let mut timed = TimedLyrics {
+        unit: LyricTimeUnit::Milliseconds,
+        cues: vec![cue("x".repeat(MAX_LYRICS_BYTES - 14)), cue("y".into())],
+    };
+    assert_eq!(encode_timed_lyrics(&timed).unwrap().len(), MAX_LYRICS_BYTES);
+    track.timed_lyrics = Some(timed.clone());
+    assert!(
+        op(OperationKind::RegisterTrack(track.clone()))
+            .validate()
+            .is_ok()
+    );
+    timed.cues[1].text.push('z');
+    track.timed_lyrics = Some(timed);
+    assert!(matches!(
+        op(OperationKind::RegisterTrack(track)).validate(),
+        Err(InvalidOperation::InvalidTimedLyrics)
+    ));
+}
+
+#[test]
+fn decoding_rejects_malformed_timed_lyrics() {
+    for (bytes, error) in [
+        (b"".as_slice(), DecodeError::Truncated),
+        (b"\x03".as_slice(), DecodeError::InvalidTimedLyrics),
+        (b"\x01".as_slice(), DecodeError::InvalidTimedLyrics),
+        (b"\x01\0\0\0\0\x02\0a".as_slice(), DecodeError::Truncated),
+        (
+            b"\x01\0\0\0\0\x01\0\0".as_slice(),
+            DecodeError::InvalidTimedLyrics,
+        ),
+        (
+            b"\x01\0\0\0\0\x01\0\xff".as_slice(),
+            DecodeError::InvalidText,
+        ),
+        (
+            &vec![0; MAX_LYRICS_BYTES + 1],
+            DecodeError::InvalidTimedLyrics,
+        ),
+    ] {
+        assert_eq!(decode_timed_lyrics(bytes), Err(error));
+    }
+}

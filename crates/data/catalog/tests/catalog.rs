@@ -373,6 +373,71 @@ async fn a_reopened_catalog_continues_its_sequence() {
 }
 
 #[tokio::test]
+async fn lyrics_survive_reopening_and_rebuilding_from_operations() {
+    use tape_core::lyrics::{LyricCue, LyricTimeUnit, TimedLyrics};
+    use tape_core::ops::InvalidOperation;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.db");
+    let catalog = Catalog::create(common::config(LAPTOP, path.clone()))
+        .await
+        .unwrap();
+    let mut track = new_track("Lyrics", "Album", 1);
+    let lyrics = "Verse\n\nRefrain é";
+    let timed = TimedLyrics {
+        unit: LyricTimeUnit::MpegFrames,
+        cues: vec![LyricCue {
+            timestamp: 42,
+            text: "Refrain é".into(),
+        }],
+    };
+    track.lyrics = Some(lyrics.into());
+    track.timed_lyrics = Some(timed.clone());
+
+    let mut invalid = track.clone();
+    invalid.lyrics = Some("invalid\0fragment".into());
+    let before = catalog.operations().await.unwrap();
+    assert!(matches!(
+        catalog.register_tracks(vec![track.clone(), invalid]).await,
+        Err(CatalogError::InvalidOperation(
+            _,
+            InvalidOperation::InvalidLyrics
+        ))
+    ));
+    assert_eq!(catalog.operations().await.unwrap(), before);
+    catalog.register_tracks(vec![track]).await.unwrap();
+    drop(catalog);
+
+    let catalog = Catalog::open(&path).await.unwrap();
+    let before = catalog.tracks(TrackQuery::default()).await.unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].lyrics.as_deref(), Some(lyrics));
+    assert_eq!(before[0].timed_lyrics.as_ref(), Some(&timed));
+
+    catalog.rebuild().await.unwrap();
+    let after = catalog.tracks(TrackQuery::default()).await.unwrap();
+    assert_eq!(after[0].lyrics, before[0].lyrics);
+    assert_eq!(after[0].timed_lyrics, before[0].timed_lyrics);
+    drop(catalog);
+
+    let db = turso::Builder::new_local(path.to_str().unwrap())
+        .build()
+        .await
+        .unwrap();
+    let conn = db.connect().unwrap();
+    conn.execute("UPDATE tracks SET timed_lyrics = x'03'", ())
+        .await
+        .unwrap();
+    drop(conn);
+    drop(db);
+    let catalog = Catalog::open(&path).await.unwrap();
+    assert!(matches!(
+        catalog.tracks(TrackQuery::default()).await,
+        Err(CatalogError::Corrupt(message)) if message.contains("timed lyrics")
+    ));
+}
+
+#[tokio::test]
 async fn opening_a_file_that_is_not_a_catalog_fails() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("other.db");
