@@ -83,6 +83,7 @@ fn identities_and_local_metadata_survive_conversion() {
             album: Some("album".into()),
             cover: Some("/local/cover.jpg".into()),
             duration_ms: Some(1234),
+            gain: 0.5,
         }],
         current: 0,
         if_playing: Some(u64::MAX),
@@ -100,6 +101,7 @@ fn identities_and_local_metadata_survive_conversion() {
     assert_eq!(item.album.as_deref(), Some("album"));
     assert_eq!(item.cover.as_deref(), Some("/local/cover.jpg"));
     assert_eq!(item.duration_ms, Some(1234));
+    assert_eq!(item.gain, 0.5);
 }
 
 #[test]

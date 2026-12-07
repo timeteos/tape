@@ -5,7 +5,7 @@ use tape_app::{
     TrackRowViewModel,
 };
 
-use crate::components::progress_ring::{progress_ring, spinner};
+use crate::components::progress::{fraction, progress_ring, spinner};
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{h_flex, icon};
 use crate::helpers::format_bytes;
@@ -97,15 +97,6 @@ pub(crate) fn file_status(
                 FileStatus::Downloadable { from }
             }
         }
-    }
-}
-
-/// The share of a download done, 0 to 1.
-pub(crate) fn fraction(done: u64, total: u64) -> f32 {
-    if total == 0 {
-        0.0
-    } else {
-        (done as f64 / total as f64).clamp(0.0, 1.0) as f32
     }
 }
 

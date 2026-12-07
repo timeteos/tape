@@ -8,7 +8,7 @@ use tape_app::{Finding, TrackDetails, TrackOrderResolution};
 
 use super::draft::TrackOrderEvaluation;
 use super::{LookupState, TrackOrderPhase, TrackOrderScreen};
-use crate::components::progress_ring::spinner;
+use crate::components::progress::spinner;
 use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{
     OnClick, album_header, badge, dialog_footer, h_flex, link_button, mono, primary_button,

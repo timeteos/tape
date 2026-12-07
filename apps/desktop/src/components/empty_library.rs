@@ -6,7 +6,8 @@ use gpui::{Context, div, px};
 use tape_app::{CatalogViewModel, TapeMode};
 
 use crate::components::selectable_text::selectable_text;
-use crate::components::ui::{h_flex, header_button, v_flex};
+use crate::components::ui::{OnClick, h_flex, icon, v_flex};
+use crate::icons::Icon;
 use crate::root::{LibraryOnboardingModal, TapeRoot};
 use crate::theme::theme;
 
@@ -27,95 +28,145 @@ impl TapeRoot {
         })
     }
 
+    /// Centered on the window, without a card: a title, then either the two
+    /// ways to set up a library side by side, or a line and its action.
     pub(crate) fn render_empty_library(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
+        let open = |modal: LibraryOnboardingModal| -> OnClick {
+            Box::new(cx.listener(move |this, _, window, cx| {
+                this.open_library_onboarding_modal(modal, window, cx);
+            }))
+        };
 
-        let (title, body, actions) = match self.app_mode {
-            TapeMode::Loading => ("Opening…", "", div().flex()),
+        let (title, content) = match self.app_mode {
+            TapeMode::Loading => ("Opening…", None),
             TapeMode::Onboarding => (
                 "Set up a library",
-                "Create a new library on this device, or join one from another device.",
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(header_button(
-                        "onboarding-create-library",
-                        "Create library",
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            this.open_library_onboarding_modal(
-                                LibraryOnboardingModal::CreateLibrary,
-                                window,
-                                cx,
-                            );
-                        }),
-                    ))
-                    .child(header_button(
-                        "onboarding-join-library",
-                        "Join a library",
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            this.open_library_onboarding_modal(
-                                LibraryOnboardingModal::JoinLibrary,
-                                window,
-                                cx,
-                            );
-                        }),
-                    )),
+                Some(
+                    h_flex()
+                        .items_start()
+                        .child(choice(
+                            "onboarding-create-library",
+                            Icon::RecordStack,
+                            "Create library",
+                            "Start a new library here and import local music.",
+                            open(LibraryOnboardingModal::CreateLibrary),
+                        ))
+                        .child(div().w(px(1.)).h(px(112.)).self_center().bg(t.border))
+                        .child(choice(
+                            "onboarding-join-library",
+                            Icon::MonitorSmartphone,
+                            "Join a library",
+                            "Join from another device on your network. Needs a pairing code.",
+                            open(LibraryOnboardingModal::JoinLibrary),
+                        ))
+                        .into_any_element(),
+                ),
             ),
             // Only a device with an importer can import (ADR 0006).
             TapeMode::App if self.status_view.can_import => (
                 "Your library is empty",
-                "Import local music to add tracks to this library.",
-                div().flex().gap_2().child(header_button(
-                    "empty-import-music",
-                    "Import music",
-                    false,
-                    cx.listener(|this, _, window, cx| {
-                        this.open_library_onboarding_modal(
-                            LibraryOnboardingModal::ImportMusic,
-                            window,
-                            cx,
-                        );
-                    }),
+                Some(message(
+                    "Import local music to add tracks to this library.",
+                    Some(key(
+                        "empty-import-music",
+                        "Import music",
+                        open(LibraryOnboardingModal::ImportMusic),
+                    )),
                 )),
             ),
             TapeMode::App => (
                 "Your library is empty",
-                "Its tracks will appear here as they arrive from other devices.",
-                div().flex(),
+                Some(message(
+                    "Its tracks will appear here as they arrive from other devices.",
+                    None,
+                )),
             ),
-            _ => ("Library", "", div().flex()),
+            _ => ("Library", None),
         };
 
-        h_flex()
+        v_flex()
             .flex_1()
+            .items_center()
             .justify_center()
+            .gap(px(40.))
             .child(
-                v_flex()
-                    .w(px(460.))
-                    .px(px(16.))
-                    .py(px(16.))
-                    .bg(t.bg_surface)
-                    .border_1()
-                    .border_color(t.border)
-                    .rounded_xl()
-                    .gap_4()
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(selectable_text("empty-library-title", title)),
-                    )
-                    .when(!body.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .text_color(t.text_muted)
-                                .child(selectable_text("empty-library-body", body)),
-                        )
-                    })
-                    .child(actions),
+                div()
+                    .text_2xl()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.text_primary)
+                    .child(selectable_text("empty-library-title", title)),
             )
+            .children(content)
             .into_any_element()
     }
+}
+
+/// One way to set up a library: its icon, its key and what it does.
+fn choice(
+    id: &'static str,
+    glyph: Icon,
+    label: &'static str,
+    explanation: &'static str,
+    on_click: OnClick,
+) -> gpui::AnyElement {
+    let t = theme();
+    v_flex()
+        .w(px(252.))
+        .px(px(28.))
+        .items_center()
+        .child(div().mb(px(14.)).child(icon(glyph, 20., t.icon_muted)))
+        .child(key(id, label, on_click))
+        .child(
+            div()
+                .mt(px(12.))
+                .text_xs()
+                .text_center()
+                .text_color(t.text_muted)
+                .child(selectable_text((id, 1usize), explanation)),
+        )
+        .into_any_element()
+}
+
+/// A line of explanation and, if there is one, its action.
+fn message(body: &'static str, action: Option<gpui::AnyElement>) -> gpui::AnyElement {
+    v_flex()
+        .items_center()
+        .gap(px(20.))
+        .child(
+            div()
+                .max_w(px(420.))
+                .text_center()
+                .text_color(theme().text_muted)
+                .child(selectable_text("empty-library-body", body)),
+        )
+        .children(action)
+        .into_any_element()
+}
+
+/// The large key of these screens: a bordered rectangle, 2px corners.
+fn key(id: &'static str, label: &'static str, on_click: OnClick) -> gpui::AnyElement {
+    let t = theme();
+    h_flex()
+        .id(id)
+        .h(px(34.))
+        .min_w(px(152.))
+        .px(px(18.))
+        .justify_center()
+        .rounded_sm()
+        .border_1()
+        .border_color(t.border_modal)
+        .bg(t.bg_surface)
+        .text_sm()
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(t.text_primary)
+        .cursor_pointer()
+        .hover(|style| style.bg(theme().ghost_hover).border_color(theme().border_input))
+        .active(|style| style.bg(theme().bg_active))
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            on_click(event, window, cx);
+        })
+        .child(label)
+        .into_any_element()
 }

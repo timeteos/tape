@@ -180,6 +180,9 @@ impl Index {
                 "a protected (DRM) MP4 file".to_owned(),
             ));
         }
+        if self.sample_entries.contains(b"Opus") {
+            return Err(ImportError::Unsupported("Opus".to_owned()));
+        }
         Ok(())
     }
 }

@@ -29,6 +29,7 @@ pub(crate) fn label(field: TrackField) -> &'static str {
         TrackField::DiscNumber => "Disc",
         TrackField::Year => "Year",
         TrackField::Cover => "Cover",
+        TrackField::Loudness => "Loudness",
     }
 }
 
@@ -45,6 +46,8 @@ pub(crate) fn display(value: &TrackValue) -> String {
         | TrackValue::DiscNumber(number)
         | TrackValue::Year(number) => number.to_string(),
         TrackValue::Cover { .. } => String::new(),
+        // Never listed: the app's measure, not a field to edit.
+        TrackValue::Loudness(loudness) => format!("{:.1} LUFS", loudness.lufs()),
     }
 }
 
@@ -197,7 +200,7 @@ pub(crate) fn parse(field: TrackField, text: &str) -> Result<TrackValue, &'stati
         TrackField::TrackNumber => number().map(TrackValue::TrackNumber),
         TrackField::DiscNumber => number().map(TrackValue::DiscNumber),
         TrackField::Year => number().map(TrackValue::Year),
-        TrackField::Cover => Err("Not a text field"),
+        TrackField::Cover | TrackField::Loudness => Err("Not a text field"),
     }
 }
 

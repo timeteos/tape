@@ -1,5 +1,7 @@
 //! Library setup and import dialogs with selectable instructions and progress.
 
+use std::path::PathBuf;
+
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, Focusable, PathPromptOptions, SharedString,
@@ -11,9 +13,11 @@ use tape_app::{
     OnboardingCommand,
 };
 
+use tape_core::import::{ImportError, ImportPlan};
 use tape_network::pairing_code::DEFAULT_LENGTH;
 
-use crate::components::selectable_text::selectable_text;
+use crate::components::imports::import_progress;
+use crate::components::selectable_text::{emphasized_text, selectable_text};
 use crate::components::text_input::{Backspace, Delete, Edited, TextInput};
 use crate::components::ui::{
     OnClick, card, dialog_footer, dialog_header, h_flex, icon, modal_layer, primary_button,
@@ -76,8 +80,11 @@ impl TapeRoot {
             LibraryOnboardingModal::CreateLibrary => {
                 self.local_error = None;
                 self.status_view.last_error = None;
-                let name = self.app_shell.config().library_name.clone();
-                LibraryOnboarding::Create(cx.new(|cx| TextInput::new(name, cx)))
+                LibraryOnboarding::Create(cx.new(|cx| {
+                    let mut input = TextInput::new("", cx);
+                    input.set_placeholder("Library name");
+                    input
+                }))
             }
             LibraryOnboardingModal::JoinLibrary => {
                 self.local_error = None;
@@ -261,16 +268,35 @@ impl TapeRoot {
                         .gap_3()
                         .text_sm()
                         .text_color(t.text_muted)
-                        .child(selectable_text(
+                        // The wording of the phone's setup screen.
+                        .child(emphasized_text(
                             "join-library-help",
-                            "Enter the code from Library Info → Add a device on a device with the \
-                             library. Both devices must be on the same network.",
+                            &[
+                                "On a device that already has your library, open ",
+                                "Library\u{a0}Info",
+                                " and choose ",
+                                "Add\u{a0}a\u{a0}device",
+                                ", then type the code here. Both devices must be on the ",
+                                "same\u{a0}network",
+                                ".",
+                            ],
                         ))
-                        .child(fields)
-                        .child(div().text_center().child(selectable_text(
-                            "join-library-encoding",
-                            "The code uses Crockford Base32, which accepts O as 0 and I or L as 1.",
-                        )))
+                        .child(
+                            v_flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_center()
+                                        .text_color(t.text_primary)
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child("Pairing code"),
+                                )
+                                .child(fields)
+                                .child(div().text_xs().text_center().child(selectable_text(
+                                    "join-library-encoding",
+                                    "Crockford Base32 — accepts O as 0, I or L as 1.",
+                                ))),
+                        )
                         .when_some(notice, |this, notice| {
                             this.child(error_note(notice.title, notice.detail))
                         })
@@ -279,7 +305,7 @@ impl TapeRoot {
                         cancel(),
                         primary_button(
                             "confirm-join-library",
-                            if idle { "Join" } else { "Joining…" },
+                            if idle { "Join library" } else { "Joining…" },
                             submit,
                         ),
                     ],
@@ -382,35 +408,19 @@ impl TapeRoot {
                                         ImportState::Scanning { path: path.clone() };
                                     cx.notify();
 
-                                    let scan_path = path.clone();
                                     // The same listing as the import's.
                                     let scan_task = cx.background_spawn(async move {
-                                        tape_import_export::scan(&scan_path)
-                                            .map(|plan| {
-                                                (
-                                                    plan.sources.len(),
-                                                    plan.playlists.len(),
-                                                    plan.tag_image_count(),
-                                                    plan.problems.len(),
-                                                )
-                                            })
-                                            .unwrap_or((0, 0, 0, 1))
+                                        let plan = tape_import_export::scan(&path);
+                                        preview(path, plan)
                                     });
 
                                     cx.spawn(async move |this, cx| {
-                                        let (audio_files, playlists, tag_images, problems) =
-                                            scan_task.await;
+                                        let preview = scan_task.await;
                                         let _ = this.update(cx, |this, cx| {
                                             if this.ui_generation != generation {
                                                 return;
                                             }
-                                            this.import_state = ImportState::Preview {
-                                                path,
-                                                audio_files,
-                                                playlists,
-                                                tag_images,
-                                                problems,
-                                            };
+                                            this.import_state = preview;
                                             cx.notify();
                                         });
                                     })
@@ -451,6 +461,7 @@ impl TapeRoot {
                 playlists,
                 tag_images,
                 problems,
+                unsupported,
             } => {
                 let audio_files = *audio_files;
                 let path_display = path.display().to_string();
@@ -485,6 +496,7 @@ impl TapeRoot {
                         )))
                         .into_any_element(),
                 );
+                children.extend(unsupported_notice(unsupported));
 
                 let found = audio_files > 0 || *playlists > 0 || *tag_images > 0;
                 if found {
@@ -518,7 +530,11 @@ impl TapeRoot {
                             .text_color(t.text_muted)
                             .child(selectable_text(
                                 "import-nothing-found",
-                                "No audio files, playlists, or tag images found.",
+                                if unsupported.is_empty() {
+                                    "No audio files, playlists, or tag images found."
+                                } else {
+                                    "Nothing here can be imported."
+                                },
                             ))
                             .into_any_element(),
                     );
@@ -527,46 +543,6 @@ impl TapeRoot {
             }
             ImportState::Importing { path } => {
                 let progress = self.status_view.import.as_ref();
-                let progress_label = progress
-                    .map(|progress| {
-                        let plural = |count: usize| if count == 1 { "" } else { "s" };
-                        let mut label = match progress.phase {
-                            ImportProgressPhase::Listing => "Looking for files".to_owned(),
-                            ImportProgressPhase::Importing => format!(
-                                "{} of {} files",
-                                progress.done,
-                                progress.total.unwrap_or(0)
-                            ),
-                            ImportProgressPhase::Finished => "Done".to_owned(),
-                            ImportProgressPhase::Cancelled => "Stopped".to_owned(),
-                        };
-                        label.push_str(&format!(
-                            ": {} track{} imported",
-                            progress.imported,
-                            plural(progress.imported)
-                        ));
-                        if progress.tag_images_imported > 0 {
-                            label.push_str(&format!(
-                                ", {} tag image{} restored",
-                                progress.tag_images_imported,
-                                plural(progress.tag_images_imported)
-                            ));
-                        }
-                        if progress.already_there > 0 {
-                            label.push_str(&format!(
-                                ", {} already in the library",
-                                progress.already_there
-                            ));
-                        }
-                        if progress.unsupported > 0 {
-                            label.push_str(&format!(", {} not supported", progress.unsupported));
-                        }
-                        if progress.failed > 0 {
-                            label.push_str(&format!(", {} failed", progress.failed));
-                        }
-                        label
-                    })
-                    .unwrap_or_else(|| "Preparing import".to_owned());
                 let running = progress.is_none_or(|progress| {
                     matches!(
                         progress.phase,
@@ -588,52 +564,17 @@ impl TapeRoot {
                             .collect()
                     })
                     .unwrap_or_default();
-                let progress_ratio = progress
-                    .and_then(|progress| {
-                        progress
-                            .total
-                            .filter(|total| *total > 0)
-                            .map(|total| progress.done as f32 / total as f32)
-                    })
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 1.0);
-                let progress_width = gpui::relative(progress_ratio);
-
                 children.push(
-                    v_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_color(t.text_muted)
-                                .truncate()
-                                .child(selectable_text(
-                                    "import-from",
-                                    format!("Importing from {}...", path.display()),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(4.))
-                                .rounded(px(2.))
-                                .bg(t.bg_muted)
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(progress_width)
-                                        .rounded(px(2.))
-                                        .bg(t.accent),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(t.text_muted)
-                                .child(selectable_text("import-progress", progress_label)),
-                        )
+                    div()
+                        .text_color(t.text_muted)
+                        .truncate()
+                        .child(selectable_text(
+                            "import-from",
+                            format!("Importing from {}", path.display()),
+                        ))
                         .into_any_element(),
                 );
+                children.push(import_progress("import-progress", progress).into_any_element());
                 if !problems.is_empty() {
                     children.push(
                         v_flex()
@@ -671,6 +612,92 @@ impl TapeRoot {
         }
         (children, buttons)
     }
+}
+
+/// The preview of an import from what its scan found; a scan that failed
+/// is one problem.
+fn preview(path: PathBuf, plan: Result<ImportPlan, ImportError>) -> ImportState {
+    let Ok(plan) = plan else {
+        return ImportState::Preview {
+            path,
+            audio_files: 0,
+            playlists: 0,
+            tag_images: 0,
+            problems: 1,
+            unsupported: Vec::new(),
+        };
+    };
+    let mut unsupported: Vec<(&'static str, usize)> = Vec::new();
+    for (_, format) in &plan.unsupported {
+        match unsupported.iter_mut().find(|(name, _)| name == format) {
+            Some((_, count)) => *count += 1,
+            None => unsupported.push((format, 1)),
+        }
+    }
+    unsupported.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    ImportState::Preview {
+        path,
+        audio_files: plan.sources.len(),
+        playlists: plan.playlists.len(),
+        tag_images: plan.tag_image_count(),
+        problems: plan.problems.len(),
+        unsupported,
+    }
+}
+
+/// The audio files an import will leave out, in the warning colors:
+/// "14 files will not be imported", then "Opus (12) and WMA (2) are not
+/// supported." `None` if there are none.
+fn unsupported_notice(unsupported: &[(&'static str, usize)]) -> Option<AnyElement> {
+    let files: usize = unsupported.iter().map(|(_, count)| count).sum();
+    if files == 0 {
+        return None;
+    }
+    let t = theme();
+    let formats: Vec<String> = unsupported
+        .iter()
+        .map(|(name, count)| format!("{name} ({count})"))
+        .collect();
+    let formats = match formats.split_last() {
+        Some((last, [])) => format!("{last} is"),
+        Some((last, rest)) => format!("{} and {last} are", rest.join(", ")),
+        None => unreachable!("files > 0"),
+    };
+    Some(
+        div()
+            .flex()
+            .items_start()
+            .gap_2()
+            .px(px(10.))
+            .py(px(8.))
+            .rounded_sm()
+            .bg(t.warning_bg)
+            .text_xs()
+            .child(div().pt(px(1.)).child(icon(Icon::Warning, 14., t.warning)))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.warning)
+                            .child(selectable_text(
+                                "import-unsupported-title",
+                                format!(
+                                    "{files} file{} will not be imported",
+                                    if files == 1 { "" } else { "s" }
+                                ),
+                            )),
+                    )
+                    .child(div().text_color(t.text_secondary).child(selectable_text(
+                        "import-unsupported-detail",
+                        format!("{formats} not supported."),
+                    ))),
+            )
+            .into_any_element(),
+    )
 }
 
 /// A formatted error callout with an icon, bold title and selectable detail.

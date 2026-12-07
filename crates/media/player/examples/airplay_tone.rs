@@ -66,6 +66,7 @@ fn main() -> Result<(), String> {
             album: None,
             cover: None,
             duration_ms: Some(40_000),
+            gain: 1.0,
         }],
         current: 0,
         if_playing: None,

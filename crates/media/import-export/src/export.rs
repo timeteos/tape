@@ -38,8 +38,6 @@ fn export_track(
         FileType::Flac => crate::Format::Flac,
         FileType::Mpeg => crate::Format::Mp3,
         FileType::Mp4 => crate::Format::Mp4,
-        FileType::Vorbis => crate::Format::Vorbis,
-        FileType::Opus => crate::Format::Opus,
         FileType::Wav => crate::Format::Wav,
         _ => return Err(unsupported()),
     };

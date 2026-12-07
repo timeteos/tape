@@ -39,6 +39,10 @@ preserves playback status and position. Both, and the other commands that only
 edit the tracklist (swaps, removals, forgetting and repeat), also work
 before a restored native player has been created, without creating one.
 
+Each `Item` carries a `gain` (linear, at most 1.0: volume normalization,
+ADR 0007). The desktop engine multiplies the item's samples by it; the Android
+and iOS players set their volume to the current item's gain.
+
 ## `SimPlayer`
 
 A simulated player, public for the tests of other crates. Virtual time the

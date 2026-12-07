@@ -9,6 +9,7 @@
 mod export;
 mod formats;
 mod list;
+mod loudness;
 mod playlists;
 mod prepare;
 mod tags;
@@ -16,6 +17,7 @@ mod tags;
 pub use export::export;
 pub use formats::Format;
 pub(crate) use list::list;
+pub use loudness::measure;
 pub use playlists::{read_playlist, scan};
 pub use prepare::prepare;
 

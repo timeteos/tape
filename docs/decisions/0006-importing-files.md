@@ -11,7 +11,7 @@ device storage) and named it by the BLAKE3 hash of the whole file.
 
 An audio file holds three things:
 
-- **the sound**: the compressed audio (FLAC, MP3, AAC, Vorbis, Opus...);
+- **the sound**: the compressed audio (FLAC, MP3, AAC...);
 - **what a player needs to read it**: sample rate, channels, a table of
   positions to seek, the encoder's delay and padding;
 - **metadata**: title, artist, album, pictures, lyrics, ReplayGain, and
@@ -30,7 +30,6 @@ Where metadata lives, per format:
 | FLAC | `fLaC`, metadata blocks, audio frames | `VORBIS_COMMENT`, `PICTURE`, `PADDING`, `APPLICATION` blocks; sometimes a non-standard ID3 tag before `fLaC` |
 | MP3 | a sequence of frames, no container | ID3v2 at the start; ID3v1 and APE at the end |
 | M4A (AAC, ALAC) | nested boxes: `ftyp`, `moov` (index), `mdat` (audio) | `moov/udta/meta/ilst`; the index holds absolute file offsets (`stco`, `co64`) |
-| Ogg (Vorbis, Opus) | pages, each numbered and checksummed | the comment header, a mandatory packet that also carries pictures |
 | WAV | RIFF chunks | `LIST/INFO` and `id3 ` chunks |
 
 The scan was also slow. On a 13 GB folder of 467 tracks, on an SSD, listing
@@ -57,12 +56,19 @@ What the copy keeps, per format:
 | FLAC | `fLaC`, `STREAMINFO`, `SEEKTABLE`, `CUESHEET`, the frames | every other block, and anything before `fLaC` |
 | MP3 | the frames, including the first Xing/Info/LAME frame (gapless playback, seeking) | ID3v2, ID3v1, APE |
 | M4A | `ftyp`, `moov` without `udta` (with its offsets corrected), `mdat`, always in that order | `udta`, `meta`, `free`/`skip`/`wide` boxes, with iTunes' gapless information (`iTunSMPB`, kept in `ilst`); the edit list (`elst`) that other encoders use stays |
-| Ogg Vorbis, Opus | identification and setup headers, audio pages; the comment header kept but empty, vendor string included (it is mandatory), pages renumbered and checksums recomputed | the comments, the vendor string and pictures |
 | WAV | `RIFF` header, `fmt `, `fact` (compressed WAV), `data` | every other chunk |
 
 Any other format is refused, with a message: the import reports it and
 goes on with the next file. The format is told by the file's content, not
 its extension.
+
+Ogg (Vorbis or Opus) and Opus in MP4 are not supported: neither the desktop
+player nor the measuring of the volume ([0007](0007-playback.md)) decodes
+them, so their tracks would play on Android only. The audio formats known not to be supported (Ogg, Opus, WMA, AIFF,
+WavPack, Monkey's Audio, Matroska, WebM, raw AAC) are told apart by their
+extension when the folder is listed, before any file is opened: the
+preview of the import says how many files will not be imported, by format,
+and the import reports each of them.
 
 A file is input nobody checked: a damaged or crafted one is refused, never
 a crash. Every size read in a file is checked against the file before
@@ -161,10 +167,15 @@ pub struct PreparedFile {
     /// The BLAKE3 hash of the bytes at `path`.
     pub blob: BlobId,
     pub size: u64,
-    /// "flac", "mp3", "m4a", "ogg", "opus", "wav"; "jpg", "png", "gif", "webp".
+    /// "flac", "mp3", "m4a", "wav"; "jpg", "png", "gif", "webp".
     pub extension: &'static str,
 }
 ```
+
+`prepare` never decodes the audio. It reads the source's ReplayGain track gain
+tag as a loudness (`Prepared::loudness`, `None` without one); the app writes it
+as the track's `Loudness` field in the same transaction as the track: see
+[0007](0007-playback.md), "Volume normalization".
 
 One file per call: the app decides how many files are prepared at a time,
 shows the progress, stops when asked, and goes on after a file that fails.
@@ -325,12 +336,8 @@ keeps completed audio batches and stops applying remaining playlists.
 
 ## Open questions
 
-- **ReplayGain**: lost at import for now. Kept later as a field of the
-  track (a new field in the protocol), or computed by the app.
-- **More formats**: AIFF, WavPack, Monkey's Audio... Refused for now.
+- **More formats**: Ogg, Opus, AIFF, WavPack, Monkey's Audio... Refused for now.
 - **Lyrics**, removed with the rest: a field of the track later, maybe.
-- **Playing every copy everywhere**: the desktop player (symphonia)
-  does not decode Opus; Apple's players do not read Ogg.
 - **Several covers per album**: only one is kept per track.
 
 Checking what was imported (albums without a cover, a title holding the

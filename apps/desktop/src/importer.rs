@@ -29,4 +29,8 @@ impl Importer for DesktopImporter {
     fn prepare(&self, source: &Source, scratch: &Path) -> Result<Prepared, ImportError> {
         tape_import_export::prepare(source, scratch)
     }
+
+    fn measure_loudness(&self, path: &Path) -> std::io::Result<Option<tape_core::Loudness>> {
+        tape_import_export::measure(path)
+    }
 }

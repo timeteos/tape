@@ -1400,7 +1400,7 @@ async fn imported_tracks_and_covers_after_an_observed_or_a_failure() {
     sync(&phone, &laptop).await;
 
     let cover = BlobId([9; 32]);
-    let mut events = laptop.subscribe_operations();
+    let mut commits = laptop.subscribe_commits();
     let tracks = laptop
         .register_tracks(vec![
             NewTrack {
@@ -1420,10 +1420,14 @@ async fn imported_tracks_and_covers_after_an_observed_or_a_failure() {
         ])
         .await
         .unwrap();
-    let mut kinds = Vec::new();
-    while let Ok(event) = events.try_recv() {
-        kinds.push(event.operation.kind);
-    }
+    // One commit, all its operations in it.
+    let commit = commits.try_recv().unwrap();
+    assert!(commits.try_recv().is_err());
+    let kinds: Vec<_> = commit
+        .operations
+        .iter()
+        .map(|operation| operation.kind.clone())
+        .collect();
     assert!(matches!(kinds[0], OperationKind::Observed { .. }));
     assert_eq!(kinds.len(), 3);
     for (track, title) in tracks.iter().zip(["One", "Two"]) {
@@ -1451,7 +1455,7 @@ async fn imported_tracks_and_covers_after_an_observed_or_a_failure() {
     assert!(failed.is_err());
     assert_eq!(snapshot(&laptop).await, before);
     assert_eq!(laptop.clock().await.unwrap(), clock);
-    assert!(events.try_recv().is_err(), "a failed batch published");
+    assert!(commits.try_recv().is_err(), "a failed batch published");
 
     // The next write takes the sequence the failed batch did not use.
     let next = laptop
@@ -3697,7 +3701,8 @@ async fn unknown_albums_sort_by_their_displayed_title() {
 
 #[tokio::test]
 async fn unsupported_schema_versions_are_rejected_without_mutating_the_database() {
-    for unsupported in ["31", "33"] {
+    let current = tape_catalog::schema::CATALOG_SCHEMA_VERSION;
+    for unsupported in [current - 1, current + 1].map(|version| version.to_string()) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("catalog.db");
         let catalog = Catalog::create(common::config(LAPTOP, &path))
@@ -3707,14 +3712,17 @@ async fn unsupported_schema_versions_are_rejected_without_mutating_the_database(
             .connection_for_tests()
             .execute(
                 "UPDATE schema_meta SET value = ?1 WHERE key = 'catalog_schema_version'",
-                [unsupported],
+                [unsupported.as_str()],
             )
             .await
             .unwrap();
         drop(catalog);
         match Catalog::open(&path).await {
             Err(CatalogError::Schema(message)) => {
-                assert!(message.contains("expected 32"), "got: {message}");
+                assert!(
+                    message.contains(&format!("expected {current}")),
+                    "got: {message}"
+                );
             }
             _ => panic!("schema {unsupported} must be rejected"),
         }
@@ -4442,5 +4450,193 @@ async fn named_album_by_artist_with_unknown_album_prefix_is_searchable() {
         if step == "initial" {
             catalog.rebuild().await.unwrap();
         }
+    }
+}
+
+#[tokio::test]
+async fn a_track_registered_with_its_loudness_is_measured_in_the_same_commit() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let lufs = tape_core::Loudness::from_lufs;
+    let mut commits = catalog.subscribe_commits();
+    let ids = catalog
+        .register_tracks_with_loudness(vec![
+            (new_track("Tagged", "Album", 1), lufs(-12.0)),
+            (new_track("Untagged", "Other", 2), None),
+        ])
+        .await
+        .unwrap();
+    let commit = commits.try_recv().unwrap();
+    assert_eq!(
+        commit
+            .operations
+            .iter()
+            .filter(|operation| operation.kind.is_loudness())
+            .count(),
+        1
+    );
+    assert!(commits.try_recv().is_err());
+    assert_eq!(
+        catalog.playback_loudness(&ids[0]).await.unwrap(),
+        lufs(-12.0)
+    );
+    catalog
+        .acquired_files(vec![ops::BlobId([1; 32]), ops::BlobId([2; 32])])
+        .await
+        .unwrap();
+    assert_eq!(
+        catalog.tracks_to_measure(None, 10).await.unwrap(),
+        [(ids[1].clone(), ops::BlobId([2; 32]))]
+    );
+}
+
+#[tokio::test]
+async fn playback_loudness_is_the_albums_or_the_tracks_own() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let lufs = tape_core::Loudness::from_lufs;
+    let ids = catalog
+        .register_tracks(vec![
+            new_track("Loud", "Album", 1),
+            new_track("Loud too", "Album", 2),
+            new_track("Unmeasured", "Album", 3),
+            new_track("Nothing", "Unmeasured album", 4),
+            // Loose tracks of one artist, grouped but not an album; one
+            // without a duration.
+            NewTrack {
+                album: None,
+                duration_seconds: 0,
+                ..new_track("Single", "unused", 5)
+            },
+            NewTrack {
+                album: None,
+                ..new_track("Other single", "unused", 6)
+            },
+        ])
+        .await
+        .unwrap();
+    catalog
+        .set_loudness(vec![
+            (ids[0].clone(), lufs(-10.0)),
+            (ids[1].clone(), lufs(-20.0)),
+            (ids[3].clone(), None),
+            (ids[4].clone(), lufs(-14.0)),
+            (ids[5].clone(), lufs(-30.0)),
+        ])
+        .await
+        .unwrap();
+    let loudness = |index: usize| {
+        let catalog = &catalog;
+        let id = ids[index].clone();
+        async move { catalog.playback_loudness(&id).await.unwrap() }
+    };
+
+    // The power average of equal durations at -10 and -20 LUFS:
+    // 10·log10((10^-1 + 10^-2) / 2), for every track of the album.
+    assert_eq!(loudness(0).await, lufs(-12.596));
+    assert_eq!(loudness(2).await, lufs(-12.596));
+    assert_eq!(loudness(3).await, None);
+    // Each loose track its own, without a duration too.
+    assert_eq!(loudness(4).await, lufs(-14.0));
+    assert_eq!(loudness(5).await, lufs(-30.0));
+
+    // Only the tracks whose file this device has, and that nobody measured,
+    // are left to measure ("measured, no loudness" counts as measured).
+    catalog
+        .acquired_files(vec![
+            ops::BlobId([3; 32]),
+            ops::BlobId([4; 32]),
+            ops::BlobId([5; 32]),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(catalog.count_tracks_to_measure().await.unwrap(), 1);
+    let to_measure = catalog.tracks_to_measure(None, 10).await.unwrap();
+    assert_eq!(to_measure, [(ids[2].clone(), ops::BlobId([3; 32]))]);
+    assert!(
+        catalog
+            .tracks_to_measure(Some(&ids[2]), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn concurrent_loudness_measures_converge_and_never_overwrite_a_measure() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    let ids = laptop
+        .register_tracks(vec![
+            new_track("Song", "Album", 1),
+            new_track("Gone", "Album", 2),
+        ])
+        .await
+        .unwrap();
+    sync(&laptop, &phone).await;
+    let lufs = tape_core::Loudness::from_lufs;
+
+    // Each measures it before knowing of the other: one value, one "none".
+    laptop
+        .set_loudness(vec![(ids[0].clone(), lufs(-10.0))])
+        .await
+        .unwrap();
+    phone
+        .set_loudness(vec![(ids[0].clone(), None)])
+        .await
+        .unwrap();
+    sync(&laptop, &phone).await;
+    sync(&phone, &laptop).await;
+    async fn stored(catalog: &Catalog) -> Vec<(Option<i64>, Vec<u8>)> {
+        let mut rows = catalog
+            .connection_for_tests()
+            .query("SELECT loudness, loudness_v FROM tracks ORDER BY id", ())
+            .await
+            .unwrap();
+        let mut all = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            all.push((
+                row.get::<Option<i64>>(0).unwrap(),
+                row.get::<Vec<u8>>(1).unwrap(),
+            ));
+        }
+        all
+    }
+    assert_eq!(stored(&laptop).await, stored(&phone).await);
+
+    // A measured track is not measured again, a deleted one is skipped.
+    let before = laptop.clock().await.unwrap();
+    laptop
+        .set_loudness(vec![(ids[0].clone(), lufs(-30.0))])
+        .await
+        .unwrap();
+    assert_eq!(laptop.clock().await.unwrap(), before);
+    laptop.delete_tracks(&ids[1..]).await.unwrap();
+    laptop
+        .set_loudness(vec![
+            (ids[1].clone(), lufs(-12.0)),
+            (ids[0].clone(), lufs(-30.0)),
+        ])
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn finding_tracks_to_measure_uses_the_partial_index() {
+    let catalog = memory_catalog(LAPTOP).await;
+    for sql in [
+        "SELECT COUNT(*) FROM tracks WHERE availability = 'local' AND loudness_v = X''",
+        "SELECT id, blob_id FROM tracks WHERE id > '' AND availability = 'local' \
+         AND loudness_v = X'' ORDER BY id LIMIT 64",
+    ] {
+        let mut rows = catalog
+            .connection_for_tests()
+            .query(&format!("EXPLAIN QUERY PLAN {sql}"), ())
+            .await
+            .unwrap();
+        let mut plan = String::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            plan.push_str(&format!("{:?}\n", row.get_value(3)));
+        }
+        eprintln!("{sql}\n{plan}");
+        assert!(plan.contains("idx_tracks_unmeasured"), "{sql}\n{plan}");
     }
 }

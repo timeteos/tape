@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/11`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/12`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -268,7 +268,8 @@ tracks          id, blob_id, size, duration_seconds,  set once, by the import
                 track_number,  track_number_v,
                 disc_number,   disc_number_v,
                 year,          year_v,
-                cover_blob_id, cover_size, cover_v
+                cover_blob_id, cover_size, cover_v,
+                loudness,      loudness_v             empty loudness_v: never measured
 plays           id, track_id, device, at_ms,          one row per RecordPlay
                 listens, seconds
 tags            id, name, name_v,
@@ -374,14 +375,22 @@ track and disc number, year, and optional cover (`blob` and `size`).
 
 Fields: track id, which field (`u8`), and for `SetTrackField` the new value:
 a `String` for title, artist, album, album artist and the two sort names; an integer for numbers
-and year; a blob id and size for the cover art. One operation per field,
+and year; a blob id and size for the cover art; hundredths of LUFS for the
+loudness. One operation per field,
 since each field has its own version. `ClearTrackField` empties a field;
 title and artist cannot be cleared. Explicit sort names must not be blank;
 clear them to restore automatic sorting.
 
 - `UPDATE tracks SET field = ?, field_v = ? WHERE id = ? AND ? > field_v`
-  (`NULL` for a clear). The cover is stored in two columns (`cover_blob_id`,
-  `cover_size`) under one version, `cover_v`.
+  (`NULL` for a clear). The loudness's version is empty until the first
+  measure: lower than any other, it needs no other guard. The cover is stored in two columns (`cover_blob_id`, `cover_size`) under one
+  version, `cover_v`.
+- The loudness (field 10) is the app's, never a user's: the integrated loudness
+  in hundredths of LUFS, an `i16`, written from the tags at import or by the
+  desktop's measuring ([0007](0007-playback.md), "Volume normalization").
+  `ClearTrackField` means "measured, and there is none" (silence, audio that
+  cannot be decoded): `loudness` is `NULL` and `loudness_v` is set, so no device
+  measures it again. Metadata editing refuses it.
 - The user edits fields; imported covers arrive inline on `RegisterTrack`, and
   later edits use `SetTrackField` / `ClearTrackField`. The image itself is a
   blob, stored and fetched like audio files.
@@ -1064,7 +1073,7 @@ failure: the whole request is answered with `BadRequest`.
 
 #### Messages
 
-Protocol identifier: **`tape.replication/11`**. The version changes with any
+Protocol identifier: **`tape.replication/12`**. The version changes with any
 incompatible change to the messages; a device that does not serve this
 identifier answers `NoHandler` (section 7).
 
@@ -1095,6 +1104,7 @@ error. The building blocks:
 | Type | Bytes |
 |------|-------|
 | `u8`, `u16`, `u32`, `u64` | 1, 2, 4, 8 bytes, little-endian |
+| `i16` | 2 bytes, two's complement, little-endian |
 | `bool` | `u8`: 0 or 1; any other value is an error |
 | `option<T>` | `u8` 0 (none), or 1 followed by `T`; any other value is an error |
 | `text` | `u16` length in bytes, then that many bytes of valid UTF-8 |
@@ -1123,7 +1133,7 @@ the kind's fields:
 |------|------|--------|
 | `Observed` | 0 | `clock` |
 | `RegisterTrack` | 1 | `blob`, `size: u64`, `duration_seconds: u32`, `track_number: option<u32>`, `disc_number: option<u32>`, `year: option<u32>`, `title: text`, `artist: text`, `album: option<text>`, `album_artist: option<text>`, `artist_sort_name: option<text>`, `album_artist_sort_name: option<text>`, `cover: option<(blob, u64)>` |
-| `SetTrackField` | 2 | `track: op_id`, `field: u8`, then the value: `text` for fields 0 to 3 and 8 to 9, `u32` for 4 to 6, `blob` and `size: u64` for 7 |
+| `SetTrackField` | 2 | `track: op_id`, `field: u8`, then the value: `text` for fields 0 to 3 and 8 to 9, `u32` for 4 to 6, `blob` and `size: u64` for 7, `i16` for 10 |
 | `ClearTrackField` | 3 | `track: op_id`, `field: u8` |
 | `DeleteTrack` | 4 | `track: op_id` |
 | `RecordPlay` | 5 | `track: op_id`, `listens: u32`, `seconds: u32` |
@@ -1146,7 +1156,8 @@ the kind's fields:
 | `SetArtistBanner` | 22 | `artist: text`, `image: optional (blob_id, size: u64)` |
 
 Track fields: 0 title, 1 artist, 2 album, 3 album artist, 4 track number,
-5 disc number, 6 year, 7 cover, 8 artist sort name, 9 album-artist sort name. Tag fields: 0 description, 1 image. Play
+5 disc number, 6 year, 7 cover, 8 artist sort name, 9 album-artist sort name,
+10 loudness. Tag fields: 0 description, 1 image. Play
 intent sources: 0 album, 1 artist, 2 tag. A
 track or a tag is the `op_id` of the
 operation that created it. An unknown tag, kind, field or source byte is

@@ -7,12 +7,15 @@ use std::pin::Pin;
 use tape_core::{TrackFilter, TrackQuery, ops};
 use tape_player::{Item, Tracks};
 
-use crate::{Library, duration_ms};
+use crate::runtime::RuntimeNode;
+use crate::{DeviceSettings, Library, duration_ms};
 
 const COVER_EDGE_PX: u32 = 256;
 
 pub(crate) struct LibraryTracks {
     pub(crate) library: Library,
+    /// Read for each item: a change applies from the next window.
+    pub(crate) settings: RuntimeNode<DeviceSettings>,
 }
 
 impl LibraryTracks {
@@ -42,6 +45,19 @@ impl LibraryTracks {
             }
             None => None,
         };
+        // The gain is that of the album (ADR 0007): an item's gain is the
+        // same as its neighbours' in an album.
+        let loudness = if self.settings.read(|settings| settings.volume_normalization) {
+            let track = tape_core::TrackId::from(track);
+            self.library
+                .catalog
+                .playback_loudness(&track)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         Some(Item {
             id: 0,
             track,
@@ -51,6 +67,7 @@ impl LibraryTracks {
             album: row.album,
             cover,
             duration_ms: Some(duration_ms(row.duration_seconds)),
+            gain: loudness.map_or(1.0, |loudness| loudness.gain() as f32),
         })
     }
 }

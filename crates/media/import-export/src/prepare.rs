@@ -62,6 +62,7 @@ pub fn prepare(source: &Source, scratch: &Path) -> Result<Prepared, ImportError>
             year: fields.year,
             cover: None,
         },
+        loudness: fields.loudness,
         audio,
         cover,
     })

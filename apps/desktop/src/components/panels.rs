@@ -4,8 +4,7 @@ use tape_app::{CatalogViewModel, GroupBy, RequestType, TagSelection};
 use tape_core::TagId;
 
 use crate::components::drag;
-use crate::components::file_status::fraction;
-use crate::components::progress_ring::{progress_ring, spinner};
+use crate::components::progress::{fraction, progress_ring, spinner};
 use crate::components::rail::HIT_WIDTH;
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{

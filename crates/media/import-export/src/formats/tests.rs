@@ -26,8 +26,6 @@ const FIXTURES: &[(&str, Format, &[TagType])] = &[
     ("sine.m4a", Format::Mp4, &[TagType::Mp4Ilst]),
     ("sine-faststart.m4a", Format::Mp4, &[TagType::Mp4Ilst]),
     ("sine-alac.m4a", Format::Mp4, &[TagType::Mp4Ilst]),
-    ("sine.ogg", Format::Vorbis, &[TagType::VorbisComments]),
-    ("sine.opus", Format::Opus, &[TagType::VorbisComments]),
     (
         "sine.wav",
         Format::Wav,
@@ -121,12 +119,10 @@ fn the_copy_of_a_tagged_file_decodes_whole() {
         let (_, copy) = copy_of(&file).unwrap();
         let (frames, rate) = decode(&copy, format.extension());
         // One second of audio, give or take the encoder's padding.
-        if let Some(frames) = frames {
-            assert!(
-                frames >= u64::from(rate) * 9 / 10 && frames <= u64::from(rate) * 12 / 10,
-                "{name}: {frames} frames at {rate} Hz"
-            );
-        }
+        assert!(
+            frames >= u64::from(rate) * 9 / 10 && frames <= u64::from(rate) * 12 / 10,
+            "{name}: {frames} frames at {rate} Hz"
+        );
         ffmpeg_decodes(dir.path(), name, &copy);
     }
 }
@@ -171,17 +167,15 @@ fn other_files_are_refused_as_unsupported() {
     assert!(refused(&[]));
     assert!(refused(PNG));
     assert!(refused(&[0xff; 4096]));
-    // Ogg FLAC: an Ogg stream that is neither Vorbis nor Opus.
-    let mut ogg = fs::read(fixture("sine.ogg")).unwrap();
-    let at = ogg
-        .windows(7)
-        .position(|window| window == b"\x01vorbis")
-        .unwrap();
-    ogg[at..at + 7].copy_from_slice(b"\x7fFLAC\x01\x00");
-    assert!(matches!(
-        copy_of(&ogg),
-        Err(ImportError::Failed(_)) | Err(ImportError::Unsupported(_))
-    ));
+    let refused_as = |bytes: &[u8], name: &str| matches!(copy_of(bytes), Err(ImportError::Unsupported(format)) if format == name);
+    // Ogg, whatever it carries.
+    assert!(refused_as(&fs::read(fixture("sine.ogg")).unwrap(), "Ogg"));
+    assert!(refused_as(&fs::read(fixture("sine.opus")).unwrap(), "Ogg"));
+    // Opus in MP4: the AAC sample entry renamed.
+    let mut mp4 = fs::read(fixture("sine.m4a")).unwrap();
+    let at = mp4.windows(4).position(|window| window == b"mp4a").unwrap();
+    mp4[at..at + 4].copy_from_slice(b"Opus");
+    assert!(refused_as(&mp4, "Opus"));
 }
 
 #[test]
@@ -200,9 +194,8 @@ fn a_file_cut_in_its_headers_is_refused_as_damaged() {
     }
 }
 
-/// The frames decoded and the sample rate (frames are `None` for Opus,
-/// which symphonia does not decode: only demuxed).
-fn decode(bytes: &[u8], extension: &str) -> (Option<u64>, u32) {
+/// The frames decoded and the sample rate.
+fn decode(bytes: &[u8], extension: &str) -> (u64, u32) {
     use symphonia::core::codecs::audio::AudioDecoderOptions;
     use symphonia::core::formats::probe::Hint;
     use symphonia::core::formats::{FormatOptions, TrackType};
@@ -225,19 +218,17 @@ fn decode(bytes: &[u8], extension: &str) -> (Option<u64>, u32) {
     let rate = params.sample_rate.unwrap_or(48_000);
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(false))
-        .ok();
+        .unwrap_or_else(|error| panic!("{extension}: {error}"));
     let mut frames = 0;
     let mut packets = 0;
     loop {
         match reader.next_packet() {
             Ok(Some(packet)) if packet.track_id == track.id => {
                 packets += 1;
-                if let Some(decoder) = decoder.as_mut() {
-                    frames += decoder
-                        .decode(&packet)
-                        .unwrap_or_else(|error| panic!("{extension}: {error}"))
-                        .frames() as u64;
-                }
+                frames += decoder
+                    .decode(&packet)
+                    .unwrap_or_else(|error| panic!("{extension}: {error}"))
+                    .frames() as u64;
             }
             Ok(Some(_)) => {}
             Ok(None) => break,
@@ -245,17 +236,11 @@ fn decode(bytes: &[u8], extension: &str) -> (Option<u64>, u32) {
         }
     }
     assert!(packets > 0, "{extension}: no packet");
-    match decoder {
-        Some(_) => (Some(frames), rate),
-        None => {
-            assert_eq!(extension, "opus", "no decoder for {extension}");
-            (None, rate)
-        }
-    }
+    (frames, rate)
 }
 
-/// ffmpeg decodes the copy without a word, if it is installed (it is the
-/// only check of Opus audio).
+/// ffmpeg decodes the copy without a word, if it is installed: stricter
+/// than symphonia.
 fn ffmpeg_decodes(dir: &Path, name: &str, copy: &[u8]) {
     let path = dir.join(format!("copy-{name}"));
     fs::write(&path, copy).unwrap();
@@ -273,22 +258,6 @@ fn ffmpeg_decodes(dir: &Path, name: &str, copy: &[u8]) {
         "{name}: ffmpeg says {}",
         String::from_utf8_lossy(&output.stderr)
     );
-}
-
-#[test]
-fn the_pages_of_an_ogg_copy_are_numbered_in_order_and_checksummed() {
-    let dir = tempfile::tempdir().unwrap();
-    for name in ["sine.ogg", "sine.opus"] {
-        let file = tagged(dir.path(), name, &[TagType::VorbisComments], "one", 70_000);
-        let (_, copy) = copy_of(&file).unwrap();
-        let mut pages = super::ogg::pages(Cursor::new(copy));
-        let mut count = 0u32;
-        while let Some(page) = pages.next().unwrap() {
-            assert_eq!(page.sequence(), count, "{name}");
-            count += 1;
-        }
-        assert!(count > 8, "{name}: {count} pages");
-    }
 }
 
 /// A crafted MP4 nesting boxes deeply is refused, not a stack overflow.

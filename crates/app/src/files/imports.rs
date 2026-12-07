@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use tape_core::ops::{BlobId, Cover, NewTrack, TagField, TagValue};
-use tape_core::{Placement, TagId, TagQuery};
+use tape_core::{Loudness, Placement, TagId, TagQuery};
 use tape_storage::{ImportedSource, Status, StoredFile};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
@@ -40,6 +40,8 @@ const MAX_PROBLEMS: usize = 100;
 pub(crate) struct ImportQueue {
     waiting: Mutex<Waiting>,
     wake: Notify,
+    /// Asks the measuring task for a pass: an import ended (ADR 0007).
+    pub(crate) measure: Notify,
 }
 
 #[derive(Default)]
@@ -76,6 +78,10 @@ pub(crate) fn start_imports(
     let Some(service) = service else {
         return;
     };
+    state.spawn_session_task(
+        runtime,
+        crate::files::loudness::measure_tracks(state.clone(), Arc::clone(&service.importer)),
+    );
     let state_for_task = state.clone();
     state.spawn_session_task(runtime, async move {
         let state = state_for_task;
@@ -90,6 +96,7 @@ pub(crate) fn start_imports(
                 Some((root, cancelled)) => {
                     run(&state, &service, root, &cancelled).await;
                     state.imports.lock().running = None;
+                    state.imports.measure.notify_one();
                 }
                 None => state.imports.wake.notified().await,
             }
@@ -202,7 +209,9 @@ struct Import {
     state: AppState,
     progress: ImportProgressViewModel,
     shown: Instant,
-    batch: Vec<NewTrack>,
+    /// The tracks to register, each with the loudness its tags gave (ADR
+    /// 0007).
+    batch: Vec<(NewTrack, Option<Loudness>)>,
     /// The sources dealt with since the last batch, remembered with it.
     sources: Vec<ImportedSource>,
     /// The blobs of the batch: a second source with the same audio is the
@@ -228,8 +237,16 @@ impl Import {
             .await
             .map_err(|error| AppError::Failed(format!("import: {error}")))?
             .map_err(|error| AppError::Failed(format!("import: {error}")))?;
-        self.progress.total =
-            Some(plan.sources.len() + plan.problems.len() + plan.tag_image_count());
+        self.progress.total = Some(
+            plan.sources.len()
+                + plan.unsupported.len()
+                + plan.problems.len()
+                + plan.tag_image_count(),
+        );
+        // Counted, not each listed: the preview told them by format, and
+        // the list of problems is kept for the files that failed.
+        self.progress.unsupported += plan.unsupported.len();
+        self.progress.done += plan.unsupported.len();
         for (path, message) in &plan.problems {
             self.problem(Some(path), message, false);
         }
@@ -509,7 +526,7 @@ impl Import {
         let mut track = prepared.track;
         track.cover = cover;
         self.in_batch.insert(blob);
-        self.batch.push(track);
+        self.batch.push((track, prepared.loudness));
         Ok(())
     }
 
@@ -523,8 +540,8 @@ impl Import {
         self.in_batch.clear();
         let library = &self.state.library;
         if !batch.is_empty() {
-            let audio: Vec<BlobId> = batch.iter().map(|track| track.blob).collect();
-            let ids = library.catalog.register_tracks(batch).await?;
+            let audio: Vec<BlobId> = batch.iter().map(|(track, _)| track.blob).collect();
+            let ids = library.catalog.register_tracks_with_loudness(batch).await?;
             self.progress.imported += ids.len();
             // A file another job is still downloading is reported when that
             // download ends.

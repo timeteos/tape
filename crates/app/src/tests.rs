@@ -888,6 +888,10 @@ impl crate::Importer for TestImporter {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tape_import_export::prepare(source, scratch)
     }
+
+    fn measure_loudness(&self, path: &Path) -> std::io::Result<Option<tape_core::Loudness>> {
+        tape_import_export::measure(path)
+    }
 }
 
 fn storage_services(dir: &Path, importer: Option<Arc<TestImporter>>) -> TapeAppServices {
@@ -1137,7 +1141,7 @@ fn music(dir: &Path, files: &[&str]) -> PathBuf {
 /// Two tracks.
 const SIMPLE: &[&str] = &["sine.flac", "sine.mp3"];
 /// Four tracks.
-const ALBUM: &[&str] = &["sine.flac", "sine.mp3", "sine.ogg", "sine.m4a"];
+const ALBUM: &[&str] = &["sine.flac", "sine.mp3", "sine.wav", "sine.m4a"];
 
 /// A fresh app with a library, in the app.
 fn app_with_library(app: &TapeApp) -> AppCommandView {
@@ -1183,6 +1187,7 @@ fn library_tracks(app: &TapeApp) -> crate::playback::source::LibraryTracks {
     };
     crate::playback::source::LibraryTracks {
         library: state.library.clone(),
+        settings: state.device.settings.clone(),
     }
 }
 
@@ -2517,7 +2522,7 @@ fn importing_again_reads_only_the_files_that_changed() {
     // A file touched (its tags edited, say): read again, the same track.
     let touched = std::fs::File::options()
         .write(true)
-        .open(album.join("sine.ogg"))
+        .open(album.join("sine.wav"))
         .unwrap();
     touched
         .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
@@ -8020,7 +8025,7 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
     assert_eq!(result.written, 4);
 
     // Two untagged files; one of them then lost.
-    for file in ["sine.mp3", "sine.ogg"] {
+    for file in ["sine.mp3", "sine.wav"] {
         std::fs::copy(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../media/import-export/tests/fixtures")
@@ -8165,7 +8170,7 @@ fn exported_playlists_round_trip_tag_images_order_empty_tags_and_cached_sources(
     let dir = tempfile::tempdir().unwrap();
     let source = open_with_storage(&dir.path().join("source"));
     let source_view = app_with_library(&source);
-    let audio = music(dir.path(), &["sine.flac", "sine.mp3", "sine.ogg"]);
+    let audio = music(dir.path(), &["sine.flac", "sine.mp3", "sine.wav"]);
     import(&source_view, &audio, |progress| progress.imported == 3);
     let artwork = dir.path().join("artwork.png");
     image::RgbImage::new(7, 5).save(&artwork).unwrap();
@@ -9039,4 +9044,55 @@ fn cancelling_all_warns_while_automatic_downloads_are_on() {
     files(crate::FileCommand::CancelAllDownloads);
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(downloads.borrow().warning, None);
+}
+
+/// docs/decisions/0007-playback.md, "Volume normalization": the loudness
+/// measured in the background reaches the catalog, and quiet audio is not boosted.
+#[test]
+fn an_imported_tracks_loudness_is_measured_and_never_boosted() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = music(dir.path(), SIMPLE);
+    let app = open_with_storage(&dir.path().join("app"));
+    let view = app_with_library(&app);
+    import(&view, &music, |import| import.imported == 2);
+    view.commands
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
+        .unwrap();
+    let catalog = wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).len() == 2
+    });
+    let row = track_rows(&catalog).remove(0);
+    let source = library_tracks(&app);
+
+    // The sines carry no gain tag: the measuring task decodes them once the
+    // import ends, and shows its progress in the status.
+    let ids: Vec<_> = track_rows(&catalog).into_iter().map(|row| row.id).collect();
+    let catalog = &source.library.catalog;
+    let measured = |index: usize| {
+        app.inner
+            .runtime
+            .block_on(catalog.playback_loudness(&ids[index]))
+            .unwrap()
+    };
+    let mut waited = 0;
+    while (measured(0).is_none() || measured(1).is_none()) && waited < 100 {
+        std::thread::sleep(Duration::from_millis(100));
+        waited += 1;
+    }
+    let loudness = measured(0).expect("a sine is measured");
+    assert!((-24.0..-20.0).contains(&loudness.lufs()), "{loudness:?}");
+    assert_eq!(
+        app.inner
+            .runtime
+            .block_on(catalog.count_tracks_to_measure())
+            .unwrap(),
+        0
+    );
+    wait_for(view.views.status.updates.clone(), |status| {
+        status.measuring.is_none()
+    });
+    let item = app.inner.runtime.block_on(source.item(track_id(&row.id)));
+    assert_eq!(item.unwrap().gain, 1.0);
 }

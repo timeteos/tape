@@ -640,6 +640,12 @@ impl MobileBridge {
         ))
     }
 
+    pub fn set_volume_normalization(&self, on: bool) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::UpdateDeviceSettings(
+            DeviceSettingsChange::SetVolumeNormalization(on),
+        ))
+    }
+
     pub fn set_auto_download_margin(&self, bytes: u64) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::UpdateDeviceSettings(
             DeviceSettingsChange::SetAutoDownloadMargin(bytes),

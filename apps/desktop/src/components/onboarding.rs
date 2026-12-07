@@ -9,7 +9,7 @@ use gpui::{AnyElement, Context, FontWeight, div, px};
 
 use tape_app::{JoiningViewModel, OnboardingCommand, TapeMode, ThemeChoice};
 
-use super::progress_ring::{progress_ring, spinner};
+use super::progress::{progress_ring, spinner};
 use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{chip, h_flex, primary_button, v_flex};
 use crate::root::TapeRoot;

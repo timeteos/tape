@@ -45,6 +45,7 @@ impl Files {
             album: None,
             cover: None,
             duration_ms: Some(1000),
+            gain: 1.0,
         };
         self.items.lock().unwrap().insert(t(n), item);
     }
@@ -1588,6 +1589,7 @@ async fn close_returns_promptly_while_a_command_awaits_tracks() {
                     album: None,
                     cover: None,
                     duration_ms: Some(10_000),
+                    gain: 1.0,
                 })
             })
         }

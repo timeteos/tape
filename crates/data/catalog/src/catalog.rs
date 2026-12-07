@@ -8,7 +8,7 @@ use tape_core::ops::{
 };
 use tape_core::{
     Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, AlbumSortOrder, Artist, ArtistId,
-    ArtistQuery, BlobId, Placement, TagId, TagQuery, TrackFilter, TrackId, TrackQuery,
+    ArtistQuery, BlobId, Loudness, Placement, TagId, TagQuery, TrackFilter, TrackId, TrackQuery,
     TrackSortOrder,
 };
 use tokio::sync::{Mutex, MutexGuard, broadcast, watch};
@@ -51,10 +51,11 @@ pub struct Catalog {
     pub(crate) inner: Arc<CatalogInner>,
 }
 
-/// An operation was applied, written here or received from a peer.
+/// Operations committed together, written here or received from a peer, in
+/// their order. What they call for is for each listener to tell.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CatalogOperationEvent {
-    pub operation: Operation,
+pub struct CatalogCommit {
+    pub operations: Arc<[Operation]>,
 }
 
 pub(crate) struct CatalogInner {
@@ -72,7 +73,7 @@ pub(crate) struct CatalogInner {
     /// Set while a finished or cancelled `fill_bulk` is restoring
     /// `synchronous = FULL`, indexes, browsing views, and search.
     bulk_recovery: BulkRecovery,
-    events: broadcast::Sender<CatalogOperationEvent>,
+    events: broadcast::Sender<CatalogCommit>,
 }
 
 /// Owns an in-progress bulk fill: if `fill_bulk` is dropped before
@@ -252,7 +253,8 @@ impl Catalog {
         &self.inner.connection
     }
 
-    pub fn subscribe_operations(&self) -> broadcast::Receiver<CatalogOperationEvent> {
+    /// Each commit of operations to this catalog, from now on.
+    pub fn subscribe_commits(&self) -> broadcast::Receiver<CatalogCommit> {
         self.inner.events.subscribe()
     }
 
@@ -370,6 +372,12 @@ impl Catalog {
     ) -> Result<crate::EditResult, CatalogError> {
         let mut seen = HashSet::new();
         for edit in &edits {
+            // The app's measure, not a user's field (ADR 0007).
+            if edit.field == TrackField::Loudness {
+                return Err(CatalogError::InvalidInput(
+                    "The loudness cannot be edited".into(),
+                ));
+            }
             if !seen.insert((edit.track.clone(), edit.field)) {
                 return Err(CatalogError::InvalidInput(
                     "Duplicate field in metadata patch".into(),
@@ -509,13 +517,27 @@ impl Catalog {
                     .await?;
             }
         }
+        self.commit(tx, album_years, author, next, &written).await?;
+        Ok(written)
+    }
+
+    /// Ends a write: the albums' years refreshed, `tx` committed, `next` the
+    /// author, `written` announced.
+    async fn commit(
+        &self,
+        tx: turso::transaction::Transaction<'_>,
+        album_years: Option<HashSet<String>>,
+        author: &mut Author,
+        next: Author,
+        written: &[Operation],
+    ) -> Result<(), CatalogError> {
         if let Some(albums) = album_years {
             projection::refresh_album_years(&tx, albums).await?;
         }
         tx.commit().await?;
         *author = next;
-        self.publish(written.clone());
-        Ok(written)
+        self.publish(written.to_vec());
+        Ok(())
     }
 
     /// One operation of `next` (after the `Observed` it may need), checked,
@@ -542,10 +564,13 @@ impl Catalog {
     }
 
     fn publish(&self, operations: Vec<Operation>) {
-        for operation in operations {
-            // Nobody listening is fine.
-            let _ = self.inner.events.send(CatalogOperationEvent { operation });
+        if operations.is_empty() {
+            return;
         }
+        // Nobody listening is fine.
+        let _ = self.inner.events.send(CatalogCommit {
+            operations: operations.into(),
+        });
     }
 
     /// Ids of the user operations among `written` (skipping `Observed`).
@@ -556,21 +581,51 @@ impl Catalog {
             .map(|operation| operation.id)
     }
 
+    /// [`Catalog::register_tracks_with_loudness`], none of them with one.
     pub async fn register_tracks(
         &self,
         tracks: Vec<NewTrack>,
     ) -> Result<Vec<TrackId>, CatalogError> {
-        let written = self
-            .write(
-                tracks
-                    .into_iter()
-                    .map(OperationKind::RegisterTrack)
-                    .collect(),
-            )
+        self.register_tracks_with_loudness(tracks.into_iter().map(|track| (track, None)).collect())
+            .await
+    }
+
+    /// Registers these tracks, each with the loudness its tags gave if any
+    /// (ADR 0007), in one transaction: a track is never there without the
+    /// loudness it came with. Their ids, in order.
+    pub async fn register_tracks_with_loudness(
+        &self,
+        tracks: Vec<(NewTrack, Option<Loudness>)>,
+    ) -> Result<Vec<TrackId>, CatalogError> {
+        if tracks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wall = Timestamp(now_ms());
+        let mut author = self.lock_author().await;
+        let mut next = author.clone();
+        let tx = self.inner.connection.unchecked_transaction().await?;
+        let mut album_years = (!schema::is_bulk(&tx).await?).then(HashSet::new);
+        let mut written = Vec::new();
+        let mut ids = Vec::with_capacity(tracks.len());
+        for (track, loudness) in tracks {
+            let kind = OperationKind::RegisterTrack(track);
+            self.write_one(&tx, &mut next, wall, kind, &mut written, &mut album_years)
+                .await?;
+            // The track's id is its registration's.
+            let track = ops::TrackId(written.last().expect("just written").id);
+            if let Some(loudness) = loudness {
+                let kind = OperationKind::SetTrackField {
+                    track,
+                    value: TrackValue::Loudness(loudness),
+                };
+                self.write_one(&tx, &mut next, wall, kind, &mut written, &mut album_years)
+                    .await?;
+            }
+            ids.push(TrackId::from(track));
+        }
+        self.commit(tx, album_years, &mut author, next, &written)
             .await?;
-        Ok(Self::created_ids(&written)
-            .map(|id| TrackId::from(ops::TrackId(id)))
-            .collect())
+        Ok(ids)
     }
 
     pub async fn set_cover_arts(
@@ -1205,6 +1260,147 @@ impl Catalog {
             tags.push(TagId(row.get(0)?));
         }
         Ok(tags)
+    }
+
+    /// Sets the loudness of these tracks, `None`: measured, and there is
+    /// none (ADR 0007), in one write. Only of the tracks that still exist and
+    /// are still not measured, checked under the author lock: a track deleted
+    /// meanwhile fails nothing, and a value another device measured is kept.
+    pub async fn set_loudness(
+        &self,
+        measured: Vec<(TrackId, Option<Loudness>)>,
+    ) -> Result<(), CatalogError> {
+        if measured.is_empty() {
+            return Ok(());
+        }
+        let mut author = self.lock_author().await;
+        let ids: Vec<String> = measured.iter().map(|(track, _)| track.0.clone()).collect();
+        let mut unmeasured = HashSet::new();
+        for chunk in ids.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let mut rows = self
+                .inner
+                .connection
+                .query(
+                    &format!(
+                        "SELECT id FROM tracks WHERE loudness_v = X'' AND id IN ({placeholders})"
+                    ),
+                    params_from_iter(chunk.to_vec()),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                unmeasured.insert(row.get::<String>(0)?);
+            }
+        }
+        let mut kinds = Vec::with_capacity(unmeasured.len());
+        for (track, loudness) in measured {
+            // Removed: a track given twice is measured once.
+            if !unmeasured.remove(&track.0) {
+                continue;
+            }
+            let track = track_op_id(&track)?;
+            kinds.push(match loudness {
+                Some(loudness) => OperationKind::SetTrackField {
+                    track,
+                    value: TrackValue::Loudness(loudness),
+                },
+                None => OperationKind::ClearTrackField {
+                    track,
+                    field: TrackField::Loudness,
+                },
+            });
+        }
+        if kinds.is_empty() {
+            return Ok(());
+        }
+        self.write_locked(&mut author, Timestamp(now_ms()), kinds)
+            .await
+            .map(drop)
+    }
+
+    /// Up to `limit` tracks whose audio file is on this device and whose
+    /// loudness was never measured, in id order after `after`: a caller going
+    /// through them all passes the last one it was given.
+    pub async fn tracks_to_measure(
+        &self,
+        after: Option<&TrackId>,
+        limit: usize,
+    ) -> Result<Vec<(TrackId, BlobId)>, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                "SELECT id, blob_id FROM tracks
+                 WHERE id > ?1 AND availability = 'local' AND loudness_v = X''
+                 ORDER BY id
+                 LIMIT ?2",
+                params![
+                    after.map(|track| track.0.as_str()).unwrap_or_default(),
+                    limit as i64
+                ],
+            )
+            .await?;
+        let mut tracks = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let blob = BlobId::parse_text(&row.get::<String>(1)?).map_err(invalid_id)?;
+            tracks.push((TrackId(row.get(0)?), blob));
+        }
+        Ok(tracks)
+    }
+
+    /// How many tracks [`Catalog::tracks_to_measure`] goes through.
+    pub async fn count_tracks_to_measure(&self) -> Result<usize, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                "SELECT COUNT(*) FROM tracks WHERE availability = 'local' AND loudness_v = X''",
+                (),
+            )
+            .await?;
+        match rows.next().await? {
+            Some(row) => Ok(row.get::<i64>(0)? as usize),
+            None => Ok(0),
+        }
+    }
+
+    /// The loudness this track is played at (ADR 0007): that of its album,
+    /// the measured tracks of the whole album counted, or its own if it has
+    /// no album (blank album names included: their tracks are grouped by
+    /// artist, not an album). `None` if nothing is measured.
+    ///
+    /// An album's loudness is that of its tracks played one after the other:
+    /// the duration-weighted power average, `10·log10(Σ dᵢ·10^(Lᵢ/10) / Σ dᵢ)`.
+    /// In hundredths of LUFS, `10^(L/10)` is `10^(h/1000)`.
+    pub async fn playback_loudness(
+        &self,
+        track: &TrackId,
+    ) -> Result<Option<Loudness>, CatalogError> {
+        // `grouping::is_unknown_album`, in SQL.
+        let loose =
+            "(instr(tracks.album_id, char(0)) = 0 AND tracks.album_id LIKE 'unknown-album:%')";
+        // A loose track is played at its own loudness, whatever its
+        // duration; only a named album's tracks are averaged.
+        let sql = format!(
+            "SELECT CASE WHEN {loose} THEN tracks.loudness ELSE (
+                 SELECT CAST(round(1000.0 * log10(
+                     sum(album.duration_seconds * pow(10.0, album.loudness / 1000.0))
+                     / sum(album.duration_seconds))) AS INTEGER)
+                 FROM tracks AS album
+                 WHERE album.album_id = tracks.album_id
+                     AND album.loudness IS NOT NULL AND album.duration_seconds > 0
+             ) END
+             FROM tracks
+             WHERE tracks.id = ?1"
+        );
+        let mut rows = self.inner.readers.query(&sql, [track.0.as_str()]).await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(None);
+        };
+        // An average of loudnesses written from an `i16` stays in its range.
+        Ok(row
+            .get::<Option<i64>>(0)?
+            .map(|hundredths| Loudness::from_hundredths(hundredths as i16)))
     }
 
     pub async fn track(&self, id: &TrackId) -> Result<Option<Track>, CatalogError> {

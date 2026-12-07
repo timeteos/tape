@@ -6,6 +6,7 @@ pub(crate) mod export;
 pub(crate) mod images;
 pub(crate) mod importer;
 pub(crate) mod imports;
+pub(crate) mod loudness;
 pub(crate) mod reports;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub(crate) mod watch;

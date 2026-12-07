@@ -1,11 +1,13 @@
 pub mod album;
 pub mod artist;
 pub mod import;
+mod loudness;
 pub mod ops;
 pub mod query;
 
 pub use album::{Album, AlbumGroup, AlbumSort, AlbumSortOrder};
 pub use artist::{Artist, ArtistSort};
+pub use loudness::Loudness;
 pub use query::{
     AlbumGroupQuery, AlbumQuery, ArtistQuery, Placement, SortOrder, TagQuery, TrackFilter,
     TrackQuery, TrackSort, TrackSortOrder,

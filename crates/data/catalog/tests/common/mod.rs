@@ -59,6 +59,21 @@ pub async fn availability(catalog: &Catalog) -> BTreeMap<ops::TrackId, bool> {
 /// What the catalog shows, in the reference model's terms, so the two can be
 /// compared.
 pub async fn snapshot(catalog: &Catalog) -> Snapshot {
+    let mut loudness = BTreeMap::new();
+    let mut rows = catalog
+        .connection_for_tests()
+        .query("SELECT id, loudness FROM tracks", ())
+        .await
+        .unwrap();
+    while let Some(row) = rows.next().await.unwrap() {
+        let id = tape_core::TrackId(row.get(0).unwrap());
+        let hundredths: Option<i64> = row.get(1).unwrap();
+        loudness.insert(
+            id,
+            hundredths.map(|value| tape_core::Loudness::from_hundredths(value as i16)),
+        );
+    }
+    drop(rows);
     let mut tracks = BTreeMap::new();
     for track in catalog.tracks(TrackQuery::new()).await.unwrap() {
         let id = ops::TrackId::try_from(&track.id).unwrap();
@@ -90,6 +105,7 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
                 disc_number: track.disc_number,
                 year: track.year,
                 cover,
+                loudness: loudness[&track.id],
                 tags,
             },
         );

@@ -171,7 +171,11 @@ final class TapePlayer {
     // Keep the longest matching prefix, including prepared future items.
     let queued = player.items()
     var prefix = 0
-    while prefix < queued.count && prefix < tail.count && records[ObjectIdentifier(queued[prefix])]?.id == tail[prefix].id { prefix += 1 }
+    while prefix < queued.count && prefix < tail.count && records[ObjectIdentifier(queued[prefix])]?.id == tail[prefix].id {
+      // A kept item takes the window's record: its gain may have changed.
+      records[ObjectIdentifier(queued[prefix])] = tail[prefix]
+      prefix += 1
+    }
     for item in queued.dropFirst(prefix) { player.remove(item) }
     var after = player.items().last
     for record in tail.dropFirst(prefix) {
@@ -187,6 +191,8 @@ final class TapePlayer {
     last = current
     player.actionAtItemEnd = player.items().count > 1 ? .advance : .pause
     editing = false
+    // The new item's gain before it is heard.
+    if let gain = current?.gain, player.volume != gain { player.volume = gain }
     // Replacing a queue may reset rate. Preserve intent, including suppression.
     resumeIfAllowed()
     reconcile()
@@ -255,6 +261,7 @@ final class TapePlayer {
     }
     if let record = current {
       last = record
+      if player.volume != record.gain { player.volume = record.gain }
       player.actionAtItemEnd = player.items().count > 1 ? .advance : .pause
       if player.timeControlStatus == .playing && player.currentItem?.status == .readyToPlay && failures[ObjectIdentifier(player.currentItem!)] == nil && ended == nil && announced != record.id {
         announced = record.id; ended = nil

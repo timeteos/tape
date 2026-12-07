@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use tape_core::Loudness;
 use tape_core::ops::{
     Bases, BlobId, Clock, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret, InvalidOperation,
     OpId, Operation, OperationKind, PlaySource, Position, Readiness, TagField, TagId, TagValue,
@@ -45,6 +46,8 @@ pub(crate) struct TrackState {
     pub(crate) disc_number: Lww<Option<u32>>,
     pub(crate) year: Lww<Option<u32>>,
     pub(crate) cover: Lww<Option<(BlobId, u64)>>,
+    /// `None`: never set nor cleared (`loudness_v` empty).
+    pub(crate) loudness: Option<Lww<Option<Loudness>>>,
 }
 
 /// One `RecordPlay` operation: listens and/or whole seconds heard.
@@ -319,6 +322,7 @@ impl Library {
                     disc_number: Lww::new(new.disc_number, version),
                     year: Lww::new(new.year, version),
                     cover: Lww::new(new.cover.map(|cover| (cover.blob, cover.size)), version),
+                    loudness: None,
                 };
                 self.tracks.insert(TrackId(operation.id), track);
             }
@@ -501,6 +505,7 @@ fn set_field(track: &mut TrackState, value: &TrackValue, version: Version) {
         TrackValue::DiscNumber(number) => track.disc_number.set(Some(*number), version),
         TrackValue::Year(number) => track.year.set(Some(*number), version),
         TrackValue::Cover { blob, size } => track.cover.set(Some((*blob, *size)), version),
+        TrackValue::Loudness(loudness) => set_loudness(track, Some(*loudness), version),
     }
 }
 
@@ -516,5 +521,13 @@ fn clear_field(track: &mut TrackState, field: TrackField, version: Version) {
         TrackField::DiscNumber => track.disc_number.set(None, version),
         TrackField::Year => track.year.set(None, version),
         TrackField::Cover => track.cover.set(None, version),
+        TrackField::Loudness => set_loudness(track, None, version),
+    }
+}
+
+fn set_loudness(track: &mut TrackState, value: Option<Loudness>, version: Version) {
+    match &mut track.loudness {
+        Some(loudness) => loudness.set(value, version),
+        None => track.loudness = Some(Lww::new(value, version)),
     }
 }

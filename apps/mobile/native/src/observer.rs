@@ -526,7 +526,8 @@ impl AppViews {
                 && let Some(rail) = next_rail.as_ref()
             {
                 let version = catalog.version();
-                let patch = json(RailDto::try_from(rail).map(|rail| LibraryRailPatch { version, rail }));
+                let patch =
+                    json(RailDto::try_from(rail).map(|rail| LibraryRailPatch { version, rail }));
                 self.last_rail = next_rail;
                 fields.insert("libraryRail", patch);
             }
@@ -565,6 +566,10 @@ impl AppViews {
             fields.insert(
                 "autoDownloadMarginBytes",
                 json(Ok(settings.auto_download_margin_bytes)),
+            );
+            fields.insert(
+                "volumeNormalization",
+                json(Ok(settings.volume_normalization)),
             );
             fields.insert("theme", json(Ok(ThemeDto::from(settings.theme))));
             fields.insert("railSide", json(Ok(RailSideDto::from(settings.rail_side))));

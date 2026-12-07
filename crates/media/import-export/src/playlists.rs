@@ -124,7 +124,14 @@ pub fn scan(root: &Path) -> Result<ImportPlan, ImportError> {
     let mut plan = ImportPlan::default();
     let mut sources = BTreeMap::new();
     let mut covers = HashMap::new();
-    for mut source in crate::list(&root)? {
+    let listing = crate::list(&root)?;
+    // By canonical path, as the sources: a playlist entry is counted once.
+    let mut unsupported: BTreeMap<PathBuf, &'static str> = listing
+        .unsupported
+        .into_iter()
+        .map(|(path, format)| (path.canonicalize().unwrap_or(path), format))
+        .collect();
+    for mut source in listing.sources {
         source.path = source.path.canonicalize().unwrap_or(source.path);
         sources.insert(source.path.clone(), source);
     }
@@ -161,6 +168,8 @@ pub fn scan(root: &Path) -> Result<ImportPlan, ImportError> {
         };
         let mut resolved = Vec::new();
         for reference in &playlist.tracks {
+            // `None`: a file of a format that cannot be imported, told
+            // with the others.
             let result = (|| {
                 if remote_or_uri(reference) {
                     return Err("Only local filesystem paths are supported".to_owned());
@@ -178,14 +187,19 @@ pub fn scan(root: &Path) -> Result<ImportPlan, ImportError> {
                 if !metadata.is_file() {
                     return Err("Playlist entry is not a file".into());
                 }
+                if let Some(format) = crate::list::unsupported_format(&path) {
+                    unsupported.insert(path, format);
+                    return Ok(None);
+                }
                 if !sources.contains_key(&path) {
                     let source = crate::list::referenced_source(&path, &metadata, &mut covers);
                     sources.insert(path.clone(), source);
                 }
-                Ok(path)
+                Ok(Some(path))
             })();
             match result {
-                Ok(path) => resolved.push(path),
+                Ok(Some(path)) => resolved.push(path),
+                Ok(None) => {}
                 Err(error) => plan.problems.push((
                     playlist.path.clone(),
                     format!("{}: {error}", reference.display()),
@@ -206,6 +220,7 @@ pub fn scan(root: &Path) -> Result<ImportPlan, ImportError> {
         playlist.tracks = resolved;
         plan.playlists.push(playlist);
     }
+    plan.unsupported = unsupported.into_iter().collect();
     plan.tag_images = images
         .into_iter()
         .filter(|(path, _)| !paired_images.contains(path))

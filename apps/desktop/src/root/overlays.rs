@@ -30,6 +30,8 @@ pub(crate) enum Overlay {
     LibraryInfo,
     /// The downloads' popover, at this point under the header.
     Downloads(Point<Pixels>),
+    /// The import's popover, at this point under the header.
+    Import(Point<Pixels>),
     LibraryOnboarding(LibraryOnboarding),
     Removal(RemovalModal),
     /// Asking to delete from the library, or a tag.
@@ -84,6 +86,7 @@ impl Overlay {
             self,
             Self::TagPicker(_)
                 | Self::Downloads(_)
+                | Self::Import(_)
                 | Self::TrackMenu(_)
                 | Self::CollectionMenu(_)
                 | Self::TagMenu(_)
@@ -270,6 +273,7 @@ impl TapeRoot {
             Overlay::ConfirmFilesDir(target) => self.render_files_dir_modal(target, cx),
             Overlay::LibraryInfo => self.render_library_info_modal(cx),
             Overlay::Downloads(position) => self.render_downloads_popover(*position, cx),
+            Overlay::Import(position) => self.render_import_popover(*position, cx),
             Overlay::LibraryOnboarding(onboarding) => {
                 self.render_library_onboarding_modal(onboarding, cx)
             }

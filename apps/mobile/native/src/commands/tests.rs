@@ -217,8 +217,16 @@ impl tape_app::Importer for TestImporter {
                 size: source.size,
                 extension: "wav",
             },
+            loudness: None,
             cover: None,
         })
+    }
+
+    fn measure_loudness(
+        &self,
+        _: &std::path::Path,
+    ) -> std::io::Result<Option<tape_core::Loudness>> {
+        Ok(None)
     }
 }
 

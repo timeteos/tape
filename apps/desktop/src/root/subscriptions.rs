@@ -275,6 +275,12 @@ impl TapeRoot {
                     this.show_toast(notice.text.clone(), notice.warning, cx);
                 }
                 this.status_view = next_view;
+                // The import's popover leaves with its button: it would be
+                // empty. It keeps the root's focus, so none is to move.
+                if !this.shows_import_button() {
+                    this.overlays
+                        .retain(|overlay| !matches!(overlay, Overlay::Import(_)));
+                }
                 this.local_error = None;
                 cx.notify();
             },

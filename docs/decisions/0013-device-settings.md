@@ -40,6 +40,7 @@ It is stored as JSON in the device database
 | `columns` | which optional track columns show |
 | `rail_side` | left or right |
 | `sidebar_width` | the desktop sidebar's width in pixels, which the desktop bounds |
+| `volume_normalization` | play loud albums quieter ([0007](0007-playback.md), "Volume normalization"; on) |
 | `notifications` | download errors, track changes |
 | `auto_download_margin_bytes` | free space automatic downloads leave (5 GB) |
 | `all_music_group_by` | the last All Music grouping |

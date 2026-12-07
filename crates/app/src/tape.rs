@@ -41,7 +41,6 @@ pub struct TapeAppConfig {
     /// Live reads come from TapeAppServices::device_name.
     pub device_name: String,
     pub db_path: PathBuf,
-    pub library_name: String,
     pub files_path: PathBuf,
     /// Sync with other devices. The network picks its own port.
     pub sync: bool,
@@ -105,7 +104,6 @@ impl TapeAppConfig {
         Self {
             machine_id: machine_id.into(),
             device_name,
-            library_name: "Tape Library".to_owned(),
             files_path,
             db_path,
             sync: false,
@@ -477,6 +475,7 @@ impl TapeApp {
             self.inner.services.player.clone(),
             Arc::new(crate::playback::source::LibraryTracks {
                 library: library.clone(),
+                settings: device.settings.clone(),
             }),
             tracklist,
         );
