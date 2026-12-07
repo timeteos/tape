@@ -111,8 +111,9 @@ Optional `artist_sort_name` and `album_artist_sort_name` are replicated editable
 read from and written to audio sort tags. Explicit names sort trimmed and lower-case,
 without removing articles. Clearing an override restores the automatic name-based
 key (lower-case without one leading article). Renaming an artist preserves its override.
-The derived keys drive track, album and artist browsing. Schema changes require
-recreating development libraries.
+The derived keys drive track, album and artist browsing. Catalogs with schema
+34 upgrade to 35 when opened. Other schema changes require recreating
+development libraries.
 `add_tag_to_tracks` appends newly tagged tracks under the author lock.
 `move_tracks_in_tag` moves an ordered batch just before or just after a track
 (`Placement`), splitting equal-position runs when needed. `TrackSort::TagOrder` requires one

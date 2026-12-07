@@ -3766,10 +3766,170 @@ async fn unknown_albums_sort_by_their_displayed_title() {
     }
 }
 
+// Restore the schema 34 differences on a catalog populated by the current API.
+async fn restore_schema_34(connection: &turso::Connection) {
+    let mut views = Vec::new();
+    {
+        let mut rows = connection
+            .query(
+                "SELECT name, sql FROM sqlite_schema WHERE name IN ('albums', 'artists', 'artist_files')",
+                (),
+            )
+            .await
+            .unwrap();
+        while let Some(row) = rows.next().await.unwrap() {
+            views.push((row.get::<String>(0).unwrap(), row.get::<String>(1).unwrap()));
+        }
+    }
+    for (name, _) in &views {
+        connection
+            .execute(format!("DROP VIEW {name}"), ())
+            .await
+            .unwrap();
+    }
+    for sql in [
+        "ALTER TABLE tracks DROP COLUMN lyrics",
+        "ALTER TABLE tracks DROP COLUMN timed_lyrics",
+        "UPDATE operations SET body = substr(body, 1, length(body) - 2) WHERE kind = 1",
+        "UPDATE schema_meta SET value = '34' WHERE key = 'catalog_schema_version'",
+    ] {
+        connection.execute(sql, ()).await.unwrap();
+    }
+    for (_, sql) in views {
+        connection.execute(sql, ()).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn schema_34_lyrics_upgrade_preserves_the_catalog_and_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let catalog = Catalog::create(common::config(LAPTOP, &path))
+        .await
+        .unwrap();
+    let mut track = new_track("Present", "Album", 1);
+    track.cover = Some(ops::Cover {
+        blob: BlobId([2; 32]),
+        size: 128,
+    });
+    let tracks = catalog
+        .register_tracks(vec![track, new_track("Deleted", "Album", 3)])
+        .await
+        .unwrap();
+    catalog.delete_tracks(&tracks[1..]).await.unwrap();
+    let tag = catalog.create_tag("Favorites").await.unwrap();
+    catalog.add_tag_to_tracks(&tag, &tracks[..1]).await.unwrap();
+    catalog.acquired_files(vec![BlobId([1; 32])]).await.unwrap();
+    catalog.record_play(&tracks[0], 1, 120).await.unwrap();
+
+    let operations = catalog.operations().await.unwrap();
+    let state = snapshot(&catalog).await;
+    let clock = catalog.clock().await.unwrap();
+    restore_schema_34(catalog.connection_for_tests()).await;
+    drop(catalog);
+
+    let upgraded = Catalog::open(&path).await.unwrap();
+    assert_eq!(upgraded.device_id(), LAPTOP);
+    assert_eq!(upgraded.clock().await.unwrap(), clock);
+    assert_eq!(upgraded.operations().await.unwrap(), operations);
+    assert_eq!(snapshot(&upgraded).await, state);
+    let tracks = upgraded.tracks(TrackQuery::default()).await.unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert!(tracks[0].lyrics.is_none());
+    assert!(tracks[0].timed_lyrics.is_none());
+    upgraded.rebuild().await.unwrap();
+    assert_eq!(snapshot(&upgraded).await, state);
+    drop(upgraded);
+
+    let reopened = Catalog::open(&path).await.unwrap();
+    assert_eq!(reopened.operations().await.unwrap(), operations);
+    assert_eq!(snapshot(&reopened).await, state);
+    let next = reopened
+        .write(vec![OperationKind::RegisterTag {
+            name: "After upgrade".into(),
+        }])
+        .await
+        .unwrap();
+    assert_eq!(next[0].id, OpId::new(LAPTOP, clock.get(LAPTOP) + 1));
+}
+
+#[tokio::test]
+async fn an_invalid_registration_rolls_back_the_schema_34_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let catalog = Catalog::create(common::config(LAPTOP, &path))
+        .await
+        .unwrap();
+    catalog
+        .register_tracks(vec![
+            new_track("First", "Album", 1),
+            new_track("Second", "Album", 2),
+        ])
+        .await
+        .unwrap();
+    let conn = catalog.connection_for_tests();
+    restore_schema_34(conn).await;
+    conn.execute(
+        "UPDATE operations SET body = x'00'
+         WHERE position = (SELECT MAX(position) FROM operations WHERE kind = 1)",
+        (),
+    )
+    .await
+    .unwrap();
+    let first_body = async |conn: &turso::Connection| -> Vec<u8> {
+        let mut rows = conn
+            .query(
+                "SELECT body FROM operations WHERE kind = 1 ORDER BY position LIMIT 1",
+                (),
+            )
+            .await
+            .unwrap();
+        rows.next().await.unwrap().unwrap().get(0).unwrap()
+    };
+    let before = first_body(conn).await;
+    drop(catalog);
+
+    assert!(matches!(
+        Catalog::open(&path).await,
+        Err(CatalogError::Corrupt(message)) if message.contains("stored track registration")
+    ));
+
+    let db = turso::Builder::new_local(path.to_str().unwrap())
+        .experimental_materialized_views(true)
+        .experimental_index_method(true)
+        .build()
+        .await
+        .unwrap();
+    let conn = db.connect().unwrap();
+    assert!(
+        conn.prepare("SELECT lyrics, timed_lyrics FROM tracks")
+            .await
+            .is_err()
+    );
+    assert_eq!(first_body(&conn).await, before);
+    conn.prepare("SELECT id FROM albums").await.unwrap();
+    let mut rows = conn
+        .query(
+            "SELECT value FROM schema_meta WHERE key = 'catalog_schema_version'",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+        "34"
+    );
+}
+
 #[tokio::test]
 async fn unsupported_schema_versions_are_rejected_without_mutating_the_database() {
     let current = tape_catalog::schema::CATALOG_SCHEMA_VERSION;
-    for unsupported in [current - 1, current + 1].map(|version| version.to_string()) {
+    for unsupported in [33, current + 1].map(|version| version.to_string()) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("catalog.db");
         let catalog = Catalog::create(common::config(LAPTOP, &path))
