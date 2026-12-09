@@ -221,7 +221,7 @@ pub(crate) async fn tag_views(library: &Library, tags: Vec<Tag>) -> AppResult<Ve
             artwork: tag
                 .image
                 .as_ref()
-                .and_then(|(blob, _)| artwork.get(Some(blob), local.path(Some(blob)))),
+                .and_then(|(blob, _)| artwork.get(Some(blob), &local)),
             files: files.get(&tag.id).copied().unwrap_or_default(),
             id: tag.id,
             name: tag.display_name,
@@ -292,7 +292,7 @@ pub(crate) async fn refresh_files(state: &AppState) -> AppResult<()> {
         for tag in &mut view.tags {
             tag.files = files.get(&tag.id).copied().unwrap_or_default();
             let blob = images.get(&tag.id);
-            tag.artwork = artwork.get(blob, local.path(blob));
+            tag.artwork = artwork.get(blob, &local);
         }
     });
     Ok(())

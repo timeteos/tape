@@ -19,10 +19,10 @@ use crate::store::library::LocalFiles;
 use crate::view_models::{sort_first, track_sort_first};
 use crate::{
     AlbumDiscViewModel, AlbumRowViewModel, AlbumViewModel, AlbumsViewModel, AppResult,
-    ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, Artwork, CatalogVersion,
-    CatalogViewModel, FileHolder, ImageSize, ListingMetadata, ListingRail, ListingWindow, MAX_ROWS,
-    Page, RAIL_TICKS, RailRow, TrackRowViewModel, TracksViewModel, default_album_sort,
-    default_track_sort, duration_ms, tag_track_sort,
+    ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogVersion, CatalogViewModel,
+    FileHolder, ListingMetadata, ListingRail, ListingWindow, MAX_ROWS, Page, RAIL_TICKS, RailRow,
+    TrackRowViewModel, TracksViewModel, default_album_sort, default_track_sort, duration_ms,
+    tag_track_sort,
 };
 use crate::{
     CatalogCommand, DeviceSettings, GroupBy, Navigation, RequestType, Route, TagSelection,
@@ -814,10 +814,7 @@ pub(crate) async fn album_rows(
                 title: album.title,
                 year: album_year(album.year),
                 artist: album.artist_name.unwrap_or_default(),
-                artwork: artwork.get(
-                    album.cover_art.as_ref(),
-                    local.path(album.cover_art.as_ref()),
-                ),
+                artwork: artwork.get(album.cover_art.as_ref(), &local),
             }
         })
         .collect())
@@ -885,7 +882,7 @@ async fn artist_rows(
             let blob = images.get(&artist.id).and_then(|imgs| imgs.image.as_ref());
             ArtistRowViewModel {
                 files: files.get(&artist.id).copied().unwrap_or_default(),
-                artwork: artwork.get(blob, local.path(blob)),
+                artwork: artwork.get(blob, &local),
                 id: artist.id,
                 name: artist.name,
             }
@@ -918,7 +915,7 @@ pub(crate) async fn album_view(
             .find_map(|track| {
                 let blob = track.artwork_blob_id.as_ref();
                 lookup
-                    .get(blob, local.path(blob))
+                    .get(blob, &local)
                     .map(|artwork| (track.artwork_blob_id, artwork))
             })
             .unzip();
@@ -1005,8 +1002,8 @@ pub(crate) async fn artist_view(
         .local_files(image.iter().chain(banner.iter()))
         .await?;
     let mut artwork = library.artwork_lookup();
-    let avatar_artwork = artwork.get(image.as_ref(), local_images.path(image.as_ref()));
-    let banner_artwork = artwork.get(banner.as_ref(), local_images.path(banner.as_ref()));
+    let avatar_artwork = artwork.get(image.as_ref(), &local_images);
+    let banner_artwork = artwork.get(banner.as_ref(), &local_images);
     let mut groups = Vec::<Vec<CatalogTrackRow>>::new();
     for track in tracks {
         match groups
@@ -1027,7 +1024,7 @@ pub(crate) async fn artist_view(
             artist_name: first.artist_name.clone(),
             artist_id: first.artist_id.clone(),
             year: first.year,
-            artwork: artwork.get(cover, local.path(cover)),
+            artwork: artwork.get(cover, &local),
             cover: first.artwork_blob_id,
             files: album_files
                 .get(&first.album_id)
@@ -1041,7 +1038,7 @@ pub(crate) async fn artist_view(
         });
     }
 
-    let mut view = ArtistViewModel {
+    Ok(ArtistViewModel {
         image,
         avatar_artwork,
         banner,
@@ -1050,21 +1047,7 @@ pub(crate) async fn artist_view(
         id: artist_id.clone(),
         name,
         albums,
-        image_size: None,
-    };
-    view.image_size = view.artwork().and_then(artwork_size);
-    Ok(view)
-}
-
-/// The pixel size of `artwork`'s largest file, from its header only.
-fn artwork_size(artwork: &Artwork) -> Option<ImageSize> {
-    let (width, height) = image::ImageReader::open(artwork.largest_file()?)
-        .ok()?
-        .with_guessed_format()
-        .ok()?
-        .into_dimensions()
-        .ok()?;
-    (width > 0 && height > 0).then_some(ImageSize { width, height })
+    })
 }
 
 /// The tracks of a library listing: the tag selection, narrowed by what is
@@ -1187,7 +1170,7 @@ fn track_row_view(
         .unwrap_or_default();
     let file = local.file_status(track.blob_id.as_ref(), marks);
     let cover = track.artwork_blob_id.as_ref();
-    let artwork = artwork.get(cover, local.path(cover));
+    let artwork = artwork.get(cover, local);
     TrackRowViewModel {
         id: track.track_id,
         title: track.title,

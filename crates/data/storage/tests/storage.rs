@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use tape_core::ops::BlobId;
-use tape_storage::{ImportedSource, Status, Storage, StoredFile, is_file_of};
+use tape_storage::{ImageSize, ImportedSource, Status, Storage, StoredFile, is_file_of};
 
 fn blob_of(bytes: &[u8]) -> BlobId {
     BlobId(*blake3::hash(bytes).as_bytes())
@@ -15,6 +15,7 @@ fn row(blob: BlobId, path: &Path, status: Status, size: u64) -> StoredFile {
         path: path.to_owned(),
         status,
         size,
+        image: None,
     }
 }
 
@@ -115,7 +116,7 @@ async fn a_download_ends_only_if_its_row_still_says_downloading_there() {
     let blob = BlobId([9; 32]);
     let path = Path::new("/app/audio/x.flac");
     // No row: nothing to finish or abandon.
-    assert!(!storage.finish_download(blob, path).await.unwrap());
+    assert!(!storage.finish_download(blob, path, None).await.unwrap());
     assert_eq!(storage.abandon_download(blob).await.unwrap(), None);
 
     storage
@@ -124,11 +125,11 @@ async fn a_download_ends_only_if_its_row_still_says_downloading_there() {
         .unwrap();
     assert!(
         !storage
-            .finish_download(blob, Path::new("/elsewhere"))
+            .finish_download(blob, Path::new("/elsewhere"), None)
             .await
             .unwrap()
     );
-    assert!(storage.finish_download(blob, path).await.unwrap());
+    assert!(storage.finish_download(blob, path, None).await.unwrap());
     assert_eq!(
         storage.get(blob).await.unwrap().unwrap().status,
         Status::Present
@@ -199,9 +200,9 @@ async fn batched_download_claims_and_finishes_keep_each_rows_condition() {
     assert_eq!(
         storage
             .finish_downloads(&[
-                (first.blob, &second.path),
-                (second.blob, &second.path),
-                (second.blob, &second.path),
+                (first.blob, &second.path, None),
+                (second.blob, &second.path, None),
+                (second.blob, &second.path, None),
             ])
             .await
             .unwrap(),
@@ -211,6 +212,35 @@ async fn batched_download_claims_and_finishes_keep_each_rows_condition() {
     assert_eq!(
         storage.get(second.blob).await.unwrap().unwrap().status,
         Status::Present
+    );
+}
+
+#[tokio::test]
+async fn an_images_size_is_stored_with_the_file_and_survives_status_changes() {
+    let storage = Storage::in_memory().await.unwrap();
+    let blob = BlobId([4; 32]);
+    let path = Path::new("/app/artwork/x.jpg");
+    let size = ImageSize {
+        width: 1200,
+        height: 800,
+    };
+    storage
+        .record(&[row(blob, path, Status::Downloading, 5)])
+        .await
+        .unwrap();
+    assert_eq!(storage.get(blob).await.unwrap().unwrap().image, None);
+    assert!(
+        storage
+            .finish_download(blob, path, Some(size))
+            .await
+            .unwrap()
+    );
+    assert_eq!(storage.get(blob).await.unwrap().unwrap().image, Some(size));
+    storage.set_status(blob, Status::Missing).await.unwrap();
+    assert_eq!(storage.get(blob).await.unwrap().unwrap().image, Some(size));
+    assert_eq!(
+        storage.get_many(&[blob]).await.unwrap()[&blob].image,
+        Some(size)
     );
 }
 
@@ -336,7 +366,12 @@ async fn paths_inside_the_root_are_stored_relative_and_the_others_are_not() {
         ])
         .await
         .unwrap();
-    assert!(storage.finish_download(inside, &new_path).await.unwrap());
+    assert!(
+        storage
+            .finish_download(inside, &new_path, None)
+            .await
+            .unwrap()
+    );
 
     let database = turso::Builder::new_local(path.to_str().unwrap())
         .build()

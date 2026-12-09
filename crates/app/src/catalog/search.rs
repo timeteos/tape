@@ -93,7 +93,7 @@ async fn to_view_models(
         .flatten();
     let local = library.local_files(files).await?;
     let mut lookup = library.artwork_lookup();
-    let mut artwork = |blob: Option<&tape_core::BlobId>| lookup.get(blob, local.path(blob));
+    let mut artwork = |blob: Option<&tape_core::BlobId>| lookup.get(blob, &local);
     Ok(hits
         .into_iter()
         .map(|hit| match hit {

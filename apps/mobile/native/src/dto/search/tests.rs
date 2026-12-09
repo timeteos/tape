@@ -21,6 +21,10 @@ fn the_answer_keeps_its_query_ids_and_order() {
                 artwork: Some(tape_app::Artwork {
                     thumbnails: vec![(64, "/cache/a.jpg".into())],
                     original: None,
+                    size: tape_app::ImageSize {
+                        width: 600,
+                        height: 600,
+                    },
                 }),
             }),
             SearchResultViewModel::Track(SearchTrackViewModel {

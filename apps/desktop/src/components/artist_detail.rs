@@ -28,8 +28,9 @@ impl TapeRoot {
         let page = Page::Artist(artist.id.clone());
         let track_count: usize = artist.albums.iter().map(|album| album.tracks.len()).sum();
 
-        let banner = is_banner(artist.image_size);
-        let image = header_image("artist-image", artist.artwork(), artist.image_size, compact)
+        let size = artist.artwork().map(|artwork| artwork.size);
+        let banner = is_banner(size);
+        let image = header_image("artist-image", artist.artwork(), size, compact)
             .on_mouse_down(
                 MouseButton::Right,
                 Self::collection_context_menu_opener(

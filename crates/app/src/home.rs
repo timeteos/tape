@@ -157,7 +157,7 @@ async fn played_artists(
                 .or_else(|| covers.get(&id));
             let view = PlayedArtistViewModel {
                 files: files.get(&id).copied().unwrap_or_default(),
-                artwork: artwork.get(cover, local.path(cover)),
+                artwork: artwork.get(cover, &local),
                 id: id.clone(),
                 name: artist.name,
             };

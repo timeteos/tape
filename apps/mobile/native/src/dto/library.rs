@@ -8,7 +8,7 @@ use tape_app::{
 use tape_core::{AlbumSort, TrackSort};
 
 use crate::MobileBridgeResult;
-use crate::dto::{ArtworkDto, HomeDto, ImageSizeDto};
+use crate::dto::{ArtworkDto, HomeDto};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -417,8 +417,6 @@ pub struct ArtistSectionDto {
 pub struct ArtistDetailDto {
     pub artist_id: String,
     pub artwork: Option<ArtworkDto>,
-    /// The photo's size in pixels, when known.
-    pub image_size: Option<ImageSizeDto>,
     pub artist: ArtistRowDto,
     pub sections: ArtistSectionDto,
 }
@@ -1066,7 +1064,6 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
 
     fn try_from(value: ArtistViewModel) -> MobileBridgeResult<Self> {
         let detail_artwork = value.artwork().map(ArtworkDto::from);
-        let image_size = value.image_size.map(ImageSizeDto::from);
         let artist = ArtistRowDto {
             artist_id: value.id.0.clone(),
             artist_name: value.name.clone(),
@@ -1084,7 +1081,6 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
         Ok(Self {
             artist_id: artist.artist_id.clone(),
             artwork: detail_artwork,
-            image_size,
             artist,
             sections: ArtistSectionDto {
                 albums,

@@ -22,7 +22,7 @@ use tokio::task::JoinSet;
 
 use crate::files::importer::{ImportError, Importer, Prepared, PreparedFile, Source};
 use crate::state::app::AppState;
-use crate::store::library::write_artwork_thumbnails;
+use crate::store::library::{image_size_of, write_artwork_thumbnails};
 use crate::store::library_storage::LibraryStorageService;
 use crate::{
     AppError, AppResult, ImportCommand, ImportProgressPhase, ImportProgressViewModel, Library,
@@ -641,11 +641,28 @@ async fn place_now(library: &Library, file: &PreparedFile, kind: Kind) -> AppRes
         discard(file).await;
         return Ok(());
     }
+    // A cover whose header cannot be read is not an image.
+    let image = match kind {
+        Kind::Audio => None,
+        Kind::Cover => {
+            let path = file.path.clone();
+            let size = tokio::task::spawn_blocking(move || image_size_of(&path))
+                .await
+                .ok()
+                .flatten();
+            if size.is_none() {
+                discard(file).await;
+                return Err(AppError::Failed("the cover is not an image".into()));
+            }
+            size
+        }
+    };
     let row = StoredFile {
         blob: file.blob,
         path: destination.clone(),
         status: Status::Downloading,
         size: file.size,
+        image: None,
     };
     if !library.files.claim_for_import(&row).await? {
         // Being downloaded: the download goes on.
@@ -668,7 +685,7 @@ async fn place_now(library: &Library, file: &PreparedFile, kind: Kind) -> AppRes
     }
     library
         .files
-        .finish_download(file.blob, &destination)
+        .finish_download(file.blob, &destination, image)
         .await?;
     if kind == Kind::Cover {
         thumbnails(&*library.storage, &blob, &destination).await;
@@ -725,7 +742,7 @@ pub(crate) async fn settle_leftovers(files: &tape_storage::Storage) {
     {
         if tape_storage::is_file_of(&row.path, row.blob, row.size).await
             && files
-                .finish_download(row.blob, &row.path)
+                .finish_download(row.blob, &row.path, image_size_of(&row.path))
                 .await
                 .unwrap_or(false)
         {

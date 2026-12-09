@@ -30,7 +30,7 @@ use tape_core::ops::BlobId;
 use tape_downloader::Downloader;
 use tape_network::PeerId;
 use tape_network::lan::LanNetwork;
-use tape_storage::{Status, Storage, StoredFile};
+use tape_storage::{ImageSize, Status, Storage, StoredFile};
 use tape_transfer::{
     DownloadState, Downloads, FileKind, InProgress, Shelf, Sources, Store, TicketDesk,
     TransferFuture, Wanted, sanitize_extension,
@@ -43,7 +43,7 @@ use crate::device::Network;
 use crate::devices::sync::AppPeers;
 use crate::state::app::AppState;
 use crate::store::library::{
-    discard_staged_artwork_thumbnails_blocking, partial_thumbnail_path,
+    discard_staged_artwork_thumbnails_blocking, image_size, image_size_of, partial_thumbnail_path,
     publish_staged_artwork_thumbnails_blocking, stage_artwork_thumbnails_blocking,
 };
 use crate::{
@@ -152,9 +152,15 @@ pub(crate) struct AppStore {
     pub(crate) changes: RowChanges,
     /// Blobs queued and waiting for a ticket.
     pub(crate) pending: PendingDownloads,
-    /// Thumbnail `.part` files generated during `verify` and waiting for
-    /// settlement (`finish_many` publishes them; `abandon` discards them).
-    staged_thumbnails: Arc<Mutex<HashMap<BlobId, Vec<(PathBuf, PathBuf)>>>>,
+    /// What `verify` learned of a cover, waiting for settlement
+    /// (`finish_many` stores and publishes it; `abandon` discards it).
+    verified: Arc<Mutex<HashMap<BlobId, Verified>>>,
+}
+
+/// A verified cover: its thumbnails' `.part` files, and its pixel size.
+struct Verified {
+    thumbnails: Vec<(PathBuf, PathBuf)>,
+    image: Option<ImageSize>,
 }
 
 impl AppStore {
@@ -228,6 +234,7 @@ impl Store for AppStore {
                     path: path.clone(),
                     status: Status::Downloading,
                     size: wanted.size,
+                    image: None,
                 })
                 .collect();
             self.files
@@ -246,10 +253,24 @@ impl Store for AppStore {
                 size,
             } = row.clone();
             let paths = Arc::clone(&self.paths);
-            let staged_thumbnails = Arc::clone(&self.staged_thumbnails);
+            let verified = Arc::clone(&self.verified);
             tokio::task::spawn_blocking(move || {
-                if kind != FileKind::Artwork || size > MAX_THUMBNAIL_SOURCE {
+                if kind != FileKind::Artwork {
                     return blob.is_content_of(&path, size);
+                }
+                if size > MAX_THUMBNAIL_SOURCE {
+                    let image = image_size_of(&path);
+                    let ok = blob.is_content_of(&path, size);
+                    if ok {
+                        verified.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                            blob,
+                            Verified {
+                                thumbnails: Vec::new(),
+                                image,
+                            },
+                        );
+                    }
+                    return ok;
                 }
                 let Ok(file) = std::fs::File::open(path) else {
                     return false;
@@ -261,16 +282,18 @@ impl Store for AppStore {
                 {
                     return false;
                 }
-                match stage_artwork_thumbnails_blocking(&*paths, &blob, &bytes) {
-                    Ok(staged) if !staged.is_empty() => {
-                        staged_thumbnails
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(blob, staged);
-                    }
-                    Ok(_) => {}
-                    Err(error) => log::warn!("no thumbnails for a downloaded cover: {error}"),
-                }
+                let thumbnails = stage_artwork_thumbnails_blocking(&*paths, &blob, &bytes)
+                    .unwrap_or_else(|error| {
+                        log::warn!("no thumbnails for a downloaded cover: {error}");
+                        Vec::new()
+                    });
+                verified.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                    blob,
+                    Verified {
+                        thumbnails,
+                        image: image_size(&bytes),
+                    },
+                );
                 true
             })
             .await
@@ -283,9 +306,17 @@ impl Store for AppStore {
         files: &'a [InProgress],
     ) -> TransferFuture<'a, Result<(), String>> {
         Box::pin(async move {
+            let mut verified: Vec<_> = {
+                let mut map = self.verified.lock().unwrap_or_else(|e| e.into_inner());
+                files.iter().map(|row| map.remove(&row.blob)).collect()
+            };
             let downloads: Vec<_> = files
                 .iter()
-                .map(|row| (row.blob, row.path.as_path()))
+                .zip(&verified)
+                .map(|(row, verified)| {
+                    let image = verified.as_ref().and_then(|verified| verified.image);
+                    (row.blob, row.path.as_path(), image)
+                })
                 .collect();
             let finished = self
                 .files
@@ -300,18 +331,15 @@ impl Store for AppStore {
             }
             let mut to_publish = Vec::new();
             let mut to_discard = Vec::new();
+            for ((row, &accepted), verified) in files.iter().zip(&finished).zip(verified.drain(..))
             {
-                let mut staged_map = self
-                    .staged_thumbnails
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                for (row, &accepted) in files.iter().zip(&finished) {
-                    if let Some(staged) = staged_map.remove(&row.blob) {
-                        if accepted {
-                            to_publish.push((row.blob, staged));
-                        } else {
-                            to_discard.push(staged);
-                        }
+                if let Some(Verified { thumbnails, .. }) = verified
+                    && !thumbnails.is_empty()
+                {
+                    if accepted {
+                        to_publish.push((row.blob, thumbnails));
+                    } else {
+                        to_discard.push(thumbnails);
                     }
                 }
             }
@@ -353,16 +381,16 @@ impl Store for AppStore {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&blob);
-            let staged = self
-                .staged_thumbnails
+            let verified = self
+                .verified
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&blob);
             if kind == FileKind::Artwork {
                 let paths = Arc::clone(&self.paths);
                 let _ = tokio::task::spawn_blocking(move || {
-                    if let Some(staged) = staged {
-                        discard_staged_artwork_thumbnails_blocking(&staged);
+                    if let Some(verified) = verified {
+                        discard_staged_artwork_thumbnails_blocking(&verified.thumbnails);
                     }
                     for spec in paths.artwork_thumbnail_specs() {
                         let path = paths.artwork_thumbnail_path(&blob, spec);
@@ -498,7 +526,7 @@ pub(crate) fn start_device_downloads(
             paths,
             changes,
             pending,
-            staged_thumbnails: Arc::new(Mutex::new(HashMap::new())),
+            verified: Arc::new(Mutex::new(HashMap::new())),
         }),
     )
 }
@@ -1174,7 +1202,7 @@ mod tests {
             paths: Arc::clone(&paths),
             changes,
             pending: Arc::new(Mutex::new(HashSet::new())),
-            staged_thumbnails: Arc::new(Mutex::new(HashMap::new())),
+            verified: Arc::new(Mutex::new(HashMap::new())),
         };
 
         let mut png = std::io::Cursor::new(Vec::new());
@@ -1196,6 +1224,7 @@ mod tests {
                 path: orig.clone(),
                 status: Status::Downloading,
                 size: bytes.len() as u64,
+                image: None,
             }])
             .await
             .unwrap();
@@ -1240,6 +1269,7 @@ mod tests {
                 path: orig.clone(),
                 status: Status::Downloading,
                 size: bytes.len() as u64,
+                image: None,
             }])
             .await
             .unwrap();

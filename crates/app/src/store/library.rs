@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use tape_catalog::{Catalog, CatalogConfig};
 use tape_core::ops::{self, DeviceId, DeviceKey};
 use tape_core::{BlobId, LibraryId};
-use tape_storage::{Status, Storage, StoredFile};
+use tape_storage::{ImageSize, Status, Storage, StoredFile};
 
 use crate::store::library_storage::{
     ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageService,
@@ -73,36 +73,39 @@ pub(crate) struct ArtworkLookup<'a> {
 
 impl ArtworkLookup<'_> {
     /// The files of a cover: its thumbnails that exist, and its original
-    /// when it is on this device. `None` when there is neither.
+    /// when it is on this device. `None` when there is neither, or when the
+    /// device does not know the cover's size (the row's, whatever its status:
+    /// a missing original can still have thumbnails).
     ///
     /// A view is never given a file that is not on the disk. The original's
     /// row may say present for a file deleted while the app was closed, until
     /// the check at startup marks it missing, so it is looked for on the disk
     /// too: a view given a missing file may not retry it once it is back.
-    pub(crate) fn get(
-        &mut self,
-        blob: Option<&BlobId>,
-        original: Option<PathBuf>,
-    ) -> Option<Artwork> {
-        let thumbnails = match blob {
-            Some(blob) => self
-                .cache
-                .paths
-                .entry(*blob)
-                .or_insert_with(|| {
-                    self.specs
-                        .iter()
-                        .map(|&spec| (spec.edge_px, self.storage.artwork_thumbnail_path(blob, spec)))
-                        .filter(|(_, path)| path.exists())
-                        .collect()
-                })
-                .clone(),
-            None => Vec::new(),
-        };
-        let original = original.filter(|path| path.exists());
+    pub(crate) fn get(&mut self, blob: Option<&BlobId>, local: &LocalFiles) -> Option<Artwork> {
+        let blob = blob?;
+        let size = local.image(blob)?;
+        let thumbnails = self
+            .cache
+            .paths
+            .entry(*blob)
+            .or_insert_with(|| {
+                self.specs
+                    .iter()
+                    .map(|&spec| {
+                        (
+                            spec.edge_px,
+                            self.storage.artwork_thumbnail_path(blob, spec),
+                        )
+                    })
+                    .filter(|(_, path)| path.exists())
+                    .collect()
+            })
+            .clone();
+        let original = local.path(Some(blob)).filter(|path| path.exists());
         (!thumbnails.is_empty() || original.is_some()).then_some(Artwork {
             thumbnails,
             original,
+            size,
         })
     }
 }
@@ -266,6 +269,24 @@ enum ThumbnailMode {
     Stage,
 }
 
+/// The pixel size of an image, from its header only (no decoding). `None`
+/// when the header cannot be read or a side is zero.
+pub(crate) fn image_size(bytes: &[u8]) -> Option<ImageSize> {
+    dimensions(image::ImageReader::new(std::io::Cursor::new(bytes)))
+}
+
+/// [`image_size`] of the file at `path`.
+pub(crate) fn image_size_of(path: &std::path::Path) -> Option<ImageSize> {
+    dimensions(image::ImageReader::open(path).ok()?)
+}
+
+fn dimensions<R: std::io::BufRead + std::io::Seek>(
+    reader: image::ImageReader<R>,
+) -> Option<ImageSize> {
+    let (width, height) = reader.with_guessed_format().ok()?.into_dimensions().ok()?;
+    (width > 0 && height > 0).then_some(ImageSize { width, height })
+}
+
 /// Thumbnails of a cover, those not made yet. Decoding and resizing run on
 /// a blocking thread: they would hold up the async runtime.
 pub(crate) async fn write_artwork_thumbnails(
@@ -354,16 +375,9 @@ fn write_thumbnails(
     if specs.is_empty() {
         return Ok(Vec::new());
     }
-    let (width, height) = match image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|error| error.to_string())
-        .and_then(|reader| reader.into_dimensions().map_err(|error| error.to_string()))
-    {
-        Ok(dimensions) => dimensions,
-        Err(error) => {
-            log::warn!("skipping artwork thumbnails for blob_id={blob_id:?}: {error}");
-            return Ok(Vec::new());
-        }
+    let Some(ImageSize { width, height }) = image_size(bytes) else {
+        log::warn!("skipping artwork thumbnails for blob_id={blob_id:?}: unreadable header");
+        return Ok(Vec::new());
     };
     let Some(decoded_bytes) = decode_budget_bytes(width, height) else {
         log::warn!(
@@ -472,6 +486,11 @@ impl LocalFiles {
         self.row(blob?)
             .filter(|file| file.status == Status::Present)
             .map(|file| file.path.clone())
+    }
+
+    /// The pixel size of an image's file, whatever its status.
+    fn image(&self, blob: &BlobId) -> Option<ImageSize> {
+        self.row(blob)?.image
     }
 
     /// A track's audio file: here, being downloaded, queued for download,

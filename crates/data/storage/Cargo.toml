@@ -7,6 +7,7 @@ version.workspace = true
 [dependencies]
 turso.workspace = true
 toasty.workspace = true
+toasty-core.workspace = true
 tape-db.workspace = true
 tape-core.workspace = true
 tokio = { workspace = true, features = ["fs"] }

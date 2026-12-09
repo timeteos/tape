@@ -127,15 +127,15 @@ impl TapeApp {
                     }
                     _ => None,
                 };
-                let original = if let Some(blob) = track.cover_art {
-                    state.library.files.locate(blob).await?
-                } else {
-                    None
-                };
+                // Locating keeps the cover's row true before it is read.
+                if let Some(blob) = track.cover_art {
+                    state.library.files.locate(blob).await?;
+                }
+                let cover_files = state.library.local_files(track.cover_art.iter()).await?;
                 let artwork = state
                     .library
                     .artwork_lookup()
-                    .get(track.cover_art.as_ref(), original);
+                    .get(track.cover_art.as_ref(), &cover_files);
                 result.push(TrackDetails {
                     track,
                     artwork,
@@ -315,8 +315,8 @@ impl TapeApp {
             let (avatar_artwork, banner_artwork) = {
                 let mut lookup = state.library.artwork_lookup();
                 (
-                    lookup.get(images.image.as_ref(), local.path(images.image.as_ref())),
-                    lookup.get(images.banner.as_ref(), local.path(images.banner.as_ref())),
+                    lookup.get(images.image.as_ref(), &local),
+                    lookup.get(images.banner.as_ref(), &local),
                 )
             };
             Ok(ArtistImageDetails {

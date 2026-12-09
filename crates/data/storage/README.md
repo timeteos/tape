@@ -8,7 +8,8 @@ shared by all the libraries of the device. See
 ## Owns
 
 - One row per blob: `path` (always in the app's folders), `status`
-  (`present`, `downloading`, `missing`), `size`.
+  (`present`, `downloading`, `missing`), `size`, and for an image its
+  pixel `width` and `height`, set when the download finishes.
 - `claim` (a download) and `claim_for_import` (an import, which may also
   take a `missing` row back: ADR 0006); `forget_missing`, for a track the
   user downloads again (ADR 0005, section 3).

@@ -625,12 +625,8 @@ async fn current_track(
     };
     let artwork = match track.cover_art.as_ref() {
         Some(blob_id) => {
-            let original = state
-                .library
-                .local_files([blob_id])
-                .await?
-                .path(Some(blob_id));
-            state.library.artwork_lookup().get(Some(blob_id), original)
+            let local = state.library.local_files([blob_id]).await?;
+            state.library.artwork_lookup().get(Some(blob_id), &local)
         }
         None => None,
     };
@@ -763,7 +759,7 @@ async fn track_rows_for_queue(
                 };
             };
             let cover = track.cover_art.as_ref();
-            let artwork = artwork.get(cover, local.path(cover));
+            let artwork = artwork.get(cover, &local);
             // The tape holds tracks that were here: no pending or failure to show.
             let file = local.file_status(
                 Some(&track.blob_id),

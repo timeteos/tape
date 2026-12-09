@@ -13,15 +13,18 @@ use tape_core::{
 /// The position in the playing track, so frontends do not depend on
 /// tape-player for it.
 pub use tape_player::Position;
+pub use tape_storage::ImageSize;
 
 /// A cover's files on this device, to draw it at any size.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Artwork {
     /// Its thumbnails by edge in pixels, smallest first: the thumbnail's
     /// shorter side. Only those smaller than the cover exist.
     pub thumbnails: Vec<(u32, PathBuf)>,
     /// The cover itself, when it is on this device.
     pub original: Option<PathBuf>,
+    /// The cover's size in pixels, as the device stored it.
+    pub size: ImageSize,
 }
 
 impl Artwork {
@@ -37,26 +40,6 @@ impl Artwork {
             .or(self.original.as_ref())
             .or(self.thumbnails.last().map(|(_, path)| path))
             .map(PathBuf::as_path)
-    }
-
-    /// The biggest file: the original when it is on this device, else the
-    /// largest thumbnail.
-    pub fn largest_file(&self) -> Option<&Path> {
-        (self.original.as_deref()).or(self.thumbnails.last().map(|(_, path)| path.as_path()))
-    }
-}
-
-/// An image's size in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ImageSize {
-    pub width: u32,
-    pub height: u32,
-}
-
-impl ImageSize {
-    /// Width over height.
-    pub fn ratio(self) -> f32 {
-        self.width as f32 / self.height as f32
     }
 }
 
@@ -511,9 +494,6 @@ pub struct ArtistViewModel {
     /// All its tracks', not only the rows loaded.
     pub files: CollectionFiles,
     pub albums: Vec<AlbumViewModel>,
-    /// The pixel size of the largest file of [`Self::artwork`]; `None` when it
-    /// has no file on this device or its header cannot be read.
-    pub image_size: Option<ImageSize>,
 }
 
 impl ArtistViewModel {
@@ -942,20 +922,11 @@ mod tests {
                 .map(|&edge| (edge, PathBuf::from(format!("{edge}.jpg"))))
                 .collect(),
             original: original.map(PathBuf::from),
+            size: ImageSize {
+                width: 1000,
+                height: 1000,
+            },
         }
-    }
-
-    #[test]
-    fn largest_file_is_the_original_else_the_largest_thumbnail() {
-        assert_eq!(
-            artwork(&[64, 256], Some("original.png")).largest_file(),
-            Some(Path::new("original.png"))
-        );
-        assert_eq!(
-            artwork(&[64, 256], None).largest_file(),
-            Some(Path::new("256.jpg"))
-        );
-        assert_eq!(artwork(&[], None).largest_file(), None);
     }
 
     #[test]

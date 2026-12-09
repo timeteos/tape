@@ -63,6 +63,20 @@ impl Status {
     }
 }
 
+/// An image's size in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageSize {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ImageSize {
+    /// Width over height.
+    pub fn ratio(self) -> f32 {
+        self.width as f32 / self.height as f32
+    }
+}
+
 /// A row of the table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredFile {
@@ -70,6 +84,9 @@ pub struct StoredFile {
     pub path: PathBuf,
     pub status: Status,
     pub size: u64,
+    /// The pixel size of an image file, `None` for audio. It describes the
+    /// blob's content, so it outlives every status change.
+    pub image: Option<ImageSize>,
 }
 
 /// A file imported on this device: where it was, as it was then, and the
@@ -168,7 +185,7 @@ impl Storage {
         for chunk in blobs.chunks(CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let sql = format!(
-                "SELECT blob_id, path, status, size FROM storage WHERE blob_id IN ({placeholders})"
+                "SELECT blob_id, path, status, size, width, height FROM storage WHERE blob_id IN ({placeholders})"
             );
             let mut statement = reader.prepare_cached(sql).await?;
             let ids: Vec<_> = chunk
@@ -182,6 +199,8 @@ impl Storage {
                     path: row.get(1)?,
                     status: row.get(2)?,
                     size: row.get(3)?,
+                    width: row.get(4)?,
+                    height: row.get(5)?,
                 }
                 .into_file(&self.root)?;
                 found.insert(file.blob, file);
@@ -246,26 +265,29 @@ impl Storage {
         Ok(())
     }
 
-    /// Mark the download present if its row still identifies this download.
-    pub async fn finish_download(&self, blob: BlobId, path: &Path) -> StorageResult<bool> {
-        self.replace_status(blob, path, Status::Downloading, Status::Present)
-            .await
+    /// Mark the download present, with the pixel size of its image, if its
+    /// row still identifies this download.
+    pub async fn finish_download(
+        &self,
+        blob: BlobId,
+        path: &Path,
+        image: Option<ImageSize>,
+    ) -> StorageResult<bool> {
+        self.finish(&mut self.db.clone(), blob, path, image).await
     }
 
-    /// Mark these completed downloads present together. Results are in
-    /// input order, with false if a row no longer describes the download.
+    /// Mark these completed downloads present together, each with the pixel
+    /// size of its image. Results are in input order, with false if a row no
+    /// longer describes the download.
     pub async fn finish_downloads(
         &self,
-        downloads: &[(BlobId, &Path)],
+        downloads: &[(BlobId, &Path, Option<ImageSize>)],
     ) -> StorageResult<Vec<bool>> {
         let mut db = self.db.clone();
         let mut tx = db.transaction().await?;
         let mut finished = Vec::with_capacity(downloads.len());
-        for &(blob, path) in downloads {
-            finished.push(
-                self.update_status(&mut tx, blob, path, Status::Downloading, Status::Present)
-                    .await?,
-            );
+        for &(blob, path, image) in downloads {
+            finished.push(self.finish(&mut tx, blob, path, image).await?);
         }
         tx.commit().await?;
         Ok(finished)
@@ -396,6 +418,27 @@ impl Storage {
             > 0)
     }
 
+    async fn finish(
+        &self,
+        db: &mut dyn toasty::Executor,
+        blob: BlobId,
+        path: &Path,
+        image: Option<ImageSize>,
+    ) -> StorageResult<bool> {
+        let (width, height) = image_sql(image);
+        Ok(toasty::sql::statement(
+            "UPDATE storage SET status = 'present', width = ?1, height = ?2
+             WHERE blob_id = ?3 AND status = 'downloading' AND path = ?4",
+        )
+        .bind_typed(width, INTEGER)
+        .bind_typed(height, INTEGER)
+        .bind(blob.0.to_vec())
+        .bind(stored_text(&self.root, path)?)
+        .exec(db)
+        .await?
+            > 0)
+    }
+
     /// Start downloads, each only if there is no row for its blob, in one
     /// transaction. Results are in input order.
     pub async fn claim_many(&self, files: &[StoredFile]) -> StorageResult<Vec<bool>> {
@@ -411,16 +454,21 @@ impl Storage {
 
     /// Claim an imported file if the row is absent or missing.
     pub async fn claim_for_import(&self, file: &StoredFile) -> StorageResult<bool> {
+        let (width, height) = image_sql(file.image);
         Ok(toasty::sql::statement(
-            "INSERT INTO storage (blob_id, path, status, size) VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO storage (blob_id, path, status, size, width, height)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (blob_id) DO UPDATE SET
-                 path = excluded.path, status = excluded.status, size = excluded.size
+                 path = excluded.path, status = excluded.status, size = excluded.size,
+                 width = excluded.width, height = excluded.height
              WHERE storage.status = 'missing'",
         )
         .bind(file.blob.0.to_vec())
         .bind(stored_text(&self.root, &file.path)?)
         .bind(file.status.as_str())
         .bind(size_sql(file.size)?)
+        .bind_typed(width, INTEGER)
+        .bind_typed(height, INTEGER)
         .exec(&mut self.db.clone())
         .await?
             > 0)
@@ -432,10 +480,13 @@ impl Storage {
         db: &mut dyn toasty::Executor,
         only_if_absent: bool,
     ) -> StorageResult<bool> {
+        let (width, height) = image_sql(file.image);
         let upsert = FileRow::upsert_by_blob_id(file.blob.0.to_vec())
             .path(stored_text(&self.root, &file.path)?)
             .status(file.status.as_str())
-            .size(size_sql(file.size)?);
+            .size(size_sql(file.size)?)
+            .width(width)
+            .height(height);
         if only_if_absent {
             return Ok(upsert.or_ignore().exec(db).await?.is_some());
         }
@@ -505,8 +556,26 @@ impl FileRow {
             path: root.join(self.path),
             status: Status::parse(&self.status)?,
             size: self.size.max(0) as u64,
+            image: match (self.width, self.height) {
+                (Some(width), Some(height)) => Some(ImageSize {
+                    width: width.max(0) as u32,
+                    height: height.max(0) as u32,
+                }),
+                _ => None,
+            },
         })
     }
+}
+
+/// The type of a possibly null integer bound in raw SQL, which cannot be
+/// inferred from a null.
+const INTEGER: toasty_core::schema::db::Type = toasty_core::schema::db::Type::Integer(8);
+
+fn image_sql(image: Option<ImageSize>) -> (Option<i64>, Option<i64>) {
+    (
+        image.map(|image| i64::from(image.width)),
+        image.map(|image| i64::from(image.height)),
+    )
 }
 
 fn parse_blob(bytes: Vec<u8>) -> StorageResult<BlobId> {

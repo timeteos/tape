@@ -42,7 +42,6 @@ import type {
   ArtistAlbumDto,
   ArtworkDto,
   DetailDto,
-  ImageSizeDto,
   RailSideDto,
   TrackRowDto,
 } from "@/src/tape/types";
@@ -223,7 +222,7 @@ export default function CatalogPage({
             <>
               {/* The artist's photo goes edge to edge, above the page's margins. */}
               {page?.kind === "artist" && artwork != null ? (
-                <ArtistBanner artwork={artwork} imageSize={page.imageSize} width={width} />
+                <ArtistBanner artwork={artwork} width={width} />
               ) : null}
               <View style={styles.top}>
                 {route.kind === "album" ? (
@@ -321,17 +320,17 @@ function Artwork({ artwork, size }: { artwork: ArtworkDto | null; size: number }
 
 /**
  * The artist's photo across `width`, as tall as its format: at most 16:9, a
- * square for a square or portrait photo, 16:9 when its size is unknown. It
- * covers the frame and keeps the top of the photo (faces): a quarter of what
- * overflows is cut above (CSS `object-position: 50% 25%`).
+ * square for a square or portrait photo. It covers the frame and keeps the
+ * top of the photo (faces): a quarter of what overflows is cut above (CSS
+ * `object-position: 50% 25%`).
  */
-function ArtistBanner({ artwork, imageSize, width }: { artwork: ArtworkDto; imageSize: ImageSizeDto | null; width: number }) {
+function ArtistBanner({ artwork, width }: { artwork: ArtworkDto; width: number }) {
   const styles = useStyles();
-  const ratio = imageSize == null ? 16 / 9 : Math.min(Math.max(imageSize.width / imageSize.height, 1), 16 / 9);
+  const ratio = Math.min(Math.max(artwork.size.width / artwork.size.height, 1), 16 / 9);
   const height = Math.round(width / ratio);
   return (
     <Image
-      source={{ uri: artworkUri(artwork, imageSize == null ? width : height) ?? undefined }}
+      source={{ uri: artworkUri(artwork, height) ?? undefined }}
       contentFit="cover"
       contentPosition={{ top: "25%", left: "50%" }}
       transition={120}

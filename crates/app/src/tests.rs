@@ -1057,7 +1057,7 @@ fn a_tag_image_needs_no_importer() {
     );
     let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
     let picture = dir.path().join("image.png");
-    image::RgbImage::new(3, 3).save(&picture).unwrap();
+    image::RgbImage::new(3, 2).save(&picture).unwrap();
     dispatch(
         &view,
         crate::AppCommand::Tags(crate::TagCommand::SetImage {
@@ -1074,6 +1074,14 @@ fn a_tag_image_needs_no_importer() {
             .as_ref()
             .and_then(|artwork| artwork.path(64))
             .is_some_and(|path| path.exists())
+    );
+    // The device stored the image's size when it placed the file.
+    assert_eq!(
+        tags.tags[0].artwork.as_ref().map(|artwork| artwork.size),
+        Some(crate::ImageSize {
+            width: 3,
+            height: 2
+        })
     );
 }
 
@@ -2245,6 +2253,15 @@ fn a_joined_device_downloads_the_library_on_demand() {
 
 /// A file with real content in the app's folders, with its storage row;
 /// its blob.
+/// A PNG of `width` by `height` pixels.
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(width, height)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
 fn real_file(app: &TapeApp, bytes: &[u8], cover: bool) -> tape_core::ops::BlobId {
     let blob = tape_core::ops::BlobId(*blake3::hash(bytes).as_bytes());
     let paths = app.inner.services.library_storage.as_ref();
@@ -2260,6 +2277,7 @@ fn real_file(app: &TapeApp, bytes: &[u8], cover: bool) -> tape_core::ops::BlobId
         path,
         status: present(),
         size: bytes.len() as u64,
+        image: cover.then(|| crate::store::library::image_size(bytes)).flatten(),
     };
     app.inner
         .runtime
@@ -2455,7 +2473,7 @@ fn a_cover_that_failed_to_download_comes_at_a_later_sync_and_is_shown() {
     until_synced("the first cover", || has_file(&phone, old_cover));
 
     // The cover is set before its image is on the laptop.
-    let picture: Vec<u8> = (0..1500u32).map(|i| (i * 31) as u8).collect();
+    let picture = png(40, 30);
     let new_cover = tape_core::ops::BlobId(*blake3::hash(&picture).as_bytes());
     set_cover(&laptop, new_cover, picture.len() as u64);
     let phone_catalog = library_catalog(&phone);
@@ -2676,6 +2694,7 @@ fn files_left_being_written_are_settled_at_start_without_network() {
         path: app_dir.join("files/audio/ghost.flac"),
         status: tape_storage::Status::Downloading,
         size: 10,
+        image: None,
     };
     runtime.block_on(async {
         for file in [&whole, &corrupt] {
@@ -3805,6 +3824,7 @@ fn stored(dir: &Path, blob: u8, status: tape_storage::Status) -> tape_storage::S
         path,
         status,
         size: 10,
+        image: None,
     }
 }
 
@@ -4746,6 +4766,7 @@ fn put(app: &TapeApp, blob: u8, status: tape_storage::Status, cover: bool) -> Pa
         path: path.clone(),
         status,
         size: 1,
+        image: None,
     };
     app.inner
         .runtime
@@ -4890,6 +4911,7 @@ fn a_file_outside_the_apps_folders_is_never_deleted() {
         path: theirs.clone(),
         status: present(),
         size: 4,
+        image: None,
     };
     app.inner
         .runtime
@@ -5010,17 +5032,33 @@ fn a_view_finds_the_right_thumbnail_once_it_is_written() {
     let large = storage.0.join("256");
     let library = crate::Library::new(active.info, active.catalog, Arc::new(storage), active.files);
     let blob = blob_text(1);
+    // The original's row says present but its file is gone: it is not given.
+    app.inner
+        .runtime
+        .block_on(library.files.record(&[tape_storage::StoredFile {
+            blob,
+            path: dir.path().join("gone.jpg"),
+            status: present(),
+            size: 1,
+            image: Some(tape_storage::ImageSize {
+                width: 300,
+                height: 300,
+            }),
+        }]))
+        .unwrap();
 
     let thumbnails = |library: &crate::Library| {
+        let local = app
+            .inner
+            .runtime
+            .block_on(library.local_files([&blob]))
+            .unwrap();
         library
             .artwork_lookup()
-            .get(Some(&blob), None)
+            .get(Some(&blob), &local)
             .map(|artwork| artwork.thumbnails)
     };
     assert_eq!(thumbnails(&library), None);
-    // An original whose row says present but whose file is gone is not given.
-    let gone = Some(dir.path().join("gone.jpg"));
-    assert_eq!(library.artwork_lookup().get(Some(&blob), gone), None);
     std::fs::write(&small, b"t").unwrap();
     crate::store::library::invalidate_thumbnail(blob);
     assert_eq!(thumbnails(&library), Some(vec![(64, small.clone())]));
@@ -5380,6 +5418,7 @@ fn a_file_outside_the_apps_folders_is_not_deleted_by_the_user_either() {
             path: theirs.clone(),
             status: present(),
             size: 4,
+            image: None,
         }]))
         .unwrap();
     let library = open_library(&app);
@@ -5603,6 +5642,7 @@ fn deleting_every_file_keeps_shared_and_external_files_but_ignores_peer_reports(
             path: theirs.clone(),
             status: present(),
             size: 4,
+            image: None,
         }]))
         .unwrap();
     let library = open_library(&app);
@@ -7141,7 +7181,7 @@ fn playing_track_metadata_and_late_artwork_refresh_without_restarting_audio() {
         .block_on(catalog.track(&row.id))
         .unwrap()
         .unwrap();
-    let picture = vec![19; 1400];
+    let picture = png(40, 30);
     let cover = tape_core::BlobId(*blake3::hash(&picture).as_bytes());
     let patch = vec![
         crate::TrackEdit {

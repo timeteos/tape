@@ -33,15 +33,10 @@ impl LibraryTracks {
         let path = self.library.files.locate(row.blob_id).await.ok()??;
         let cover = match &row.cover_art {
             Some(cover) => {
-                let original = self
-                    .library
-                    .local_files([cover])
-                    .await
-                    .ok()?
-                    .path(Some(cover));
+                let local = self.library.local_files([cover]).await.ok()?;
                 self.library
                     .artwork_lookup()
-                    .get(Some(cover), original)
+                    .get(Some(cover), &local)
                     .and_then(|artwork| artwork.path(SYSTEM_ARTWORK_EDGE).map(Path::to_path_buf))
             }
             None => None,

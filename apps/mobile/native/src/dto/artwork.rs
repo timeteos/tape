@@ -9,6 +9,8 @@ pub struct ArtworkDto {
     pub thumbnails: Vec<(u32, String)>,
     /// The cover itself, when it is on this phone.
     pub original: Option<String>,
+    /// The cover's size in pixels.
+    pub size: ImageSizeDto,
 }
 
 impl From<&Artwork> for ArtworkDto {
@@ -23,6 +25,7 @@ impl From<&Artwork> for ArtworkDto {
                 .original
                 .as_ref()
                 .map(|path| path.display().to_string()),
+            size: artwork.size.into(),
         }
     }
 }

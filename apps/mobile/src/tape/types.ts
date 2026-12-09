@@ -20,6 +20,8 @@ export type ArtworkDto = {
   thumbnails: [number, string][];
   /** The cover itself, when it is on this phone. */
   original: string | null;
+  /** The cover's size in pixels. */
+  size: ImageSizeDto;
 };
 
 /** An image's size in pixels. */
@@ -242,8 +244,6 @@ export type ArtistSectionDto = {
 export type ArtistDetailDto = {
   artistId: string;
   artwork: ArtworkDto | null;
-  /** The photo's size in pixels, when known. */
-  imageSize: ImageSizeDto | null;
   artist: ArtistRowDto;
   sections: ArtistSectionDto;
 };

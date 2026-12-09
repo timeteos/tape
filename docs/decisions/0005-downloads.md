@@ -251,7 +251,9 @@ CREATE TABLE storage (
     blob_id TEXT PRIMARY KEY,
     path    TEXT NOT NULL,
     status  TEXT NOT NULL,  -- present | downloading | missing
-    size    INTEGER NOT NULL
+    size    INTEGER NOT NULL,
+    width   INTEGER,        -- pixels, for an image file only
+    height  INTEGER
 );
 ```
 
@@ -276,6 +278,12 @@ CREATE TABLE storage (
     (`Storage::forget_missing`, only a `missing` row) and the file is
     downloaded like one never seen.
 - **`size`**: checked before the hash, which is slower.
+- **`width`, `height`**: the pixel size of an image file, null for audio.
+  The device reads it from the image's header when it stores the file
+  (import, or the download's verification), in the update that makes the
+  row `present`, so that views know an image's format before drawing it.
+  It describes the blob's content: no status change touches it, and it is
+  not replicated.
 
 Every file is in the app's folders ([0006](0006-importing-files.md)).
 One row per blob: a file the device already has is neither downloaded

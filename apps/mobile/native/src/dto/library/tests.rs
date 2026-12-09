@@ -47,6 +47,10 @@ fn rail_rows_carry_what_a_rail_drag_shows() {
         artwork: Some(tape_app::Artwork {
             thumbnails: vec![(64, "/cache/abba.jpg".into())],
             original: None,
+            size: tape_app::ImageSize {
+                width: 600,
+                height: 400,
+            },
         }),
         files: Default::default(),
     };
@@ -67,6 +71,7 @@ fn rail_rows_carry_what_a_rail_drag_shows() {
             "artwork": {
                 "thumbnails": [[64, "/cache/abba.jpg"]],
                 "original": null,
+                "size": { "width": 600, "height": 400 },
             },
             "file": null,
         }])

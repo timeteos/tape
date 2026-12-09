@@ -21,6 +21,10 @@ fn tracklist_pages_serialize_rows_with_metadata_and_absolute_positions() {
         artwork: Some(tape_app::Artwork {
             thumbnails: vec![(64, "/cache/cover.jpg".into())],
             original: Some("/files/cover.jpg".into()),
+            size: tape_app::ImageSize {
+                width: 600,
+                height: 600,
+            },
         }),
         duration_ms: Some(90_000),
         listen_count: 0,
@@ -58,6 +62,7 @@ fn tracklist_pages_serialize_rows_with_metadata_and_absolute_positions() {
             "artwork": {
                 "thumbnails": [[64, "/cache/cover.jpg"]],
                 "original": "/files/cover.jpg",
+                "size": { "width": 600, "height": 600 },
             },
             "durationMs": 90_000,
             "file": "missing",

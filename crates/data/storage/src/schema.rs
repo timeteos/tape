@@ -14,6 +14,9 @@ pub(crate) struct FileRow {
     pub(crate) path: String,
     pub(crate) status: String,
     pub(crate) size: i64,
+    /// The pixel size of an image file, null for audio.
+    pub(crate) width: Option<i64>,
+    pub(crate) height: Option<i64>,
 }
 
 #[derive(toasty::Model)]
@@ -57,7 +60,7 @@ pub struct PeerAddress {
     pub address: String,
 }
 
-const VERSION: i64 = 7;
+const VERSION: i64 = 8;
 
 pub(crate) async fn open(path: &Path) -> Result<(toasty::Db, turso::Connection), StorageError> {
     let path = path
