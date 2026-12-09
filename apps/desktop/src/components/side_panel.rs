@@ -305,38 +305,21 @@ impl TapeRoot {
             .into_any_element()
     }
 
-    /// The full view's bar: Back (the title of the item under the top, or
-    /// out of the panel) at the left, Close at the right.
+    /// The full view's bar: the panel's Back and Close at the right.
     fn render_panel_bar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = theme();
-        let label = match self.side_panel.under_title() {
-            Some(title) => format!("← {title}"),
-            None => "← Back".to_owned(),
-        };
-        let back = div()
-            .id("side-panel-back")
-            .min_w_0()
-            .truncate()
-            .cursor_pointer()
-            .text_sm()
-            .text_color(t.accent)
-            .hover(|style| style.text_color(theme().text_primary))
-            .child(label)
-            .on_click(cx.listener(|this, _, _, cx| this.panel_back(cx)));
         h_flex()
             .w_full()
             .flex_none()
             .h(px(36.))
-            .gap_2()
-            .px(HIT_WIDTH + px(12.))
-            .child(back)
-            .child(div().ml_auto().child(self.close_panel_button(cx)))
+            .justify_end()
+            .px(px(8.))
+            .child(self.render_panel_controls(cx))
             .into_any_element()
     }
 
-    /// Back (when an item is under the top) and Close, together at the top
-    /// right of the panel beside the listing, so that the cover has the top
-    /// left corner.
+    /// Back (when an item is under the top) and Close, together. Beside the
+    /// listing they are over the top right of the panel, so that the cover
+    /// has the top left corner.
     fn render_panel_controls(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let back = (!self.side_panel.under_drawn().is_empty()).then(|| {
             let tooltip = match self.side_panel.under_title() {
@@ -353,9 +336,6 @@ impl TapeRoot {
                 ))
         });
         h_flex()
-            .absolute()
-            .top(px(8.))
-            .right(px(8.))
             .gap(px(2.))
             .rounded_sm()
             .bg(theme().bg_panel)
@@ -422,7 +402,13 @@ impl TapeRoot {
                 }
             }))
             .child(self.render_side_panel_item(true, cx))
-            .child(self.render_panel_controls(cx))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(8.))
+                    .child(self.render_panel_controls(cx)),
+            )
             .child(resize_edge)
             .into_any_element()
     }

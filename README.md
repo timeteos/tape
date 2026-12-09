@@ -83,6 +83,7 @@ pinned to the same Zed release revision.
 - [x] Artists images
 - [x] Normalize volume (done per album, not ideal)
 - [x] Lyrics support
+- [ ] Correct sync indicators (pairing, syncing, synced x hours ago, failed)
 - [ ] Drag and drop files (both way, import and export)
 - [ ] Distribution (installation + update)
 - [ ] Telemetry + bug report

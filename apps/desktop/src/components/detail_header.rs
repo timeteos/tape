@@ -85,7 +85,7 @@ pub(crate) fn detail_header(compact: bool, banner: bool, image: Stateful<Div>, t
     if banner {
         return v_flex()
             .w_full()
-            .when(!compact, |header| header.px(px(12.)).gap_3())
+            .when(!compact, |header| header.gap_3())
             .when(compact, |header| header.gap_y(px(4.)))
             .child(image)
             .child(text.gap_3().when(compact, |text| text.p(px(12.))));
@@ -101,7 +101,7 @@ pub(crate) fn detail_header(compact: bool, banner: bool, image: Stateful<Div>, t
     div()
         .w_full()
         .flex()
-        .when(!compact, |header| header.px(px(12.)).gap_4())
+        .when(!compact, |header| header.gap_4())
         .when(compact, |header| header.flex_wrap().gap_y(px(4.)))
         .child(image)
         .child(text)
