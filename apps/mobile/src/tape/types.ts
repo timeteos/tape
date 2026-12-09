@@ -22,6 +22,12 @@ export type ArtworkDto = {
   original: string | null;
 };
 
+/** An image's size in pixels. */
+export type ImageSizeDto = {
+  width: number;
+  height: number;
+};
+
 export type StatsPeriodDto = "week" | "month" | "year" | "allTime";
 
 export type StatsEntryDto = {
@@ -236,6 +242,8 @@ export type ArtistSectionDto = {
 export type ArtistDetailDto = {
   artistId: string;
   artwork: ArtworkDto | null;
+  /** The photo's size in pixels, when known. */
+  imageSize: ImageSizeDto | null;
   artist: ArtistRowDto;
   sections: ArtistSectionDto;
 };

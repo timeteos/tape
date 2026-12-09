@@ -52,6 +52,7 @@ fn detail_of(id: u64) -> Detail {
             banner: None,
             banner_artwork: None,
             albums: Vec::new(),
+            image_size: None,
         }),
     }
 }

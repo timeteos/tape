@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use tape_app::Artwork;
+use tape_app::{Artwork, ImageSize};
 
 /// `tape_app::Artwork`: a cover's files, to draw it at any size.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +23,23 @@ impl From<&Artwork> for ArtworkDto {
                 .original
                 .as_ref()
                 .map(|path| path.display().to_string()),
+        }
+    }
+}
+
+/// `tape_app::ImageSize`: an image's size in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageSizeDto {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl From<ImageSize> for ImageSizeDto {
+    fn from(size: ImageSize) -> Self {
+        Self {
+            width: size.width,
+            height: size.height,
         }
     }
 }

@@ -5,7 +5,7 @@ use gpui::prelude::*;
 use gpui::{Context, MouseButton, ScrollHandle, div, px};
 use tape_app::{AlbumViewModel, ArtistViewModel, DownloadScope, Page};
 
-use crate::components::detail_header::{detail_header, header_image, title_text};
+use crate::components::detail_header::{detail_header, header_image, is_banner, title_text};
 use crate::components::rail::catalog_gutters;
 use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{artwork, h_flex, v_flex};
@@ -28,22 +28,28 @@ impl TapeRoot {
         let page = Page::Artist(artist.id.clone());
         let track_count: usize = artist.albums.iter().map(|album| album.tracks.len()).sum();
 
-        let image = header_image("artist-image", artist.artwork(), compact).on_mouse_down(
-            MouseButton::Right,
-            Self::collection_context_menu_opener(
-                page.clone(),
-                &artist.name,
-                artist.files,
-                true,
-                cx.entity(),
-            ),
-        );
+        let banner = is_banner(artist.image_size);
+        let image = header_image("artist-image", artist.artwork(), artist.image_size, compact)
+            .on_mouse_down(
+                MouseButton::Right,
+                Self::collection_context_menu_opener(
+                    page.clone(),
+                    &artist.name,
+                    artist.files,
+                    true,
+                    cx.entity(),
+                ),
+            );
 
         let text = v_flex()
             .child(
                 v_flex()
                     .gap(px(2.))
-                    .child(title_text("artist-name", artist.name.clone(), compact))
+                    .child(title_text(
+                        "artist-name",
+                        artist.name.clone(),
+                        compact && !banner,
+                    ))
                     .child(
                         div()
                             .text_sm()
@@ -85,15 +91,14 @@ impl TapeRoot {
                             .when(compact, |body| body.pb(px(12.)))
                             .when(!compact, |body| body.py(px(12.)))
                             .gap_6()
-                            .child(detail_header(compact, image, text))
+                            .child(detail_header(compact, banner, image, text))
                             .children(artist.albums.iter().enumerate().map(|(index, album)| {
                                 let first_row = artist.albums[..index]
                                     .iter()
                                     .map(|before| before.tracks.len())
                                     .sum();
-                                // In the panel, the image spans the width; the albums keep a margin.
-                                div().when(compact, |album| album.px(px(12.))).child(
-                                    self.render_artist_album(index, first_row, album, &page, cx),
+                                self.render_artist_album(
+                                    index, first_row, album, &page, compact, cx,
                                 )
                             })),
                     ),
@@ -102,21 +107,24 @@ impl TapeRoot {
     }
 
     /// `first_row`: the place in the page of the album's first track row.
+    /// In the panel (`compact`), the album goes to its edges, as the album
+    /// view does: the cover is square-cornered there.
     fn render_artist_album(
         &self,
         index: usize,
         first_row: usize,
         album: &AlbumViewModel,
         page: &Page,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let cover_art = artwork(album.artwork.as_ref(), gpui::ObjectFit::Cover, || {
+        let cover_art = artwork(album.artwork.as_ref(), gpui::ObjectFit::Cover, move || {
             div()
                 .w(px(ARTIST_ALBUM_COVER_SIZE))
                 .h(px(ARTIST_ALBUM_COVER_SIZE))
                 .flex_none()
-                .rounded_md()
+                .when(!compact, |cover| cover.rounded_md())
         });
 
         let cover_album_id = album.id.clone();
@@ -127,16 +135,12 @@ impl TapeRoot {
         let cover_button = div()
             .id(("artist-album-cover", index))
             .flex_none()
-            .rounded_md()
+            .when(!compact, |cover| cover.rounded_md())
             .cursor_pointer()
             .hover(|style| style.opacity(0.82))
             .child(cover_art)
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.open_detail(
-                    Page::Album(cover_album_id.clone()),
-                    &cover_album_name,
-                    cx,
-                );
+                this.open_detail(Page::Album(cover_album_id.clone()), &cover_album_name, cx);
             }));
 
         let title_button = div()
@@ -148,11 +152,7 @@ impl TapeRoot {
             .hover(|style| style.text_color(theme().accent).underline())
             .child(album.name.clone())
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.open_detail(
-                    Page::Album(title_album_id.clone()),
-                    &title_album_name,
-                    cx,
-                );
+                this.open_detail(Page::Album(title_album_id.clone()), &title_album_name, cx);
             }));
 
         v_flex()
@@ -160,29 +160,23 @@ impl TapeRoot {
             .w_full()
             .gap_3()
             .child(
-                h_flex()
-                    .gap_4()
-                    .items_center()
-                    .child(cover_button)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .child(h_flex().child(title_button))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(t.text_muted)
-                                    .child(selectable_text(
-                                        ("artist-album-meta", index),
-                                        with_year(
-                                            format!("{} tracks", album.tracks.len()),
-                                            album.year,
-                                        ),
-                                    )),
-                            ),
-                    ),
+                h_flex().gap_4().items_center().child(cover_button).child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .when(compact, |meta| meta.pr(px(12.)))
+                        .gap_1()
+                        .child(h_flex().child(title_button))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(t.text_muted)
+                                .child(selectable_text(
+                                    ("artist-album-meta", index),
+                                    with_year(format!("{} tracks", album.tracks.len()), album.year),
+                                )),
+                        ),
+                ),
             )
             .child(self.render_artist_track_rows(first_row, album, page, cx))
             .into_any_element()

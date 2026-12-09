@@ -25,7 +25,7 @@ impl TapeRoot {
         let t = theme();
         let page = Page::Album(album.id.clone());
 
-        let image = header_image("album-cover", album.artwork.as_ref(), compact)
+        let image = header_image("album-cover", album.artwork.as_ref(), None, compact)
             .on_mouse_down(
                 MouseButton::Right,
                 Self::collection_context_menu_opener(
@@ -115,7 +115,7 @@ impl TapeRoot {
                 album.files,
                 cx,
             ));
-        let album_header = detail_header(compact, image, text);
+        let album_header = detail_header(compact, false, image, text);
 
         let tracks = v_flex().w_full().children(
             album

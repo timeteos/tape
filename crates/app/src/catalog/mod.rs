@@ -19,10 +19,10 @@ use crate::store::library::LocalFiles;
 use crate::view_models::{sort_first, track_sort_first};
 use crate::{
     AlbumDiscViewModel, AlbumRowViewModel, AlbumViewModel, AlbumsViewModel, AppResult,
-    ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogVersion, CatalogViewModel,
-    FileHolder, ListingMetadata, ListingRail, ListingWindow, MAX_ROWS, Page, RAIL_TICKS, RailRow,
-    TrackRowViewModel, TracksViewModel, default_album_sort, default_track_sort, duration_ms,
-    tag_track_sort,
+    ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, Artwork, CatalogVersion,
+    CatalogViewModel, FileHolder, ImageSize, ListingMetadata, ListingRail, ListingWindow, MAX_ROWS,
+    Page, RAIL_TICKS, RailRow, TrackRowViewModel, TracksViewModel, default_album_sort,
+    default_track_sort, duration_ms, tag_track_sort,
 };
 use crate::{
     CatalogCommand, DeviceSettings, GroupBy, Navigation, RequestType, Route, TagSelection,
@@ -1041,7 +1041,7 @@ pub(crate) async fn artist_view(
         });
     }
 
-    Ok(ArtistViewModel {
+    let mut view = ArtistViewModel {
         image,
         avatar_artwork,
         banner,
@@ -1050,7 +1050,21 @@ pub(crate) async fn artist_view(
         id: artist_id.clone(),
         name,
         albums,
-    })
+        image_size: None,
+    };
+    view.image_size = view.artwork().and_then(artwork_size);
+    Ok(view)
+}
+
+/// The pixel size of `artwork`'s largest file, from its header only.
+fn artwork_size(artwork: &Artwork) -> Option<ImageSize> {
+    let (width, height) = image::ImageReader::open(artwork.largest_file()?)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    (width > 0 && height > 0).then_some(ImageSize { width, height })
 }
 
 /// The tracks of a library listing: the tag selection, narrowed by what is

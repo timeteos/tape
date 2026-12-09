@@ -42,6 +42,7 @@ import type {
   ArtistAlbumDto,
   ArtworkDto,
   DetailDto,
+  ImageSizeDto,
   RailSideDto,
   TrackRowDto,
 } from "@/src/tape/types";
@@ -181,7 +182,6 @@ export default function CatalogPage({
   return (
     <View style={styles.screen}>
       <ScreenHeader
-        title={route.kind === "album" ? undefined : title}
         onBack={onBack}
         backLabel={backLabel}
         trailing={picking ? <PickDoneButton /> :
@@ -221,20 +221,16 @@ export default function CatalogPage({
           ListHeaderComponent={
             // They scroll away with the list.
             <>
+              {/* The artist's photo goes edge to edge, above the page's margins. */}
+              {page?.kind === "artist" && artwork != null ? (
+                <ArtistBanner artwork={artwork} imageSize={page.imageSize} width={width} />
+              ) : null}
               <View style={styles.top}>
                 {route.kind === "album" ? (
                   <Artwork artwork={artwork} size={Math.round(width * COVER_SHARE)} />
-                ) : artwork != null ? (
-                  <ArtistBanner
-                    artwork={artwork}
-                    width={width - 2 * GUTTER}
-                    height={Math.round((width - 2 * GUTTER) * 9 / 16)}
-                  />
                 ) : null}
                 <View style={styles.facts}>
-                  {route.kind === "album" ? (
-                    <Text accessibilityRole="header" style={styles.albumTitle}>{title}</Text>
-                  ) : null}
+                  <Text accessibilityRole="header" style={styles.albumTitle}>{title}</Text>
                   {lead && leadId != null ? (
                     <Pressable
                       accessibilityRole="link"
@@ -323,12 +319,21 @@ function Artwork({ artwork, size }: { artwork: ArtworkDto | null; size: number }
   );
 }
 
-function ArtistBanner({ artwork, width, height }: { artwork: ArtworkDto; width: number; height: number }) {
+/**
+ * The artist's photo across `width`, as tall as its format: at most 16:9, a
+ * square for a square or portrait photo, 16:9 when its size is unknown. It
+ * covers the frame and keeps the top of the photo (faces): a quarter of what
+ * overflows is cut above (CSS `object-position: 50% 25%`).
+ */
+function ArtistBanner({ artwork, imageSize, width }: { artwork: ArtworkDto; imageSize: ImageSizeDto | null; width: number }) {
   const styles = useStyles();
+  const ratio = imageSize == null ? 16 / 9 : Math.min(Math.max(imageSize.width / imageSize.height, 1), 16 / 9);
+  const height = Math.round(width / ratio);
   return (
     <Image
-      source={{ uri: artworkUri(artwork, width) ?? undefined }}
+      source={{ uri: artworkUri(artwork, imageSize == null ? width : height) ?? undefined }}
       contentFit="cover"
+      contentPosition={{ top: "25%", left: "50%" }}
       transition={120}
       style={[styles.artistBanner, { width, height }]}
     />
@@ -429,7 +434,7 @@ const useStyles = makeStyles((colors) => ({
   empty: { textAlign: "center", padding: 24 },
   error: { color: colors.error, fontSize: 13 },
   artwork: { backgroundColor: colors.raised, borderRadius: 8 },
-  artistBanner: { backgroundColor: colors.raised, borderRadius: 12 },
+  artistBanner: { backgroundColor: colors.raised },
   // The Library's album grid, without its rail.
   albumLine: { flexDirection: "row", gap: GRID_GAP, paddingHorizontal: GRID_GUTTER, paddingTop: GRID_ROW_GAP },
   sectionTitle: { color: colors.muted, fontSize: 13, fontWeight: "600", paddingHorizontal: 16, paddingTop: 16, paddingBottom: 4 },
