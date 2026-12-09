@@ -40,6 +40,8 @@ const BACK_RATIO = 0.33;
 const BACK_VELOCITY = 600;
 /** Critically damped & clamped spring when a back-swipe is released without closing. */
 const BACK_CANCEL_SPRING = { damping: 34, stiffness: 300, mass: 1, overshootClamping: true };
+/** Width (dp/pt) along the left edge reserved for swiping back, even over a swipeable row. */
+export const SWIPE_BACK_EDGE = 48;
 
 const ROOT_KEY = "root";
 
@@ -49,6 +51,8 @@ export type StackItem = { key: string; node: ReactNode };
 type Layer = {
   /** Whether a page is over this one (or this one is leaving). */
   covered: boolean;
+  /** Whether swiping right on this page goes back. */
+  swipeBack: boolean;
   /** The page has what it shows: it may slide in. */
   markReady: () => void;
   setSwipeBack: (enabled: boolean) => void;
@@ -71,6 +75,11 @@ export function usePageReady(ready: boolean) {
 /** Whether a page is over the page that asks, or it is leaving: it is not the one on screen. */
 export function usePageCovered(): boolean {
   return useContext(LayerContext)?.covered ?? false;
+}
+
+/** Whether the current page goes back on a right swipe. */
+export function useCanSwipeBack(): boolean {
+  return useContext(LayerContext)?.swipeBack ?? false;
 }
 
 /** `false`: the page does not go back with a swipe (a tag being edited). */
@@ -280,20 +289,21 @@ function StackLayer({
   const layer = useMemo<Layer>(
     () => ({
       covered,
+      swipeBack,
       markReady: () => onReady(layerKey),
       // `noSwipe` holds the keys that opted out: `enabled` removes it.
       setSwipeBack: (enabled) => onSwipeBack(layerKey, enabled),
     }),
-    [covered, layerKey, onReady, onSwipeBack],
+    [covered, swipeBack, layerKey, onReady, onSwipeBack],
   );
 
   const dragStart = useSharedValue(0);
   const back = () => onBack(layerKey);
   const swipe = usePanGesture({
     enabled: swipeBack,
-    // A vertical drag scrolls the page. A sideways one takes the page back from
-    // anywhere on it: a track's row takes the swipes that start on it first, as
-    // it activates sooner (see `SwipeRow`).
+    // A vertical drag scrolls the page. A sideways one takes the page back:
+    // a track's row leaves `SWIPE_BACK_EDGE` along the left side to this
+    // gesture and takes swipes that start farther right (see `SwipeRow`).
     activeOffsetX: [-16, 16],
     failOffsetY: [-12, 12],
     onActivate: () => {

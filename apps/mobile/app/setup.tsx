@@ -1,5 +1,6 @@
-import { type ComponentRef, Fragment, useRef, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
+import { type ComponentRef, Fragment, useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import { Text, TextInput } from "@/src/components/Text";
 import SharedIcon from "@/src/components/SharedIcon";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -16,6 +17,8 @@ const CODE_BORDER = 1.5;
 const CODE_CARET_SPACE = 4;
 // IBM Plex Mono advances by 600 units per 1000-unit em.
 const CODE_GLYPH_WIDTH = 0.6;
+// Matches iOS's keyboard curve (UIViewAnimationCurve 7).
+const KEYBOARD_EASING = Easing.bezier(0.38, 0.7, 0.125, 1);
 
 /** "4 000" style grouping is locale work Hermes may lack: group by hand. */
 const grouped = (count: number) => String(count).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -45,7 +48,34 @@ export default function SetupScreen() {
   const colors = useColors();
   const styles = useStyles();
   const insets = useSafeAreaInsets();
-  const { fontScale } = useWindowDimensions();
+  const { fontScale, height: windowHeight } = useWindowDimensions();
+  // KeyboardAvoidingView on iOS animates with LayoutAnimation, which Fabric
+  // cancels mid-flight on the focused input and its siblings when onFocus
+  // updates React state. Drive iOS bottom padding with Reanimated instead so
+  // the whole screen moves in lockstep on both show and hide.
+  const keyboardBottom = useSharedValue(0);
+  useEffect(() => {
+    if (Platform.OS !== "ios") return;
+    const animateTo = (target: number, duration: number) => {
+      keyboardBottom.set(
+        duration > 0 ? withTiming(target, { duration, easing: KEYBOARD_EASING }) : target,
+      );
+    };
+    const show = Keyboard.addListener("keyboardWillShow", (event) => {
+      const overlap = event.endCoordinates.screenY > 0
+        ? Math.max(0, windowHeight - event.endCoordinates.screenY)
+        : 0;
+      animateTo(overlap, event.duration ?? 250);
+    });
+    const hide = Keyboard.addListener("keyboardWillHide", (event) => {
+      animateTo(0, event.duration ?? 250);
+    });
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, [keyboardBottom, windowHeight]);
+  const iosKeyboardStyle = useAnimatedStyle(() => ({ paddingBottom: keyboardBottom.get() }));
   const codeBoxWidth = Math.ceil(
     CODE_FONT_SIZE * fontScale * CODE_GLYPH_WIDTH * CODE_BLOCK_LENGTH
       + CODE_LETTER_SPACING * CODE_BLOCK_LENGTH,
@@ -131,8 +161,7 @@ export default function SetupScreen() {
   // Nothing running, the request answered without an error: opening.
   if (idle && asked != null && asked.started) progress.title = "Opening your library…";
 
-  return (
-    <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+  const content = (
     <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 28 + insets.bottom }]} keyboardShouldPersistTaps="handled">
       {inError ? (
         <Text accessibilityRole="header" style={styles.title}>Tape cannot open your library</Text>
@@ -225,6 +254,15 @@ export default function SetupScreen() {
         </View>
       )}
     </ScrollView>
+  );
+
+  if (Platform.OS === "ios") {
+    return <Animated.View style={[styles.screen, iosKeyboardStyle]}>{content}</Animated.View>;
+  }
+
+  return (
+    <KeyboardAvoidingView style={styles.screen} behavior="height">
+      {content}
     </KeyboardAvoidingView>
   );
 }

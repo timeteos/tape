@@ -16,6 +16,7 @@ import { scheduleOnRN } from "react-native-worklets";
 
 import { act } from "./Downloads";
 import SharedIcon, { type SharedIconName } from "./SharedIcon";
+import { SWIPE_BACK_EDGE, useCanSwipeBack } from "@/src/navigation/PageStack";
 import { tapeMobileClient } from "@/src/tape/client";
 import { useQueueState } from "@/src/tape/useAppSnapshot";
 import { makeStyles, useColors } from "./theme";
@@ -49,6 +50,9 @@ const STRETCH_MS = 120;
 /** A removal the core has not answered: the row comes back. */
 const REMOVE_WAIT_MS = 2000;
 const NONE: SwipeActions = [];
+/** Leaves the screen's left edge free for `PageStack`'s swipe-back gesture. */
+const BACK_EDGE_HIT_SLOP = { left: -SWIPE_BACK_EDGE } as const;
+const FULL_HIT_SLOP = { left: 0 } as const;
 
 /** How a swipe ends, once let go. */
 const CLOSE = 0;
@@ -83,7 +87,8 @@ export function restoreRemovedRow(list: string) {
  * stays; past `REMOVE_RATIO` the row slides out and is removed.
  *
  * A drag that starts on the row moves it, and the page's swipe back does not
- * take it (the row activates sooner). `resetKey` names what the row shows; a list that
+ * take it (the row activates sooner), except along the left `SWIPE_BACK_EDGE`
+ * while closed on a page that can swipe back. `resetKey` names what the row shows; a list that
  * reuses the row for another one, or new actions, put it back in place, and
  * what the swipe of the one before asked is dropped.
  */
@@ -102,6 +107,7 @@ export default function SwipeRow({
   children: ReactNode;
 }) {
   const styles = useStyles();
+  const canSwipeBack = useCanSwipeBack();
   const count = actions.length;
   const canRemove = onRemove != null;
   // The row as it is now: what it shows and what a swipe uncovers.
@@ -244,6 +250,7 @@ export default function SwipeRow({
   const gesture = usePanGesture({
     activeOffsetX: [-10, 10],
     failOffsetY: [-12, 12],
+    hitSlop: canSwipeBack && !open ? BACK_EDGE_HIT_SLOP : FULL_HIT_SLOP,
     onActivate: () => {
       "worklet";
       cancelAnimation(x);
