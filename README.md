@@ -81,10 +81,10 @@ pinned to the same Zed release revision.
 - [x] Correct onboarding info
 - [ ] Agent driven tests
 - [x] Artists images
-- [x] Normalize volume
+- [x] Normalize volume (done per album, not ideal)
 - [x] Lyrics support
 - [ ] Drag and drop files (both way, import and export)
-- [ ] Distribution
+- [ ] Distribution (installation + update)
 - [ ] Telemetry + bug report
 _________
 Release
