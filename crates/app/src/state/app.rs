@@ -362,7 +362,7 @@ impl AppState {
                     device
                 })
                 .collect();
-            update_self_last_synced(&mut info.devices);
+            sort_devices(&mut info.devices);
         });
     }
 
@@ -376,7 +376,7 @@ impl AppState {
                     device.sync = status;
                 }
             }
-            update_self_last_synced(&mut info.devices);
+            sort_devices(&mut info.devices);
         });
     }
 
@@ -519,19 +519,15 @@ impl AppState {
     }
 }
 
-/// Set `this_device`'s `last_synced_at_ms` to the most recent sync across
-/// current non-local members (excluding removed devices).
-pub(crate) fn update_self_last_synced(devices: &mut [DeviceViewModel]) {
-    let latest = devices
-        .iter()
-        .filter(|device| !device.this_device)
-        .filter_map(|device| device.sync.last_synced_at_ms)
-        .max();
-    for device in devices {
-        if device.this_device {
-            device.sync.last_synced_at_ms = latest;
-        }
-    }
+/// This device first, then the others from the most recently synced; those
+/// never synced last, in the catalog's order.
+pub(crate) fn sort_devices(devices: &mut [DeviceViewModel]) {
+    devices.sort_by_key(|device| {
+        (
+            !device.this_device,
+            std::cmp::Reverse(device.sync.last_synced_at_ms),
+        )
+    });
 }
 
 /// The notice after the one `status` has.

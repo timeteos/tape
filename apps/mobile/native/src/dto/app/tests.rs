@@ -130,15 +130,9 @@ fn library_info_carries_the_device_platform_and_sync_details() {
                 name: "Computer".into(),
                 this_device: false,
                 sync: tape_app::DeviceSyncViewModel {
+                    state: tape_app::SyncState::LastSynced(Some(123456789)),
+                    reachability: tape_app::Reachability::Reachable,
                     last_synced_at_ms: Some(123456789),
-                    reachable: true,
-                    progress: Some(tape_app::SyncProgressViewModel {
-                        received: 7,
-                        to_receive: 10,
-                        sent: 3,
-                        to_send: 4,
-                    }),
-                    problem: None,
                 },
             },
             tape_app::DeviceViewModel {
@@ -148,8 +142,9 @@ fn library_info_carries_the_device_platform_and_sync_details() {
                 name: "Other".into(),
                 this_device: false,
                 sync: tape_app::DeviceSyncViewModel {
-                    problem: Some(tape_app::SyncProblem::Failed("network error".into())),
-                    ..Default::default()
+                    state: tape_app::SyncState::Error("network error".into()),
+                    reachability: tape_app::Reachability::Failing,
+                    last_synced_at_ms: None,
                 },
             },
         ],
@@ -165,14 +160,20 @@ fn library_info_carries_the_device_platform_and_sync_details() {
     assert_eq!(json["devices"][0]["thisDevice"], true);
     assert_eq!(json["devices"][1]["platform"], "macOs");
     assert_eq!(json["devices"][1]["thisDevice"], false);
-    assert_eq!(json["devices"][1]["sync"]["lastSyncedAtMs"], 123456789);
     assert_eq!(
-        json["devices"][1]["sync"]["progress"],
-        serde_json::json!({ "received": 7, "toReceive": 10, "sent": 3, "toSend": 4 })
+        json["devices"][1]["sync"],
+        serde_json::json!({
+            "state": { "kind": "lastSynced", "atMs": 123456789 },
+            "reachability": "reachable",
+            "canProvideFiles": true,
+        })
     );
     assert!(json["devices"][2]["platform"].is_null());
-    assert_eq!(json["devices"][2]["sync"]["problem"], "failed");
-    assert_eq!(json["devices"][2]["sync"]["message"], "network error");
+    assert_eq!(
+        json["devices"][2]["sync"]["state"],
+        serde_json::json!({ "kind": "error", "message": "network error" })
+    );
+    assert_eq!(json["devices"][2]["sync"]["reachability"], "failing");
 }
 
 #[test]

@@ -349,10 +349,10 @@ fn tag(dir: &Path, name: &str) -> Result<(), String> {
         |info| {
             info.devices.iter().any(|device| {
                 !device.this_device
-                    && device
-                        .sync
-                        .last_synced_at_ms
-                        .is_some_and(|at| at >= tagged_at)
+                    && matches!(
+                        device.sync.state,
+                        tape_app::SyncState::LastSynced(Some(at)) if at >= tagged_at
+                    )
             })
         },
     )?;
@@ -434,8 +434,8 @@ fn serve(app: &TapeApp, duration: Duration) {
             let info = view.views.library_info.updates.borrow().clone();
             for device in info.devices.iter().filter(|device| !device.this_device) {
                 println!(
-                    "[probe] {}: last synced {:?}, problem {:?}",
-                    device.name, device.sync.last_synced_at_ms, device.sync.problem
+                    "[probe] {}: {:?}, {:?}",
+                    device.name, device.sync.state, device.sync.reachability
                 );
             }
         }

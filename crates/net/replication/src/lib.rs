@@ -50,5 +50,5 @@ pub use messages::{LibraryId, PROTOCOL, RemoteError, Request, Response};
 pub use oplog::{LogError, MemoryLog, OpLog, Page};
 pub use replicator::{
     Activity, MAX_PAGE, Outcome, PeerActivity, Progress, ReplicationError, Replicator,
-    ReplicatorConfig, SyncEvent, SyncReport, WallClock,
+    ReplicatorConfig, Serving, SyncEvent, SyncReport, WallClock,
 };

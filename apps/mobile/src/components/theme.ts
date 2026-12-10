@@ -35,6 +35,8 @@ export type Palette = {
   warning: string;
   /** Under warning text: the desktop's `warning_bg`. */
   warningSurface: string;
+  /** Something working: a device that answers. */
+  success: string;
   /** Behind a sheet or a menu. */
   scrim: string;
   /** The status bar's and the navigation's own colors. */
@@ -62,6 +64,7 @@ const dark: Palette = {
   errorBorder: "rgba(230, 123, 111, 0.45)",
   warning: "#E8B35C",
   warningSurface: "rgba(232, 179, 92, 0.12)",
+  success: "#8BBA92",
   scrim: "rgba(0, 0, 0, 0.6)",
   scheme: "dark",
 };
@@ -85,6 +88,7 @@ const light: Palette = {
   errorBorder: "rgba(178, 58, 46, 0.4)",
   warning: "#A86A0C",
   warningSurface: "rgba(217, 146, 28, 0.12)",
+  success: "#3F7D4A",
   scrim: "rgba(26, 20, 16, 0.3)",
   scheme: "light",
 };

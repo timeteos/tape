@@ -1,5 +1,5 @@
 use super::*;
-use tape_app::{DeviceSyncViewModel, FileHolder, RunningFile, SyncProblem, SyncProgressViewModel};
+use tape_app::{DeviceSyncViewModel, FileHolder, Reachability, RunningFile};
 use tape_core::{BlobId, TrackId};
 
 fn track(file: TrackFile, holders: &[(&str, &str)]) -> TrackRowViewModel {
@@ -40,19 +40,12 @@ fn device(id: &str, name: &str, sync: DeviceSyncViewModel) -> DeviceViewModel {
 }
 
 fn synced() -> DeviceSyncViewModel {
-    DeviceSyncViewModel {
-        last_synced_at_ms: Some(1),
-        reachable: true,
-        ..Default::default()
-    }
+    with(Reachability::Reachable)
 }
 
-fn with_problem(problem: SyncProblem) -> DeviceSyncViewModel {
-    let reachable = matches!(problem, SyncProblem::ClockAhead);
+fn with(reachability: Reachability) -> DeviceSyncViewModel {
     DeviceSyncViewModel {
-        last_synced_at_ms: Some(1),
-        reachable,
-        problem: Some(problem),
+        reachability,
         ..Default::default()
     }
 }
@@ -94,7 +87,7 @@ fn only_the_reachable_holders_are_listed() {
     let track = track(TrackFile::Remote, &[("1", "Laptop"), ("2", "Phone")]);
     let devices = [
         device("1", "Laptop", synced()),
-        device("2", "Phone", with_problem(SyncProblem::Unreachable)),
+        device("2", "Phone", with(Reachability::Unreachable)),
     ];
     assert_eq!(
         status(&track, &devices),
@@ -107,15 +100,9 @@ fn only_the_reachable_holders_are_listed() {
 #[test]
 fn holders_that_cannot_provide_the_file_keep_their_names() {
     let cannot = [
-        with_problem(SyncProblem::Unreachable),
-        with_problem(SyncProblem::LibraryNotOpen),
-        with_problem(SyncProblem::Interrupted),
-        with_problem(SyncProblem::Failed("boom".to_owned())),
+        with(Reachability::Unreachable),
+        with(Reachability::Failing),
         DeviceSyncViewModel::default(),
-        DeviceSyncViewModel {
-            progress: Some(SyncProgressViewModel::default()),
-            ..Default::default()
-        },
     ];
     let track = track(TrackFile::Remote, &[("1", "Laptop")]);
     for sync in cannot {
@@ -131,22 +118,10 @@ fn holders_that_cannot_provide_the_file_keep_their_names() {
 }
 
 #[test]
-fn a_clock_ahead_still_comes_from_a_connection() {
-    let track = track(TrackFile::Remote, &[("1", "Laptop")]);
-    let devices = [device("1", "Laptop", with_problem(SyncProblem::ClockAhead))];
-    assert_eq!(
-        status(&track, &devices),
-        FileStatus::Downloadable {
-            from: vec!["Laptop".to_owned()]
-        }
-    );
-}
-
-#[test]
 fn holders_are_matched_by_id_not_by_name() {
     let track = track(TrackFile::Remote, &[("1", "iPhone"), ("2", "iPhone")]);
     let devices = [
-        device("1", "iPhone", with_problem(SyncProblem::Unreachable)),
+        device("1", "iPhone", with(Reachability::Unreachable)),
         device("2", "iPhone", synced()),
     ];
     assert_eq!(

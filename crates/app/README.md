@@ -362,10 +362,13 @@ enter app mode; a catalog command only needs `AppState`.
   Mobile shows sync status and uses
   `AppCommand::LeaveLibrary` to leave;
 - each member in `LibraryInfoViewModel::devices` carries its sync status
-  (`DeviceSyncViewModel`): the running sync's progress, the last success,
-  and the last problem (unreachable, interrupted, library not open there,
-  a clock ahead, or an error), updated page by page from the replicator's
-  `activity()`.
+  (`DeviceSyncViewModel`), worked out in `src/devices/sync/status.rs` only,
+  page by page from the replicator's `activity()`: a `SyncState`
+  (syncing; pairing with its percentage, for a device never synced with;
+  the last success, if any; or the error of a sync that reached it) and a
+  `Reachability` (heard from in the last two minutes, not heard, or
+  reached with a failed sync). Files are downloaded only from reachable
+  devices.
 
 ## Downloading files
 

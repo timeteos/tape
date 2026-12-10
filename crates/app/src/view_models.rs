@@ -868,47 +868,50 @@ pub enum JoiningViewModel {
     Opening,
 }
 
-/// Where syncing with a device stands. Updated page by page while a sync
-/// runs.
+/// Where syncing with another device stands (nothing meaningful for
+/// `this_device`). Updated page by page while a sync runs; both come from
+/// `devices::sync::status`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DeviceSyncViewModel {
-    /// A sync is running.
-    pub progress: Option<SyncProgressViewModel>,
-    /// When the last successful sync ended, in ms since the Unix epoch.
-    /// For `this_device`, this is the latest sync across current other members.
+    pub state: SyncState,
+    pub reachability: Reachability,
+    /// When the last successful sync with it ended, whatever the state:
+    /// the order of the devices list.
     pub last_synced_at_ms: Option<u64>,
-    /// Whether a sync succeeded in this session (persisted timestamps alone
-    /// do not make a peer reachable for file downloads).
-    pub reachable: bool,
-    /// What went wrong with the last attempt, or what it found wrong.
-    pub problem: Option<SyncProblem>,
-}
-
-/// Operations exchanged so far in a running sync, and how many there are
-/// to exchange. `to_send` is known once receiving is done.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct SyncProgressViewModel {
-    pub received: u64,
-    pub to_receive: u64,
-    pub sent: u64,
-    pub to_send: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SyncProblem {
-    /// Not found at any known address (off, asleep, on another network).
+pub enum SyncState {
+    /// A sync with it is running, in either direction.
+    Syncing,
+    /// The first sync with it is running (it was just paired): how far
+    /// along, 0 to 100.
+    Pairing { percent: u8 },
+    /// When the last successful sync with it ended, in ms since the Unix
+    /// epoch; `None` if it never did.
+    LastSynced(Option<u64>),
+    /// It answered, but the last sync failed: why, for the user.
+    Error(String),
+}
+
+impl Default for SyncState {
+    fn default() -> Self {
+        Self::LastSynced(None)
+    }
+}
+
+/// Whether a device answers on the network: the dot beside it, and whether
+/// files can be downloaded from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Reachability {
+    /// Heard from in the last two minutes, and not failed to answer since;
+    /// the last sync did not fail.
+    Reachable,
+    /// Not heard from in the last two minutes, or failed to answer since.
+    #[default]
     Unreachable,
-    /// The sync took too long and was stopped.
-    Interrupted,
-    /// The device runs but does not have this library open (syncing only
-    /// happens for the open library).
-    LibraryNotOpen,
-    /// Some operations were held back because a clock is more than a day
-    /// ahead, this device's or another's (ADR 0001): the user
-    /// should check the date of their devices.
-    ClockAhead,
-    /// Anything else, as a message.
-    Failed(String),
+    /// It answered, but the last sync failed ([`SyncState::Error`]).
+    Failing,
 }
 
 #[cfg(test)]

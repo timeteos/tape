@@ -1,12 +1,9 @@
-use crate::{CollectionFiles, DeviceSyncViewModel, SyncProblem};
+use crate::{CollectionFiles, DeviceSyncViewModel, Reachability};
 
 impl DeviceSyncViewModel {
-    /// A successful sync reached the peer in this session even if a clock held back operations.
-    /// A running sync may still be connecting.
+    /// Files are asked only of devices shown as reachable.
     pub fn can_provide_files(&self) -> bool {
-        self.reachable
-            && self.last_synced_at_ms.is_some()
-            && matches!(self.problem, None | Some(SyncProblem::ClockAhead))
+        self.reachability == Reachability::Reachable
     }
 }
 

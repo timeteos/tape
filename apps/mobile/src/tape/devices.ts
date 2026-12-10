@@ -1,5 +1,5 @@
 import type { SharedIconName } from "@/src/components/SharedIcon";
-import type { DevicePlatformDto, DeviceSyncDto } from "./types";
+import type { DevicePlatformDto, SyncStateDto } from "./types";
 
 /** The icon and the words for a device's kind and system, as on the desktop. */
 export function platformInfo(platform: DevicePlatformDto | null): { icon: SharedIconName; label: string } {
@@ -13,28 +13,26 @@ export function platformInfo(platform: DevicePlatformDto | null): { icon: Shared
   }
 }
 
-/** Formatted local datetime of the last successful sync ("Last synced: YYYY-MM-DD HH:MM" or "Last synced: Never"). */
-export function lastSyncedText(lastSyncedAtMs: number | null): string {
-  if (lastSyncedAtMs == null) return "Last synced: Never";
-  const date = new Date(lastSyncedAtMs);
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** When the last sync ended, as on the desktop: the time today, the day this year, else the date. */
+function lastSyncedText(atMs: number | null): string {
+  if (atMs == null) return "never synced";
+  const when = new Date(atMs);
+  const now = new Date();
   const pad = (value: number) => String(value).padStart(2, "0");
-  return `Last synced: ${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const time = `${pad(when.getHours())}:${pad(when.getMinutes())}`;
+  if (when.toDateString() === now.toDateString()) return `today ${time}`;
+  if (when.getFullYear() === now.getFullYear()) return `${MONTHS[when.getMonth()]} ${when.getDate()} ${time}`;
+  return `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}`;
 }
 
-/** Active sync progress or problem with another device, or null when idle and healthy. */
-export function liveSyncStatus(sync: DeviceSyncDto): { text: string; problem: boolean } | null {
-  const { progress } = sync;
-  if (progress) {
-    if (progress.toSend > 0) return { text: `Sending ${progress.sent}/${progress.toSend}`, problem: false };
-    if (progress.toReceive > 0) return { text: `Receiving ${progress.received}/${progress.toReceive}`, problem: false };
-    return { text: "Syncing…", problem: false };
-  }
-  switch (sync.problem) {
-    case "unreachable": return { text: "Not reachable", problem: true };
-    case "interrupted": return { text: "Sync interrupted", problem: true };
-    case "libraryNotOpen": return { text: "Library not open there", problem: true };
-    case "clockAhead": return { text: "A clock is ahead: check the dates", problem: true };
-    case "failed": return { text: `Sync failed: ${sync.message ?? "unknown reason"}`, problem: true };
-    default: return null;
+/** The words of the status column. */
+export function syncStatusText(state: SyncStateDto): string {
+  switch (state.kind) {
+    case "syncing": return "Syncing…";
+    case "pairing": return `Pairing ${state.percent}%`;
+    case "lastSynced": return lastSyncedText(state.atMs);
+    case "error": return "Failed";
   }
 }

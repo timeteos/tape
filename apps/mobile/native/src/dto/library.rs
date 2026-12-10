@@ -644,58 +644,51 @@ impl From<DevicePlatform> for DevicePlatformDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSyncDto {
-    /// A sync is running: operations received / to receive, sent / to
-    /// send.
-    pub progress: Option<SyncProgressDto>,
-    pub last_synced_at_ms: Option<u64>,
+    pub state: SyncStateDto,
+    pub reachability: ReachabilityDto,
     pub can_provide_files: bool,
-    pub problem: Option<SyncProblemDto>,
-    /// The reason when `problem` is `failed`.
-    pub message: Option<String>,
 }
 
+/// `tape_app::SyncState`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+pub enum SyncStateDto {
+    Syncing,
+    Pairing { percent: u8 },
+    LastSynced { at_ms: Option<u64> },
+    Error { message: String },
+}
+
+/// `tape_app::Reachability`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum SyncProblemDto {
+pub enum ReachabilityDto {
+    Reachable,
     Unreachable,
-    Interrupted,
-    LibraryNotOpen,
-    ClockAhead,
-    Failed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncProgressDto {
-    pub received: u64,
-    pub to_receive: u64,
-    pub sent: u64,
-    pub to_send: u64,
+    Failing,
 }
 
 impl From<tape_app::DeviceSyncViewModel> for DeviceSyncDto {
     fn from(sync: tape_app::DeviceSyncViewModel) -> Self {
-        use tape_app::SyncProblem;
+        use tape_app::{Reachability, SyncState};
         let can_provide_files = sync.can_provide_files();
-        let (problem, message) = match sync.problem {
-            None => (None, None),
-            Some(SyncProblem::Unreachable) => (Some(SyncProblemDto::Unreachable), None),
-            Some(SyncProblem::Interrupted) => (Some(SyncProblemDto::Interrupted), None),
-            Some(SyncProblem::LibraryNotOpen) => (Some(SyncProblemDto::LibraryNotOpen), None),
-            Some(SyncProblem::ClockAhead) => (Some(SyncProblemDto::ClockAhead), None),
-            Some(SyncProblem::Failed(message)) => (Some(SyncProblemDto::Failed), Some(message)),
-        };
         Self {
-            progress: sync.progress.map(|progress| SyncProgressDto {
-                received: progress.received,
-                to_receive: progress.to_receive,
-                sent: progress.sent,
-                to_send: progress.to_send,
-            }),
-            last_synced_at_ms: sync.last_synced_at_ms,
+            state: match sync.state {
+                SyncState::Syncing => SyncStateDto::Syncing,
+                SyncState::Pairing { percent } => SyncStateDto::Pairing { percent },
+                SyncState::LastSynced(at_ms) => SyncStateDto::LastSynced { at_ms },
+                SyncState::Error(message) => SyncStateDto::Error { message },
+            },
+            reachability: match sync.reachability {
+                Reachability::Reachable => ReachabilityDto::Reachable,
+                Reachability::Unreachable => ReachabilityDto::Unreachable,
+                Reachability::Failing => ReachabilityDto::Failing,
+            },
             can_provide_files,
-            problem,
-            message,
         }
     }
 }

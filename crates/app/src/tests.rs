@@ -279,7 +279,7 @@ fn a_peer_gone_after_the_click_notifies_by_its_name() {
     // up after 10 s).
     wait_for(phone_view.views.library_info.updates.clone(), |info| {
         info.devices.iter().any(|device| {
-            device.name == "Laptop" && device.sync.problem == Some(crate::SyncProblem::Unreachable)
+            device.name == "Laptop" && device.sync.reachability == crate::Reachability::Unreachable
         })
     });
 }
@@ -1667,7 +1667,8 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
                 .iter()
                 .filter(|d| !d.this_device)
                 .all(|device| {
-                    device.sync.last_synced_at_ms.is_some() && device.sync.problem.is_none()
+                    matches!(device.sync.state, crate::SyncState::LastSynced(Some(_)))
+                        && device.sync.reachability == crate::Reachability::Reachable
                 })
         });
     }

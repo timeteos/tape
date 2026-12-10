@@ -60,13 +60,30 @@ pub type Activity = BTreeMap<PeerId, PeerActivity>;
 pub struct PeerActivity {
     /// A sync with this peer is running.
     pub running: Option<Progress>,
+    /// This peer is pulling pages from this device. Cleared by its last
+    /// page or its next `Hello`; a peer that stops halfway leaves it, so
+    /// read it with [`Serving::at`].
+    pub serving: Option<Serving>,
     /// How the last sync with this peer ended.
     pub last: Option<Outcome>,
+    /// When this peer last answered a request or sent one for this
+    /// library, by this device's clock.
+    pub last_heard: Option<Timestamp>,
 }
 
-/// A running sync. The totals are known from the start (the difference of
-/// the two clocks); held-back operations and concurrent writes can make the
-/// counts end a little short of them.
+/// A peer pulling pages from this device: operations sent so far and the
+/// estimated total, as in [`Progress`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Serving {
+    pub sent: u64,
+    pub to_send: u64,
+    /// When it asked for the last page, by this device's clock.
+    pub at: Timestamp,
+}
+
+/// A running sync. The totals are estimated from the two clocks: held-back
+/// operations can make the counts end short of them, and operations
+/// written during the sync raise them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Progress {
     pub received: u64,
@@ -198,8 +215,9 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
         let this = Arc::clone(self);
         tokio::spawn(async move {
             while let Some(request) = incoming.recv().await {
+                let from = request.from().clone();
                 let response = match Request::decode(request.payload()) {
-                    Ok(decoded) => this.handle(decoded).await,
+                    Ok(decoded) => this.handle(&from, decoded).await,
                     Err(error) => Response::Error(RemoteError::BadRequest(error.to_string())),
                 };
                 let bytes = response.encode().unwrap_or_else(|error| {
@@ -213,28 +231,52 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
     }
 
     /// Answer one request from a peer.
-    pub async fn handle(&self, request: Request) -> Response {
+    pub async fn handle(&self, from: &PeerId, request: Request) -> Response {
         if request.library() != &self.library {
             return Response::Error(RemoteError::WrongLibrary {
                 served: self.library.clone(),
             });
         }
-        match self.handle_valid(request).await {
+        self.heard(from);
+        match self.handle_valid(from, request).await {
             Ok(response) => response,
             Err(error) => Response::Error(RemoteError::Storage(error.0)),
         }
     }
 
-    async fn handle_valid(&self, request: Request) -> Result<Response, LogError> {
+    async fn handle_valid(&self, from: &PeerId, request: Request) -> Result<Response, LogError> {
         Ok(match request {
-            Request::Hello { .. } => Response::Hello {
-                clock: self.log.clock().await?,
-            },
+            Request::Hello { .. } => {
+                self.activity.send_modify(|activity| {
+                    activity.entry(from.clone()).or_default().serving = None;
+                });
+                Response::Hello {
+                    clock: self.log.clock().await?,
+                }
+            }
             Request::Pull { known, limit, .. } => {
                 let page = self
                     .log
                     .missing_from(&known, limit.clamp(1, MAX_PAGE) as usize)
                     .await?;
+                // Operations left to send, this page included.
+                let left = if page.more {
+                    missing(&known, &self.log.clock().await?)
+                } else {
+                    0
+                };
+                let page_len = page.operations.len() as u64;
+                let at = (self.wall_clock)();
+                self.activity.send_modify(|activity| {
+                    let peer = activity.entry(from.clone()).or_default();
+                    let before = peer.serving.map_or(0, |serving| serving.sent);
+                    let sent = before + page_len;
+                    peer.serving = page.more.then_some(Serving {
+                        sent,
+                        to_send: (before + left).max(sent),
+                        at,
+                    });
+                });
                 Response::Operations {
                     operations: page.operations,
                     more: page.more,
@@ -423,12 +465,20 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
             .encode()
             .map_err(|error| ReplicationError::Log(LogError(error.to_string())))?;
         let bytes = self.network.request(peer, PROTOCOL, payload).await?;
+        self.heard(peer);
         match Response::decode(&bytes)
             .map_err(|error| ReplicationError::Protocol(error.to_string()))?
         {
             Response::Error(error) => Err(ReplicationError::Remote(error)),
             response => Ok(response),
         }
+    }
+
+    fn heard(&self, peer: &PeerId) {
+        let now = (self.wall_clock)();
+        self.activity.send_modify(|activity| {
+            activity.entry(peer.clone()).or_default().last_heard = Some(now);
+        });
     }
 }
 
@@ -470,6 +520,8 @@ impl<'a> Running<'a> {
                 .and_then(|peer| peer.running.as_mut())
             {
                 change(progress);
+                progress.to_receive = progress.to_receive.max(progress.received);
+                progress.to_send = progress.to_send.max(progress.sent);
             }
         });
     }

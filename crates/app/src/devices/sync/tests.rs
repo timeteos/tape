@@ -88,118 +88,6 @@ fn secret_holders_with_unknown_keys_are_allowed_until_removed() {
 }
 
 #[test]
-fn activity_becomes_each_device_sync_status() {
-    use tape_core::ops::{Clock, DeviceId, Timestamp};
-    use tape_replication::{Outcome, PeerActivity, Progress, SyncReport};
-
-    let phone = PeerId::from("00000000000000aa");
-    let tablet = PeerId::from("00000000000000bb");
-    let ok = |at: u64, report: SyncReport| Outcome {
-        at: Timestamp(at),
-        result: Ok(report),
-    };
-    let failed = |at: u64, error: ReplicationError| Outcome {
-        at: Timestamp(at),
-        result: Err(error),
-    };
-    let mut last_synced = HashMap::new();
-
-    // The phone synced; the tablet is being synced.
-    let progress = Progress {
-        received: 3,
-        to_receive: 10,
-        sent: 0,
-        to_send: 0,
-    };
-    let activity: Activity = [
-        (
-            phone.clone(),
-            PeerActivity {
-                running: None,
-                last: Some(ok(1_000, SyncReport::default())),
-            },
-        ),
-        (
-            tablet.clone(),
-            PeerActivity {
-                running: Some(progress),
-                last: None,
-            },
-        ),
-    ]
-    .into();
-    let (shown, changed) = device_sync(&activity, &mut last_synced);
-    assert!(changed);
-    assert_eq!(
-        shown[&phone.0],
-        DeviceSyncViewModel {
-            progress: None,
-            last_synced_at_ms: Some(1_000),
-            reachable: true,
-            problem: None,
-        }
-    );
-    assert_eq!(shown[&tablet.0].progress.unwrap().received, 3);
-    assert_eq!(shown[&tablet.0].last_synced_at_ms, None);
-    assert!(!shown[&tablet.0].reachable);
-
-    // The phone left the network: unreachable, but its last sync is
-    // still known. The tablet's clock is a week ahead.
-    let mut held = Clock::new();
-    held.set(DeviceId(0xbb), 4);
-    let activity: Activity = [
-        (
-            phone.clone(),
-            PeerActivity {
-                running: None,
-                last: Some(failed(
-                    2_000,
-                    ReplicationError::Network(NetworkError::Unreachable(phone.clone())),
-                )),
-            },
-        ),
-        (
-            tablet.clone(),
-            PeerActivity {
-                running: None,
-                last: Some(ok(
-                    2_000,
-                    SyncReport {
-                        held,
-                        ..SyncReport::default()
-                    },
-                )),
-            },
-        ),
-    ]
-    .into();
-    let (shown, changed) = device_sync(&activity, &mut last_synced);
-    assert!(changed);
-    assert_eq!(shown[&phone.0].problem, Some(SyncProblem::Unreachable));
-    assert_eq!(shown[&phone.0].last_synced_at_ms, Some(1_000));
-    assert!(!shown[&phone.0].reachable);
-    assert_eq!(shown[&tablet.0].problem, Some(SyncProblem::ClockAhead));
-    assert_eq!(shown[&tablet.0].last_synced_at_ms, Some(2_000));
-    assert!(shown[&tablet.0].reachable);
-
-    for (error, problem) in [
-        (ReplicationError::Interrupted, SyncProblem::Interrupted),
-        (
-            ReplicationError::Remote(RemoteError::WrongLibrary {
-                served: LibraryId::from("other"),
-            }),
-            SyncProblem::LibraryNotOpen,
-        ),
-        (
-            ReplicationError::Protocol("bad".into()),
-            SyncProblem::Failed("protocol violation: bad".into()),
-        ),
-    ] {
-        assert_eq!(sync_problem(&error), problem);
-    }
-}
-
-#[test]
 fn peer_last_synced_survives_restart_and_starts_unreachable() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -224,10 +112,9 @@ fn peer_last_synced_survives_restart_and_starts_unreachable() {
     assert_eq!(
         initial[&peer.0],
         DeviceSyncViewModel {
-            progress: None,
+            state: crate::SyncState::LastSynced(Some(1_700_000_000_000)),
+            reachability: crate::Reachability::Unreachable,
             last_synced_at_ms: Some(1_700_000_000_000),
-            reachable: false,
-            problem: None,
         }
     );
     assert!(!initial[&peer.0].can_provide_files());
@@ -257,12 +144,12 @@ fn forget_library_clears_peer_last_synced() {
 }
 
 #[test]
-fn self_last_synced_uses_only_current_members() {
-    let make = |id: &str, this_device: bool, at_ms: Option<u64>| DeviceViewModel {
+fn this_device_comes_first_then_the_most_recently_synced() {
+    let device = |name: &str, this_device: bool, at_ms: Option<u64>| DeviceViewModel {
         platform: None,
-        id: id.into(),
-        peer: format!("peer-{id}"),
-        name: id.into(),
+        id: name.into(),
+        peer: name.into(),
+        name: name.into(),
         this_device,
         sync: DeviceSyncViewModel {
             last_synced_at_ms: at_ms,
@@ -270,22 +157,15 @@ fn self_last_synced_uses_only_current_members() {
         },
     };
     let mut devices = vec![
-        make("self", true, None),
-        make("phone", false, Some(1_000)),
-        make("tablet", false, Some(2_500)),
+        device("never", false, None),
+        device("old", false, Some(1_000)),
+        device("self", true, None),
+        device("recent", false, Some(2_000)),
+        device("never again", false, None),
     ];
-    crate::state::app::update_self_last_synced(&mut devices);
-    assert_eq!(devices[0].sync.last_synced_at_ms, Some(2_500));
-
-    // Removing the tablet drops its timestamp from this device's last synced time.
-    devices.pop();
-    crate::state::app::update_self_last_synced(&mut devices);
-    assert_eq!(devices[0].sync.last_synced_at_ms, Some(1_000));
-
-    // With no other members, this device has no last synced time.
-    devices.pop();
-    crate::state::app::update_self_last_synced(&mut devices);
-    assert_eq!(devices[0].sync.last_synced_at_ms, None);
+    crate::state::app::sort_devices(&mut devices);
+    let names: Vec<&str> = devices.iter().map(|device| device.name.as_str()).collect();
+    assert_eq!(names, ["self", "recent", "old", "never", "never again"]);
 }
 
 #[test]

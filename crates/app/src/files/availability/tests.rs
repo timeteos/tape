@@ -1,30 +1,4 @@
 use super::*;
-use crate::SyncProgressViewModel;
-
-#[test]
-fn files_require_a_successful_sync_and_no_connection_problem() {
-    let mut sync = DeviceSyncViewModel {
-        progress: Some(SyncProgressViewModel::default()),
-        ..Default::default()
-    };
-    assert!(!sync.can_provide_files());
-    // A persisted last_synced_at_ms from a previous session does not make a peer reachable yet.
-    sync.last_synced_at_ms = Some(1);
-    assert!(!sync.can_provide_files());
-    sync.reachable = true;
-    assert!(sync.can_provide_files());
-    sync.problem = Some(SyncProblem::ClockAhead);
-    assert!(sync.can_provide_files());
-    for problem in [
-        SyncProblem::Unreachable,
-        SyncProblem::Interrupted,
-        SyncProblem::LibraryNotOpen,
-        SyncProblem::Failed("sync failed".to_owned()),
-    ] {
-        sync.problem = Some(problem);
-        assert!(!sync.can_provide_files());
-    }
-}
 
 fn files(tracks: u32, local: u32, downloading: u32) -> CollectionFiles {
     CollectionFiles {

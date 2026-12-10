@@ -2,11 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Local};
 use gpui::prelude::*;
 use gpui::{Context, SharedString, Window, div, px, rems};
 
-use tape_app::{AppCommand, DeviceCommand, DevicePlatform};
+use tape_app::{AppCommand, DeviceCommand, DevicePlatform, Reachability, SyncState};
 
 use crate::components::library_export::Export;
 use crate::components::selectable_text::selectable_text;
@@ -240,46 +240,44 @@ impl TapeRoot {
                 Some(DevicePlatform::Ios) => (Icon::OsApple, "Phone · iOS"),
                 None => (Icon::MonitorSmartphone, "Unknown device"),
             };
-            let (subtitle, problem) = if device.this_device {
-                (format!("{platform} · This device"), false)
-            } else if let Some((status, problem)) = live_sync_status(&device.sync) {
-                (format!("{platform} · {status}"), problem)
-            } else {
-                (platform.to_owned(), false)
+            let (subtitle, subtitle_color) = match (device.this_device, &device.sync.state) {
+                (true, _) => (format!("{platform} · This device"), t.text_muted),
+                (false, SyncState::Error(message)) => (message.clone(), t.text_error),
+                (false, _) => (platform.to_owned(), t.text_muted),
             };
-            let last_synced = last_synced_datetime(device.sync.last_synced_at_ms);
-            let mut row = h_flex()
-                .w_full()
-                .py(px(8.))
-                .gap_2()
-                .when(index > 0, |row| row.border_t_1().border_color(t.border))
-                .child(icon(glyph, 20., t.icon_muted))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(
-                            div().truncate().text_sm().text_color(t.text_primary).child(
+            let dot = div().flex_none().size(px(7.)).rounded_full();
+            let dot = match (device.this_device, device.sync.reachability) {
+                (true, _) => dot,
+                (false, Reachability::Reachable) => dot.bg(t.success),
+                (false, Reachability::Unreachable) => dot.bg(t.warning),
+                (false, Reachability::Failing) => dot.bg(t.text_error),
+            };
+            let mut row =
+                h_flex()
+                    .w_full()
+                    .py(px(8.))
+                    .gap_2()
+                    .when(index > 0, |row| row.border_t_1().border_color(t.border))
+                    .child(dot)
+                    .child(icon(glyph, 20., t.icon_muted))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(div().truncate().text_sm().text_color(t.text_primary).child(
                                 selectable_text(("device-name", index), device.name.clone()),
+                            ))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(subtitle_color)
+                                    .child(selectable_text(("device-status", index), subtitle)),
                             ),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(if problem { t.text_error } else { t.text_muted })
-                                .child(selectable_text(("device-status", index), subtitle)),
-                        )
-                        .child(
-                            mono(div())
-                                .truncate()
-                                .text_xs()
-                                .text_color(t.text_muted)
-                                .child(selectable_text(("device-last-synced", index), last_synced)),
-                        ),
-                );
+                    );
             if !device.this_device {
+                row = row.child(sync_status(&device.sync.state));
                 let device_id = device.id.clone();
                 row = row.child(link_button(
                     SharedString::from(format!("remove-device-{}", device.id)),
@@ -434,41 +432,51 @@ impl TapeRoot {
     }
 }
 
-/// Active sync progress or problem with another device, when there is one.
-fn live_sync_status(sync: &tape_app::DeviceSyncViewModel) -> Option<(String, bool)> {
-    use tape_app::SyncProblem;
-    if let Some(progress) = sync.progress {
-        let label = if progress.to_send > 0 {
-            format!("Sending {}/{}", progress.sent, progress.to_send)
-        } else if progress.to_receive > 0 {
-            format!("Receiving {}/{}", progress.received, progress.to_receive)
-        } else {
-            "Syncing…".to_owned()
-        };
-        return Some((label, false));
+/// Width of the sync status beside each other device.
+const STATUS_WIDTH: f32 = 120.;
+/// Width of the pairing progress bar.
+const PAIRING_BAR_WIDTH: f32 = 80.;
+
+/// The sync status column of another device.
+fn sync_status(state: &SyncState) -> gpui::Div {
+    let t = theme();
+    let column = v_flex()
+        .flex_none()
+        .w(px(STATUS_WIDTH))
+        .items_end()
+        .gap(px(4.))
+        .text_xs()
+        .text_color(t.text_muted);
+    match state {
+        SyncState::Syncing => column.child("Syncing…"),
+        SyncState::Pairing { percent } => column.child(format!("Pairing {percent}%")).child(
+            div().w(px(PAIRING_BAR_WIDTH)).h(px(2.)).bg(t.border).child(
+                div()
+                    .h_full()
+                    .w(px(PAIRING_BAR_WIDTH * f32::from(*percent) / 100.))
+                    .bg(t.text_primary),
+            ),
+        ),
+        SyncState::LastSynced(at_ms) => column.child(mono(div()).child(last_synced(*at_ms))),
+        SyncState::Error(_) => column.text_color(t.text_error).child("Failed"),
     }
-    let label = match &sync.problem {
-        Some(SyncProblem::Unreachable) => "Not reachable".to_owned(),
-        Some(SyncProblem::Interrupted) => "Sync interrupted".to_owned(),
-        Some(SyncProblem::LibraryNotOpen) => "Library not open there".to_owned(),
-        Some(SyncProblem::ClockAhead) => "A clock is ahead: check the dates".to_owned(),
-        Some(SyncProblem::Failed(message)) => format!("Sync failed: {message}"),
-        None => return None,
-    };
-    Some((label, true))
 }
 
-/// Formatted local datetime of the last successful sync.
-fn last_synced_datetime(last_synced_at_ms: Option<u64>) -> String {
-    last_synced_at_ms
+/// When the last sync ended: the time today, the day this year, else the date.
+fn last_synced(at_ms: Option<u64>) -> String {
+    let Some(when) = at_ms
         .and_then(|ms| DateTime::from_timestamp_millis(i64::try_from(ms).ok()?))
-        .map_or_else(
-            || "Last synced: Never".to_owned(),
-            |when| {
-                format!(
-                    "Last synced: {}",
-                    when.with_timezone(&Local).format("%Y-%m-%d %H:%M")
-                )
-            },
-        )
+        .map(|when| when.with_timezone(&Local))
+    else {
+        return "never synced".to_owned();
+    };
+    let now = Local::now();
+    let format = if when.date_naive() == now.date_naive() {
+        "today %H:%M"
+    } else if when.year() == now.year() {
+        "%b %-d %H:%M"
+    } else {
+        "%Y-%m-%d"
+    };
+    when.format(format).to_string()
 }

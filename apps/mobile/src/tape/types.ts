@@ -319,23 +319,23 @@ export type DeviceDto = {
 };
 
 export type DeviceSyncDto = {
-  progress: SyncProgressDto | null;
-  /** When the last successful sync ended, in milliseconds since the Unix epoch. */
-  lastSyncedAtMs: number | null;
+  state: SyncStateDto;
+  reachability: ReachabilityDto;
   canProvideFiles: boolean;
-  problem: SyncProblemDto | null;
-  /** The reason when the problem is "failed". */
-  message: string | null;
 };
 
-export type SyncProgressDto = {
-  received: number;
-  toReceive: number;
-  sent: number;
-  toSend: number;
-};
+/** Where syncing with a device stands (`tape_app::SyncState`). */
+export type SyncStateDto =
+  | { kind: "syncing" }
+  /** The first sync with a device just paired, 0 to 100. */
+  | { kind: "pairing"; percent: number }
+  /** When the last successful sync ended, in milliseconds since the Unix epoch; null if never. */
+  | { kind: "lastSynced"; atMs: number | null }
+  /** The device answered, but the sync failed. */
+  | { kind: "error"; message: string };
 
-export type SyncProblemDto = "unreachable" | "interrupted" | "libraryNotOpen" | "clockAhead" | "failed";
+/** The dot beside a device (`tape_app::Reachability`). */
+export type ReachabilityDto = "reachable" | "unreachable" | "failing";
 
 /** The downloads, for the top bars and their overview. */
 export type DownloadsDto = {

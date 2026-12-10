@@ -11,7 +11,7 @@ use tape_core::ops::{Clock, MAX_CLOCK_LEAD_MS, OpId, OperationKind, TagId, Times
 use tape_network::sim::{SimConfig, SimNetwork};
 use tape_replication::{
     LibraryId, MemoryLog, Progress, RemoteError, ReplicationError, ReplicatorConfig, Request,
-    Response, SyncEvent,
+    Response, Serving, SyncEvent,
 };
 
 #[tokio::test]
@@ -211,10 +211,58 @@ async fn activity_reports_progress_page_by_page_then_the_outcome() {
             .iter()
             .all(|p| p.to_receive == 10 || p.to_receive == 0)
     );
+    assert!(
+        progress
+            .iter()
+            .all(|p| p.received <= p.to_receive && p.sent <= p.to_send)
+    );
     assert!(progress.iter().any(|p| p.to_send == 7 && p.sent == 3));
     let last = seen.last().unwrap();
     assert_eq!(last.running, None);
     assert_eq!(last.last.as_ref().unwrap().result, Ok(report));
+    assert!(last.last_heard.is_some());
+}
+
+/// The device a peer pulls from shows how far the pull is, and hears from it.
+#[tokio::test]
+async fn the_served_side_reports_the_pages_it_sends() {
+    let net = SimNetwork::new(1, SimConfig::RELIABLE);
+    let small_pages = ReplicatorConfig { page_size: 3 };
+    let a = Node::with(&net, "a", "library", small_pages);
+    let b = Node::with(&net, "b", "library", small_pages);
+    for i in 0..10 {
+        a.record(tag(&format!("a{i}")));
+    }
+
+    let mut activity = a.replicator.activity();
+    let peer = b.id.clone();
+    let recorder = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while activity.changed().await.is_ok() {
+            let state = activity.borrow_and_update().get(&peer).cloned().unwrap();
+            let done = state.serving.is_none()
+                && seen
+                    .iter()
+                    .any(|s: &tape_replication::PeerActivity| s.serving.is_some());
+            seen.push(state);
+            if done {
+                break;
+            }
+        }
+        seen
+    });
+    b.replicator.sync_with(&a.id).await.unwrap();
+    let seen = recorder.await.unwrap();
+
+    let serving: Vec<Serving> = seen.iter().filter_map(|state| state.serving).collect();
+    assert!(
+        serving.iter().any(|p| p.sent == 3 && p.to_send == 10),
+        "{serving:?}"
+    );
+    assert!(serving.iter().all(|p| p.sent <= p.to_send));
+    let last = seen.last().unwrap();
+    assert_eq!(last.serving, None);
+    assert!(last.last_heard.is_some());
 }
 
 #[tokio::test]
@@ -233,6 +281,9 @@ async fn a_peer_serving_another_library_is_rejected() {
         })
     );
     assert!(b.ids().is_empty());
+    // A request for another library is not hearing from a member of this one.
+    let a_on_b = b.replicator.activity().borrow().get(&a.id).cloned();
+    assert_eq!(a_on_b.and_then(|activity| activity.last_heard), None);
 }
 
 #[tokio::test]
@@ -324,11 +375,14 @@ async fn a_push_stops_at_the_first_operation_whose_dependencies_are_missing() {
 
     let response = b
         .replicator
-        .handle(Request::Push {
-            library: "library".into(),
-            operations: vec![first.clone(), third.clone(), second],
-            held: Clock::new(),
-        })
+        .handle(
+            &tape_network::PeerId::from("a"),
+            Request::Push {
+                library: "library".into(),
+                operations: vec![first.clone(), third.clone(), second],
+                held: Clock::new(),
+            },
+        )
         .await;
 
     let mut expected_clock = Clock::new();

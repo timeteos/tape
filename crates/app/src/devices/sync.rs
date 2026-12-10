@@ -10,7 +10,7 @@
 //!   protocol and syncs with every member: at once, then every
 //!   [`SYNC_INTERVAL`], shortly after each local change, and when discovery
 //!   finds a member. When operations arrive, the views are refreshed; the
-//!   replicator's activity is shown per device ([`device_sync`]). After
+//!   replicator's activity is shown per device ([`status`]). After
 //!   each round with a successful sync, the covers this device lacks are
 //!   asked for (ADR 0005, "Covers").
 
@@ -21,12 +21,11 @@ use std::time::Duration;
 
 use tape_catalog::{CatalogCommit, Device};
 use tape_core::ops::{DeviceId, DeviceKey, DiscoverySecret};
-use tape_network::NetworkError;
 use tape_network::PeerId;
 use tape_network::discovery::Discovery;
 use tape_network::identity::peer_id_of;
 use tape_network::lan::{LanNetwork, Peers};
-use tape_replication::{Activity, LibraryId, RemoteError, ReplicationError, Replicator};
+use tape_replication::{LibraryId, Replicator};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -34,10 +33,7 @@ use tokio::task::JoinHandle;
 use crate::device::Network;
 use crate::state::app::AppState;
 use crate::store::ConfigStore;
-use crate::{
-    AppError, CatalogLog, DeviceSyncViewModel, DeviceViewModel, Library, SyncProblem,
-    SyncProgressViewModel,
-};
+use crate::{AppError, CatalogLog, DeviceSyncViewModel, DeviceViewModel, Library};
 
 pub(crate) const SYNC_INTERVAL: Duration = Duration::from_secs(30);
 /// Wait this long after a local change before syncing, so that a burst of
@@ -229,27 +225,6 @@ fn library_replicator(
     ))
 }
 
-/// Initial sync view models seeded from persisted last-synced timestamps.
-/// Peers are marked unreachable until a sync succeeds in this session.
-pub(crate) fn initial_device_sync(
-    last_synced: &HashMap<PeerId, u64>,
-) -> HashMap<String, DeviceSyncViewModel> {
-    last_synced
-        .iter()
-        .map(|(peer, &at_ms)| {
-            (
-                peer.0.clone(),
-                DeviceSyncViewModel {
-                    progress: None,
-                    last_synced_at_ms: Some(at_ms),
-                    reachable: false,
-                    problem: None,
-                },
-            )
-        })
-        .collect()
-}
-
 /// Serve and sync the open library, for as long as its session lives.
 pub(crate) fn start_library_sync(
     state: &AppState,
@@ -266,9 +241,10 @@ pub(crate) fn start_library_sync(
     let shown = state.clone();
     state.spawn_session_task(runtime, async move {
         let mut last_synced = initial_last_synced;
-        while activity.changed().await.is_ok() {
+        loop {
             let current = activity.borrow_and_update().clone();
-            let (sync, changed) = device_sync(&current, &mut last_synced);
+            let now = status::now_ms();
+            let (sync, changed) = status::device_sync(&current, &mut last_synced, now);
             shown.publish_sync(sync);
             if changed {
                 let forgotten = shown.sync_forgotten.lock().await;
@@ -284,6 +260,20 @@ pub(crate) fn start_library_sync(
                         log::warn!("cannot remember peer last synced times: {error}");
                     }
                 }
+            }
+            // Work the statuses out again when something happens, or when
+            // a device stops being reachable.
+            let expiry = status::next_expiry(&current, now);
+            tokio::select! {
+                changed = activity.changed() => if changed.is_err() {
+                    return;
+                },
+                () = async {
+                    match expiry {
+                        Some(after) => tokio::time::sleep(after).await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
             }
         }
     });
@@ -468,65 +458,6 @@ pub(crate) async fn final_round(state: &AppState, deadline: Duration) -> usize {
     })
     .await;
     reached
-}
-
-/// The replicator's activity as each device's sync status, by peer id.
-/// `last_synced` remembers the last success of each peer across attempts
-/// and restarts, since the activity only keeps the last outcome.
-/// Returns the updated view map and whether `last_synced` changed.
-fn device_sync(
-    activity: &Activity,
-    last_synced: &mut HashMap<PeerId, u64>,
-) -> (HashMap<String, DeviceSyncViewModel>, bool) {
-    let mut changed = false;
-    let mut statuses = initial_device_sync(last_synced);
-    for (peer, peer_activity) in activity {
-        let mut problem = None;
-        let mut reachable = false;
-        if let Some(outcome) = &peer_activity.last {
-            match &outcome.result {
-                Ok(report) => {
-                    if last_synced.insert(peer.clone(), outcome.at.0) != Some(outcome.at.0) {
-                        changed = true;
-                    }
-                    reachable = true;
-                    if !report.held.is_empty() || !report.held_by_peer.is_empty() {
-                        problem = Some(SyncProblem::ClockAhead);
-                    }
-                }
-                Err(error) => problem = Some(sync_problem(error)),
-            }
-        }
-        let progress = peer_activity.running.map(|progress| SyncProgressViewModel {
-            received: progress.received,
-            to_receive: progress.to_receive,
-            sent: progress.sent,
-            to_send: progress.to_send,
-        });
-        statuses.insert(
-            peer.0.clone(),
-            DeviceSyncViewModel {
-                progress,
-                last_synced_at_ms: last_synced.get(peer).copied(),
-                reachable,
-                problem,
-            },
-        );
-    }
-    (statuses, changed)
-}
-
-fn sync_problem(error: &ReplicationError) -> SyncProblem {
-    match error {
-        ReplicationError::Network(NetworkError::Unreachable(_) | NetworkError::Timeout(_)) => {
-            SyncProblem::Unreachable
-        }
-        // It runs, but serves no library or another one.
-        ReplicationError::Network(NetworkError::NoHandler { .. })
-        | ReplicationError::Remote(RemoteError::WrongLibrary { .. }) => SyncProblem::LibraryNotOpen,
-        ReplicationError::Interrupted => SyncProblem::Interrupted,
-        error => SyncProblem::Failed(error.to_string()),
-    }
 }
 
 /// Operations appended to the catalog since the last look.
@@ -766,6 +697,9 @@ fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
+
+mod status;
+pub(crate) use status::initial_device_sync;
 
 #[cfg(test)]
 mod tests;

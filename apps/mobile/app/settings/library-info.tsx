@@ -7,7 +7,7 @@ import { SheetPull, useSettingsSheet } from "@/src/components/SettingsSheet";
 
 import SharedIcon from "@/src/components/SharedIcon";
 import { tapeMobileClient } from "@/src/tape/client";
-import { lastSyncedText, liveSyncStatus, platformInfo } from "@/src/tape/devices";
+import { platformInfo, syncStatusText } from "@/src/tape/devices";
 import type { DeviceDto } from "@/src/tape/types";
 import { errorMessage, useAppSnapshot } from "@/src/tape/useAppSnapshot";
 import { fonts, makeStyles, useColors } from "@/src/components/theme";
@@ -174,35 +174,70 @@ export default function LibraryInfoScreen() {
             <View style={styles.group}>
               {info.devices.map((device, index) => {
                 const platform = platformInfo(device.platform);
-                const live = device.thisDevice ? null : liveSyncStatus(device.sync);
-                const subtitle = device.thisDevice
-                  ? `${platform.label} · This device`
-                  : live != null
-                    ? `${platform.label} · ${live.text}`
-                    : platform.label;
-                const lastSynced = lastSyncedText(device.sync.lastSyncedAtMs);
+                const { state, reachability } = device.sync;
+                const error = !device.thisDevice && state.kind === "error" ? state.message : null;
+                const subtitle = error ?? (device.thisDevice ? `${platform.label} · This device` : platform.label);
+                const status = device.thisDevice ? null : syncStatusText(state);
+                const dotColor = device.thisDevice
+                  ? "transparent"
+                  : reachability === "reachable"
+                    ? colors.success
+                    : reachability === "failing"
+                      ? colors.error
+                      : colors.warning;
+                const reachabilityLabel = device.thisDevice
+                  ? null
+                  : reachability === "reachable"
+                    ? "Reachable"
+                    : reachability === "failing"
+                      ? "Reached, sync failed"
+                      : "Not reachable";
                 return (
                   <View key={device.id} style={[styles.device, index > 0 && styles.separated]}>
+                    <View style={[styles.dot, { backgroundColor: dotColor }]} />
                     <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                       <SharedIcon name={platform.icon} size={24} color={colors.secondary} />
                     </View>
-                    <View style={styles.deviceText} accessible accessibilityLabel={`${device.name}, ${subtitle}, ${lastSynced}`}>
+                    <View
+                      style={styles.deviceText}
+                      accessible
+                      accessibilityLabel={[device.name, subtitle, reachabilityLabel, error == null ? status : null]
+                        .filter(Boolean)
+                        .join(", ")}
+                    >
                       <Text numberOfLines={1} style={styles.text}>{device.name}</Text>
-                      <Text style={[styles.small, live?.problem && styles.problem]}>{subtitle}</Text>
-                      <Text style={styles.lastSynced}>{lastSynced}</Text>
+                      <Text numberOfLines={2} style={[styles.small, error != null && styles.problem]}>{subtitle}</Text>
                     </View>
-                    {!device.thisDevice ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Remove ${device.name}`}
-                        accessibilityState={{ disabled: isLeaving }}
-                        disabled={isLeaving}
-                        hitSlop={8}
-                        onPress={() => confirmRemove(device)}
-                        style={({ pressed }) => [styles.removeButton, (pressed || isLeaving) && styles.pressed]}
-                      >
-                        <Text style={styles.removeText}>Remove</Text>
-                      </Pressable>
+                    {status != null ? (
+                      <View style={styles.status}>
+                        <View accessible={false} importantForAccessibility="no-hide-descendants" style={styles.statusLine}>
+                          <Text
+                            style={[
+                              styles.statusText,
+                              state.kind === "lastSynced" && styles.mono,
+                              state.kind === "error" && styles.problem,
+                            ]}
+                          >
+                            {status}
+                          </Text>
+                          {state.kind === "pairing" ? (
+                            <View style={styles.bar}>
+                              <View style={[styles.barFill, { width: `${state.percent}%` }]} />
+                            </View>
+                          ) : null}
+                        </View>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Remove ${device.name}`}
+                          accessibilityState={{ disabled: isLeaving }}
+                          disabled={isLeaving}
+                          hitSlop={8}
+                          onPress={() => confirmRemove(device)}
+                          style={({ pressed }) => [styles.removeButton, (pressed || isLeaving) && styles.pressed]}
+                        >
+                          <Text style={styles.removeText}>Remove</Text>
+                        </Pressable>
+                      </View>
                     ) : null}
                   </View>
                 );
@@ -297,13 +332,19 @@ const useStyles = makeStyles((colors) => ({
     overflow: "hidden",
   },
   separated: { borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth },
-  device: { alignItems: "center", flexDirection: "row", gap: 12, minHeight: 68, paddingHorizontal: 14, paddingVertical: 12 },
+  device: { alignItems: "center", flexDirection: "row", gap: 10, minHeight: 68, paddingHorizontal: 14, paddingVertical: 12 },
+  dot: { borderRadius: 4, height: 7, marginRight: -2, width: 7 },
   deviceText: { flex: 1, gap: 2, minWidth: 0 },
   text: { color: colors.text, fontSize: 16, fontWeight: "500" },
   small: { color: colors.muted, fontSize: 13 },
-  lastSynced: { color: colors.muted, fontFamily: fonts.mono, fontSize: 12, fontVariant: ["tabular-nums"] },
+  status: { alignItems: "flex-end", gap: 2 },
+  statusLine: { alignItems: "flex-end", gap: 4 },
+  statusText: { color: colors.muted, fontSize: 12 },
+  mono: { fontFamily: fonts.mono, fontVariant: ["tabular-nums"] },
+  bar: { backgroundColor: colors.line, height: 2, width: 64 },
+  barFill: { backgroundColor: colors.text, height: 2 },
   problem: { color: colors.error },
-  removeButton: { justifyContent: "center", minHeight: 36, paddingHorizontal: 8 },
+  removeButton: { justifyContent: "center", minHeight: 32, paddingLeft: 8 },
   removeText: { color: colors.secondary, fontSize: 14, fontWeight: "500" },
   leavingNotice: { alignItems: "center", flexDirection: "row", gap: 10 },
   muted: { color: colors.secondary, fontSize: 14 },
