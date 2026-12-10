@@ -6,11 +6,10 @@
 
 use gpui::prelude::*;
 use gpui::{
-    App, AvailableSpace, Context, Div, Entity, Pixels, Point, SharedString, Stateful,
-    StyleRefinement, canvas, div, px,
+    App, AvailableSpace, Context, Div, Entity, ExternalDragPayload, FileDragPaths, Pixels, Point,
+    SharedString, Stateful, StyleRefinement, canvas, div, px,
 };
-use tape_app::Page;
-use tape_app::{AppCommand, TagCommand};
+use tape_app::{AppCommand, ExportScope, Page, TagCommand};
 use tape_core::{TagId, TrackId};
 
 use crate::root::{Selection, TapeRoot, count_text};
@@ -73,6 +72,13 @@ impl DraggedCollections {
             label,
         }
     }
+}
+
+/// What is carried while a tag row, card or tile is dragged out of the window.
+#[derive(Clone)]
+pub(crate) struct DraggedTag {
+    pub(crate) id: TagId,
+    pub(crate) label: SharedString,
 }
 
 /// The small card that follows the pointer during a drag.
@@ -161,4 +167,90 @@ pub(crate) fn tag_drop_target(
                 this.dispatch(AppCommand::Tags(collections.add_to_tag(tag_id.clone())));
             }),
         )
+}
+
+/// Makes a tag row, card or tile draggable out of the window to export its
+/// tracks, `.m3u8` playlist and tag image.
+pub(crate) fn tag_drag_source(
+    element: Stateful<Div>,
+    tag_id: TagId,
+    tag_name: SharedString,
+    cx: &mut Context<TapeRoot>,
+) -> Stateful<Div> {
+    let root = cx.entity().clone();
+    element
+        .on_drag(
+            DraggedTag {
+                id: tag_id,
+                label: tag_name,
+            },
+            |dragged, _, _, cx| DragPreview::new(&dragged.label, cx),
+        )
+        .external_drag_payload(move |dragged: &DraggedTag, _, cx| {
+            let id = dragged.id.clone();
+            root.update(cx, |root, cx| {
+                root.stage_external_drag(ExportScope::Tag(id), cx)
+            })
+        })
+}
+
+impl TapeRoot {
+    /// Stages tagged copies for an outbound OS file drag. Returns `None` (and
+    /// shows a toast) if nothing could be exported.
+    pub(crate) fn stage_external_drag(
+        &mut self,
+        scope: ExportScope,
+        cx: &mut Context<Self>,
+    ) -> Option<ExternalDragPayload> {
+        if !self.status_view.can_import {
+            return None;
+        }
+        match pollster::block_on(self.app_shell.export_for_drag(scope)) {
+            Ok(report) if !report.items.is_empty() => {
+                let mut warnings = Vec::new();
+                if !report.missing.is_empty() {
+                    let count = report.missing.len();
+                    warnings.push(format!(
+                        "{count} track{} not on this device, skipped",
+                        if count == 1 { " is" } else { "s are" }
+                    ));
+                }
+                if !report.failed.is_empty() {
+                    let count = report.failed.len();
+                    warnings.push(format!(
+                        "{count} item{} failed to export",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                }
+                if !warnings.is_empty() {
+                    self.show_toast(format!("{}.", warnings.join("; ")), true, cx);
+                }
+                Some(ExternalDragPayload::Files(FileDragPaths::new(report.items)))
+            }
+            Ok(report) => {
+                if !report.missing.is_empty() {
+                    let count = report.missing.len();
+                    self.show_toast(
+                        format!(
+                            "Nothing to export: {} not on this device.",
+                            if count == 1 {
+                                "this track is".to_owned()
+                            } else {
+                                format!("{count} tracks are")
+                            }
+                        ),
+                        true,
+                        cx,
+                    );
+                } else if let Some(first) = report.failed.first() {
+                    self.show_toast(format!("Export failed: {first}"), false, cx);
+                }
+                None
+            }
+            Err(error) => {
+                self.show_toast(format!("Export failed: {error}"), false, cx);
+                None
+            }
+        }
+    }
 }

@@ -833,6 +833,21 @@ pub(crate) fn anchored_menu(
         .into_any_element()
 }
 
+/// [`modal_layer`] whose dimmed backdrop also accepts drops of `T` (so a drop
+/// outside the card is handled without being occluded by the backdrop).
+pub(crate) fn modal_layer_with_drop<T: 'static>(
+    backdrop_id: &'static str,
+    card: impl InteractiveElement + IntoElement,
+    on_backdrop_click: Option<OnClick>,
+    on_backdrop_drop: impl Fn(&T, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    render_modal_layer(
+        modal_backdrop(backdrop_id, on_backdrop_click).on_drop(on_backdrop_drop),
+        card,
+        None,
+    )
+}
+
 /// A full-window modal layer: a dimmed backdrop that blocks all mouse input
 /// (clicks, hover, scroll) to everything behind it, with `card` centered on top.
 ///
@@ -854,25 +869,29 @@ pub(crate) fn modal_layer_at(
     on_backdrop_click: Option<OnClick>,
     top: Option<Pixels>,
 ) -> AnyElement {
+    render_modal_layer(modal_backdrop(backdrop_id, on_backdrop_click), card, top)
+}
+
+fn modal_backdrop(backdrop_id: &'static str, on_backdrop_click: Option<OnClick>) -> Stateful<Div> {
+    div()
+        .id(backdrop_id)
+        .absolute()
+        .inset_0()
+        .bg(theme().bg_overlay)
+        .map(|backdrop| WindowCorners::current().round(backdrop))
+        .occlude()
+        .when_some(on_backdrop_click, |this, on_click| this.on_click(on_click))
+}
+
+fn render_modal_layer(
+    backdrop: Stateful<Div>,
+    card: impl InteractiveElement + IntoElement,
+    top: Option<Pixels>,
+) -> AnyElement {
     div()
         .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .child(
-            div()
-                .id(backdrop_id)
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .bg(theme().bg_overlay)
-                .map(|backdrop| WindowCorners::current().round(backdrop))
-                .occlude()
-                .when_some(on_backdrop_click, |this, on_click| this.on_click(on_click)),
-        )
+        .inset_0()
+        .child(backdrop)
         .child(
             div()
                 .size_full()

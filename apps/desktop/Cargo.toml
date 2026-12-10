@@ -23,6 +23,7 @@ clap.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 log.workspace = true
+pollster.workspace = true
 smallvec = "1"
 tape-app = { workspace = true, features = ["online-lookup"] }
 tape-notifications = { workspace = true, features = ["native"] }

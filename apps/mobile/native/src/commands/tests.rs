@@ -158,12 +158,20 @@ impl tape_app::Importer for TestImporter {
         _: &std::path::Path,
         _: Vec<tape_app::ExportTrack>,
         _: Vec<tape_app::ExportPlaylist>,
+        _: tape_app::ExportLayout,
         _: &dyn Fn(tape_app::ExportProgress),
     ) -> Result<tape_app::ExportReport, tape_app::ImportError> {
         unreachable!("This import-only test never exports")
     }
 
-    fn scan(&self, root: &std::path::Path) -> Result<tape_app::ImportPlan, tape_app::ImportError> {
+    fn scan(
+        &self,
+        roots: &[std::path::PathBuf],
+    ) -> Result<tape_app::ImportPlan, tape_app::ImportError> {
+        let root = roots
+            .first()
+            .map(std::path::PathBuf::as_path)
+            .unwrap_or(std::path::Path::new("."));
         Ok(tape_app::ImportPlan {
             sources: (0..self.0)
                 .map(|index| tape_app::Source {
@@ -257,8 +265,8 @@ fn import_tracks(dir: &std::path::Path, track_count: u32) -> MobileBridge {
     create_fixture_library(&bridge, "Test");
     wait_for_snapshot(&bridge, "library", |s| matches!(s, AppStateDto::Home(_)));
     bridge
-        .dispatch_app(AppCommand::Imports(tape_app::ImportCommand::ImportPath(
-            dir.join("source"),
+        .dispatch_app(AppCommand::Imports(tape_app::ImportCommand::ImportPaths(
+            vec![dir.join("source")],
         )))
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);

@@ -46,7 +46,7 @@ pub(crate) struct ImportQueue {
 
 #[derive(Default)]
 struct Waiting {
-    paths: VecDeque<PathBuf>,
+    paths: VecDeque<Vec<PathBuf>>,
     /// The flag of the import running, if any.
     running: Option<Arc<AtomicBool>>,
 }
@@ -104,11 +104,11 @@ pub(crate) fn start_imports(
     });
 }
 
-/// The `ImportPath` command: import `root` after the imports already asked
+/// The `ImportPaths` command: import `roots` after the imports already asked
 /// for.
 pub(crate) fn handle(state: &AppState, command: ImportCommand) -> AppResult<()> {
     match command {
-        ImportCommand::ImportPath(path) => import(state, path),
+        ImportCommand::ImportPaths(paths) => import(state, paths),
         ImportCommand::CancelImports => {
             cancel(state);
             Ok(())
@@ -116,15 +116,18 @@ pub(crate) fn handle(state: &AppState, command: ImportCommand) -> AppResult<()> 
     }
 }
 
-fn import(state: &AppState, root: PathBuf) -> AppResult<()> {
+fn import(state: &AppState, roots: Vec<PathBuf>) -> AppResult<()> {
     if !state.status().can_import {
         return Err(AppError::Unavailable(
             "importing is not available on this device",
         ));
     }
+    if roots.is_empty() {
+        return Ok(());
+    }
     let waiting = {
         let mut waiting = state.imports.lock();
-        waiting.paths.push_back(root);
+        waiting.paths.push_back(roots);
         waiting.paths.len()
     };
     state.imports.wake.notify_one();
@@ -157,14 +160,14 @@ pub(crate) fn cancel(state: &AppState) {
 async fn run(
     state: &AppState,
     service: &Arc<ImportService>,
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     cancelled: &Arc<AtomicBool>,
 ) {
-    log::debug!("importing {}", root.display());
+    log::debug!("importing {} path(s)", roots.len());
     let mut import = Import {
         state: state.clone(),
         progress: ImportProgressViewModel {
-            path: root.clone(),
+            paths: roots.clone(),
             phase: ImportProgressPhase::Listing,
             total: None,
             done: 0,
@@ -184,7 +187,7 @@ async fn run(
         placing: None,
     };
     import.show(true);
-    let outcome = import.run(service, root, cancelled).await;
+    let outcome = import.run(service, roots, cancelled).await;
     import.progress.phase = if cancelled.load(Ordering::Acquire) {
         ImportProgressPhase::Cancelled
     } else {
@@ -229,11 +232,11 @@ impl Import {
     async fn run(
         &mut self,
         service: &Arc<ImportService>,
-        root: PathBuf,
+        roots: Vec<PathBuf>,
         cancelled: &AtomicBool,
     ) -> AppResult<()> {
         let importer = Arc::clone(&service.importer);
-        let plan = tokio::task::spawn_blocking(move || importer.scan(&root))
+        let plan = tokio::task::spawn_blocking(move || importer.scan(&roots))
             .await
             .map_err(|error| AppError::Failed(format!("import: {error}")))?
             .map_err(|error| AppError::Failed(format!("import: {error}")))?;

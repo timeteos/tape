@@ -7,8 +7,8 @@ use lofty::picture::PictureType;
 use lofty::prelude::{Accessor, TagExt, TaggedFileExt};
 use lofty::tag::ItemKey;
 use tape_core::TrackId;
-use tape_core::import::{ExportPlaylist, ExportTags, ExportTrack, Source};
-use tape_import_export::{export, prepare};
+use tape_core::import::{ExportLayout, ExportPlaylist, ExportTags, ExportTrack, Source};
+use tape_import_export::{export, prepare, scan};
 
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 9, 9];
 
@@ -67,6 +67,7 @@ fn export_copies_each_format_with_the_library_fields_and_cover() {
             dir.path(),
             vec![track(Some(audio.clone()), tags(Some(cover.clone())))],
             vec![],
+            ExportLayout::Structured,
             &|_| {},
         )
         .unwrap_or_else(|error| panic!("{fixture}: {error}"));
@@ -171,6 +172,7 @@ fn export_layout_playlists_missing_audio_and_existing_files() {
         dir.path(),
         vec![item.clone(), missing],
         vec![playlist, empty],
+        ExportLayout::Structured,
         &|_| {},
     )
     .unwrap();
@@ -187,7 +189,14 @@ fn export_layout_playlists_missing_audio_and_existing_files() {
         fs::read_to_string(dir.path().join("Empty.m3u8")).unwrap(),
         "#EXTM3U\n#PLAYLIST:Empty\n"
     );
-    let report = export(dir.path(), vec![item], vec![], &|_| {}).unwrap();
+    let report = export(
+        dir.path(),
+        vec![item],
+        vec![],
+        ExportLayout::Structured,
+        &|_| {},
+    )
+    .unwrap();
     assert_eq!(report.exported, 1);
     assert!(album.join("2-07 Edited Title (3).flac").is_file());
 }
@@ -374,6 +383,7 @@ fn embedded_lyrics_round_trip_through_normal_import_and_export() {
                 tags: export_tags,
             }],
             vec![],
+            ExportLayout::Structured,
             &|_| {},
         )
         .unwrap();
@@ -482,4 +492,122 @@ fn import_skips_unusable_id3_lyrics_and_keeps_other_metadata() {
             assert_eq!(imported.track.timed_lyrics, None, "{name}");
         }
     }
+}
+
+#[test]
+fn export_layouts_flat_albums_and_tag_folder_produce_expected_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    let audio_a = stored("sine.flac", &scratch);
+    let audio_b = stored("sine.mp3", &scratch);
+
+    // Flat: individual tracks land directly inside the destination folder.
+    let flat_out = dir.path().join("flat");
+    fs::create_dir(&flat_out).unwrap();
+    let mut t1 = track(Some(audio_a.clone()), tags(None));
+    t1.id = TrackId("t1".into());
+    t1.tags.title = "Song One".into();
+    t1.tags.track_number = Some(1);
+    t1.tags.disc_number = None;
+    let mut t2 = track(Some(audio_b.clone()), tags(None));
+    t2.id = TrackId("t2".into());
+    t2.tags.title = "Song Two".into();
+    t2.tags.track_number = Some(2);
+    t2.tags.disc_number = None;
+    let flat_report = export(
+        &flat_out,
+        vec![t1.clone(), t2.clone()],
+        vec![],
+        ExportLayout::Flat,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(flat_report.exported, 2);
+    assert_eq!(
+        flat_report.items,
+        vec![
+            (flat_out.join("01 Song One.flac"), false),
+            (flat_out.join("02 Song Two.mp3"), false),
+        ]
+    );
+
+    // Albums: colliding album names across distinct artists are disambiguated.
+    let albums_out = dir.path().join("albums");
+    fs::create_dir(&albums_out).unwrap();
+    let mut a1 = t1.clone();
+    a1.tags.album = Some("Greatest Hits".into());
+    a1.tags.album_artist = Some("Alpha".into());
+    let mut a2 = t2.clone();
+    a2.tags.album = Some("Greatest Hits".into());
+    a2.tags.album_artist = Some("Beta".into());
+    let albums_report = export(
+        &albums_out,
+        vec![a1.clone(), a2.clone()],
+        vec![],
+        ExportLayout::Albums,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(albums_report.exported, 2);
+    assert_eq!(
+        albums_report.items,
+        vec![
+            (albums_out.join("Alpha – Greatest Hits"), true),
+            (albums_out.join("Beta – Greatest Hits"), true),
+        ]
+    );
+    assert!(
+        albums_out
+            .join("Alpha – Greatest Hits/01 Song One.flac")
+            .is_file()
+    );
+    assert!(
+        albums_out
+            .join("Beta – Greatest Hits/02 Song Two.mp3")
+            .is_file()
+    );
+
+    // TagFolder: self-contained folder with tracks, m3u8, and tag image.
+    let tag_out = dir.path().join("tag");
+    fs::create_dir(&tag_out).unwrap();
+    let tag_art = dir.path().join("art.png");
+    image::RgbImage::new(4, 4).save(&tag_art).unwrap();
+    let playlist = ExportPlaylist {
+        name: "Roadtrip".into(),
+        tracks: vec![t1.id.clone(), t2.id.clone()],
+        description: Some("Highway classics".into()),
+        image: Some(tag_art),
+    };
+    let tag_report = export(
+        &tag_out,
+        vec![t1, t2],
+        vec![playlist],
+        ExportLayout::TagFolder,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            tag_report.exported,
+            tag_report.playlists,
+            tag_report.tag_images
+        ),
+        (2, 1, 1)
+    );
+    let tag_dir = tag_out.join("Roadtrip");
+    assert_eq!(tag_report.items, vec![(tag_dir.clone(), true)]);
+    assert!(tag_dir.join("Roadtrip.m3u8").is_file());
+    assert!(tag_dir.join("tag_Roadtrip.jpg").is_file());
+
+    // Multi-path scan deduplicates overlapping paths and discovers playlist + tag image.
+    let scanned = scan(&[
+        tag_dir.clone(),
+        flat_out.join("01 Song One.flac"),
+        flat_out.join("01 Song One.flac"),
+    ])
+    .unwrap();
+    assert_eq!(scanned.sources.len(), 3);
+    assert_eq!(scanned.playlists.len(), 1);
+    assert_eq!(scanned.tag_image_count(), 1);
 }

@@ -338,6 +338,7 @@ impl Catalog {
                       FROM scoped
                   )
              SELECT SUM(scope_tracks),
+                    SUM(local_tracks),
                     SUM(CASE WHEN NOT auto_kept AND NOT by_playback THEN local_tracks END),
                     SUM(CASE WHEN NOT auto_kept AND NOT by_playback THEN size END),
                     SUM(CASE WHEN local_tracks > 0 AND NOT auto_kept AND NOT by_playback
@@ -367,11 +368,12 @@ impl Catalog {
         };
         Ok(RemovalCounts {
             scope_tracks: count(&row, 0)?,
-            tracks: count(&row, 1)?,
-            bytes: bytes(&row, 2)?,
-            last_copies: count(&row, 3)?,
-            auto_kept: count(&row, 4)?,
-            playing: count(&row, 5)? > 0,
+            local_tracks: count(&row, 1)?,
+            tracks: count(&row, 2)?,
+            bytes: bytes(&row, 3)?,
+            last_copies: count(&row, 4)?,
+            auto_kept: count(&row, 5)?,
+            playing: count(&row, 6)? > 0,
         })
     }
 

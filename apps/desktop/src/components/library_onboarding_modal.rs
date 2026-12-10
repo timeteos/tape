@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, Focusable, PathPromptOptions, SharedString,
-    Window, div, px,
+    AnyElement, App, Context, ElementId, Entity, ExternalPaths, Focusable, PathPromptOptions,
+    SharedString, Window, div, px,
 };
 
 use tape_app::{
@@ -16,12 +16,12 @@ use tape_app::{
 use tape_core::import::{ImportError, ImportPlan};
 use tape_network::pairing_code::DEFAULT_LENGTH;
 
-use crate::components::imports::import_progress;
+use crate::components::imports::{import_paths_label, import_progress};
 use crate::components::selectable_text::{emphasized_text, selectable_text};
 use crate::components::text_input::{Backspace, Delete, Edited, TextInput};
 use crate::components::ui::{
-    OnClick, card, dialog_footer, dialog_header, h_flex, icon, modal_layer, primary_button,
-    secondary_button, v_flex,
+    OnClick, card, dialog_footer, dialog_header, h_flex, icon, modal_layer, modal_layer_with_drop,
+    primary_button, secondary_button, v_flex,
 };
 use crate::icons::Icon;
 use crate::root::overlays::{LibraryOnboarding, Overlay};
@@ -320,7 +320,24 @@ impl TapeRoot {
                 )
             }
         };
-        let card = card(460.)
+        let is_import = matches!(onboarding, LibraryOnboarding::Import);
+        let accepts_drop = is_import
+            && !self.is_import_running()
+            && matches!(
+                self.import_state,
+                ImportState::Idle | ImportState::Preview { .. } | ImportState::Importing { .. }
+            );
+        let card = card(if is_import { 560. } else { 460. })
+            .when(accepts_drop, |card| {
+                card.when(!matches!(self.import_state, ImportState::Idle), |card| {
+                    card.drag_over::<ExternalPaths>(|style, _, _, _| {
+                        style.border_color(theme().accent)
+                    })
+                })
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                    this.scan_import_paths(paths.paths().to_vec(), cx);
+                }))
+            })
             .child(dialog_header(title, None::<&str>, None))
             .child(
                 div()
@@ -331,7 +348,155 @@ impl TapeRoot {
                     .child(body),
             )
             .child(dialog_footer(None, buttons));
-        modal_layer("library-onboarding-modal-backdrop", card, None)
+        if accepts_drop {
+            modal_layer_with_drop(
+                "library-onboarding-modal-backdrop",
+                card,
+                None,
+                cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                    this.scan_import_paths(paths.paths().to_vec(), cx);
+                }),
+            )
+        } else {
+            modal_layer("library-onboarding-modal-backdrop", card, None)
+        }
+    }
+
+    /// Opens the Import music modal (if needed) and scans `paths` dropped from
+    /// the operating system, ignoring files inside Tape's own files folder.
+    pub(crate) fn import_dropped_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        log::debug!("window external drop received {} path(s)", paths.len());
+        if self.app_mode != tape_app::TapeMode::App || !self.status_view.can_import {
+            return;
+        }
+        let paths = self.filter_external_import_paths(paths);
+        if paths.is_empty() {
+            return;
+        }
+        if self.is_import_running() {
+            self.show_toast("An import is already in progress.".into(), true, cx);
+            return;
+        }
+        if !matches!(
+            self.overlays.last(),
+            Some(Overlay::LibraryOnboarding(LibraryOnboarding::Import))
+        ) {
+            self.open_library_onboarding_modal(LibraryOnboardingModal::ImportMusic, window, cx);
+        }
+        self.scan_import_paths(paths, cx);
+    }
+
+    fn is_import_running(&self) -> bool {
+        match self.status_view.import.as_ref() {
+            Some(progress) => matches!(
+                progress.phase,
+                ImportProgressPhase::Listing | ImportProgressPhase::Importing
+            ),
+            None => matches!(self.import_state, ImportState::Importing { .. }),
+        }
+    }
+
+    /// Drop any path inside Tape's own files directory (e.g. an outbound drag
+    /// dropped back on the app window).
+    fn filter_external_import_paths(&self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+        let app_files = self
+            .files_dir
+            .current
+            .canonicalize()
+            .unwrap_or_else(|_| self.files_dir.current.clone());
+        paths
+            .into_iter()
+            .filter(|path| {
+                let candidate = path.canonicalize().unwrap_or_else(|_| path.clone());
+                !candidate.starts_with(&app_files)
+            })
+            .collect()
+    }
+
+    /// Scans `paths` in the background and moves the Import modal to `Preview`.
+    pub(crate) fn scan_import_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        log::debug!("scanning {} dropped/selected import path(s)", paths.len());
+        let paths = self.filter_external_import_paths(paths);
+        if paths.is_empty() {
+            if matches!(self.import_state, ImportState::PickingPath) {
+                self.import_state = ImportState::Idle;
+                self.show_toast(
+                    "Choose files outside the app's own files folder.".into(),
+                    true,
+                    cx,
+                );
+                cx.notify();
+            }
+            return;
+        }
+        if self.is_import_running() {
+            self.show_toast("An import is already in progress.".into(), true, cx);
+            return;
+        }
+        self.ui_generation += 1;
+        let generation = self.ui_generation;
+        self.import_state = ImportState::Scanning {
+            paths: paths.clone(),
+        };
+        cx.notify();
+
+        let scan_task = cx.background_spawn(async move {
+            let plan = tape_import_export::scan(&paths);
+            preview(paths, plan)
+        });
+
+        cx.spawn(async move |this, cx| {
+            let preview = scan_task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.ui_generation != generation {
+                    return;
+                }
+                this.import_state = preview;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn pick_import_paths(&mut self, directories: bool, cx: &mut Context<Self>) {
+        self.import_state = ImportState::PickingPath;
+        self.ui_generation += 1;
+        let generation = self.ui_generation;
+        cx.notify();
+
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: !directories,
+            directories,
+            multiple: true,
+            prompt: None,
+        });
+
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let paths = match result {
+                Ok(Ok(Some(paths))) if !paths.is_empty() => paths,
+                _ => {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.ui_generation == generation {
+                            this.import_state = ImportState::Idle;
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.ui_generation == generation {
+                    this.scan_import_paths(paths, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn render_import_music_modal_body(
@@ -346,117 +511,86 @@ impl TapeRoot {
         match &self.import_state {
             ImportState::Idle => {
                 children.push(
-                    h_flex()
-                        .id("browse-filesystem")
-                        .gap_2()
-                        .py(px(8.))
-                        .px(px(8.))
-                        .cursor_pointer()
-                        .rounded_sm()
-                        .hover(|style| style.bg(theme().bg_muted))
-                        .text_color(t.text_muted)
-                        .child(icon(Icon::FolderOpen, 20., t.text_muted))
+                    import_dropzone_box("import-dropzone", t.border_modal)
+                        .gap_3()
+                        .drag_over::<ExternalPaths>(|style, _, _, _| {
+                            style
+                                .border_2()
+                                .border_color(theme().accent)
+                                .bg(theme().ghost_selected)
+                        })
+                        .child(icon(Icon::FolderPlus, 28., t.icon_muted))
                         .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .child("Browse for music, playlists, or tag images…"),
+                            v_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child("Drag and drop music here"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_muted)
+                                        .child("Audio files, folders, playlists, or tag images"),
+                                ),
                         )
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            this.import_state = ImportState::PickingPath;
-                            this.ui_generation += 1;
-                            let generation = this.ui_generation;
-                            cx.notify();
-
-                            let receiver = cx.prompt_for_paths(PathPromptOptions {
-                                files: true,
-                                directories: true,
-                                multiple: false,
-                                prompt: None,
-                            });
-
-                            cx.spawn(async move |this, cx| {
-                                let result = receiver.await;
-                                let paths = match result {
-                                    Ok(Ok(Some(paths))) => paths,
-                                    _ => {
-                                        let _ = this.update(cx, |this, cx| {
-                                            if this.ui_generation == generation {
-                                                this.import_state = ImportState::Idle;
-                                                cx.notify();
-                                            }
-                                        });
-                                        return;
-                                    }
-                                };
-
-                                let Some(path) = paths.into_iter().next() else {
-                                    let _ = this.update(cx, |this, cx| {
-                                        if this.ui_generation == generation {
-                                            this.import_state = ImportState::Idle;
-                                            cx.notify();
-                                        }
-                                    });
-                                    return;
-                                };
-
-                                let _ = this.update(cx, |this, cx| {
-                                    if this.ui_generation != generation {
-                                        return;
-                                    }
-                                    this.import_state =
-                                        ImportState::Scanning { path: path.clone() };
-                                    cx.notify();
-
-                                    // The same listing as the import's.
-                                    let scan_task = cx.background_spawn(async move {
-                                        let plan = tape_import_export::scan(&path);
-                                        preview(path, plan)
-                                    });
-
-                                    cx.spawn(async move |this, cx| {
-                                        let preview = scan_task.await;
-                                        let _ = this.update(cx, |this, cx| {
-                                            if this.ui_generation != generation {
-                                                return;
-                                            }
-                                            this.import_state = preview;
-                                            cx.notify();
-                                        });
-                                    })
-                                    .detach();
-                                });
-                            })
-                            .detach();
-                        }))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .pt(px(4.))
+                                .child(secondary_button(
+                                    "browse-import-files",
+                                    "Choose files…",
+                                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                                        this.pick_import_paths(false, cx);
+                                    }))),
+                                ))
+                                .child(secondary_button(
+                                    "browse-import-folders",
+                                    "Choose folders…",
+                                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                                        this.pick_import_paths(true, cx);
+                                    }))),
+                                )),
+                        )
                         .into_any_element(),
                 );
             }
             ImportState::PickingPath => {
                 children.push(
-                    div()
-                        .text_color(t.text_muted)
-                        .child(selectable_text(
+                    import_dropzone_box("import-picking-zone", t.border)
+                        .gap_2()
+                        .child(icon(Icon::FolderOpen, 24., t.icon_muted))
+                        .child(div().text_color(t.text_muted).child(selectable_text(
                             "import-waiting",
-                            "Waiting for file selection...",
-                        ))
+                            "Waiting for file selection…",
+                        )))
                         .into_any_element(),
                 );
             }
-            ImportState::Scanning { path } => {
+            ImportState::Scanning { paths } => {
                 children.push(
-                    div()
-                        .text_color(t.text_muted)
-                        .truncate()
-                        .child(selectable_text(
-                            "import-scanning",
-                            format!("Scanning {}...", path.display()),
-                        ))
+                    import_dropzone_box("import-scanning-zone", t.border)
+                        .gap_2()
+                        .child(
+                            div()
+                                .max_w_full()
+                                .text_color(t.text_muted)
+                                .truncate()
+                                .child(selectable_text(
+                                    "import-scanning",
+                                    format!("Scanning {}…", import_paths_label(paths)),
+                                )),
+                        )
                         .into_any_element(),
                 );
             }
             ImportState::Preview {
-                path,
+                paths,
                 audio_files,
                 playlists,
                 tag_images,
@@ -464,8 +598,8 @@ impl TapeRoot {
                 unsupported,
             } => {
                 let audio_files = *audio_files;
-                let path_display = path.display().to_string();
-                let import_path = path.clone();
+                let path_display = import_paths_label(paths);
+                let import_paths = paths.clone();
 
                 children.push(
                     v_flex()
@@ -494,6 +628,11 @@ impl TapeRoot {
                                 }
                             ),
                         )))
+                        .child(
+                            div().text_xs().text_color(t.text_faint).child(
+                                "You can also drop more files here to replace this selection.",
+                            ),
+                        )
                         .into_any_element(),
                 );
                 children.extend(unsupported_notice(unsupported));
@@ -516,10 +655,10 @@ impl TapeRoot {
                         "Import",
                         Some(Box::new(cx.listener(move |this, _, _, cx| {
                             this.import_state = ImportState::Importing {
-                                path: import_path.clone(),
+                                paths: import_paths.clone(),
                             };
-                            this.dispatch(AppCommand::Imports(ImportCommand::ImportPath(
-                                import_path.clone(),
+                            this.dispatch(AppCommand::Imports(ImportCommand::ImportPaths(
+                                import_paths.clone(),
                             )));
                             cx.notify();
                         }))),
@@ -541,14 +680,9 @@ impl TapeRoot {
                     buttons.push(cancel());
                 }
             }
-            ImportState::Importing { path } => {
+            ImportState::Importing { paths } => {
                 let progress = self.status_view.import.as_ref();
-                let running = progress.is_none_or(|progress| {
-                    matches!(
-                        progress.phase,
-                        ImportProgressPhase::Listing | ImportProgressPhase::Importing
-                    )
-                });
+                let running = self.is_import_running();
                 let problems: Vec<String> = progress
                     .map(|progress| {
                         progress
@@ -570,7 +704,7 @@ impl TapeRoot {
                         .truncate()
                         .child(selectable_text(
                             "import-from",
-                            format!("Importing from {}", path.display()),
+                            format!("Importing from {}", import_paths_label(paths)),
                         ))
                         .into_any_element(),
                 );
@@ -614,12 +748,28 @@ impl TapeRoot {
     }
 }
 
+/// Shared frame for the Import music modal's drop / picker / scanning box.
+fn import_dropzone_box(id: &'static str, border: gpui::Rgba) -> gpui::Stateful<gpui::Div> {
+    v_flex()
+        .id(id)
+        .w_full()
+        .h(px(210.))
+        .px(px(24.))
+        .py(px(20.))
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .bg(theme().bg_panel)
+        .border_1()
+        .border_color(border)
+}
+
 /// The preview of an import from what its scan found; a scan that failed
 /// is one problem.
-fn preview(path: PathBuf, plan: Result<ImportPlan, ImportError>) -> ImportState {
+fn preview(paths: Vec<PathBuf>, plan: Result<ImportPlan, ImportError>) -> ImportState {
     let Ok(plan) = plan else {
         return ImportState::Preview {
-            path,
+            paths,
             audio_files: 0,
             playlists: 0,
             tag_images: 0,
@@ -636,7 +786,7 @@ fn preview(path: PathBuf, plan: Result<ImportPlan, ImportError>) -> ImportState 
     }
     unsupported.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     ImportState::Preview {
-        path,
+        paths,
         audio_files: plan.sources.len(),
         playlists: plan.playlists.len(),
         tag_images: plan.tag_image_count(),

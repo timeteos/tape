@@ -5,8 +5,8 @@ use gpui::{
     App, Context, Entity, MouseDownEvent, Pixels, Point, SharedString, Window, div, px, rems,
 };
 use tape_app::{
-    AppCommand, CollectionFiles, DownloadPlan, DownloadScope, FileStatus, Page, PlaybackCommand,
-    QueueSource, RemovalPlan, TagViewModel, TrackRowViewModel,
+    AppCommand, CollectionFiles, DownloadPlan, DownloadScope, ExportScope, FileStatus, Page,
+    PlaybackCommand, QueueSource, RemovalPlan, TagViewModel, TrackRowViewModel,
 };
 use tape_core::{ArtistId, TagId, TrackId};
 
@@ -35,6 +35,8 @@ pub(crate) enum MenuAction {
         scope: DownloadScope,
         name: String,
     },
+    /// Export tagged copies (and playlist/image for tags) to a chosen folder.
+    Export(ExportScope),
     Edit(Vec<TrackId>),
     /// Edit the tracks of these albums or artists.
     EditCollections(Collections),
@@ -198,11 +200,24 @@ fn removal_entry(plan: Option<&RemovalPlan>) -> (String, bool) {
 /// The entries of a menu for tracks: of one track, or of a selection.
 /// `can_queue`: the tracklist is not empty.
 /// `has_queue`: the manual Queue has at least one upcoming entry.
-fn track_entries(menu: &TrackContextMenuContext, can_queue: bool, has_queue: bool) -> Vec<Entry> {
+fn track_entries(
+    menu: &TrackContextMenuContext,
+    can_queue: bool,
+    has_queue: bool,
+    can_export: bool,
+) -> Vec<Entry> {
     let name = tracks_name(&menu.tracks, &menu.track_title);
     let scope = tracks_scope(&menu.tracks);
     let (download_label, can_download) = download_entry(menu.download.as_ref());
     let (removal_label, can_remove) = removal_entry(menu.removal.as_ref());
+    let can_export_tracks = can_export
+        && if menu.tracks.len() > 1 {
+            menu.removal
+                .as_ref()
+                .is_some_and(|plan| plan.local_tracks > 0)
+        } else {
+            menu.playable
+        };
     let files = [
         Entry::item(
             download_label,
@@ -216,6 +231,11 @@ fn track_entries(menu: &TrackContextMenuContext, can_queue: bool, has_queue: boo
                 scope: scope.clone(),
                 name: name.clone(),
             },
+        ),
+        Entry::item(
+            "Export…",
+            can_export_tracks,
+            MenuAction::Export(ExportScope::Tracks(menu.tracks.clone())),
         ),
         Entry::Separator,
     ];
@@ -357,6 +377,7 @@ fn collection_entries(
     menu: &CollectionContextMenu,
     can_queue: bool,
     has_queue: bool,
+    can_export: bool,
 ) -> Vec<Entry> {
     let collections = &menu.collections;
     let scope = collections.scope();
@@ -407,6 +428,11 @@ fn collection_entries(
         menu.name.clone(),
         "Download",
     ));
+    entries.push(Entry::item(
+        "Export…",
+        can_export && files.is_none_or(|files| files.local > 0),
+        MenuAction::Export(collections.export_scope()),
+    ));
     entries.extend([
         Entry::Separator,
         Entry::item(
@@ -421,7 +447,12 @@ fn collection_entries(
     entries
 }
 
-fn tag_entries(menu: &TagContextMenu, can_queue: bool, has_queue: bool) -> Vec<Entry> {
+fn tag_entries(
+    menu: &TagContextMenu,
+    can_queue: bool,
+    has_queue: bool,
+    can_export: bool,
+) -> Vec<Entry> {
     let tag = &menu.tag;
     let name = format!("\"{}\"", tag.name);
     let mut entries = collection_queue_entries(
@@ -436,6 +467,11 @@ fn tag_entries(menu: &TagContextMenu, can_queue: bool, has_queue: bool) -> Vec<E
         DownloadScope::Tags(vec![tag.id.clone()]),
         name.clone(),
         "Download tag",
+    ));
+    entries.push(Entry::item(
+        "Export tag…",
+        can_export && (tag.files.local > 0 || tag.has_image),
+        MenuAction::Export(ExportScope::Tag(tag.id.clone())),
     ));
     entries.extend([
         Entry::Separator,
@@ -708,6 +744,7 @@ impl TapeRoot {
             }
             MenuAction::Download(scope) => self.request_download(scope, window, cx),
             MenuAction::Remove { scope, name } => self.open_removal_modal(scope, name, window, cx),
+            MenuAction::Export(scope) => self.export_scope(scope, cx),
             MenuAction::Edit(tracks) => {
                 self.open_metadata_editor(tracks, EditorOrigin::Library, window, cx);
             }
@@ -743,6 +780,7 @@ impl TapeRoot {
             menu,
             self.tracklist_view.total_count > 0,
             self.tracklist_view.queue_len > 0,
+            self.status_view.can_import,
         );
         self.render_menu("tag-context-menu", menu.position, entries, cx)
     }
@@ -756,6 +794,7 @@ impl TapeRoot {
             menu,
             self.tracklist_view.total_count > 0,
             self.tracklist_view.queue_len > 0,
+            self.status_view.can_import,
         );
         self.render_menu("collection-context-menu", menu.position, entries, cx)
     }
@@ -769,6 +808,7 @@ impl TapeRoot {
             menu,
             self.tracklist_view.total_count > 0,
             self.tracklist_view.queue_len > 0,
+            self.status_view.can_import,
         );
         self.render_menu("track-context-menu", menu.position, entries, cx)
     }

@@ -130,6 +130,21 @@ pub struct ExportTags {
     pub cover: Option<PathBuf>,
 }
 
+/// How exported tracks and playlists are organized inside the destination folder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExportLayout {
+    /// `<folder>/<Artist>/<Album>/<NN Title>.<ext>`, plus root playlists and tag images.
+    #[default]
+    Structured,
+    /// `<folder>/<NN Title>.<ext>` directly inside the destination folder.
+    Flat,
+    /// `<folder>/<Album>/<NN Title>.<ext>` (disambiguated with artist on name collision).
+    Albums,
+    /// `<folder>/<TagName>/` containing `<Artist>/<Album>/<NN Title>.<ext>`,
+    /// `<TagName>.m3u8`, and `tag_<TagName>.jpg`.
+    TagFolder,
+}
+
 /// What an export did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExportReport {
@@ -137,6 +152,11 @@ pub struct ExportReport {
     pub exported: usize,
     /// Playlists written, including tags with no locally available tracks.
     pub playlists: usize,
+    /// Tag artwork files written alongside playlists.
+    pub tag_images: usize,
+    /// Top-level files or folders created inside the destination folder, paired
+    /// with whether each path is a directory.
+    pub items: Vec<(PathBuf, bool)>,
     /// "Artist – Title" of the tracks whose file is not on this device.
     pub missing: Vec<String>,
     /// Tracks, playlists and tag images that could not be written, with reasons.

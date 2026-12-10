@@ -10,7 +10,7 @@ fn playlists_support_bom_crlf_headers_unicode_and_local_paths() {
     fs::write(&playlist, "\u{feff}#EXTM3U\r\n#PLAYLIST:été #1\r\n#EXTINF:1,Title\r\n./#été.mp3\r\nsecond.flac\r\n./#été.mp3\r\nhttps://example.org/audio.mp3\r\nmissing.mp3\r\ncycle.m3u\r\n").unwrap();
     let parsed = read_playlist(&playlist).unwrap();
     assert_eq!(parsed.name, "été #1");
-    let plan = scan(&playlist).unwrap();
+    let plan = scan(&[playlist]).unwrap();
     assert_eq!(plan.sources.len(), 2);
     assert_eq!(plan.playlists.len(), 1);
     assert_eq!(
@@ -40,7 +40,7 @@ fn empty_names_fall_back_to_filename_and_bad_playlists_do_not_hide_audio() {
     fs::write(dir.path().join("Empty.m3u"), "#EXTM3U\n").unwrap();
     fs::write(dir.path().join("bad.m3u8"), [0xff, 0xfe]).unwrap();
     fs::write(dir.path().join("sound.mp3"), b"audio").unwrap();
-    let plan = scan(dir.path()).unwrap();
+    let plan = scan(&[dir.path().to_path_buf()]).unwrap();
     assert_eq!(plan.sources.len(), 1);
     assert_eq!(plan.playlists.len(), 1);
     assert_eq!(plan.playlists[0].name, "Empty");
@@ -76,9 +76,9 @@ fn standalone_playlist_adds_only_referenced_audio_with_the_parent_cover() {
     fs::write(dir.path().join("cover.jpg"), b"image").unwrap();
     let playlist = dir.path().join("Two.m3u8");
     fs::write(&playlist, "one.mp3\ntwo.mp3\n").unwrap();
-    let plan = scan(&playlist).unwrap();
+    let plan = scan(&[playlist]).unwrap();
     assert_eq!(plan.sources.len(), 2);
-    let cover = dir.path().join("cover.jpg");
+    let cover = dir.path().join("cover.jpg").canonicalize().unwrap();
     assert!(
         plan.sources
             .iter()
@@ -102,7 +102,7 @@ fn a_playlist_entry_of_an_unsupported_format_is_told_once_with_the_others() {
     )
     .unwrap();
     // The folder, whose listing finds two.opus too.
-    let plan = scan(dir.path()).unwrap();
+    let plan = scan(&[dir.path().to_path_buf()]).unwrap();
     let two = dir.path().join("two.opus").canonicalize().unwrap();
     assert_eq!(plan.unsupported, [(two.clone(), "Opus")]);
     assert_eq!(plan.playlists[0].tracks.len(), 1);
@@ -110,6 +110,6 @@ fn a_playlist_entry_of_an_unsupported_format_is_told_once_with_the_others() {
     assert_eq!(plan.problems.len(), 1);
     assert!(plan.problems[0].1.starts_with("missing.wma"));
     // The playlist alone: its entry is found through it.
-    let plan = scan(&dir.path().join("List.m3u8")).unwrap();
+    let plan = scan(&[dir.path().join("List.m3u8")]).unwrap();
     assert_eq!(plan.unsupported, [(two, "Opus")]);
 }

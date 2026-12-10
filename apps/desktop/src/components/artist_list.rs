@@ -255,6 +255,17 @@ impl TapeRoot {
                             .on_drag(dragged, |dragged, _, _, cx| {
                                 DragPreview::new(&dragged.label, cx)
                             })
+                            .external_drag_payload({
+                                let entity = entity.clone();
+                                move |dragged: &DraggedCollections, _, cx| {
+                                    let page = dragged.page.clone();
+                                    entity.update(cx, |root, cx| {
+                                        let scope =
+                                            root.selection.collections_with(&page).export_scope();
+                                        root.stage_external_drag(scope, cx)
+                                    })
+                                }
+                            })
                             .on_click({
                                 let entity = entity.clone();
                                 let name = artist.name.clone();

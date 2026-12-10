@@ -180,10 +180,25 @@ pub enum CatalogCommand {
 
 #[derive(Debug)]
 pub enum ImportCommand {
-    /// Import a folder or a file, after the imports already asked for.
-    ImportPath(PathBuf),
+    /// Import one or more folders or files, after the imports already asked for.
+    ImportPaths(Vec<PathBuf>),
     /// Stop the import running and drop those waiting.
     CancelImports,
+}
+
+/// What to export from the open library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportScope {
+    /// The whole library: all tracks and every tag playlist + image.
+    Library,
+    /// Specific tracks (exported flat as audio files).
+    Tracks(Vec<TrackId>),
+    /// Specific albums (each in its own album folder).
+    Albums(Vec<AlbumId>),
+    /// Specific artists (artist/album folders).
+    Artists(Vec<ArtistId>),
+    /// A single tag: its tracks, `.m3u8` playlist, and tag image in one folder.
+    Tag(TagId),
 }
 
 /// How to traverse the current view's complete, ordered list of local tracks.

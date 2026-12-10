@@ -101,6 +101,7 @@ pub(crate) fn grid_album_card(
         false,
         root.clone(),
     );
+    let external_root = root.clone();
     let root = root.clone();
     let title = album.title.clone();
     div()
@@ -112,6 +113,13 @@ pub(crate) fn grid_album_card(
         .on_mouse_down(gpui::MouseButton::Right, open_menu)
         .on_drag(dragged, |dragged, _, _, cx| {
             DragPreview::new(&dragged.label, cx)
+        })
+        .external_drag_payload(move |dragged: &DraggedCollections, _, cx| {
+            let page = dragged.page.clone();
+            external_root.update(cx, |root, cx| {
+                let scope = root.selection.collections_with(&page).export_scope();
+                root.stage_external_drag(scope, cx)
+            })
         })
         .on_click(move |event, _, cx| {
             root.update(cx, |this, cx| {

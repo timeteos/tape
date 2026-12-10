@@ -2,11 +2,11 @@
 //! desktop app gives one, built on `tape-import-export`; mobile gives none, and
 //! the app then cannot import.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use tape_core::import::{
-    ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags, ExportTrack,
-    ImportError, ImportPlan, Playlist, Prepared, PreparedFile, Source,
+    ExportLayout, ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags,
+    ExportTrack, ImportError, ImportPlan, Playlist, Prepared, PreparedFile, Source,
 };
 
 /// Turns a user's file into a normalized copy and the fields of its track.
@@ -15,8 +15,8 @@ pub use tape_core::import::{
 /// Both calls are slow (disk, CPU) and blocking: the app makes them on
 /// threads of its own, one file per `prepare`.
 pub trait Importer: Send + Sync {
-    /// Find audio and local playlists.
-    fn scan(&self, root: &Path) -> Result<ImportPlan, ImportError>;
+    /// Find audio and local playlists across one or more paths.
+    fn scan(&self, roots: &[PathBuf]) -> Result<ImportPlan, ImportError>;
 
     /// Read technical audio properties. Called on a blocking worker.
     fn audio_properties(&self, _path: &Path) -> Option<tape_core::import::AudioProperties> {
@@ -29,6 +29,7 @@ pub trait Importer: Send + Sync {
         folder: &Path,
         tracks: Vec<ExportTrack>,
         playlists: Vec<ExportPlaylist>,
+        layout: ExportLayout,
         progress: &dyn Fn(ExportProgress),
     ) -> Result<ExportReport, ImportError>;
 

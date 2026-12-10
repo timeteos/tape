@@ -300,6 +300,7 @@ pub(crate) async fn plan_removal(
         .await?;
     Ok(RemovalPlan {
         scope_tracks: counts.scope_tracks,
+        local_tracks: counts.local_tracks,
         tracks: counts.tracks,
         bytes: counts.bytes,
         last_copies: counts.last_copies,

@@ -111,9 +111,9 @@ fn host(dir: &Path, music: &Path) -> Result<(), String> {
     )?;
     let view = app_view(&app)?;
     view.commands
-        .dispatch(AppCommand::Imports(ImportCommand::ImportPath(
+        .dispatch(AppCommand::Imports(ImportCommand::ImportPaths(vec![
             music.canonicalize().map_err(|e| e.to_string())?,
-        )))
+        ])))
         .map_err(|error| error.to_string())?;
     let tracks = wait_stable_tracks(&view.views.catalog.updates, "the import")?;
     println!("[probe] imported {tracks} tracks");

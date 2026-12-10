@@ -181,6 +181,7 @@ pub(crate) fn album_card(
         false,
         root.clone(),
     );
+    let external_root = root.clone();
     let root = root.clone();
     let title = album.title.clone();
     picture_card(id, in_panel)
@@ -198,6 +199,10 @@ pub(crate) fn album_card(
         .on_mouse_down(gpui::MouseButton::Right, open_menu)
         .on_drag(dragged, |dragged, _, _, cx| {
             DragPreview::new(&dragged.label, cx)
+        })
+        .external_drag_payload(move |dragged: &DraggedCollections, _, cx| {
+            let scope = crate::root::Collections::of(&dragged.page).export_scope();
+            external_root.update(cx, |root, cx| root.stage_external_drag(scope, cx))
         })
         .on_click(move |_, _, cx| {
             root.update(cx, |this, cx| {
