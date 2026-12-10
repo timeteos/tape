@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 
 use gpui::{Context, Modifiers};
 use tape_app::{
-    AppCommand, CatalogViewModel, DownloadScope, Page, PlaybackCommand, QueueSource, TagCommand,
+    AppCommand, CatalogViewModel, DownloadScope, ExportScope, Page, PlaybackCommand, QueueSource,
+    TagCommand,
 };
 use tape_core::{AlbumId, ArtistId, TagId, TrackId};
 
@@ -233,6 +234,13 @@ impl Collections {
         match self {
             Self::Albums(ids) => DownloadScope::Albums(ids.clone()),
             Self::Artists(ids) => DownloadScope::Artists(ids.clone()),
+        }
+    }
+
+    pub(crate) fn export_scope(&self) -> ExportScope {
+        match self {
+            Self::Albums(ids) => ExportScope::Albums(ids.clone()),
+            Self::Artists(ids) => ExportScope::Artists(ids.clone()),
         }
     }
 

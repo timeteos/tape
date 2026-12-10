@@ -37,16 +37,16 @@ mod version;
 mod view_models;
 
 pub use commands::{
-    AppCommand, ArtistImageSlot, CatalogCommand, DeviceCommand, DownloadScope, FileCommand,
-    GroupBy, ImportCommand, NewTagContent, NotificationCommand, OnboardingCommand, Order, Page,
-    PlaybackCommand, QueueSource, RequestType, TagCommand, TagSelection,
+    AppCommand, ArtistImageSlot, CatalogCommand, DeviceCommand, DownloadScope, ExportScope,
+    FileCommand, GroupBy, ImportCommand, NewTagContent, NotificationCommand, OnboardingCommand,
+    Order, Page, PlaybackCommand, QueueSource, RequestType, TagCommand, TagSelection,
 };
 pub use devices::replication::CatalogLog;
 pub use error::{AppError, AppResult, ErrorNotice};
 pub use files::availability::{CollectionAvailability, CollectionState};
 pub use files::importer::{
-    ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags, ExportTrack,
-    ImportError, ImportPlan, Importer, Playlist, Prepared, PreparedFile, Source,
+    ExportLayout, ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags,
+    ExportTrack, ImportError, ImportPlan, Importer, Playlist, Prepared, PreparedFile, Source,
 };
 pub use navigation::{Entry, EntryId, Navigation, Route, StackId};
 pub use runtime::{CommandSender, CommandView, ViewNode};

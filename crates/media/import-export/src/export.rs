@@ -2,7 +2,7 @@
 //! into artist/album folders, plus relative M3U8 tag playlists. Stored files are
 //! only read, and existing files are never replaced.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -19,7 +19,8 @@ use lofty::probe::Probe;
 use lofty::tag::{ItemKey, ItemValue, Tag, TagItem, TagType};
 use tape_core::TrackId;
 use tape_core::import::{
-    ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags, ExportTrack, ImportError,
+    ExportLayout, ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags,
+    ExportTrack, ImportError,
 };
 use tape_core::lyrics::LyricTimeUnit;
 
@@ -173,17 +174,49 @@ fn failed(path: &Path, error: impl std::fmt::Display) -> ImportError {
     ImportError::Failed(format!("{}: {error}", path.display()))
 }
 
-/// Writes a library snapshot into artist/album folders and ordered M3U8 playlists.
+/// Writes exported tracks and playlists into `folder` using `layout`.
 /// Missing audio is reported; existing files and symlinked directories are never used.
 pub fn export(
     folder: &Path,
     tracks: Vec<ExportTrack>,
     playlists: Vec<ExportPlaylist>,
+    layout: ExportLayout,
     progress: &dyn Fn(ExportProgress),
 ) -> Result<ExportReport, ImportError> {
     if !folder.is_dir() {
         return Err(failed(folder, "not a folder"));
     }
+    if layout == ExportLayout::TagFolder {
+        let name = playlists
+            .first()
+            .map(|playlist| playlist.name.as_str())
+            .unwrap_or("Playlist");
+        let tag_dir = create_unique_dir(folder, &safe_name(name, "Playlist"))?;
+        let mut report = export(
+            &tag_dir,
+            tracks,
+            playlists,
+            ExportLayout::Structured,
+            progress,
+        )?;
+        if report.exported > 0 || report.tag_images > 0 {
+            report.items = vec![(tag_dir, true)];
+        } else {
+            // `tag_dir` was created above for this export; remove any empty
+            // playlist or partial subfolders if nothing local was exported.
+            let _ = fs::remove_dir_all(&tag_dir);
+            report.playlists = 0;
+            report.items.clear();
+        }
+        return Ok(report);
+    }
+
+    let album_dirs = if layout == ExportLayout::Albums {
+        album_folder_names(&tracks)
+    } else {
+        HashMap::new()
+    };
+
     let mut current = ExportProgress {
         phase: ExportPhase::Tracks,
         processed: 0,
@@ -191,26 +224,57 @@ pub fn export(
     };
     progress(current);
     let mut report = ExportReport::default();
+    let mut seen_items: HashSet<PathBuf> = HashSet::new();
+    let mut record_item = |path: PathBuf, is_dir: bool, report: &mut ExportReport| {
+        if seen_items.insert(path.clone()) {
+            report.items.push((path, is_dir));
+        }
+    };
     let mut copied: HashMap<TrackId, (PathBuf, ExportTags, u32)> = HashMap::new();
     for track in tracks {
         let tags = track.tags;
         if let Some(audio) = track.audio {
             let artist = tags.album_artist.as_deref().unwrap_or(&tags.artist);
-            let relative = Path::new(&safe_name(artist, "Unknown Artist")).join(safe_name(
-                tags.album.as_deref().unwrap_or(""),
-                "Unknown Album",
-            ));
-            let dir = folder.join(&relative);
-            let result = create_export_dirs(folder, &relative)
-                .map_err(|error| failed(&dir, error))
-                .and_then(|()| export_track(&audio, &dir, &file_stem(&tags), &tags));
+            let relative = match layout {
+                ExportLayout::Structured => Path::new(&safe_name(artist, "Unknown Artist")).join(
+                    safe_name(tags.album.as_deref().unwrap_or(""), "Unknown Album"),
+                ),
+                ExportLayout::Flat => PathBuf::new(),
+                ExportLayout::Albums => {
+                    let key = (artist.to_owned(), tags.album.clone().unwrap_or_default());
+                    let dir_name = album_dirs
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_else(|| safe_name(&key.1, "Unknown Album"));
+                    PathBuf::from(dir_name)
+                }
+                ExportLayout::TagFolder => unreachable!(),
+            };
+            let dir = if relative.as_os_str().is_empty() {
+                folder.to_path_buf()
+            } else {
+                folder.join(&relative)
+            };
+            let result = if relative.as_os_str().is_empty() {
+                export_track(&audio, &dir, &file_stem(&tags), &tags)
+            } else {
+                create_export_dirs(folder, &relative)
+                    .map_err(|error| failed(&dir, error))
+                    .and_then(|()| export_track(&audio, &dir, &file_stem(&tags), &tags))
+            };
             match result {
                 Ok(path) => {
                     let name = path.file_name().map(PathBuf::from).unwrap_or_default();
-                    copied.insert(
-                        track.id,
-                        (relative.join(name), tags, track.duration_seconds),
-                    );
+                    let rel_file = if relative.as_os_str().is_empty() {
+                        record_item(path.clone(), false, &mut report);
+                        name
+                    } else {
+                        if let Some(first) = relative.components().next() {
+                            record_item(folder.join(first), true, &mut report);
+                        }
+                        relative.join(name)
+                    };
+                    copied.insert(track.id, (rel_file, tags, track.duration_seconds));
                     report.exported += 1;
                 }
                 Err(error) => report.failed.push(format!("{}: {error}", label(&tags))),
@@ -233,13 +297,65 @@ pub fn export(
                 path.join("/")
             ));
         }
-        if let Err(error) = write_playlist(folder, &playlist, &entries, &mut report) {
-            report
-                .failed
-                .push(format!("Playlist {}: {error}", playlist.name));
+        match write_playlist(folder, &playlist, &entries, &mut report) {
+            Ok((playlist_path, artwork_path)) => {
+                record_item(playlist_path, false, &mut report);
+                if let Some(artwork_path) = artwork_path {
+                    record_item(artwork_path, false, &mut report);
+                }
+            }
+            Err(error) => {
+                report
+                    .failed
+                    .push(format!("Playlist {}: {error}", playlist.name));
+            }
         }
     }
     Ok(report)
+}
+
+/// Maps `(album_artist, album)` to its folder name for [`ExportLayout::Albums`],
+/// prefixing the artist when two distinct artists share the same album name.
+fn album_folder_names(tracks: &[ExportTrack]) -> HashMap<(String, String), String> {
+    let mut by_album: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut keys: Vec<(String, String)> = Vec::new();
+    for track in tracks {
+        let artist = track
+            .tags
+            .album_artist
+            .as_deref()
+            .unwrap_or(&track.tags.artist)
+            .to_owned();
+        let album = track.tags.album.clone().unwrap_or_default();
+        let folder = safe_name(&album, "Unknown Album");
+        by_album.entry(folder).or_default().insert(artist.clone());
+        keys.push((artist, album));
+    }
+    let mut names = HashMap::new();
+    for (artist, album) in keys {
+        let base = safe_name(&album, "Unknown Album");
+        let collides = by_album.get(&base).is_some_and(|artists| artists.len() > 1);
+        let name = if collides {
+            safe_name(&format!("{artist} – {base}"), &base)
+        } else {
+            base
+        };
+        names.insert((artist, album), name);
+    }
+    names
+}
+
+/// Creates a brand-new real directory `parent/stem` (or `stem (2)`, `(3)`...).
+fn create_unique_dir(parent: &Path, stem: &str) -> Result<PathBuf, ImportError> {
+    for n in 1.. {
+        let path = parent.join(numbered_stem(stem, n));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(failed(&path, error)),
+        }
+    }
+    unreachable!()
 }
 
 /// Create only real directories beneath the selected root. Existing symlinks
@@ -335,7 +451,7 @@ fn write_playlist(
     playlist: &ExportPlaylist,
     entries: &str,
     report: &mut ExportReport,
-) -> Result<(), ImportError> {
+) -> Result<(PathBuf, Option<PathBuf>), ImportError> {
     let stem = safe_name(&playlist.name, "Playlist");
     for n in 1.. {
         let stem = numbered_stem(&stem, n);
@@ -381,7 +497,10 @@ fn write_playlist(
             return Err(failed(&path, error));
         }
         report.playlists += 1;
-        return Ok(());
+        if artwork_written {
+            report.tag_images += 1;
+        }
+        return Ok((path, artwork_written.then_some(artwork)));
     }
     unreachable!()
 }

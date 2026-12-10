@@ -865,8 +865,8 @@ struct TestImporter {
 }
 
 impl crate::Importer for TestImporter {
-    fn scan(&self, root: &Path) -> Result<crate::ImportPlan, crate::ImportError> {
-        tape_import_export::scan(root)
+    fn scan(&self, roots: &[PathBuf]) -> Result<crate::ImportPlan, crate::ImportError> {
+        tape_import_export::scan(roots)
     }
 
     fn export(
@@ -874,9 +874,10 @@ impl crate::Importer for TestImporter {
         folder: &Path,
         tracks: Vec<crate::ExportTrack>,
         playlists: Vec<crate::ExportPlaylist>,
+        layout: crate::ExportLayout,
         progress: &dyn Fn(crate::ExportProgress),
     ) -> Result<crate::ExportReport, crate::ImportError> {
-        tape_import_export::export(folder, tracks, playlists, progress)
+        tape_import_export::export(folder, tracks, playlists, layout, progress)
     }
 
     fn prepare(
@@ -1178,7 +1179,7 @@ fn import(
 ) -> crate::ImportProgressViewModel {
     view.commands
         .dispatch(crate::AppCommand::Imports(
-            crate::ImportCommand::ImportPath(folder.to_owned()),
+            crate::ImportCommand::ImportPaths(vec![folder.to_owned()]),
         ))
         .unwrap();
     wait_for(view.views.status.updates.clone(), |status| {
@@ -2278,7 +2279,9 @@ fn real_file(app: &TapeApp, bytes: &[u8], cover: bool) -> tape_core::ops::BlobId
         path,
         status: present(),
         size: bytes.len() as u64,
-        image: cover.then(|| crate::store::library::image_size(bytes)).flatten(),
+        image: cover
+            .then(|| crate::store::library::image_size(bytes))
+            .flatten(),
     };
     app.inner
         .runtime
@@ -2640,7 +2643,7 @@ fn a_device_without_an_importer_cannot_import() {
 
     view.commands
         .dispatch(crate::AppCommand::Imports(
-            crate::ImportCommand::ImportPath(music),
+            crate::ImportCommand::ImportPaths(vec![music]),
         ))
         .unwrap();
 
@@ -6262,6 +6265,7 @@ fn deleting_an_albums_files_keeps_the_others_and_plans_say_so_first() {
         plan,
         crate::RemovalPlan {
             scope_tracks: 2,
+            local_tracks: 2,
             tracks: 2,
             bytes: 20,
             last_copies: 2,
@@ -8365,7 +8369,7 @@ fn exported_playlists_round_trip_tag_images_order_empty_tags_and_cached_sources(
     );
     std::fs::write(&reordered_path, text).unwrap();
     import(&target_view, &reordered_path, |progress| {
-        progress.path == reordered_path && progress.already_there == 3
+        progress.paths.first().is_some_and(|p| p == &reordered_path) && progress.already_there == 3
     });
     let mut reversed = ordered_blobs.clone();
     reversed.reverse();
@@ -8403,6 +8407,150 @@ fn exported_playlists_round_trip_tag_images_order_empty_tags_and_cached_sources(
     .unwrap();
     let progress = import(&standalone_view, &broken, |progress| progress.failed == 2);
     assert_eq!(progress.problems.len(), 2);
+}
+
+#[test]
+fn scoped_and_drag_export_handle_tracks_albums_tags_and_multi_path_import() {
+    use tape_core::ops::{TagField, TagValue};
+    use tape_core::{TagQuery, TrackQuery};
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = open_with_storage(&dir.path().join("source"));
+    let source_view = app_with_library(&source);
+    let folder_a = dir.path().join("batch-a");
+    let folder_b = dir.path().join("batch-b");
+    std::fs::create_dir(&folder_a).unwrap();
+    std::fs::create_dir(&folder_b).unwrap();
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/import-export/tests/fixtures");
+    std::fs::copy(fixtures.join("sine.flac"), folder_a.join("a.flac")).unwrap();
+    std::fs::copy(fixtures.join("sine.mp3"), folder_b.join("b.mp3")).unwrap();
+
+    // Multi-path import ingests separate files/folders in one batch.
+    source_view
+        .commands
+        .dispatch(crate::AppCommand::Imports(
+            crate::ImportCommand::ImportPaths(vec![folder_a.join("a.flac"), folder_b]),
+        ))
+        .unwrap();
+    wait_for(source_view.views.status.updates.clone(), |status| {
+        status.import.as_ref().is_some_and(|import| {
+            import.phase == crate::ImportProgressPhase::Finished && import.imported == 2
+        })
+    });
+
+    let artwork = dir.path().join("tag-art.png");
+    image::RgbImage::new(6, 6).save(&artwork).unwrap();
+    let (art_blob, art_size) = source
+        .inner
+        .runtime
+        .block_on(source.prepare_image(artwork))
+        .unwrap();
+
+    let (track_ids, album_id, tag_id) = source.inner.runtime.block_on(async {
+        let catalog = library_catalog(&source);
+        let tracks = catalog.tracks(TrackQuery::new()).await.unwrap();
+        let ids: Vec<_> = tracks.iter().map(|t| t.id.clone()).collect();
+        for track in &tracks {
+            catalog
+                .set_track_field(&track.id, crate::TrackValue::Album("Sun".into()))
+                .await
+                .unwrap();
+            catalog
+                .set_track_field(&track.id, crate::TrackValue::Artist("Sol".into()))
+                .await
+                .unwrap();
+        }
+        let tracks = catalog.tracks(TrackQuery::new()).await.unwrap();
+        let album_id = tracks[0].album_id.clone();
+        let tag_id = catalog.create_tag("Summer").await.unwrap();
+        catalog.add_tag_to_tracks(&tag_id, &ids).await.unwrap();
+        catalog
+            .edit_tag_field(
+                &tag_id,
+                TagField::Image,
+                Some(TagValue::Image {
+                    blob: art_blob,
+                    size: art_size,
+                }),
+            )
+            .await
+            .unwrap();
+        (ids, album_id, tag_id)
+    });
+
+    // Drag export of tracks produces flat audio files in the managed scratch dir.
+    let track_drag = source
+        .inner
+        .runtime
+        .block_on(source.export_for_drag(crate::ExportScope::Tracks(track_ids.clone())))
+        .unwrap();
+    assert_eq!(track_drag.exported, 2);
+    assert_eq!(track_drag.items.len(), 2);
+    assert!(
+        track_drag
+            .items
+            .iter()
+            .all(|(p, is_dir)| !*is_dir && p.is_file())
+    );
+    let first_drag_dir = track_drag.items[0].0.parent().unwrap().to_path_buf();
+
+    // Drag export of an album produces a single album folder.
+    let album_drag = source
+        .inner
+        .runtime
+        .block_on(source.export_for_drag(crate::ExportScope::Albums(vec![album_id])))
+        .unwrap();
+    assert_eq!(album_drag.exported, 2);
+    assert_eq!(album_drag.items.len(), 1);
+    assert!(album_drag.items[0].1 && album_drag.items[0].0.is_dir());
+
+    // Drag export of a tag produces a folder with tracks, m3u8, and tag image,
+    // and prunes the first drag run while keeping the previous run alive.
+    let tag_drag = source
+        .inner
+        .runtime
+        .block_on(source.export_for_drag(crate::ExportScope::Tag(tag_id.clone())))
+        .unwrap();
+    assert!(!first_drag_dir.exists(), "older drag staging folder should be pruned");
+    assert_eq!(
+        (tag_drag.exported, tag_drag.playlists, tag_drag.tag_images),
+        (2, 1, 1)
+    );
+    assert_eq!(tag_drag.items.len(), 1);
+    let (tag_folder, is_dir) = &tag_drag.items[0];
+    assert!(*is_dir);
+    assert!(tag_folder.join("Summer.m3u8").is_file());
+    assert!(tag_folder.join("tag_Summer.jpg").is_file());
+
+    // Scoped right-click export of a tag writes the same self-contained folder.
+    let dest = dir.path().join("chosen-dest");
+    std::fs::create_dir(&dest).unwrap();
+    let scoped = source
+        .inner
+        .runtime
+        .block_on(source.export_scope(crate::ExportScope::Tag(tag_id), dest.clone(), |_| {}))
+        .unwrap();
+    assert_eq!(
+        (scoped.exported, scoped.playlists, scoped.tag_images),
+        (2, 1, 1)
+    );
+    assert!(dest.join("Summer/Summer.m3u8").is_file());
+    assert!(dest.join("Summer/tag_Summer.jpg").is_file());
+
+    // Re-importing the dragged tag folder restores tracks, tag, and tag image.
+    let target = open_with_storage(&dir.path().join("target"));
+    let target_view = app_with_library(&target);
+    import(&target_view, tag_folder, |progress| {
+        progress.imported == 2 && progress.tag_images_imported == 1 && progress.failed == 0
+    });
+    target.inner.runtime.block_on(async {
+        let catalog = library_catalog(&target);
+        let tags = catalog.tags(TagQuery::new()).await.unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].display_name, "Summer");
+        assert!(tags[0].image.is_some());
+    });
 }
 
 // Automatic downloads (ADR 0005).

@@ -12,7 +12,7 @@ use gpui::{
     AnyTooltip, App, Bounds, DispatchPhase, Entity, EntityId, Hitbox, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Task, Window, px,
 };
-use tape_app::{AppCommand, FileStatus as TrackFile, TagCommand};
+use tape_app::{AppCommand, ExportScope, FileStatus as TrackFile, TagCommand};
 use tape_core::{Placement, TrackId};
 
 use super::{RowHit, TrackListFrame};
@@ -161,6 +161,7 @@ impl TrackListFrame {
     ) -> UniformList {
         let frame = self.clone();
         let drag_root = root.clone();
+        let external_root = root.clone();
         let input = self.input.clone();
         let drop_root = root.clone();
         let list = list
@@ -173,6 +174,12 @@ impl TrackListFrame {
                         .read(cx)
                         .dragged_tracks(press.index, &press.id, &press.title, false);
                 dragged.start_at(drag, press.offset, cx)
+            })
+            .external_drag_payload(move |dragged: &DraggedTracks, _, cx| {
+                let tracks = dragged.get()?.tracks.clone();
+                external_root.update(cx, |root, cx| {
+                    root.stage_external_drag(ExportScope::Tracks(tracks), cx)
+                })
             })
             .on_frame_paint(move |hitbox, window, cx| {
                 frame.paint_input(hitbox, root, window, cx);

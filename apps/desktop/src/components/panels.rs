@@ -189,6 +189,8 @@ impl TapeRoot {
                                         let tag_id = tag.id.clone();
                                         let point_tag_id = tag.id.clone();
                                         let drop_tag_id = tag.id.clone();
+                                        let drag_tag_id = tag.id.clone();
+                                        let drag_tag_name = tag.name.clone();
                                         let is_selected =
                                             selected.is_some_and(|ids| ids.contains(&tag.id));
                                         let open_menu = Self::tag_context_menu_opener(&tag, cx);
@@ -211,6 +213,14 @@ impl TapeRoot {
                                             cx.notify();
                                         }))
                                         .on_mouse_down(gpui::MouseButton::Right, open_menu)
+                                        .map(|row| {
+                                            drag::tag_drag_source(
+                                                row,
+                                                drag_tag_id,
+                                                drag_tag_name.into(),
+                                                cx,
+                                            )
+                                        })
                                         .map(|row| drag::tag_drop_target(row, drop_tag_id, cx))
                                         .child(div().flex_1().min_w_0().truncate().child(tag.name))
                                         .when(files.downloading > 0 || files.pending > 0, |row| {

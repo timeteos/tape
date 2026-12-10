@@ -40,7 +40,7 @@ fn track_menu(ids: &[&str], playable: bool) -> TrackContextMenuContext {
 
 #[test]
 fn the_menu_of_one_track_ends_with_the_deletion() {
-    let entries = track_entries(&track_menu(&["a"], true), true, true);
+    let entries = track_entries(&track_menu(&["a"], true), true, true, true);
     assert_eq!(
         lines(&entries),
         [
@@ -52,6 +52,7 @@ fn the_menu_of_one_track_ends_with_the_deletion() {
             "-",
             "~Download",
             "~Remove from this device",
+            "Export…",
             "-",
             "Delete from library…",
         ]
@@ -69,21 +70,21 @@ fn the_menu_of_one_track_ends_with_the_deletion() {
     );
     // Without a queue, "Add to queue" is omitted.
     assert_eq!(
-        lines(&track_entries(&track_menu(&["a"], true), true, false))[..2],
+        lines(&track_entries(&track_menu(&["a"], true), true, false, true))[..2],
         ["Play next", "-"]
     );
-    // A remote track cannot be queued.
-    assert_eq!(
-        lines(&track_entries(&track_menu(&["a"], false), true, true))[..3],
-        ["~Play next", "~Add to queue", "-"]
-    );
+    // A remote track cannot be queued or exported.
+    let remote = lines(&track_entries(&track_menu(&["a"], false), true, true, true));
+    assert_eq!(remote[..3], ["~Play next", "~Add to queue", "-"]);
+    assert!(remote.contains(&"~Export…".to_owned()));
 }
 
 #[test]
 fn the_menu_of_a_selection_adds_to_a_tag_and_deletes_them_all() {
-    let entries = track_entries(&track_menu(&["a", "b", "c"], true), true, false);
+    let mut menu = track_menu(&["a", "b", "c"], true);
+    let pending = track_entries(&menu, true, false, true);
     assert_eq!(
-        lines(&entries),
+        lines(&pending),
         [
             "~3 tracks selected",
             "Add to tag…",
@@ -91,10 +92,18 @@ fn the_menu_of_a_selection_adds_to_a_tag_and_deletes_them_all() {
             "-",
             "~Download",
             "~Remove from this device",
+            "~Export…",
             "-",
             "Delete from library…",
         ]
     );
+    menu.removal = Some(RemovalPlan {
+        scope_tracks: 3,
+        local_tracks: 2,
+        ..RemovalPlan::default()
+    });
+    let entries = track_entries(&menu, true, false, true);
+    assert!(lines(&entries).contains(&"Export…".to_owned()));
     let Some(Entry::Item { action, .. }) = entries.last() else {
         panic!("no last item");
     };
@@ -129,7 +138,7 @@ fn the_menu_of_an_album_queues_tags_edits_downloads_and_deletes() {
         position: point(px(0.), px(0.)),
     };
     assert_eq!(
-        lines(&collection_entries(&menu, true, true)),
+        lines(&collection_entries(&menu, true, true, true)),
         [
             "Play next",
             "Add to queue",
@@ -139,17 +148,18 @@ fn the_menu_of_an_album_queues_tags_edits_downloads_and_deletes() {
             "-",
             "Download",
             "Remove from this device",
+            "Export…",
             "-",
             "Delete from library…",
         ]
     );
-    // With no local tracks or queue, Play next is disabled.
+    // With no local tracks or queue, Play next, Remove and Export are disabled.
     let empty = CollectionContextMenu {
         files: Some(files(10, 0)),
         ..menu.clone()
     };
     assert_eq!(
-        lines(&collection_entries(&empty, false, false))[..7],
+        lines(&collection_entries(&empty, false, false, true))[..8],
         [
             "~Play next",
             "-",
@@ -157,7 +167,8 @@ fn the_menu_of_an_album_queues_tags_edits_downloads_and_deletes() {
             "Edit metadata…",
             "-",
             "Download",
-            "~Remove from this device"
+            "~Remove from this device",
+            "~Export…",
         ]
     );
 }
@@ -172,7 +183,7 @@ fn the_menu_of_selected_artists_acts_on_them_all() {
         files: None,
         position: point(px(0.), px(0.)),
     };
-    let entries = collection_entries(&menu, true, false);
+    let entries = collection_entries(&menu, true, false, true);
     assert_eq!(
         lines(&entries),
         [
@@ -184,6 +195,7 @@ fn the_menu_of_selected_artists_acts_on_them_all() {
             "-",
             "Download",
             "Remove from this device",
+            "Export…",
             "-",
             "Delete from library…",
         ]
@@ -207,7 +219,7 @@ fn the_menu_of_one_artist_renames_it_unless_it_is_the_unknown_artist() {
         files: Some(files(3, 3)),
         position: point(px(0.), px(0.)),
     };
-    let entries = collection_entries(&menu("artist:Air", "Air"), true, true);
+    let entries = collection_entries(&menu("artist:Air", "Air"), true, true, true);
     assert_eq!(
         lines(&entries)[3..6],
         ["Add to tag…", "Edit metadata…", "Rename artist…"]
@@ -217,7 +229,7 @@ fn the_menu_of_one_artist_renames_it_unless_it_is_the_unknown_artist() {
         true,
         MenuAction::RenameArtist(ArtistId("artist:Air".to_owned()), "Air".to_owned()),
     )));
-    let unknown = collection_entries(&menu("unknown-artist", "Unknown artist"), true, true);
+    let unknown = collection_entries(&menu("unknown-artist", "Unknown artist"), true, true, true);
     assert!(!lines(&unknown).contains(&"Rename artist…".to_owned()));
 }
 
@@ -234,7 +246,7 @@ fn the_menu_of_a_tag_ends_with_its_deletion() {
         },
         position: point(px(0.), px(0.)),
     };
-    let entries = tag_entries(&menu, true, true);
+    let entries = tag_entries(&menu, true, true, true);
     assert_eq!(
         lines(&entries),
         [
@@ -243,14 +255,27 @@ fn the_menu_of_a_tag_ends_with_its_deletion() {
             "-",
             "~Download tag",
             "Remove from this device",
+            "Export tag…",
             "-",
             "Delete tag…",
         ]
     );
     assert_eq!(
-        lines(&tag_entries(&menu, true, false))[..3],
+        lines(&tag_entries(&menu, true, false, true))[..3],
         ["Play next", "-", "~Download tag"]
     );
+    assert!(entries.contains(&Entry::item(
+        "Export tag…",
+        true,
+        MenuAction::Export(ExportScope::Tag(TagId("g".to_owned()))),
+    )));
+    let mut remote_tag = menu.clone();
+    remote_tag.tag.files = files(2, 0);
+    assert!(
+        lines(&tag_entries(&remote_tag, true, true, true)).contains(&"~Export tag…".to_owned())
+    );
+    remote_tag.tag.has_image = true;
+    assert!(lines(&tag_entries(&remote_tag, true, true, true)).contains(&"Export tag…".to_owned()));
     let Some(Entry::Item { action, .. }) = entries.last() else {
         panic!("no last item");
     };
@@ -309,7 +334,7 @@ fn track_navigation_skips_the_rows_current_detail() {
     menu.album_id = Some(AlbumId::from("album"));
     menu.artist_id = Some(ArtistId::from("artist"));
 
-    let entries = track_entries(&menu, true, false);
+    let entries = track_entries(&menu, true, false, true);
     assert_eq!(
         lines(&entries)[..6],
         [
@@ -323,7 +348,7 @@ fn track_navigation_skips_the_rows_current_detail() {
     );
     for page in [album.clone(), artist.clone()] {
         menu.row_page = Some(page.clone());
-        let entries = track_entries(&menu, true, false);
+        let entries = track_entries(&menu, true, false, true);
         assert_eq!(
             entries.contains(&Entry::item(
                 "Go to album",

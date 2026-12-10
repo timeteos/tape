@@ -1692,6 +1692,7 @@ async fn removal_counts_protect_audio_shared_with_a_tagged_track_outside_the_sco
         laptop.removal_counts(&scope, None, None).await.unwrap(),
         RemovalCounts {
             scope_tracks: 5,
+            local_tracks: 4,
             tracks: 4,
             bytes: 12_000,
             last_copies: 3,
@@ -1705,6 +1706,7 @@ async fn removal_counts_protect_audio_shared_with_a_tagged_track_outside_the_sco
             .unwrap(),
         RemovalCounts {
             scope_tracks: 5,
+            local_tracks: 4,
             tracks: 3,
             bytes: 8_000,
             last_copies: 2,
@@ -1719,6 +1721,7 @@ async fn removal_counts_protect_audio_shared_with_a_tagged_track_outside_the_sco
             .unwrap(),
         RemovalCounts {
             scope_tracks: 5,
+            local_tracks: 4,
             tracks: 1,
             bytes: 4_000,
             last_copies: 0,

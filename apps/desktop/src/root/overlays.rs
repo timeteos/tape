@@ -84,7 +84,7 @@ pub(crate) enum LibraryOnboarding {
 }
 
 impl Overlay {
-    fn is_menu(&self) -> bool {
+    pub(crate) fn is_menu(&self) -> bool {
         matches!(
             self,
             Self::TagPicker(_)

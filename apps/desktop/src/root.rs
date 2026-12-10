@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, CursorStyle, FocusHandle, Focusable, HitboxBehavior, MouseButton,
-    NavigationDirection, Pixels, Render, ResizeEdge, Subscription, Task, Tiling,
+    App, Bounds, Context, CursorStyle, ExternalPaths, FocusHandle, Focusable, HitboxBehavior,
+    MouseButton, NavigationDirection, Pixels, Render, ResizeEdge, Subscription, Task, Tiling,
     UniformListScrollHandle, Window, canvas, div, point, px, relative, transparent_black,
 };
 use tape_app::{
@@ -267,15 +267,15 @@ pub(crate) struct TagContextMenu {
 
 #[derive(Debug, Clone)]
 pub(crate) enum ImportState {
-    /// Waiting for the user to pick a path.
+    /// Waiting for the user to pick or drop paths.
     Idle,
     /// The system file picker is open.
     PickingPath,
-    /// Listing the files of the selected path, for a preview.
-    Scanning { path: PathBuf },
+    /// Listing the files of the selected paths, for a preview.
+    Scanning { paths: Vec<PathBuf> },
     /// Preview of what will be imported.
     Preview {
-        path: PathBuf,
+        paths: Vec<PathBuf>,
         audio_files: usize,
         playlists: usize,
         tag_images: usize,
@@ -286,7 +286,7 @@ pub(crate) enum ImportState {
     },
     /// The import runs, or has ended: the modal shows its progress, then
     /// what came of it. Closing the modal does not stop it.
-    Importing { path: PathBuf },
+    Importing { paths: Vec<PathBuf> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -512,6 +512,9 @@ impl Render for TapeRoot {
         // content out of the corners with its gutters (`catalog_gutters`).
         // The on_mouse_move stops propagation so that the
         // backdrop's resize cursor doesn't bleed into the content area.
+        let can_drop_on_window = self.app_mode == TapeMode::App
+            && self.status_view.can_import
+            && self.overlays.iter().all(Overlay::is_menu);
         let content = div()
             .id("tape-root")
             .on_mouse_move(|_e, _, cx| cx.stop_propagation())
@@ -667,7 +670,25 @@ impl Render for TapeRoot {
                 (self.app_mode == TapeMode::App)
                     .then(|| self.render_toast(cx))
                     .flatten(),
-            );
+            )
+            .when(can_drop_on_window, |this| {
+                // Absolute topmost non-occluding layer so hovering external files
+                // highlights the window without shifting layout, and drops land
+                // cleanly even above an open menu backdrop.
+                this.child(
+                    div()
+                        .id("window-drop-indicator")
+                        .absolute()
+                        .inset_0()
+                        .map(|d| corners.round(d))
+                        .drag_over::<ExternalPaths>(|style, _, _, _| {
+                            style.border_2().border_color(theme().accent)
+                        })
+                        .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                            this.import_dropped_paths(paths.paths().to_vec(), window, cx);
+                        })),
+                )
+            });
 
         let frame_elapsed = frame_start.elapsed();
         if frame_elapsed.as_millis() > 2 {

@@ -1,15 +1,15 @@
 //! The desktop's importer (ADR 0006): `tape-import-export`, as the app's
 //! `Importer`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use tape_app::{ImportError, Importer, Prepared, Source};
+use tape_app::{ExportLayout, ImportError, Importer, Prepared, Source};
 
 pub(crate) struct DesktopImporter;
 
 impl Importer for DesktopImporter {
-    fn scan(&self, root: &Path) -> Result<tape_app::ImportPlan, ImportError> {
-        tape_import_export::scan(root)
+    fn scan(&self, roots: &[PathBuf]) -> Result<tape_app::ImportPlan, ImportError> {
+        tape_import_export::scan(roots)
     }
 
     fn audio_properties(&self, path: &Path) -> Option<tape_core::import::AudioProperties> {
@@ -21,9 +21,10 @@ impl Importer for DesktopImporter {
         folder: &Path,
         tracks: Vec<tape_app::ExportTrack>,
         playlists: Vec<tape_app::ExportPlaylist>,
+        layout: ExportLayout,
         progress: &dyn Fn(tape_app::ExportProgress),
     ) -> Result<tape_app::ExportReport, ImportError> {
-        tape_import_export::export(folder, tracks, playlists, progress)
+        tape_import_export::export(folder, tracks, playlists, layout, progress)
     }
 
     fn prepare(&self, source: &Source, scratch: &Path) -> Result<Prepared, ImportError> {

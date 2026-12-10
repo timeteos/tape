@@ -115,110 +115,142 @@ fn remote_or_uri(entry: &Path) -> bool {
     })
 }
 
-/// Discover audio, playlists and their referenced audio in one import plan.
+/// Discover audio, playlists and their referenced audio across one or more
+/// files and folders in a single deduplicated import plan.
 /// A playlist entry is a local file, never another playlist or a URL.
-pub fn scan(root: &Path) -> Result<ImportPlan, ImportError> {
-    let root = root
-        .canonicalize()
-        .map_err(|e| ImportError::Failed(e.to_string()))?;
+pub fn scan(roots: &[PathBuf]) -> Result<ImportPlan, ImportError> {
+    if roots.is_empty() {
+        return Ok(ImportPlan::default());
+    }
+    let single = roots.len() == 1;
     let mut plan = ImportPlan::default();
     let mut sources = BTreeMap::new();
     let mut covers = HashMap::new();
-    let listing = crate::list(&root)?;
     // By canonical path, as the sources: a playlist entry is counted once.
-    let mut unsupported: BTreeMap<PathBuf, &'static str> = listing
-        .unsupported
-        .into_iter()
-        .map(|(path, format)| (path.canonicalize().unwrap_or(path), format))
-        .collect();
-    for mut source in listing.sources {
-        source.path = source.path.canonicalize().unwrap_or(source.path);
-        sources.insert(source.path.clone(), source);
-    }
-    let mut images = Vec::new();
+    let mut unsupported: BTreeMap<PathBuf, &'static str> = BTreeMap::new();
+    let mut images: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut paired_images = HashSet::new();
-    for entry in WalkDir::new(&root).follow_links(true).sort_by_file_name() {
-        let Ok(entry) = entry else { continue };
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        if !is_playlist(entry.path()) {
-            if let Some(name) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.strip_prefix("tag_"))
-                .and_then(|name| name.strip_suffix(".jpg"))
-                .filter(|name| !name.trim().is_empty())
-            {
-                let name = name
-                    .chars()
-                    .take(tape_core::ops::MAX_TAG_NAME_CHARS)
-                    .collect();
-                images.push((entry.into_path(), name));
-            }
-            continue;
-        }
-        let mut playlist = match read_playlist(entry.path()) {
-            Ok(playlist) => playlist,
+    let mut seen_playlists = HashSet::new();
+
+    for raw_root in roots {
+        let root = match raw_root.canonicalize() {
+            Ok(root) => root,
+            Err(error) if single => return Err(ImportError::Failed(error.to_string())),
             Err(error) => {
-                plan.problems
-                    .push((entry.path().to_owned(), error.to_string()));
+                plan.problems.push((raw_root.clone(), error.to_string()));
                 continue;
             }
         };
-        let mut resolved = Vec::new();
-        for reference in &playlist.tracks {
-            // `None`: a file of a format that cannot be imported, told
-            // with the others.
-            let result = (|| {
-                if remote_or_uri(reference) {
-                    return Err("Only local filesystem paths are supported".to_owned());
-                }
-                if is_playlist(reference) {
-                    return Err("Nested playlists are not imported".to_owned());
-                }
-                let path = entry
-                    .path()
-                    .parent()
-                    .unwrap_or(Path::new("."))
-                    .join(reference);
-                let path = path.canonicalize().map_err(|e| e.to_string())?;
-                let metadata = path.metadata().map_err(|e| e.to_string())?;
-                if !metadata.is_file() {
-                    return Err("Playlist entry is not a file".into());
-                }
-                if let Some(format) = crate::list::unsupported_format(&path) {
-                    unsupported.insert(path, format);
-                    return Ok(None);
-                }
-                if !sources.contains_key(&path) {
-                    let source = crate::list::referenced_source(&path, &metadata, &mut covers);
-                    sources.insert(path.clone(), source);
-                }
-                Ok(Some(path))
-            })();
-            match result {
-                Ok(Some(path)) => resolved.push(path),
-                Ok(None) => {}
-                Err(error) => plan.problems.push((
-                    playlist.path.clone(),
-                    format!("{}: {error}", reference.display()),
-                )),
+        let listing = match crate::list(&root) {
+            Ok(listing) => listing,
+            Err(error) if single => return Err(error),
+            Err(error) => {
+                plan.problems.push((root, error.to_string()));
+                continue;
             }
+        };
+        for (path, format) in listing.unsupported {
+            unsupported.insert(path.canonicalize().unwrap_or(path), format);
         }
-        if let Some(image) = &playlist.image {
-            if image.is_file() {
-                paired_images.insert(image.clone());
-            } else {
-                plan.problems.push((
-                    image.clone(),
-                    "Tag image is missing or is not a file".into(),
-                ));
-                playlist.image = None;
+        for mut source in listing.sources {
+            source.path = source.path.canonicalize().unwrap_or(source.path);
+            sources.insert(source.path.clone(), source);
+        }
+        for entry in WalkDir::new(&root).follow_links(true).sort_by_file_name() {
+            let Ok(entry) = entry else { continue };
+            if !entry.file_type().is_file() {
+                continue;
             }
+            if !is_playlist(entry.path()) {
+                if let Some(name) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.strip_prefix("tag_"))
+                    .and_then(|name| name.strip_suffix(".jpg"))
+                    .filter(|name| !name.trim().is_empty())
+                {
+                    let name = name
+                        .chars()
+                        .take(tape_core::ops::MAX_TAG_NAME_CHARS)
+                        .collect();
+                    let canonical = entry
+                        .path()
+                        .canonicalize()
+                        .unwrap_or_else(|_| entry.into_path());
+                    images.insert(canonical, name);
+                }
+                continue;
+            }
+            let canonical_playlist = entry
+                .path()
+                .canonicalize()
+                .unwrap_or_else(|_| entry.path().to_path_buf());
+            if !seen_playlists.insert(canonical_playlist) {
+                continue;
+            }
+            let mut playlist = match read_playlist(entry.path()) {
+                Ok(playlist) => playlist,
+                Err(error) => {
+                    plan.problems
+                        .push((entry.path().to_owned(), error.to_string()));
+                    continue;
+                }
+            };
+            let mut resolved = Vec::new();
+            for reference in &playlist.tracks {
+                // `None`: a file of a format that cannot be imported, told
+                // with the others.
+                let result = (|| {
+                    if remote_or_uri(reference) {
+                        return Err("Only local filesystem paths are supported".to_owned());
+                    }
+                    if is_playlist(reference) {
+                        return Err("Nested playlists are not imported".to_owned());
+                    }
+                    let path = entry
+                        .path()
+                        .parent()
+                        .unwrap_or(Path::new("."))
+                        .join(reference);
+                    let path = path.canonicalize().map_err(|e| e.to_string())?;
+                    let metadata = path.metadata().map_err(|e| e.to_string())?;
+                    if !metadata.is_file() {
+                        return Err("Playlist entry is not a file".into());
+                    }
+                    if let Some(format) = crate::list::unsupported_format(&path) {
+                        unsupported.insert(path, format);
+                        return Ok(None);
+                    }
+                    if !sources.contains_key(&path) {
+                        let source = crate::list::referenced_source(&path, &metadata, &mut covers);
+                        sources.insert(path.clone(), source);
+                    }
+                    Ok(Some(path))
+                })();
+                match result {
+                    Ok(Some(path)) => resolved.push(path),
+                    Ok(None) => {}
+                    Err(error) => plan.problems.push((
+                        playlist.path.clone(),
+                        format!("{}: {error}", reference.display()),
+                    )),
+                }
+            }
+            if let Some(image) = &playlist.image {
+                if image.is_file() {
+                    let canonical = image.canonicalize().unwrap_or_else(|_| image.clone());
+                    paired_images.insert(canonical);
+                } else {
+                    plan.problems.push((
+                        image.clone(),
+                        "Tag image is missing or is not a file".into(),
+                    ));
+                    playlist.image = None;
+                }
+            }
+            playlist.tracks = resolved;
+            plan.playlists.push(playlist);
         }
-        playlist.tracks = resolved;
-        plan.playlists.push(playlist);
     }
     plan.unsupported = unsupported.into_iter().collect();
     plan.tag_images = images

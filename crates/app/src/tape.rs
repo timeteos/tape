@@ -90,6 +90,12 @@ impl TapeAppConfig {
     pub(crate) fn import_scratch(&self) -> PathBuf {
         self.files_path.join("import")
     }
+
+    /// Where outbound OS file drags stage temporary tagged exports: emptied on
+    /// app startup.
+    pub(crate) fn drag_export_scratch(&self) -> PathBuf {
+        self.files_path.join("drag-export")
+    }
 }
 
 impl TapeAppConfig {
@@ -662,6 +668,7 @@ async fn load(
 ) -> AppResult<(Arc<Device>, Option<Library>)> {
     if services.importer.is_some() {
         crate::files::imports::empty_scratch(&config.import_scratch());
+        crate::files::imports::empty_scratch(&config.drag_export_scratch());
     }
     let device = Arc::new(Device::open(config, services).await?);
     let active = device

@@ -17,12 +17,19 @@ use crate::theme::theme;
 const TOAST_FOR: Duration = Duration::from_secs(10);
 const TOAST_WIDTH: f32 = 380.;
 
+#[derive(Clone, Copy)]
+enum ToastKind {
+    Error,
+    Warning,
+    Success,
+}
+
 /// The toast shown.
 pub(crate) struct Toast {
     /// Tells a toast from the one that replaced it.
     id: u64,
     text: String,
-    warning: bool,
+    kind: ToastKind,
     /// Hides it; none while the pointer is over it.
     _hide: Option<Task<()>>,
 }
@@ -30,11 +37,28 @@ pub(crate) struct Toast {
 impl TapeRoot {
     /// Shows `text` in the toast, in place of the one shown.
     pub(crate) fn show_toast(&mut self, text: String, warning: bool, cx: &mut Context<Self>) {
+        self.push_toast(
+            text,
+            if warning {
+                ToastKind::Warning
+            } else {
+                ToastKind::Error
+            },
+            cx,
+        );
+    }
+
+    /// Shows a success confirmation toast, in place of the one shown.
+    pub(crate) fn show_success_toast(&mut self, text: String, cx: &mut Context<Self>) {
+        self.push_toast(text, ToastKind::Success, cx);
+    }
+
+    fn push_toast(&mut self, text: String, kind: ToastKind, cx: &mut Context<Self>) {
         self.toasts_shown += 1;
         self.toast = Some(Toast {
             id: self.toasts_shown,
             text,
-            warning,
+            kind,
             _hide: None,
         });
         self.hide_toast_later(cx);
@@ -61,15 +85,15 @@ impl TapeRoot {
     /// stays until closed.
     pub(crate) fn render_toast(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let t = theme();
-        let (text, warning, timed) = match (&self.toast, &self.local_error) {
-            (Some(toast), _) => (toast.text.clone(), toast.warning, true),
-            (None, Some(error)) => (error.clone(), false, false),
+        let (text, kind, timed) = match (&self.toast, &self.local_error) {
+            (Some(toast), _) => (toast.text.clone(), toast.kind, true),
+            (None, Some(error)) => (error.clone(), ToastKind::Error, false),
             (None, None) => return None,
         };
-        let (symbol, color) = if warning {
-            (Icon::Warning, t.warning)
-        } else {
-            (Icon::CircleAlert, t.danger_text)
+        let (symbol, color) = match kind {
+            ToastKind::Success => (Icon::Check, t.success),
+            ToastKind::Warning => (Icon::Warning, t.warning),
+            ToastKind::Error => (Icon::CircleAlert, t.danger_text),
         };
         let card = h_flex()
             .id("toast")

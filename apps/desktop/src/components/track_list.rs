@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use gpui::prelude::*;
 use gpui::{Context, Div, Pixels, Stateful, Task, div, px, rems};
 use tape_app::{
-    AppCommand, CatalogCommand, CatalogVersion, CatalogViewModel, MAX_ROWS, Page, PlaybackCommand,
-    QueueSource, TrackRowViewModel, TracksViewModel,
+    AppCommand, CatalogCommand, CatalogVersion, CatalogViewModel, ExportScope, MAX_ROWS, Page,
+    PlaybackCommand, QueueSource, TrackRowViewModel, TracksViewModel,
 };
 use tape_core::{TagId, TrackId, TrackSort};
 
@@ -99,6 +99,8 @@ impl TapeRoot {
         let title = track.title.clone();
         let drag_id = track_id.clone();
         let root = cx.entity();
+        let drag_root = root.clone();
+        let external_root = root;
         row.when(self.selection.contains_track(&track.id, in_panel), |row| {
             row.bg(theme().ghost_selected)
         })
@@ -123,10 +125,16 @@ impl TapeRoot {
             },
         )
         .on_drag(DraggedTracks::default(), move |dragged, _, _, cx| {
-            let drag = root
+            let drag = drag_root
                 .read(cx)
                 .dragged_tracks(index, &drag_id, &title, in_panel);
             dragged.start(drag, cx)
+        })
+        .external_drag_payload(move |dragged: &DraggedTracks, _, cx| {
+            let tracks = dragged.get()?.tracks.clone();
+            external_root.update(cx, |root, cx| {
+                root.stage_external_drag(ExportScope::Tracks(tracks), cx)
+            })
         })
         .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
             this.track_clicked(

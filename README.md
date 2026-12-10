@@ -84,13 +84,14 @@ pinned to the same Zed release revision.
 - [x] Normalize volume (done per album, not ideal)
 - [x] Lyrics support
 - [x] Correct sync indicators (pairing, syncing, synced x hours ago, failed)
-- [ ] Drag and drop files (both way, import and export)
+- [x] Drag and drop files (both way, import and export)
 - [ ] Distribution (installation + update)
 - [ ] Telemetry + bug report
 _________
 Release
 _________
 - [ ] Remote control
+- [ ] Settings are a mess
 - [ ] Reworked home-screen
 - [ ] Theme customisation
 - [ ] mini-player

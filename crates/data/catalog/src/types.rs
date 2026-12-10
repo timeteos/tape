@@ -180,6 +180,7 @@ pub struct CollectionFiles {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RemovalCounts {
     pub scope_tracks: u32,
+    pub local_tracks: u32,
     pub tracks: u32,
     pub bytes: u64,
     pub last_copies: u32,

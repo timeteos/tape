@@ -53,7 +53,7 @@ fn list_finds_audio_files_sorted_with_the_cover_of_their_folder() {
     fs::write(disc.join("01.wma"), b"").unwrap();
     fs::write(album.join("03.ogg"), b"").unwrap();
 
-    let plan = scan(root.path()).unwrap();
+    let plan = scan(&[root.path().to_path_buf()]).unwrap();
     let sources = plan.sources;
 
     let album = album.canonicalize().unwrap();
@@ -78,7 +78,7 @@ fn list_of_a_single_file_finds_its_folder_cover() {
     fs::copy(fixture("sine.flac"), root.path().join("song.flac")).unwrap();
     fs::write(root.path().join("folder.png"), PNG).unwrap();
 
-    let sources = scan(&root.path().join("song.flac")).unwrap().sources;
+    let sources = scan(&[root.path().join("song.flac")]).unwrap().sources;
 
     let root = root.path().canonicalize().unwrap();
     assert_eq!(sources.len(), 1);

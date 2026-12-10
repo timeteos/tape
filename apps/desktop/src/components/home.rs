@@ -318,12 +318,15 @@ fn with_tag_actions(
     let id = tag.id.clone();
     let open_menu = TapeRoot::tag_context_menu_opener(tag, cx);
     let drop_id = tag.id.clone();
+    let drag_id = tag.id.clone();
+    let drag_name = tag.name.clone();
     let element = element
         .on_click(cx.listener(move |this, _, _, cx| {
             this.set_tag_filter(Some(TagSelection::new(vec![id.clone()])));
             cx.notify();
         }))
         .on_mouse_down(MouseButton::Right, open_menu);
+    let element = drag::tag_drag_source(element, drag_id, drag_name.into(), cx);
     drag::tag_drop_target(element, drop_id, cx)
 }
 

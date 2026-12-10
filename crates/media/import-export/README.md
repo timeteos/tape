@@ -4,7 +4,7 @@ Importing files ([ADR 0006](../../../docs/decisions/0006-importing-files.md)),
 desktop only: the desktop app adapts these functions to the app's
 `Importer` trait. Nothing here touches a database or the network.
 
-- `scan(root)`: audio sources with their sizes, modification times and folder
+- `scan(roots)`: audio sources with their sizes, modification times and folder
   covers, plus M3U/M3U8 playlists and their local
   referenced audio files. Audio files of a format that cannot be imported
   (Opus, WMA...), told by their extension, are listed apart with the
@@ -22,7 +22,7 @@ desktop only: the desktop app adapts these functions to the app's
   symphonia's decoding), for the app's background measuring: `Ok(None)` for
   damaged audio and silence, `Err` when
   the file cannot be opened or read.
-- `export(folder, tracks, playlists, progress)`: writes a catalog snapshot into
+- `export(folder, tracks, playlists, layout, progress)`: writes a catalog snapshot into
   artist/album folders, tags copies of the stored audio, and creates M3U8
   playlists. This crate owns the layout, safe names, collision numbering and
   progress; no existing file is replaced. Formats are detected from content,

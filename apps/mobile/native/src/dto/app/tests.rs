@@ -327,6 +327,7 @@ fn library_view_names_the_tags_its_listing_was_read_under() {
 fn removal_plans_count_the_files_an_automatic_download_tag_keeps() {
     let plan = crate::dto::RemovalPlanDto::from(tape_app::RemovalPlan {
         scope_tracks: 5,
+        local_tracks: 5,
         tracks: 2,
         bytes: 4096,
         last_copies: 1,

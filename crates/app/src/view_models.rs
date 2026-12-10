@@ -677,7 +677,7 @@ pub struct Notice {
 /// waits for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportProgressViewModel {
-    pub path: PathBuf,
+    pub paths: Vec<PathBuf>,
     pub phase: ImportProgressPhase,
     /// Files to process; `None` while they are looked for.
     pub total: Option<usize>,
@@ -809,6 +809,8 @@ pub struct RemovalPlan {
     /// All the tracks of the scope, whether their file is here or not: what
     /// `DeleteTracks` deletes.
     pub scope_tracks: u32,
+    /// Tracks in scope whose audio file is on this device (removable or kept).
+    pub local_tracks: u32,
     /// Tracks in scope whose files would be removed.
     pub tracks: u32,
     /// Total size of the distinct files that would be removed.

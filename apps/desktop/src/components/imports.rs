@@ -2,6 +2,8 @@
 //! the import running, then the measuring of the volume that follows (ADR
 //! 0007), each with a bar in the style of the downloads'.
 
+use std::path::PathBuf;
+
 use gpui::prelude::*;
 use gpui::{Context, ElementId, SharedString, div, px};
 use tape_app::{AppCommand, ImportCommand, ImportProgressPhase, ImportProgressViewModel};
@@ -90,7 +92,7 @@ impl TapeRoot {
                     .child(div().text_xs().text_color(t.text_muted).truncate().child(
                         selectable_text(
                             "import-popover-from",
-                            format!("From {}", import.path.display()),
+                            format!("From {}", import_paths_label(&import.paths)),
                         ),
                     ))
                     .child(import_progress("import-popover", Some(import)))
@@ -178,6 +180,21 @@ pub(crate) fn import_progress(
 
 fn files_share(import: &ImportProgressViewModel) -> f32 {
     fraction(import.done as u64, import.total.unwrap_or(0) as u64)
+}
+
+/// Short display label for one or more imported paths.
+pub(crate) fn import_paths_label(paths: &[PathBuf]) -> String {
+    match paths {
+        [] => "selected files".to_owned(),
+        [only] => only.display().to_string(),
+        [first, rest @ ..] => {
+            let name = first
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| first.display().to_string());
+            format!("{name} and {} more", rest.len())
+        }
+    }
 }
 
 /// "12 tracks imported, 3 already in the library, 1 failed".
