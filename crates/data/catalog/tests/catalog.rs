@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{availability, empty_catalog, memory_catalog, snapshot};
+use common::{availability, empty_catalog, memory_catalog, snapshot, tag_image};
 use tape_catalog::{Catalog, CatalogError};
 use tape_core::ops::{
     self, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, Timestamp, TrackField,
@@ -131,56 +131,42 @@ async fn artist_images_replicate_and_follow_a_rename() {
 
 #[tokio::test]
 async fn tag_fields_merge_independently_and_images_are_covers() {
-    use ops::{TagField, TagValue};
+    use ops::TagValue;
     let a = memory_catalog(LAPTOP).await;
     let b = empty_catalog(PHONE).await;
-    let tag = a.create_tag("Evening").await.unwrap();
+    let tag = a.create_tag("Evening", tag_image()).await.unwrap();
     sync(&a, &b).await;
+    assert_eq!(
+        b.tag(&tag).await.unwrap().unwrap().image,
+        (tag_image().blob, 1)
+    );
     let blob = BlobId([67; 32]);
-    let description = |text: &str| Some(TagValue::Description(text.into()));
-    let image = Some(TagValue::Image { blob, size: 500 });
+    let description = |text: &str| TagValue::Description(text.into());
+    let image = TagValue::Image { blob, size: 500 };
     assert!(
-        a.edit_tag_field(&tag, TagField::Description, description("Quiet music"))
+        a.edit_tag_field(&tag, description("Quiet music"))
             .await
             .unwrap()
     );
-    assert!(
-        b.edit_tag_field(&tag, TagField::Image, image.clone())
-            .await
-            .unwrap()
-    );
+    assert!(b.edit_tag_field(&tag, image.clone()).await.unwrap());
     // The same value again writes nothing.
-    assert!(
-        !b.edit_tag_field(&tag, TagField::Image, image.clone())
-            .await
-            .unwrap()
-    );
+    assert!(!b.edit_tag_field(&tag, image.clone()).await.unwrap());
     sync(&a, &b).await;
     sync(&b, &a).await;
     let read = a.tag(&tag).await.unwrap().unwrap();
     assert_eq!(read.description.as_deref(), Some("Quiet music"));
-    assert_eq!(read.image, Some((blob, 500)));
+    assert_eq!(read.image, (blob, 500));
     assert_eq!(a.list_tags().await.unwrap()[0], read);
     assert_eq!(a.covers().await.unwrap()[0].blob_id, blob);
     assert!(a.used_among(&[blob]).await.unwrap().contains(&blob));
-    a.edit_tag_field(&tag, TagField::Description, None)
-        .await
-        .unwrap();
-    b.edit_tag_field(&tag, TagField::Description, description("New"))
-        .await
-        .unwrap();
+    a.clear_tag_description(&tag).await.unwrap();
+    b.edit_tag_field(&tag, description("New")).await.unwrap();
     sync(&a, &b).await;
     sync(&b, &a).await;
     assert_eq!(a.tag(&tag).await.unwrap(), b.tag(&tag).await.unwrap());
-    a.edit_tag_field(&tag, TagField::Image, None).await.unwrap();
-    assert!(a.covers().await.unwrap().is_empty());
-    assert!(a.used_among(&[blob]).await.unwrap().is_empty());
-    a.edit_tag_field(&tag, TagField::Image, image)
-        .await
-        .unwrap();
     sync(&a, &b).await;
     a.delete_tag(&tag).await.unwrap();
-    b.edit_tag_field(&tag, TagField::Description, description("Too late"))
+    b.edit_tag_field(&tag, description("Too late"))
         .await
         .unwrap();
     sync(&b, &a).await;
@@ -258,7 +244,10 @@ async fn tracks_and_tags_are_written_and_read_back() {
         .unwrap();
     assert_eq!(tracks.len(), 3);
 
-    let tag = catalog.create_tag("french house").await.unwrap();
+    let tag = catalog
+        .create_tag("french house", tag_image())
+        .await
+        .unwrap();
     catalog.add_tag_to_tracks(&tag, &tracks[..2]).await.unwrap();
 
     let tagged = catalog
@@ -351,11 +340,14 @@ async fn a_reopened_catalog_continues_its_sequence() {
     let dir = tempfile::tempdir().unwrap();
     let config = common::config(LAPTOP, dir.path().join("library.db"));
     let phone = memory_catalog(PHONE).await;
-    phone.create_tag("from the phone").await.unwrap();
+    phone
+        .create_tag("from the phone", tag_image())
+        .await
+        .unwrap();
 
     let catalog = Catalog::create(config.clone()).await.unwrap(); // its membership
     sync(&phone, &catalog).await;
-    catalog.create_tag("one").await.unwrap(); // Observed + tag
+    catalog.create_tag("one", tag_image()).await.unwrap(); // Observed + tag
     drop(catalog);
 
     let reopened = Catalog::open(config.db_path).await.unwrap();
@@ -364,7 +356,10 @@ async fn a_reopened_catalog_continues_its_sequence() {
         "Test library"
     );
     let written = reopened
-        .write(vec![OperationKind::RegisterTag { name: "two".into() }])
+        .write(vec![OperationKind::RegisterTag {
+            name: "two".into(),
+            image: tag_image(),
+        }])
         .await
         .unwrap();
     // No new Observed (nothing new was learned), and the sequence continues.
@@ -464,7 +459,7 @@ async fn two_catalogs_converge_on_concurrent_renames_and_untags() {
         .await
         .unwrap()
         .remove(0);
-    let tag = laptop.create_tag("jazz").await.unwrap();
+    let tag = laptop.create_tag("jazz", tag_image()).await.unwrap();
     laptop
         .add_tag_to_tracks(&tag, std::slice::from_ref(&track))
         .await
@@ -522,8 +517,8 @@ async fn two_catalogs_converge_on_concurrent_renames_and_untags() {
 async fn append_skips_duplicates_and_refuses_what_is_not_ready() {
     let laptop = empty_catalog(LAPTOP).await;
     let phone = empty_catalog(PHONE).await;
-    laptop.create_tag("a").await.unwrap();
-    laptop.create_tag("b").await.unwrap();
+    laptop.create_tag("a", tag_image()).await.unwrap();
+    laptop.create_tag("b", tag_image()).await.unwrap();
     let operations: Vec<Operation> = laptop.operations().await.unwrap();
 
     assert!(matches!(
@@ -541,6 +536,7 @@ async fn append_skips_duplicates_and_refuses_what_is_not_ready() {
     invalid.id = OpId::new(DeviceId(7), 1);
     invalid.kind = OperationKind::RegisterTag {
         name: String::new(),
+        image: tag_image(),
     };
     assert!(matches!(
         phone.append(vec![invalid]).await,
@@ -552,7 +548,10 @@ async fn append_skips_duplicates_and_refuses_what_is_not_ready() {
 async fn missing_operations_come_in_pages_in_causal_order() {
     let laptop = empty_catalog(LAPTOP).await;
     for i in 0..5 {
-        laptop.create_tag(format!("t{i}")).await.unwrap();
+        laptop
+            .create_tag(format!("t{i}"), tag_image())
+            .await
+            .unwrap();
     }
     let mut known = Clock::new();
     known.observe(OpId::new(LAPTOP, 2));
@@ -948,7 +947,16 @@ async fn the_files_of_an_album_a_tag_or_the_library_are_listed_once_each() {
         ])
         .await
         .unwrap();
-    let tag = catalog.create_tag("favourites").await.unwrap();
+    let tag = catalog
+        .create_tag(
+            "favourites",
+            ops::Cover {
+                blob: cover,
+                size: 700,
+            },
+        )
+        .await
+        .unwrap();
     catalog.add_tag_to_tracks(&tag, &tracks[2..]).await.unwrap();
 
     let listed = |files: Vec<NeededFile>| -> Vec<(BlobId, FileRole, u64)> {
@@ -1250,7 +1258,7 @@ async fn plays_and_play_intents_follow_the_log() {
         .await
         .unwrap()
         .remove(0);
-    let tag = a.create_tag("Evening").await.unwrap();
+    let tag = a.create_tag("Evening", tag_image()).await.unwrap();
     sync(&a, &b).await;
     assert!(snapshot(&a).await.plays.is_empty());
     a.record_play(&track, 0, 5).await.unwrap();
@@ -1314,8 +1322,8 @@ async fn recent_play_intents_are_the_live_ones_newest_first() {
         .unwrap()[0]
         .id
         .clone();
-    let tag = catalog.create_tag("Evening").await.unwrap();
-    let gone = catalog.create_tag("Gone").await.unwrap();
+    let tag = catalog.create_tag("Evening", tag_image()).await.unwrap();
+    let gone = catalog.create_tag("Gone", tag_image()).await.unwrap();
     let renamed = tape_core::AlbumId("Daft Punk\0Old title".into());
     let intent = |source| OperationKind::RecordPlayIntent { source };
     // Far ahead of the wall clock, in the order of the writes.
@@ -1463,7 +1471,10 @@ async fn imported_tracks_are_written_with_their_covers() {
 async fn imported_tracks_and_covers_after_an_observed_or_a_failure() {
     let laptop = empty_catalog(LAPTOP).await;
     let phone = empty_catalog(PHONE).await;
-    phone.create_tag("from the phone").await.unwrap();
+    phone
+        .create_tag("from the phone", tag_image())
+        .await
+        .unwrap();
     sync(&phone, &laptop).await;
 
     let cover = BlobId([9; 32]);
@@ -1678,7 +1689,7 @@ async fn removal_counts_protect_audio_shared_with_a_tagged_track_outside_the_sco
         ])
         .await
         .unwrap();
-    let tag = laptop.create_tag("Keep").await.unwrap();
+    let tag = laptop.create_tag("Keep", tag_image()).await.unwrap();
     laptop.add_tag_to_tracks(&tag, &tracks[..1]).await.unwrap();
     laptop
         .acquired_files(vec![blob(1), blob(2), blob(3)])
@@ -1750,7 +1761,7 @@ async fn collections_count_their_files_here_and_being_downloaded() {
     laptop.acquired_files(vec![blob(1), blob(4)]).await.unwrap();
     // A blob no track uses counts for nothing.
     laptop.set_downloading(&[blob(2), blob(9)]).await.unwrap();
-    let tag = laptop.create_tag("Mix").await.unwrap();
+    let tag = laptop.create_tag("Mix", tag_image()).await.unwrap();
     laptop
         .add_tag_to_tracks(&tag, &[tracks[0].clone(), tracks[2].clone()])
         .await
@@ -2047,7 +2058,7 @@ async fn catalog_with_two_local_tracks() -> (Catalog, tape_core::TagId) {
         ])
         .await
         .unwrap();
-    let tag = catalog.create_tag("favourites").await.unwrap();
+    let tag = catalog.create_tag("favourites", tag_image()).await.unwrap();
     catalog.add_tag_to_tracks(&tag, &tracks[..2]).await.unwrap();
     catalog
         .acquired_files(vec![blob(1), blob(3)])
@@ -2803,8 +2814,8 @@ async fn artist_filters_match_all_tags_and_local_status_on_the_same_track() {
         .acquired_files(vec![blob(42), blob(43)])
         .await
         .unwrap();
-    let a = catalog.create_tag("a").await.unwrap();
-    let b = catalog.create_tag("b").await.unwrap();
+    let a = catalog.create_tag("a", tag_image()).await.unwrap();
+    let b = catalog.create_tag("b", tag_image()).await.unwrap();
     catalog.add_tag_to_tracks(&a, &tracks[..2]).await.unwrap();
     catalog
         .add_tag_to_tracks(&b, &[tracks[0].clone(), tracks[2].clone()])
@@ -3011,7 +3022,7 @@ async fn tag_order_appends_moves_retags_and_pages() {
         )
         .await
         .unwrap();
-    let tag = catalog.create_tag("playlist").await.unwrap();
+    let tag = catalog.create_tag("playlist", tag_image()).await.unwrap();
     catalog.add_tag_to_tracks(&tag, &t[..3]).await.unwrap();
     catalog.add_tag_to_tracks(&tag, &t[1..]).await.unwrap();
     assert_eq!(tag_order(&catalog, &tag).await, t);
@@ -3168,7 +3179,7 @@ async fn tag_order_appends_after_tracks_still_tagged() {
         .register_tracks(vec![new_track("A", "Album", 1), new_track("B", "Album", 2)])
         .await
         .unwrap();
-    let tag = catalog.create_tag("playlist").await.unwrap();
+    let tag = catalog.create_tag("playlist", tag_image()).await.unwrap();
     catalog.add_tag_to_tracks(&tag, &t[..1]).await.unwrap();
     catalog
         .remove_tag_from_tracks(&tag, std::slice::from_ref(&t[0]))
@@ -3194,7 +3205,7 @@ async fn tag_order_splits_concurrent_ties() {
         .register_tracks((0..6).map(|i| new_track("Song", "Album", i)).collect())
         .await
         .unwrap();
-    let tag = a.create_tag("playlist").await.unwrap();
+    let tag = a.create_tag("playlist", tag_image()).await.unwrap();
     a.add_tag_to_tracks(&tag, &t).await.unwrap();
     sync(&a, &b).await;
     let middle = ops::Position::first().after().unwrap();
@@ -3253,7 +3264,7 @@ async fn tag_order_moves_after_a_track() {
         .register_tracks((0..6).map(|i| new_track("Song", "Album", i)).collect())
         .await
         .unwrap();
-    let tag = a.create_tag("playlist").await.unwrap();
+    let tag = a.create_tag("playlist", tag_image()).await.unwrap();
     a.add_tag_to_tracks(&tag, &t).await.unwrap();
     let ids = |order: [usize; 6]| order.map(|i| t[i].clone()).to_vec();
 
@@ -3392,7 +3403,7 @@ async fn missing_metadata_remains_browsable_without_changing_track_metadata() {
         .unwrap();
     assert_eq!(raw[0].album, None);
     assert_eq!(raw[0].artist, " ");
-    let tag = catalog.create_tag("selected").await.unwrap();
+    let tag = catalog.create_tag("selected", tag_image()).await.unwrap();
     catalog.add_tag_to_tracks(&tag, &ids[..1]).await.unwrap();
     let filtered = catalog
         .album_groups(AlbumGroupQuery::new().tracks_matching(TrackFilter::has_tag(tag.clone())))
@@ -3502,7 +3513,10 @@ async fn blank_artist_variants_share_one_browsing_identity() {
         played += 1;
     }
     assert_eq!(played, 3);
-    let tag = catalog.create_tag("one variant").await.unwrap();
+    let tag = catalog
+        .create_tag("one variant", tag_image())
+        .await
+        .unwrap();
     catalog.add_tag_to_tracks(&tag, &ids[1..2]).await.unwrap();
     let filtered = catalog
         .artists(ArtistQuery {
@@ -3753,7 +3767,7 @@ async fn unknown_albums_sort_by_their_displayed_title() {
             .title,
         "Unknown album"
     );
-    let tag = catalog.create_tag("all").await.unwrap();
+    let tag = catalog.create_tag("all", tag_image()).await.unwrap();
     catalog.add_tag_to_tracks(&tag, &ids).await.unwrap();
     for filter in [TrackFilter::All, TrackFilter::has_tag(tag)] {
         let query = AlbumGroupQuery {
@@ -3816,13 +3830,21 @@ async fn unsupported_schema_versions_are_rejected_without_mutating_the_database(
 #[tokio::test]
 async fn tag_names_longer_than_64_characters_are_refused() {
     let catalog = memory_catalog(LAPTOP).await;
-    catalog.create_tag("é".repeat(64)).await.unwrap();
-    assert!(catalog.create_tag("é".repeat(65)).await.is_err());
+    catalog
+        .create_tag("é".repeat(64), tag_image())
+        .await
+        .unwrap();
+    assert!(
+        catalog
+            .create_tag("é".repeat(65), tag_image())
+            .await
+            .is_err()
+    );
     // The table refuses it too, whatever writes it.
     let insert = |name: String| {
         format!(
-            "INSERT INTO tags (id, name, name_v, display_name, description_v, image_v, last_used) \
-             VALUES ('{}', '{name}', x'', '{name}', x'', x'', 0)",
+            "INSERT INTO tags (id, name, name_v, display_name, description_v, image_blob_id, image_size, image_v, last_used) \
+             VALUES ('{}', '{name}', x'', '{name}', x'', 'b', 1, x'', 0)",
             name.len()
         )
     };
@@ -3969,7 +3991,7 @@ async fn catalog_to_rail() -> (Catalog, tape_core::TagId) {
         .acquired_files(vec![blob(1), blob(4)])
         .await
         .unwrap();
-    let tag = catalog.create_tag("Evening").await.unwrap();
+    let tag = catalog.create_tag("Evening", tag_image()).await.unwrap();
     catalog.add_tag_to_tracks(&tag, &tracks[..3]).await.unwrap();
     (catalog, tag)
 }

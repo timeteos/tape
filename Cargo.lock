@@ -7378,6 +7378,7 @@ dependencies = [
  "tape-core",
  "tape-device-name",
  "tape-downloader",
+ "tape-generative-art",
  "tape-import-export",
  "tape-lookup",
  "tape-network",
@@ -7464,6 +7465,14 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "uniffi",
+]
+
+[[package]]
+name = "tape-generative-art"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "tiny-skia",
 ]
 
 [[package]]

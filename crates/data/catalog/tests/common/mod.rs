@@ -7,6 +7,14 @@ use tape_catalog_model::{AlbumView, DeviceView, Play, Snapshot, TagView, TrackVi
 use tape_core::ops::{self, DeviceId, DeviceKey};
 use tape_core::{AlbumGroupQuery, ArtistQuery, TagQuery, TrackQuery};
 
+/// The image a test tag is created with.
+pub fn tag_image() -> ops::Cover {
+    ops::Cover {
+        blob: tape_core::BlobId([66; 32]),
+        size: 1,
+    }
+}
+
 /// A key for a catalog's own device, unlike the keys tests add.
 pub fn own_key(device: DeviceId) -> DeviceKey {
     let mut key = [device.0 as u8; 33];

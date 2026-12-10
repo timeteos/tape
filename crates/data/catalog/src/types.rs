@@ -218,7 +218,7 @@ pub struct ListingTotals {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tag {
     pub description: Option<String>,
-    pub image: Option<(BlobId, u64)>,
+    pub image: (BlobId, u64),
     pub id: TagId,
     /// The name as written by the user.
     pub name: String,

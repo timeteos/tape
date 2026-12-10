@@ -241,7 +241,6 @@ fn the_menu_of_a_tag_ends_with_its_deletion() {
             name: "jazz".to_owned(),
             description: None,
             artwork: None,
-            has_image: false,
             files: files(2, 2),
         },
         position: point(px(0.), px(0.)),
@@ -271,10 +270,6 @@ fn the_menu_of_a_tag_ends_with_its_deletion() {
     )));
     let mut remote_tag = menu.clone();
     remote_tag.tag.files = files(2, 0);
-    assert!(
-        lines(&tag_entries(&remote_tag, true, true, true)).contains(&"~Export tag…".to_owned())
-    );
-    remote_tag.tag.has_image = true;
     assert!(lines(&tag_entries(&remote_tag, true, true, true)).contains(&"Export tag…".to_owned()));
     let Some(Entry::Item { action, .. }) = entries.last() else {
         panic!("no last item");

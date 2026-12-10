@@ -65,6 +65,12 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.moxcms]
 opt-level = 3
+[profile.dev.package.tape-generative-art]
+opt-level = 3
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
 
 [workspace.package]
 edition = "2024"
@@ -83,6 +89,7 @@ tape-catalog-model = { path = "crates/data/catalog-model" }
 tape-core = { path = "crates/core" }
 tape-downloader = { path = "crates/net/downloader" }
 tape-lookup = { path = "crates/net/lookup" }
+tape-generative-art = { path = "crates/media/generative-art" }
 tape-import-export = { path = "crates/media/import-export" }
 tape-network = { path = "crates/net/network" }
 tape-player = { path = "crates/media/player" }
@@ -120,6 +127,8 @@ directories = "6.0.0"
 gpui = { git = "https://github.com/zed-industries/zed", rev = "c4273271092b0287f7d181f616bd5171e0a2f70c" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "c4273271092b0287f7d181f616bd5171e0a2f70c", default-features = false, features = ["font-kit", "wayland"] }
 image = "0.25.10"
+# Anti-aliased vector drawing for generated pictures; already used by GPUI.
+tiny-skia = "0.11.4"
 # Artwork thumbnails: SIMD resize and JPEG encoding, several times faster than `image`'s.
 fast_image_resize = { version = "5.5.0", features = ["image"] }
 jpeg-encoder = { version = "0.6.1", features = ["simd"] }

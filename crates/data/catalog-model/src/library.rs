@@ -4,8 +4,8 @@ use std::fmt;
 use tape_core::Loudness;
 use tape_core::ops::{
     Bases, BlobId, Clock, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret, InvalidOperation,
-    OpId, Operation, OperationKind, PlaySource, Position, Readiness, TagField, TagId, TagValue,
-    TrackField, TrackId, TrackValue, Version, readiness,
+    OpId, Operation, OperationKind, PlaySource, Position, Readiness, TagId, TagValue, TrackField,
+    TrackId, TrackValue, Version, readiness,
 };
 
 use crate::snapshot::{self, Snapshot};
@@ -66,7 +66,7 @@ pub struct Play {
 pub(crate) struct TagState {
     pub(crate) name: Lww<String>,
     pub(crate) description: Lww<Option<String>>,
-    pub(crate) image: Lww<Option<(BlobId, u64)>>,
+    pub(crate) image: Lww<(BlobId, u64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,7 +260,7 @@ impl Library {
                 self.track(id, *track)?;
             }
             OperationKind::SetTagField { tag, .. }
-            | OperationKind::ClearTagField { tag, .. }
+            | OperationKind::ClearTagDescription { tag }
             | OperationKind::RenameTag { tag, .. }
             | OperationKind::DeleteTag { tag } => {
                 self.tag(id, *tag)?;
@@ -376,11 +376,11 @@ impl Library {
                 let latest = self.play_intents.entry(key).or_default();
                 *latest = (*latest).max(operation.timestamp.0);
             }
-            OperationKind::RegisterTag { name } => {
+            OperationKind::RegisterTag { name, image } => {
                 let tag = TagState {
                     name: Lww::new(name.clone(), version),
                     description: Lww::new(None, version),
-                    image: Lww::new(None, version),
+                    image: Lww::new((image.blob, image.size), version),
                 };
                 self.tags.insert(TagId(operation.id), tag);
             }
@@ -395,18 +395,13 @@ impl Library {
                         TagValue::Description(text) => {
                             tag.description.set(Some(text.clone()), version)
                         }
-                        TagValue::Image { blob, size } => {
-                            tag.image.set(Some((*blob, *size)), version)
-                        }
+                        TagValue::Image { blob, size } => tag.image.set((*blob, *size), version),
                     }
                 }
             }
-            OperationKind::ClearTagField { tag, field } => {
+            OperationKind::ClearTagDescription { tag } => {
                 if let Some(tag) = self.tags.get_mut(tag) {
-                    match field {
-                        TagField::Description => tag.description.set(None, version),
-                        TagField::Image => tag.image.set(None, version),
-                    }
+                    tag.description.set(None, version);
                 }
             }
             OperationKind::DeleteTag { tag } => {

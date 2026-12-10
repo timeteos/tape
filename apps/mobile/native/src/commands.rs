@@ -431,13 +431,18 @@ impl MobileBridge {
         }))
     }
 
-    /// The picture at `path` becomes the tag's (the app keeps its own copy);
-    /// `None` removes the tag's picture.
-    pub fn set_tag_image(&self, tag_id: String, path: Option<String>) -> MobileBridgeResult<()> {
+    /// The picture at `path` becomes the tag's (the app keeps its own copy).
+    pub fn set_tag_image(&self, tag_id: String, path: String) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::Tags(TagCommand::SetImage {
             tag_id: tag_id.into(),
-            image: path.map(std::path::PathBuf::from),
+            image: Some(std::path::PathBuf::from(path)),
         }))
+    }
+
+    /// A new generated picture, as the path of a PNG file: not yet any tag's.
+    pub fn generate_picture(&self) -> MobileBridgeResult<String> {
+        let path = wait(self.shell.generate_picture())??;
+        Ok(path.to_string_lossy().into_owned())
     }
 
     pub fn add_albums_to_tag(

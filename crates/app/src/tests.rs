@@ -9,6 +9,14 @@ use std::sync::Arc;
 use crate::{GroupBy, RequestType, TagSelection};
 use tape_core::BlobId;
 
+/// The image a test tag is created with: not a file on the device.
+pub(crate) fn test_cover() -> tape_core::ops::Cover {
+    tape_core::ops::Cover {
+        blob: BlobId([66; 32]),
+        size: 1,
+    }
+}
+
 #[test]
 fn recorded_listen_is_published_in_requested_statistics() {
     let dir = tempfile::tempdir().unwrap();
@@ -997,7 +1005,7 @@ fn tag_description_and_image_commands() {
         .await
         .unwrap();
         let tag = state.library.catalog.tag(&id).await.unwrap().unwrap();
-        let (blob, _) = tag.image.unwrap();
+        let (blob, _) = tag.image;
         assert!(state.library.files.locate(blob).await.unwrap().is_some());
         let shown = crate::catalog::tags::tags_view(&state.library)
             .await
@@ -1026,16 +1034,25 @@ fn tag_description_and_image_commands() {
         )
         .await
         .unwrap();
+        // None is a new generated picture, a PNG of its own placed on the device.
+        let generated = state
+            .library
+            .catalog
+            .tag(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .image
+            .0;
+        assert_ne!(generated, blob);
         assert!(
             state
                 .library
-                .catalog
-                .tag(&id)
+                .files
+                .locate(generated)
                 .await
                 .unwrap()
-                .unwrap()
-                .image
-                .is_none()
+                .is_some()
         );
     });
 }
@@ -1067,7 +1084,13 @@ fn a_tag_image_needs_no_importer() {
         }),
     );
     let tags = wait_for(view.views.tags.updates.clone(), |tags| {
-        tags.tags[0].has_image
+        tags.tags[0].artwork.as_ref().is_some_and(|artwork| {
+            artwork.size
+                == crate::ImageSize {
+                    width: 3,
+                    height: 2,
+                }
+        })
     });
     assert!(
         tags.tags[0]
@@ -3115,7 +3138,10 @@ fn albums_and_tags_can_be_queued_independently_of_the_current_view() {
         catalog.write(changes).await.unwrap();
         let album = catalog.track(&all[0].id).await.unwrap().unwrap().album_id;
         let album_ids: Vec<_> = all.iter().rev().map(|row| row.id.clone()).collect();
-        let tag = catalog.create_tag("queue selection").await.unwrap();
+        let tag = catalog
+            .create_tag("queue selection", test_cover())
+            .await
+            .unwrap();
         catalog
             .add_tag_to_tracks(&tag, &[all[2].id.clone(), all[0].id.clone()])
             .await
@@ -8139,7 +8165,8 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
     std::fs::create_dir_all(&album).unwrap();
     std::fs::write(album.join("03 Song_One.flac"), b"mine").unwrap();
 
-    rt.block_on(catalog.create_tag("Empty")).unwrap();
+    rt.block_on(catalog.create_tag("Empty", test_cover()))
+        .unwrap();
     let progress = Arc::new(std::sync::Mutex::new(Vec::new()));
     let observed = Arc::clone(&progress);
     let report = rt
@@ -8230,7 +8257,7 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
 
 #[test]
 fn exported_playlists_round_trip_tag_images_order_empty_tags_and_cached_sources() {
-    use tape_core::ops::{TagField, TagValue};
+    use tape_core::ops::TagValue;
     use tape_core::{TagQuery, TrackFilter, TrackQuery, TrackSort};
     let description = "Une sélection pour les soirées d’été 🌿";
     let dir = tempfile::tempdir().unwrap();
@@ -8256,21 +8283,17 @@ fn exported_playlists_round_trip_tag_images_order_empty_tags_and_cached_sources(
                 .await
                 .unwrap();
         }
-        let tag = catalog.create_tag("#été 🌿").await.unwrap();
+        let tag = catalog.create_tag("#été 🌿", test_cover()).await.unwrap();
         catalog.add_tag_to_tracks(&tag, &ids).await.unwrap();
         catalog
-            .edit_tag_field(&tag, TagField::Image, Some(TagValue::Image { blob, size }))
+            .edit_tag_field(&tag, TagValue::Image { blob, size })
             .await
             .unwrap();
         catalog
-            .edit_tag_field(
-                &tag,
-                TagField::Description,
-                Some(TagValue::Description(description.into())),
-            )
+            .edit_tag_field(&tag, TagValue::Description(description.into()))
             .await
             .unwrap();
-        catalog.create_tag("Empty").await.unwrap();
+        catalog.create_tag("Empty", test_cover()).await.unwrap();
         let query = TrackQuery::new()
             .filter(TrackFilter::has_tag(tag))
             .sort([TrackSort::TagOrder]);
@@ -8318,7 +8341,7 @@ fn exported_playlists_round_trip_tag_images_order_empty_tags_and_cached_sources(
             assert_eq!(tags.len(), 2);
             let named = tags.iter().find(|tag| tag.name == "#été 🌿").unwrap();
             assert_eq!(named.description.as_deref(), Some(description));
-            assert_eq!(named.image, Some((image_blob, jpeg.len() as u64)));
+            assert_eq!(named.image, (image_blob, jpeg.len() as u64));
             let query = TrackQuery::new()
                 .filter(TrackFilter::has_tag(named.id.clone()))
                 .sort([TrackSort::TagOrder]);
@@ -8397,7 +8420,7 @@ fn exported_playlists_round_trip_tag_images_order_empty_tags_and_cached_sources(
             .await
             .unwrap();
         let solo = tags.iter().find(|tag| tag.name == "Solo").unwrap();
-        assert_eq!(solo.image, Some((image_blob, jpeg.len() as u64)));
+        assert_eq!(solo.image, (image_blob, jpeg.len() as u64));
     });
     let broken = out.join("Broken.m3u8");
     std::fs::write(
@@ -8411,7 +8434,7 @@ fn exported_playlists_round_trip_tag_images_order_empty_tags_and_cached_sources(
 
 #[test]
 fn scoped_and_drag_export_handle_tracks_albums_tags_and_multi_path_import() {
-    use tape_core::ops::{TagField, TagValue};
+    use tape_core::ops::TagValue;
     use tape_core::{TagQuery, TrackQuery};
 
     let dir = tempfile::tempdir().unwrap();
@@ -8463,16 +8486,15 @@ fn scoped_and_drag_export_handle_tracks_albums_tags_and_multi_path_import() {
         }
         let tracks = catalog.tracks(TrackQuery::new()).await.unwrap();
         let album_id = tracks[0].album_id.clone();
-        let tag_id = catalog.create_tag("Summer").await.unwrap();
+        let tag_id = catalog.create_tag("Summer", test_cover()).await.unwrap();
         catalog.add_tag_to_tracks(&tag_id, &ids).await.unwrap();
         catalog
             .edit_tag_field(
                 &tag_id,
-                TagField::Image,
-                Some(TagValue::Image {
+                TagValue::Image {
                     blob: art_blob,
                     size: art_size,
-                }),
+                },
             )
             .await
             .unwrap();
@@ -8512,7 +8534,10 @@ fn scoped_and_drag_export_handle_tracks_albums_tags_and_multi_path_import() {
         .runtime
         .block_on(source.export_for_drag(crate::ExportScope::Tag(tag_id.clone())))
         .unwrap();
-    assert!(!first_drag_dir.exists(), "older drag staging folder should be pruned");
+    assert!(
+        !first_drag_dir.exists(),
+        "older drag staging folder should be pruned"
+    );
     assert_eq!(
         (tag_drag.exported, tag_drag.playlists, tag_drag.tag_images),
         (2, 1, 1)
@@ -8549,7 +8574,6 @@ fn scoped_and_drag_export_handle_tracks_albums_tags_and_multi_path_import() {
         let tags = catalog.tags(TagQuery::new()).await.unwrap();
         assert_eq!(tags.len(), 1);
         assert_eq!(tags[0].display_name, "Summer");
-        assert!(tags[0].image.is_some());
     });
 }
 
@@ -8594,7 +8618,7 @@ fn mixed_library() -> Mixed {
     let (tag, tracks) = laptop.inner.runtime.block_on(async {
         let tracks = catalog.register_tracks(new_tracks).await.unwrap();
         catalog.acquired_files(blobs.clone()).await.unwrap();
-        let tag = catalog.create_tag("Mix").await.unwrap();
+        let tag = catalog.create_tag("Mix", test_cover()).await.unwrap();
         catalog.add_tag_to_tracks(&tag, &tracks[..1]).await.unwrap();
         (tag, tracks)
     });
@@ -8972,7 +8996,11 @@ fn the_removal_plan_counts_the_tracks_an_automatic_download_keeps() {
     let (a, _) = two_albums(&app, &view);
     let library = open_library(&app);
     let tag = app.inner.runtime.block_on(async {
-        let tag = library.catalog.create_tag("Mix").await.unwrap();
+        let tag = library
+            .catalog
+            .create_tag("Mix", test_cover())
+            .await
+            .unwrap();
         let tracks = library
             .catalog
             .tracks(tape_core::TrackQuery::new())
@@ -9033,7 +9061,7 @@ fn removing_an_albums_files_keeps_its_tagged_audio() {
             .into_iter()
             .find(|track| track.blob_id == blob_text(1))
             .unwrap();
-        let tag = catalog.create_tag("Keep").await.unwrap();
+        let tag = catalog.create_tag("Keep", test_cover()).await.unwrap();
         catalog.add_tag_to_tracks(&tag, &[tagged.id]).await.unwrap();
         tag
     });
@@ -9075,8 +9103,8 @@ fn fast_automatic_download_tag_edits_preserve_both_choices() {
     let catalog = library_catalog(&app);
     let (first, second) = app.inner.runtime.block_on(async {
         (
-            catalog.create_tag("First").await.unwrap(),
-            catalog.create_tag("Second").await.unwrap(),
+            catalog.create_tag("First", test_cover()).await.unwrap(),
+            catalog.create_tag("Second", test_cover()).await.unwrap(),
         )
     });
     keep_tag(&view, &first, true);
@@ -9107,7 +9135,7 @@ fn removal_counts_untagged_tracks_sharing_audio_with_tagged_tracks() {
             .register_tracks(vec![tagged, untagged])
             .await
             .unwrap();
-        let tag = catalog.create_tag("Keep").await.unwrap();
+        let tag = catalog.create_tag("Keep", test_cover()).await.unwrap();
         catalog.add_tag_to_tracks(&tag, &tracks[..1]).await.unwrap();
         catalog.acquired_files(vec![blob]).await.unwrap();
         assert_ne!(tracks[0], tracks[1]);

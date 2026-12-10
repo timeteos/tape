@@ -269,7 +269,7 @@ impl TapeRoot {
     ) -> gpui::AnyElement {
         let t = theme();
         let tag_id = tag.id.clone();
-        let remove_id = tag.id.clone();
+        let random_id = tag.id.clone();
         let picture = match &tag.artwork {
             Some(cover) => artwork_img(cover, |image| image.object_fit(gpui::ObjectFit::Cover)),
             None => empty_picture(
@@ -290,39 +290,32 @@ impl TapeRoot {
             .rounded_lg()
             .overflow_hidden()
             .cursor_pointer()
-            .tooltip(Tooltip::builder(
-                if tag.has_image {
-                    "Change image"
-                } else {
-                    "Add image"
-                }
-                .into(),
-                Vec::new(),
-            ))
+            .tooltip(Tooltip::builder("Change image".into(), Vec::new()))
             .child(picture)
-            .when(tag.has_image, |picture| {
-                picture.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .right_0()
-                        .rounded_sm()
-                        .bg(t.bg_surface)
-                        .invisible()
-                        .group_hover("tag-header-image", |style| style.visible())
-                        .child(ghost_icon_button(
-                            "tag-header-image-remove",
-                            Icon::Close,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.dispatch(AppCommand::Tags(TagCommand::SetImage {
-                                    tag_id: remove_id.clone(),
-                                    image: None,
-                                }));
-                            }),
-                        )),
-                )
-            })
+            .child(
+                div()
+                    .id("tag-header-image-random")
+                    .absolute()
+                    // Inset: a button against the picture's edges looks cut.
+                    .top(px(6.))
+                    .right(px(6.))
+                    .rounded_md()
+                    .bg(t.bg_surface)
+                    .invisible()
+                    .group_hover("tag-header-image", |style| style.visible())
+                    .tooltip(Tooltip::builder("New random image".into(), Vec::new()))
+                    .child(ghost_icon_button(
+                        "tag-header-image-new",
+                        Icon::Shuffle,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.dispatch(AppCommand::Tags(TagCommand::SetImage {
+                                tag_id: random_id.clone(),
+                                image: None,
+                            }));
+                        }),
+                    )),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 let tag_id = tag_id.clone();
                 this.choose_image(cx, move |this, path, _| {

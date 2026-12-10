@@ -264,9 +264,19 @@ pub(crate) struct ListingScroll {
     pub artists: AnchoredScrollHandle,
     /// The home page: it keeps its place while a detail is open beside it.
     pub home: ScrollHandle,
+    /// The home page's sideways shelves, which Shift and the wheel scroll.
+    pub home_shelves: HomeShelves,
     shown: Option<Shown>,
     /// Where each listing was when it was left, with the structural key it had.
     left: HashMap<RequestType, (ScrollKey, ScrollAnchor)>,
+}
+
+#[derive(Default)]
+pub(crate) struct HomeShelves {
+    pub played: ScrollHandle,
+    pub tags: ScrollHandle,
+    pub added: ScrollHandle,
+    pub forgotten: ScrollHandle,
 }
 
 #[derive(Clone, PartialEq, Eq)]

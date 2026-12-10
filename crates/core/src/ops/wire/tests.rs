@@ -31,14 +31,7 @@ fn every_kind() -> Vec<OperationKind> {
                 size: 8192,
             },
         },
-        OperationKind::ClearTagField {
-            tag: TAG,
-            field: TagField::Description,
-        },
-        OperationKind::ClearTagField {
-            tag: TAG,
-            field: TagField::Image,
-        },
+        OperationKind::ClearTagDescription { tag: TAG },
         OperationKind::RecordPlayIntent {
             source: PlaySource::Album(crate::AlbumId("Band\0Album".into())),
         },
@@ -149,6 +142,10 @@ fn every_kind() -> Vec<OperationKind> {
         },
         OperationKind::RegisterTag {
             name: "jazz é".into(),
+            image: Cover {
+                blob: BlobId([4; 32]),
+                size: 2048,
+            },
         },
         OperationKind::RenameTag {
             tag: TAG,
@@ -217,22 +214,6 @@ fn tag_fields_use_the_specified_bytes_and_general_text_limit() {
             18,
             1,
         ),
-        (
-            OperationKind::ClearTagField {
-                tag: TAG,
-                field: TagField::Description,
-            },
-            19,
-            0,
-        ),
-        (
-            OperationKind::ClearTagField {
-                tag: TAG,
-                field: TagField::Image,
-            },
-            19,
-            1,
-        ),
     ] {
         let operation = op(kind);
         let mut bytes = encode(&operation).unwrap();
@@ -268,7 +249,16 @@ fn tag_fields_use_the_specified_bytes_and_general_text_limit() {
 
 #[test]
 fn tag_names_have_at_most_64_characters() {
-    let register = |name: String| op(OperationKind::RegisterTag { name }).validate();
+    let register = |name: String| {
+        op(OperationKind::RegisterTag {
+            name,
+            image: Cover {
+                blob: BlobId([4; 32]),
+                size: 1,
+            },
+        })
+        .validate()
+    };
     let rename = |name: String| op(OperationKind::RenameTag { tag: TAG, name }).validate();
     assert!(register("é".repeat(64)).is_ok());
     assert!(rename("é".repeat(64)).is_ok());
@@ -518,7 +508,13 @@ fn only_canonical_clocks_decode() {
 fn oversized_text_is_refused() {
     let name = "x".repeat(usize::from(u16::MAX) + 1);
     assert!(matches!(
-        encode(&op(OperationKind::RegisterTag { name })),
+        encode(&op(OperationKind::RegisterTag {
+            name,
+            image: Cover {
+                blob: BlobId([4; 32]),
+                size: 1,
+            }
+        })),
         Err(EncodeError::TextTooLong(_))
     ));
 }

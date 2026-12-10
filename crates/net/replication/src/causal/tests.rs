@@ -12,7 +12,13 @@ fn op(device: DeviceId, sequence: u32) -> Operation {
     Operation {
         id: OpId::new(device, sequence),
         timestamp: Timestamp(u64::from(sequence)),
-        kind: OperationKind::RegisterTag { name: "t".into() },
+        kind: OperationKind::RegisterTag {
+            name: "t".into(),
+            image: tape_core::ops::Cover {
+                blob: tape_core::BlobId([5; 32]),
+                size: 77,
+            },
+        },
     }
 }
 

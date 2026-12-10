@@ -58,7 +58,7 @@ pub struct TrackView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagView {
     pub description: Option<String>,
-    pub image: Option<(BlobId, u64)>,
+    pub image: (BlobId, u64),
     pub name: String,
     /// `name`, or `name - k` when `k` live tags with the same name have a
     /// lower name version.

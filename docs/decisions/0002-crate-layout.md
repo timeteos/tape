@@ -50,6 +50,7 @@ crates/
     catalog-model/      tape-catalog-model reference merge model, test-only (0001)
     storage/            tape-storage       which files this device has, for all its libraries (0003)
   media/
+    generative-art/     tape-generative-art       the generated picture of a new tag
     import-export/      tape-import-export        normalized copies of audio files, desktop only (0006)
     person-name/        tape-person-name      forename lookup for artist sort suggestions
     tracklist/          tape-tracklist     what plays, what played, what comes next (0007)
@@ -109,6 +110,7 @@ flowchart TD
     lookup[lookup<br/>public metadata HTTP, desktop feature]
     app --> lookup
     app --> personname[person-name]
+    app --> genart[generative-art]
     app --> libraries
     app --> network
     app --> devicename

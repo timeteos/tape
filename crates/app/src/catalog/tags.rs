@@ -1,5 +1,5 @@
 use tape_catalog::Tag;
-use tape_core::ops::{MAX_TAG_NAME_CHARS, TagField, TagValue};
+use tape_core::ops::{Cover, MAX_TAG_NAME_CHARS, TagValue};
 use tape_core::{TagId, TrackId};
 
 use super::collections_track_ids;
@@ -21,23 +21,31 @@ pub(crate) async fn handle(
             description,
         } => {
             let value = normalize_description(description)?.map(TagValue::Description);
-            edit_field(state, &tag_id, TagField::Description, value).await
+            let changed = match value {
+                Some(value) => state.library.catalog.edit_tag_field(&tag_id, value).await?,
+                None => state.library.catalog.clear_tag_description(&tag_id).await?,
+            };
+            if changed {
+                state.data_changed();
+            }
+            Ok(())
         }
         TagCommand::SetImage { tag_id, image } => {
-            let value = match image {
-                Some(path) => {
-                    let (blob, size) = app.prepare_image(path).await?;
-                    Some(TagValue::Image { blob, size })
-                }
-                None => None,
+            let (blob, size) = match image {
+                Some(path) => app.prepare_image(path).await?,
+                None => app.generated_image().await?,
             };
-            edit_field(state, &tag_id, TagField::Image, value).await
+            let value = TagValue::Image { blob, size };
+            if state.library.catalog.edit_tag_field(&tag_id, value).await? {
+                state.data_changed();
+            }
+            Ok(())
         }
         TagCommand::LoadTrackTags(track_id) => load_track_tags(state, track_id).await,
         TagCommand::ToggleTrackTag { track_id, tag_id } => {
             toggle_track_tag(state, track_id, tag_id).await
         }
-        TagCommand::CreateTag { name, with } => create(state, name, with).await,
+        TagCommand::CreateTag { name, with } => create(app, state, name, with).await,
         TagCommand::RenameTag { tag_id, name } => rename(state, tag_id, name).await,
         TagCommand::DeleteTag { tag_id } => delete(state, tag_id).await,
         TagCommand::AddTracksToTag { tag_id, track_ids } => {
@@ -102,6 +110,7 @@ pub(crate) async fn toggle_track_tag(
 /// Create the tag and put its first content in it. The content is read
 /// before the tag exists, so a failure there leaves no empty tag behind.
 pub(crate) async fn create(
+    app: &crate::TapeApp,
     state: &AppState,
     name: String,
     with: Option<NewTagContent>,
@@ -115,7 +124,12 @@ pub(crate) async fn create(
         None => Vec::new(),
     };
 
-    let tag_id = state.library.catalog.create_tag(name).await?;
+    let (blob, size) = app.generated_image().await?;
+    let tag_id = state
+        .library
+        .catalog
+        .create_tag(name, Cover { blob, size })
+        .await?;
 
     if !track_ids.is_empty() {
         state
@@ -205,10 +219,7 @@ async fn read_tags_view(library: &Library, tags: Vec<Tag>) -> AppResult<TagsView
 /// `tags` as view models, in their order, with the files of each.
 pub(crate) async fn tag_views(library: &Library, tags: Vec<Tag>) -> AppResult<Vec<TagViewModel>> {
     let local = library
-        .local_files(
-            tags.iter()
-                .filter_map(|tag| tag.image.as_ref().map(|(blob, _)| blob)),
-        )
+        .local_files(tags.iter().map(|tag| &tag.image.0))
         .await?;
     let ids: Vec<TagId> = tags.iter().map(|tag| tag.id.clone()).collect();
     let files = library.catalog.tag_files(&ids).await?;
@@ -216,12 +227,8 @@ pub(crate) async fn tag_views(library: &Library, tags: Vec<Tag>) -> AppResult<Ve
     Ok(tags
         .into_iter()
         .map(|tag| TagViewModel {
-            has_image: tag.image.is_some(),
             description: tag.description,
-            artwork: tag
-                .image
-                .as_ref()
-                .and_then(|(blob, _)| artwork.get(Some(blob), &local)),
+            artwork: artwork.get(Some(&tag.image.0), &local),
             files: files.get(&tag.id).copied().unwrap_or_default(),
             id: tag.id,
             name: tag.display_name,
@@ -235,7 +242,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
     let tags = state.library.catalog.list_tags().await?;
     let images = tags
         .iter()
-        .filter_map(|tag| Some((tag.id.clone(), tag.image?.0)))
+        .map(|tag| (tag.id.clone(), tag.image.0))
         .collect();
     let fresh = read_tags_view(&state.library, tags).await?;
     *state.tag_images.lock().unwrap_or_else(|e| e.into_inner()) = images;
@@ -330,25 +337,6 @@ fn tag_name(name: String) -> Result<String, AppError> {
     } else {
         Ok(name)
     }
-}
-
-/// Set or clear a tag's description or image; nothing is written when it
-/// already has that value.
-async fn edit_field(
-    state: &AppState,
-    tag_id: &TagId,
-    field: TagField,
-    value: Option<TagValue>,
-) -> AppResult<()> {
-    if state
-        .library
-        .catalog
-        .edit_tag_field(tag_id, field, value)
-        .await?
-    {
-        state.data_changed();
-    }
-    Ok(())
 }
 
 pub(crate) fn normalize_description(description: Option<String>) -> AppResult<Option<String>> {

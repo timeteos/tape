@@ -153,9 +153,17 @@ pub fn native_toggle_track_tag(track_id: String, tag_id: String) -> MobileBridge
 }
 
 #[uniffi::export]
-pub fn native_set_tag_image(tag_id: String, path: Option<String>) -> MobileBridgeResult<()> {
+pub fn native_set_tag_image(tag_id: String, path: String) -> MobileBridgeResult<()> {
     run_catching("nativeSetTagImage", || {
         with_bridge(|bridge| bridge.set_tag_image(tag_id, path))
+    })
+}
+
+/// The path of a new generated PNG.
+#[uniffi::export]
+pub fn native_generate_picture() -> MobileBridgeResult<String> {
+    run_catching("nativeGeneratePicture", || {
+        cloned_bridge()?.generate_picture()
     })
 }
 

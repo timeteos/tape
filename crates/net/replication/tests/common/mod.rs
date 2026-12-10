@@ -107,5 +107,9 @@ pub fn device(name: &str) -> DeviceId {
 pub fn tag(name: &str) -> OperationKind {
     OperationKind::RegisterTag {
         name: name.to_owned(),
+        image: tape_core::ops::Cover {
+            blob: tape_core::BlobId([5; 32]),
+            size: 77,
+        },
     }
 }

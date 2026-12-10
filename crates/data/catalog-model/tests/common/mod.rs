@@ -46,7 +46,13 @@ pub fn register_tag(replica: &mut Replica, wall_ms: u64, name: &str) -> TagId {
         write(
             replica,
             wall_ms,
-            OperationKind::RegisterTag { name: name.into() },
+            OperationKind::RegisterTag {
+                name: name.into(),
+                image: tape_core::ops::Cover {
+                    blob: tape_core::BlobId([5; 32]),
+                    size: 77,
+                },
+            },
         )
         .id,
     )

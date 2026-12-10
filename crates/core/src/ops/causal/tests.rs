@@ -1,5 +1,5 @@
 use super::*;
-use crate::ops::{OpId, TagId, Timestamp};
+use crate::ops::{BlobId, Cover, OpId, TagId, Timestamp};
 
 const LAPTOP: DeviceId = DeviceId(1);
 const PHONE: DeviceId = DeviceId(2);
@@ -16,7 +16,13 @@ fn tag(device: DeviceId, sequence: u32) -> Operation {
     op(
         device,
         sequence,
-        OperationKind::RegisterTag { name: "t".into() },
+        OperationKind::RegisterTag {
+            name: "t".into(),
+            image: Cover {
+                blob: BlobId([5; 32]),
+                size: 77,
+            },
+        },
     )
 }
 

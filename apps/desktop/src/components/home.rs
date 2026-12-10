@@ -1,62 +1,28 @@
-//! The home page: what was played, imported and tagged lately. Rows of
-//! cards that fill the width, only whole lines of them; no shelf scrolls
-//! sideways.
+//! The home page: what was played, imported and tagged lately. Each section
+//! is a shelf of fixed-size cards that scrolls sideways.
 
 use chrono::{DateTime, Local};
 use gpui::prelude::*;
-use gpui::{Context, Div, MouseButton, canvas, div, px, rems};
+use gpui::{Context, Div, MouseButton, ScrollHandle, div, point, px, rems};
 use tape_app::{
     CatalogViewModel, DatedAlbumViewModel, HomeViewModel, Page, PlayedArtistViewModel, PlayedItem,
     PlayedViewModel, TagSelection, TagViewModel,
 };
 
-use crate::components::album_grid::{MIN_CARD_SIZE, album_card};
+use crate::components::album_grid::{CARD_GAP, MIN_CARD_SIZE, album_card};
 use crate::components::drag;
-use crate::components::rail::{HIT_WIDTH, catalog_gutters};
+use crate::components::rail::catalog_gutters;
 use crate::components::ui::{artwork, card_caption, h_flex, icon, mono, picture_card, v_flex};
 use crate::helpers::{time_ago, tracks_text};
 use crate::icons::Icon;
-use crate::root::{Surface, TapeRoot};
+use crate::root::TapeRoot;
 use crate::theme::theme;
 
-const CARD_GAP: f32 = 12.;
-/// A tag tile, at least this wide, and its thumbnail.
-const TILE_WIDTH: f32 = 210.;
-const TILE_HEIGHT: f32 = 48.;
-const TILE_THUMBNAIL: f32 = 36.;
-
-/// The lines each section shows at most.
-const PLAYED_LINES: usize = 2;
-const ADDED_LINES: usize = 2;
-const FORGOTTEN_LINES: usize = 1;
-const TAG_LINES: usize = 2;
-
-/// How a section lays its items out: `columns` per line, each `item_width`
-/// wide so that a full line fills the width, `lines` lines at most.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Grid {
-    columns: usize,
-    item_width: f32,
-    lines: usize,
-}
-
-impl Grid {
-    /// The grid for `width` pixels of items at least `min` wide.
-    fn new(width: f32, min: f32, lines: usize) -> Self {
-        let columns = (((width + CARD_GAP) / (min + CARD_GAP)).floor() as usize).max(1);
-        let item_width = (width - CARD_GAP * (columns - 1) as f32) / columns as f32;
-        Self {
-            columns,
-            item_width,
-            lines,
-        }
-    }
-
-    /// How many items fit in the lines.
-    fn capacity(self) -> usize {
-        self.columns * self.lines
-    }
-}
+/// The rows each shelf has.
+const PLAYED_ROWS: usize = 2;
+const ADDED_ROWS: usize = 2;
+const FORGOTTEN_ROWS: usize = 1;
+const TAG_ROWS: usize = 1;
 
 impl TapeRoot {
     pub(crate) fn render_home(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -64,32 +30,28 @@ impl TapeRoot {
             return div().into_any_element();
         };
         let now = Local::now();
-        // The scroll area's width of the last frame: stale on the first
-        // frame and after a resize, which the canvas below sees and fixes.
-        let scroll_width = f32::from(self.scroll.home.bounds().size.width);
-        let width = (scroll_width - 2. * f32::from(HIT_WIDTH)).max(MIN_CARD_SIZE);
-        let card_grid = |lines| Grid::new(width, MIN_CARD_SIZE, lines);
-        let catalog = self.surfaces.id(Surface::Catalog);
         // A section without an item is not drawn.
         let sections = [
-            self.home_played(home, card_grid(PLAYED_LINES), now, cx),
+            self.home_played(home, now, cx),
+            self.home_tags(home, cx),
             self.home_albums(
                 "RECENTLY IMPORTED",
                 "home-added",
+                ("home-added-shelf", &self.scroll.home_shelves.added),
                 &home.added,
-                card_grid(ADDED_LINES),
+                ADDED_ROWS,
                 now,
                 cx,
             ),
             self.home_albums(
                 "NOT PLAYED IN A WHILE",
                 "home-forgotten",
+                ("home-forgotten-shelf", &self.scroll.home_shelves.forgotten),
                 &home.forgotten,
-                card_grid(FORGOTTEN_LINES),
+                FORGOTTEN_ROWS,
                 now,
                 cx,
             ),
-            self.home_tags(home, Grid::new(width, TILE_WIDTH, TAG_LINES), cx),
         ];
         v_flex()
             .flex_1()
@@ -100,6 +62,8 @@ impl TapeRoot {
                     .id("home-scroll")
                     .size_full()
                     .overflow_y_scroll()
+                    // A sideways swipe is for a shelf, not the page.
+                    .restrict_scroll_to_axis()
                     .track_scroll(&self.scroll.home)
                     .child(
                         catalog_gutters(v_flex().w_full())
@@ -108,33 +72,12 @@ impl TapeRoot {
                             .children(sections.into_iter().flatten()),
                     ),
             )
-            // Beside the scroll area, as wide: inside it, it would add its
-            // height to what scrolls.
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        // The render used another width (the catalog was
-                        // resized): render the catalog again with this one,
-                        // which is then the last frame's. A notify while
-                        // drawing is dropped, so it waits for the next frame.
-                        if (f32::from(bounds.size.width) - scroll_width).abs() > 0.5 {
-                            window.on_next_frame(move |_, cx| cx.notify(catalog));
-                        }
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
             .into_any_element()
     }
 
     fn home_played(
         &self,
         home: &HomeViewModel,
-        grid: Grid,
         now: DateTime<Local>,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
@@ -143,7 +86,6 @@ impl TapeRoot {
         let cards = home
             .played
             .iter()
-            .take(grid.capacity())
             .enumerate()
             .map(|(index, played)| {
                 let PlayedViewModel { at_ms, item } = played;
@@ -153,34 +95,36 @@ impl TapeRoot {
                         ("home-played", index),
                         album,
                         Some(ago),
-                        square(grid.item_width),
+                        square(MIN_CARD_SIZE),
                         panel_page == Some(Page::Album(album.id.clone())),
                         &root,
                     )
-                    .w(px(grid.item_width))
+                    .w(px(MIN_CARD_SIZE))
                     .into_any_element(),
                     PlayedItem::Artist(artist) => artist_card(
                         index,
                         artist,
                         ago,
-                        grid,
                         panel_page == Some(Page::Artist(artist.id.clone())),
                         cx,
                     ),
-                    PlayedItem::Tag(tag) => tag_card(("home-played", index), tag, ago, grid, cx),
+                    PlayedItem::Tag(tag) => tag_card(("home-played", index), tag, Some(ago), cx),
                 }
             })
             .collect();
-        section("RECENTLY PLAYED", cards, grid)
+        let shelf = ("home-played-shelf", &self.scroll.home_shelves.played);
+        section("RECENTLY PLAYED", shelf, cards, PLAYED_ROWS)
     }
 
     /// A section of album cards, each labelled with how long ago its time was.
+    /// `shelf` is the scroller's id, which keeps its offset across renders.
     fn home_albums(
         &self,
         heading: &'static str,
         id: &'static str,
+        shelf: Shelf,
         albums: &[DatedAlbumViewModel],
-        grid: Grid,
+        rows: usize,
         now: DateTime<Local>,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
@@ -188,7 +132,6 @@ impl TapeRoot {
         let panel_page = self.side_panel_page();
         let cards = albums
             .iter()
-            .take(grid.capacity())
             .enumerate()
             .map(|(index, DatedAlbumViewModel { at_ms, album })| {
                 let ago = time_ago(*at_ms, now);
@@ -196,74 +139,27 @@ impl TapeRoot {
                     (id, index),
                     album,
                     Some(ago),
-                    square(grid.item_width),
+                    square(MIN_CARD_SIZE),
                     panel_page == Some(Page::Album(album.id.clone())),
                     &root,
                 )
-                .w(px(grid.item_width))
+                .w(px(MIN_CARD_SIZE))
                 .into_any_element()
             })
             .collect();
-        section(heading, cards, grid)
+        section(heading, shelf, cards, rows)
     }
 
-    fn home_tags(
-        &self,
-        home: &HomeViewModel,
-        grid: Grid,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
-        let t = theme();
-        let tiles = home
+    /// The tags have no date to show, so their cards have no time-ago.
+    fn home_tags(&self, home: &HomeViewModel, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let cards = home
             .tags
             .iter()
-            .take(grid.capacity())
             .enumerate()
-            .map(|(index, tag)| {
-                let thumbnail = tag_picture(tag, || {
-                    div()
-                        .w(px(TILE_THUMBNAIL))
-                        .h(px(TILE_THUMBNAIL))
-                        .flex_none()
-                        .rounded_sm()
-                        .text_sm()
-                });
-                let tile = h_flex()
-                    .id(("home-tag", index))
-                    .w(px(grid.item_width))
-                    .h(px(TILE_HEIGHT))
-                    .px(px(5.))
-                    .gap(px(8.))
-                    .bg(t.bg_surface)
-                    .border_1()
-                    .border_color(t.border)
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme().ghost_hover))
-                    .child(thumbnail)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_sm()
-                                    .text_color(t.text_primary)
-                                    .child(tag.name.clone()),
-                            )
-                            .child(
-                                mono(div())
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(t.text_muted)
-                                    .child(tracks_text(tag.files.tracks as usize)),
-                            ),
-                    );
-                with_tag_actions(tile, tag, cx).into_any_element()
-            })
+            .map(|(index, tag)| tag_card(("home-tag", index), tag, None, cx))
             .collect();
-        section("RECENTLY UPDATED TAGS", tiles, grid)
+        let shelf = ("home-tags-shelf", &self.scroll.home_shelves.tags);
+        section("RECENTLY UPDATED TAGS", shelf, cards, TAG_ROWS)
     }
 }
 
@@ -308,8 +204,8 @@ fn tag_picture(tag: &TagViewModel, frame: impl Fn() -> Div + Clone + 'static) ->
     }
 }
 
-/// What every tag card and tile does: a click selects just this tag, a
-/// right click opens its menu, and tracks and albums are dropped on it.
+/// What every tag card does: a click selects just this tag, a right click
+/// opens its menu, and tracks and albums are dropped on it.
 fn with_tag_actions(
     element: gpui::Stateful<Div>,
     tag: &TagViewModel,
@@ -333,8 +229,7 @@ fn with_tag_actions(
 fn tag_card(
     id: (&'static str, usize),
     tag: &TagViewModel,
-    ago: String,
-    grid: Grid,
+    ago: Option<String>,
     cx: &mut Context<TapeRoot>,
 ) -> gpui::AnyElement {
     let t = theme();
@@ -343,13 +238,13 @@ fn tag_card(
         .child(mono(div()).flex_none().text_color(t.text_faint).child("#"))
         .child(div().min_w_0().truncate().child(tag.name.clone()));
     let card = picture_card(id, false)
-        .w(px(grid.item_width))
-        .child(tag_picture(tag, square(grid.item_width)))
+        .w(px(MIN_CARD_SIZE))
+        .child(tag_picture(tag, square(MIN_CARD_SIZE)))
         .child(card_caption(
             title,
             None,
             tracks_text(tag.files.tracks as usize),
-            Some(ago),
+            ago,
         ));
     with_tag_actions(card, tag, cx).into_any_element()
 }
@@ -358,14 +253,13 @@ fn artist_card(
     index: usize,
     artist: &PlayedArtistViewModel,
     ago: String,
-    grid: Grid,
     selected: bool,
     cx: &mut Context<TapeRoot>,
 ) -> gpui::AnyElement {
     let t = theme();
     let id = artist.id.clone();
     let name = artist.name.clone();
-    let frame = square(grid.item_width);
+    let frame = square(MIN_CARD_SIZE);
     let picture = match &artist.artwork {
         Some(cover) => artwork(Some(cover), gpui::ObjectFit::Cover, frame),
         None => empty_picture(frame(), icon(Icon::Person, 28., t.icon_muted)),
@@ -375,7 +269,7 @@ fn artist_card(
         .child(icon(Icon::Person, 12., t.icon_muted))
         .child("Artist");
     picture_card(("home-played", index), selected)
-        .w(px(grid.item_width))
+        .w(px(MIN_CARD_SIZE))
         .child(picture)
         .child(card_caption(artist.name.clone(), None, subtitle, Some(ago)))
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -384,25 +278,32 @@ fn artist_card(
         .into_any_element()
 }
 
-/// A heading over `cards` in lines of `grid.columns`; nothing when there
-/// are no cards.
+/// A heading over a sideways scrolling shelf of `cards`, filled column by
+/// column so the first cards are at the left on every row; nothing when
+/// there are no cards.
+/// A shelf's element id and its scroll.
+type Shelf<'a> = (&'static str, &'a ScrollHandle);
+
 fn section(
     heading: &'static str,
+    (shelf_id, scroll): Shelf,
     cards: Vec<gpui::AnyElement>,
-    grid: Grid,
+    rows: usize,
 ) -> Option<gpui::AnyElement> {
     if cards.is_empty() {
         return None;
     }
     let t = theme();
-    let mut lines = v_flex().gap(px(CARD_GAP));
+    // The columns are the scroller's own children: GPUI measures how far it
+    // scrolls from its children, so a row between them would hide the overflow.
+    let mut columns = Vec::new();
     let mut cards = cards.into_iter().peekable();
     while cards.peek().is_some() {
-        lines = lines.child(
-            h_flex()
-                .items_start()
+        columns.push(
+            v_flex()
+                .flex_none()
                 .gap(px(CARD_GAP))
-                .children(cards.by_ref().take(grid.columns)),
+                .children(cards.by_ref().take(rows)),
         );
     }
     Some(
@@ -417,34 +318,35 @@ fn section(
                     .text_color(t.text_faint)
                     .child(heading),
             )
-            .child(lines)
+            .child(
+                // Only sideways: the wheel must still scroll the page.
+                h_flex()
+                    .id(shelf_id)
+                    .w_full()
+                    .items_start()
+                    .gap(px(CARD_GAP))
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(scroll)
+                    .on_scroll({
+                        let scroll = scroll.clone();
+                        // Shift and the wheel scroll the shelf, as in most apps:
+                        // X11 does not turn them into a sideways scroll. Wayland
+                        // and Windows do, and GPUI then scrolls the shelf itself.
+                        move |event, window, cx| {
+                            let delta = event.delta.pixel_delta(window.line_height());
+                            if !event.modifiers.shift || delta.x != px(0.) || delta.y == px(0.) {
+                                return;
+                            }
+                            let offset = scroll.offset();
+                            let x = (offset.x + delta.y).clamp(-scroll.max_offset().x, px(0.));
+                            scroll.set_offset(point(x, offset.y));
+                            cx.stop_propagation();
+                            window.refresh();
+                        }
+                    })
+                    .children(columns),
+            )
             .into_any_element(),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_full_line_fills_the_width() {
-        // Four 180 cards and three gaps of 12 are 756.
-        let grid = Grid::new(756., 180., 2);
-        assert_eq!(
-            (grid.columns, grid.item_width, grid.capacity()),
-            (4, 180., 8)
-        );
-        // A little more room: the cards grow, still four.
-        let grid = Grid::new(800., 180., 1);
-        assert_eq!(grid.columns, 4);
-        assert_eq!(grid.item_width * 4. + CARD_GAP * 3., 800.);
-        // A little less: three.
-        assert_eq!(Grid::new(755., 180., 1).columns, 3);
-    }
-
-    #[test]
-    fn there_is_always_a_column() {
-        let grid = Grid::new(100., 180., 2);
-        assert_eq!((grid.columns, grid.item_width), (1, 100.));
-    }
 }

@@ -97,7 +97,10 @@ async fn catalogs_replicate_through_the_protocol() {
     songs[0].lyrics = Some(lyrics.into());
     songs[0].timed_lyrics = Some(timed_lyrics.clone());
     let tracks = laptop.register_tracks(songs).await.unwrap();
-    let jazz = laptop.create_tag("jazz").await.unwrap();
+    let jazz = laptop
+        .create_tag("jazz", crate::tests::test_cover())
+        .await
+        .unwrap();
     laptop.add_tag_to_tracks(&jazz, &tracks).await.unwrap();
 
     phone_sync.sync_with(&PeerId::from("laptop")).await.unwrap();
@@ -120,7 +123,10 @@ async fn catalogs_replicate_through_the_protocol() {
         .await
         .unwrap();
     laptop.add_tag_to_tracks(&jazz, &tracks[..1]).await.unwrap();
-    phone.create_tag("jazz").await.unwrap();
+    phone
+        .create_tag("jazz", crate::tests::test_cover())
+        .await
+        .unwrap();
 
     // Lossy rounds until everyone converges through the chain.
     net.set_config(SimConfig {

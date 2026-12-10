@@ -133,7 +133,7 @@ impl Operation {
                     return Err(InvalidOperation::NotClearable(*field));
                 }
             }
-            OperationKind::RegisterTag { name } | OperationKind::RenameTag { name, .. } => {
+            OperationKind::RegisterTag { name, .. } | OperationKind::RenameTag { name, .. } => {
                 if name.is_empty() {
                     return Err(InvalidOperation::EmptyRequiredText);
                 }
@@ -188,7 +188,7 @@ impl Operation {
             OperationKind::RecordPlayIntent { .. }
             | OperationKind::RemoveDevice { .. }
             | OperationKind::SetTagField { .. }
-            | OperationKind::ClearTagField { .. }
+            | OperationKind::ClearTagDescription { .. }
             | OperationKind::InitializeDiscoverySecret { .. }
             | OperationKind::DeleteTrack { .. }
             | OperationKind::RecordPlay { .. }
@@ -229,7 +229,7 @@ impl Operation {
                 value: TagValue::Description(text),
                 ..
             } => vec![text.as_str()],
-            OperationKind::RegisterTag { name }
+            OperationKind::RegisterTag { name, .. }
             | OperationKind::RenameTag { name, .. }
             | OperationKind::AddDevice { name, .. }
             | OperationKind::DescribeDevice { name, .. } => vec![name.as_str()],
@@ -305,9 +305,11 @@ pub enum OperationKind {
         artist: ArtistId,
         image: Option<Cover>,
     },
-    /// The tag id is this operation's id.
+    /// The tag id is this operation's id. Every tag has an image from its
+    /// creation.
     RegisterTag {
         name: String,
+        image: Cover,
     },
     RenameTag {
         tag: TagId,
@@ -317,9 +319,8 @@ pub enum OperationKind {
         tag: TagId,
         value: TagValue,
     },
-    ClearTagField {
+    ClearTagDescription {
         tag: TagId,
-        field: TagField,
     },
     DeleteTag {
         tag: TagId,
@@ -380,26 +381,11 @@ pub enum PlaySource {
     Tag(TagId),
 }
 
-/// The optional editable fields of a tag, each with its own version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TagField {
-    Description,
-    Image,
-}
-
+/// A new value for one of a tag's editable fields, each with its own version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TagValue {
     Description(String),
     Image { blob: BlobId, size: u64 },
-}
-
-impl TagValue {
-    pub fn field(&self) -> TagField {
-        match self {
-            Self::Description(_) => TagField::Description,
-            Self::Image { .. } => TagField::Image,
-        }
-    }
 }
 
 /// Artwork stored in the library: its image blob and byte size.

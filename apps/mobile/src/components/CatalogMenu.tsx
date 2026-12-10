@@ -287,6 +287,9 @@ function Actions({
   const colors = useColors();
   const { plans, failure } = counted;
   const local = plans != null && isLocal(plans.removal);
+  // An empty tag has no files: no count shows, so no row appears then goes
+  // while the card opens, which crashes Android's drawing.
+  const noFiles = subject.kind === "tag" && subject.trackCount === 0;
   // Something plays: the queue is there to add to.
   const canQueue = local && (app?.tracklist.totalCount ?? 0) > 0;
   const scope = subjectScope(subject);
@@ -369,9 +372,9 @@ function Actions({
           ) : null}
         </>
       ) : null}
-      {failure != null || plans == null || plans.download.tracks > 0 || local
+      {!noFiles && (failure != null || plans == null || plans.download.tracks > 0 || local)
         ? <Separator /> : null}
-      {failure != null ? (
+      {noFiles ? null : failure != null ? (
         <Text style={[styles.empty, rowStyles.danger]}>{failure}</Text>
       ) : plans == null ? (
         <View style={rowStyles.item}>

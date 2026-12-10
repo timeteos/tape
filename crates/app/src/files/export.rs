@@ -155,10 +155,7 @@ async fn snapshot_scope(
                 let query = TrackQuery::new()
                     .filter(TrackFilter::has_tag(tag.id))
                     .sort([TrackSort::TagOrder]);
-                let image = match tag.image {
-                    Some((blob, _)) => library.files.locate(blob).await?,
-                    None => None,
-                };
+                let image = library.files.locate(tag.image.0).await?;
                 playlists.push(ExportPlaylist {
                     image,
                     description: tag.description,
@@ -229,10 +226,7 @@ async fn snapshot_scope(
             let rows = library.catalog.tracks(query).await?;
             let track_ids: Vec<TrackId> = rows.iter().map(|track| track.id.clone()).collect();
             let tracks = locate_tracks(state, rows, enforce_drag_limits).await?;
-            let image = match tag.image {
-                Some((blob, _)) => library.files.locate(blob).await?,
-                None => None,
-            };
+            let image = library.files.locate(tag.image.0).await?;
             let playlist = ExportPlaylist {
                 image,
                 description: tag.description,

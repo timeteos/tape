@@ -14,7 +14,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::config;
+use common::{config, tag_image};
 use tape_catalog::Catalog;
 use tape_core::ops::{self, DeviceId, NewTrack};
 use tape_core::{
@@ -246,7 +246,7 @@ async fn measure(size: usize) {
             .into_iter()
             .map(|track| track.id)
             .collect::<Vec<_>>();
-        let tag = catalog.create_tag("perf").await.unwrap();
+        let tag = catalog.create_tag("perf", tag_image()).await.unwrap();
         catalog.add_tag_to_tracks(&tag, &listed).await.unwrap();
     })
     .await;

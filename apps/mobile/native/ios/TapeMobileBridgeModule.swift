@@ -68,8 +68,11 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("toggleTrackTag") { (trackId: String, tagId: String) throws in
       try self.bridge { try nativeToggleTrackTag(trackId: trackId, tagId: tagId) }
     }
-    AsyncFunction("setTagImage") { (tagId: String, path: String?) throws in
+    AsyncFunction("setTagImage") { (tagId: String, path: String) throws in
       try self.bridge { try nativeSetTagImage(tagId: tagId, path: path) }
+    }
+    AsyncFunction("generatePicture") { () throws -> String in
+      try self.bridge { try nativeGeneratePicture() }
     }
     AsyncFunction("addAlbumsToTag") { (tagId: String, albumIdsJson: String) throws in
       try self.bridge { try nativeAddAlbumsToTag(tagId: tagId, albumIdsJson: albumIdsJson) }

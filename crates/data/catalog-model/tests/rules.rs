@@ -644,6 +644,10 @@ fn operations_of_a_removed_device_relayed_later_are_applied() {
         2_001,
         OperationKind::RegisterTag {
             name: "written after".into(),
+            image: tape_core::ops::Cover {
+                blob: tape_core::BlobId([5; 32]),
+                size: 77,
+            },
         },
     );
     sync(&tablet, &mut phone);

@@ -1,8 +1,9 @@
-import { createContext, useContext, useState } from "react";
-import { ActionSheetIOS, Alert, Image, Platform, Pressable, useWindowDimensions, View } from "react-native";
+import { createContext, useContext, useRef, useState } from "react";
+import { Alert, Image, Platform, Pressable, useWindowDimensions, View } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 
 import { CancelButton, DoneButton, pickKey, picksSummary, type PickItem, type Picks } from "./pick";
+import { Item, PopupMenu, type PopupAnchor } from "./PopupMenu";
 import { HEADER_HEIGHT, GUTTER } from "./ScreenHeader";
 import SharedIcon from "./SharedIcon";
 import { Text, TextInput } from "./Text";
@@ -36,8 +37,8 @@ export type TagEdit = {
   startedAt: number;
   name: string;
   description: string;
-  /** The picture: as it is, one chosen (a file URI), or none. */
-  picture: { kind: "keep" } | { kind: "set"; uri: string } | { kind: "remove" };
+  /** The picture: as it is, or one chosen or generated (a file URI). */
+  picture: { kind: "keep" } | { kind: "set"; uri: string };
   /** The tracks to take out of the tag. */
   removed: ReadonlySet<string>;
   /** What to add to it. */
@@ -96,8 +97,6 @@ export function planTagEdit(edit: TagEdit, tag: TagDto): () => Promise<void> {
   if (edit.picture.kind === "set") {
     const path = fileUriPath(edit.picture.uri);
     steps.push(() => tapeMobileClient.setTagImage(id, path));
-  } else if (edit.picture.kind === "remove") {
-    steps.push(() => tapeMobileClient.setTagImage(id, null));
   }
   const removed = [...edit.removed];
   if (removed.length > 0) steps.push(() => tapeMobileClient.removeTracksFromTag(id, removed));
@@ -150,29 +149,10 @@ async function choosePicture(): Promise<string | null> {
   return result.canceled ? null : (result.assets[0]?.uri ?? null);
 }
 
-/** The system's sheet of what to do with the picture: choose one, or remove the one there is. */
-function askPicture(hasPicture: boolean, onChoose: () => void, onRemove: () => void) {
-  if (Platform.OS === "ios") {
-    const options = hasPicture ? ["Choose Photo", "Remove Picture", "Cancel"] : ["Choose Photo", "Cancel"];
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        title: "Tag picture",
-        options,
-        cancelButtonIndex: options.length - 1,
-        destructiveButtonIndex: hasPicture ? 1 : undefined,
-      },
-      (index) => {
-        if (index === 0) onChoose();
-        else if (hasPicture && index === 1) onRemove();
-      },
-    );
-    return;
-  }
-  Alert.alert("Tag picture", undefined, [
-    { text: "Cancel", style: "cancel" },
-    ...(hasPicture ? [{ text: "Remove Picture", style: "destructive" as const, onPress: onRemove }] : []),
-    { text: "Choose Photo", onPress: onChoose },
-  ]);
+/** A new generated picture: the file URI of a PNG. */
+async function generatePicture(): Promise<string> {
+  const path = await tapeMobileClient.generatePicture();
+  return "file://" + path.split("/").map(encodeURIComponent).join("/");
 }
 
 /** The header of a tag being edited: ✕ drops the edit, ✓ saves it. */
@@ -213,26 +193,51 @@ export function TagEditHeading({
   // A name left empty is told once the field is left, not while it is typed.
   const [nameLeft, setNameLeft] = useState(false);
   const shownNameProblem = problems.name != null && (nameLeft || problems.name.startsWith("Too long")) ? problems.name : null;
-  const uri = edit.picture.kind === "set" ? edit.picture.uri
-    : edit.picture.kind === "keep" ? artworkUri(tag.artwork, size) : null;
-  const changePicture = () =>
-    askPicture(
-      uri != null,
-      () => {
-        choosePicture().then(
-          (chosen) => { if (chosen != null) onUpdate((current) => ({ ...current, picture: { kind: "set", uri: chosen } })); },
-          (error) => Alert.alert("Tape", errorMessage(error)),
-        );
+  const uri = edit.picture.kind === "set" ? edit.picture.uri : artworkUri(tag.artwork, size);
+  // The menu of the picture, where it was tapped.
+  const [menu, setMenu] = useState<PopupAnchor | null>(null);
+  // What a choice does once the menu is gone: the photo picker cannot show
+  // over it on iOS, where the menu is gone once its modal is dismissed.
+  const after = useRef<(() => void) | null>(null);
+  const runAfter = () => {
+    after.current?.();
+    after.current = null;
+  };
+  const setPicture = (pick: () => Promise<string | null>) => {
+    // A picture ready after this edit was dropped is not for the next one.
+    const startedAt = edit.startedAt;
+    pick().then(
+      (chosen) => {
+        if (chosen != null) onUpdate((current) =>
+          current.startedAt === startedAt ? { ...current, picture: { kind: "set", uri: chosen } } : current);
       },
-      () => onUpdate((current) => ({ ...current, picture: { kind: "remove" } })),
+      (error) => Alert.alert("Tape", errorMessage(error)),
     );
+  };
+  const choose = (pick: () => Promise<string | null>) => {
+    after.current = () => setPicture(pick);
+    setMenu(null);
+  };
   return (
     // Only its fields and buttons take touches: a swipe elsewhere scrolls the list under it.
     <View pointerEvents="box-none" style={styles.heading}>
+      <PopupMenu
+        anchor={menu}
+        onClose={() => setMenu(null)}
+        onGone={Platform.OS !== "ios" ? runAfter : undefined}
+        onDismiss={Platform.OS === "ios" ? runAfter : undefined}
+      >
+        <Item icon={<SharedIcon name="folderOpen" size={18} />} text="Choose photo" onPress={() => choose(choosePicture)} />
+        <Item icon={<SharedIcon name="shuffle" size={18} />} text="New random picture" onPress={() => choose(generatePicture)} />
+      </PopupMenu>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={uri != null ? "Change the picture" : "Add a picture"}
-        onPress={changePicture}
+        accessibilityLabel="Change the picture"
+        onPress={(event) => {
+          // A choice still waiting for the last menu to go is dropped.
+          after.current = null;
+          setMenu({ x: event.nativeEvent.pageX, y: event.nativeEvent.pageY });
+        }}
         style={({ pressed }) => [styles.picture, { width: size, height: size }, pressed && styles.pressed]}
       >
         {uri != null ? (
@@ -241,7 +246,7 @@ export function TagEditHeading({
           <Text style={styles.hash}>#</Text>
         )}
         <View style={styles.pictureBadge}>
-          <Text style={styles.pictureBadgeText}>{uri != null ? "Edit" : "Add picture"}</Text>
+          <Text style={styles.pictureBadgeText}>Edit</Text>
         </View>
       </Pressable>
       <TextInput

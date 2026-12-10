@@ -86,12 +86,15 @@ pub(crate) async fn serve<B>(
         return status(StatusCode::NOT_FOUND);
     };
     let Some(tickets) = tickets else {
+        log::warn!("ticket {blob}: refused, no library served");
         return status(StatusCode::NOT_FOUND);
     };
     let Some(path) = tickets.redeem(token, blob).await else {
+        log::warn!("ticket {blob}: refused");
         return status(StatusCode::NOT_FOUND);
     };
     let Ok(mut file) = tokio::fs::File::open(&path).await else {
+        log::warn!("ticket {blob}: cannot open {}", path.display());
         return status(StatusCode::NOT_FOUND);
     };
     let Ok(length) = file.metadata().await.map(|metadata| metadata.len()) else {
@@ -111,6 +114,7 @@ pub(crate) async fn serve<B>(
                         // The downloader went away, or stopped reading.
                         Ok(Err(_)) => return,
                         Err(_) => {
+                            log::warn!("ticket {blob}: the downloader stopped reading");
                             sender.abort(std::io::Error::new(
                                 std::io::ErrorKind::TimedOut,
                                 "the downloader stopped reading",

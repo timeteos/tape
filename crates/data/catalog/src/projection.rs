@@ -13,8 +13,8 @@
 use std::collections::HashSet;
 
 use tape_core::ops::{
-    BlobId, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, PlaySource, TagField, TagId,
-    TagValue, TrackField, TrackId, TrackValue, Version, wire,
+    BlobId, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, PlaySource, TagId, TagValue,
+    TrackField, TrackId, TrackValue, Version, wire,
 };
 use turso::{Connection, Value, params};
 
@@ -98,11 +98,11 @@ pub(crate) async fn apply(
                 .await?;
             Ok(())
         }
-        OperationKind::RegisterTag { name } => {
+        OperationKind::RegisterTag { name, image } => {
             connection
-                .prepare_cached(r#"INSERT INTO tags (id, name, name_v, description_v, image_v, display_name, last_used)
-                       VALUES (?1, ?2, ?3, ?3, ?3, ?2, COALESCE((SELECT MAX(last_used) FROM tags), 0) + 1)"#).await?
-                .execute(params![tag_key(TagId(operation.id)), name.as_str(), version],
+                .prepare_cached(r#"INSERT INTO tags (id, name, name_v, description_v, image_blob_id, image_size, image_v, display_name, last_used)
+                       VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?3, ?2, COALESCE((SELECT MAX(last_used) FROM tags), 0) + 1)"#).await?
+                .execute(params![tag_key(TagId(operation.id)), name.as_str(), version, blob_key(image.blob), image.size as i64],
                 )
                 .await?;
             refresh_display_names(connection, name).await
@@ -160,17 +160,9 @@ pub(crate) async fn apply(
             }
             Ok(())
         }
-        OperationKind::ClearTagField { tag, field } => {
-            let sql = match field {
-                TagField::Description => {
-                    "UPDATE tags SET description = NULL, description_v = ?1 WHERE id = ?2 AND ?1 > description_v"
-                }
-                TagField::Image => {
-                    "UPDATE tags SET image_blob_id = NULL, image_size = NULL, image_v = ?1 WHERE id = ?2 AND ?1 > image_v"
-                }
-            };
+        OperationKind::ClearTagDescription { tag } => {
             connection
-                .prepare_cached(sql)
+                .prepare_cached("UPDATE tags SET description = NULL, description_v = ?1 WHERE id = ?2 AND ?1 > description_v")
                 .await?
                 .execute(params![version, tag_key(*tag)])
                 .await?;

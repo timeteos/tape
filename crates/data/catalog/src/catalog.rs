@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tape_core::ops::{
     self, Author, Clock, DeviceId, DeviceKey, DiscoverySecret, NewTrack, Operation, OperationKind,
-    PlaySource, Readiness, TagField, TagValue, Timestamp, TrackField, TrackValue, readiness,
+    PlaySource, Readiness, TagValue, Timestamp, TrackField, TrackValue, readiness,
 };
 use tape_core::{
     Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, AlbumSortOrder, Artist, ArtistId,
@@ -815,9 +815,18 @@ impl Catalog {
             .map(drop)
     }
 
-    pub async fn create_tag(&self, name: impl Into<String>) -> Result<TagId, CatalogError> {
+    /// Every tag has an image from its creation: `image` is a picture
+    /// already placed in the library.
+    pub async fn create_tag(
+        &self,
+        name: impl Into<String>,
+        image: ops::Cover,
+    ) -> Result<TagId, CatalogError> {
         let written = self
-            .write(vec![OperationKind::RegisterTag { name: name.into() }])
+            .write(vec![OperationKind::RegisterTag {
+                name: name.into(),
+                image,
+            }])
             .await?;
         Self::created_ids(&written)
             .map(|id| TagId::from(ops::TagId(id)))
@@ -2513,30 +2522,30 @@ impl Catalog {
         self.tags(TagQuery::new()).await
     }
 
-    /// Set a tag's `field` to `value`, or clear it (`None`), unless it
-    /// already is. Compared and written under the author lock, so no sync
-    /// changes it in between. Whether an operation was written.
-    pub async fn edit_tag_field(
-        &self,
-        tag: &TagId,
-        field: TagField,
-        value: Option<TagValue>,
-    ) -> Result<bool, CatalogError> {
-        if value.as_ref().is_some_and(|value| value.field() != field) {
-            return Err(CatalogError::InvalidInput(
-                "Tag field/value mismatch".into(),
-            ));
-        }
+    /// Set a tag's description or image, unless it already has that value.
+    /// Whether an operation was written.
+    pub async fn edit_tag_field(&self, tag: &TagId, value: TagValue) -> Result<bool, CatalogError> {
+        self.edit_tag(tag, Some(value)).await
+    }
+
+    /// Clear a tag's description, unless it has none. A tag's image is never
+    /// cleared. Whether an operation was written.
+    pub async fn clear_tag_description(&self, tag: &TagId) -> Result<bool, CatalogError> {
+        self.edit_tag(tag, None).await
+    }
+
+    /// Compared and written under the author lock, so no sync changes the tag
+    /// in between. `None` clears the description.
+    async fn edit_tag(&self, tag: &TagId, value: Option<TagValue>) -> Result<bool, CatalogError> {
         let mut author = self.lock_author().await;
         let current = self
             .tag(tag)
             .await?
             .ok_or_else(|| CatalogError::InvalidInput("Tag no longer exists".into()))?;
-        let unchanged = match (&value, field) {
-            (None, TagField::Description) => current.description.is_none(),
-            (None, TagField::Image) => current.image.is_none(),
-            (Some(TagValue::Description(text)), _) => current.description.as_ref() == Some(text),
-            (Some(TagValue::Image { blob, size }), _) => current.image == Some((*blob, *size)),
+        let unchanged = match &value {
+            None => current.description.is_none(),
+            Some(TagValue::Description(text)) => current.description.as_ref() == Some(text),
+            Some(TagValue::Image { blob, size }) => current.image == (*blob, *size),
         };
         if unchanged {
             return Ok(false);
@@ -2544,7 +2553,7 @@ impl Catalog {
         let tag = tag_op_id(tag)?;
         let kind = match value {
             Some(value) => OperationKind::SetTagField { tag, value },
-            None => OperationKind::ClearTagField { tag, field },
+            None => OperationKind::ClearTagDescription { tag },
         };
         self.write_locked(&mut author, Timestamp(now_ms()), vec![kind])
             .await?;
@@ -2564,7 +2573,10 @@ impl Catalog {
             name: row.name,
             display_name: row.display_name,
             description: row.description,
-            image: option_blob(row.image_blob_id)?.zip(row.image_size.map(|n| n as u64)),
+            image: (
+                BlobId::parse_text(&row.image_blob_id).map_err(invalid_id)?,
+                row.image_size as u64,
+            ),
         }))
     }
 }
@@ -2576,7 +2588,10 @@ fn tag_from_row(row: &turso::Row) -> Result<Tag, CatalogError> {
         name: row.get(1)?,
         display_name: row.get(2)?,
         description: row.get(3)?,
-        image: option_blob(row.get(4)?)?.zip(row.get::<Option<i64>>(5)?.map(|n| n as u64)),
+        image: (
+            BlobId::parse_text(&row.get::<String>(4)?).map_err(invalid_id)?,
+            row.get::<i64>(5)? as u64,
+        ),
     })
 }
 
@@ -2791,7 +2806,7 @@ async fn check_live_targets(
         | OperationKind::DeleteTrack { track }
         | OperationKind::RecordPlay { track, .. } => (Some(*track), None),
         OperationKind::SetTagField { tag, .. }
-        | OperationKind::ClearTagField { tag, .. }
+        | OperationKind::ClearTagDescription { tag }
         | OperationKind::RenameTag { tag, .. }
         | OperationKind::DeleteTag { tag } => (None, Some(*tag)),
         OperationKind::AddTagToTrack { track, tag, .. }

@@ -666,8 +666,9 @@ async fn load(
     config: &TapeAppConfig,
     services: &TapeAppServices,
 ) -> AppResult<(Arc<Device>, Option<Library>)> {
+    // Left over from the last run: imports, and pictures made for an edit.
+    crate::files::imports::empty_scratch(&config.import_scratch());
     if services.importer.is_some() {
-        crate::files::imports::empty_scratch(&config.import_scratch());
         crate::files::imports::empty_scratch(&config.drag_export_scratch());
     }
     let device = Arc::new(Device::open(config, services).await?);

@@ -31,7 +31,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 35;
+pub const CATALOG_SCHEMA_VERSION: i64 = 36;
 
 #[derive(toasty::Model)]
 #[table = "schema_meta"]
@@ -157,8 +157,8 @@ pub(crate) struct Tag {
     pub(crate) display_name: String,
     pub(crate) description: Option<String>,
     pub(crate) description_v: Vec<u8>,
-    pub(crate) image_blob_id: Option<String>,
-    pub(crate) image_size: Option<i64>,
+    pub(crate) image_blob_id: String,
+    pub(crate) image_size: i64,
     pub(crate) image_v: Vec<u8>,
     pub(crate) last_used: i64,
 }

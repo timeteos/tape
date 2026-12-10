@@ -301,6 +301,8 @@ pub enum TagCommand {
         tag_id: TagId,
         description: Option<String>,
     },
+    /// `Some(path)` sets the user's picture; `None` sets a new generated
+    /// one. A tag always has an image, so there is no way to clear it.
     SetImage {
         tag_id: TagId,
         image: Option<std::path::PathBuf>,

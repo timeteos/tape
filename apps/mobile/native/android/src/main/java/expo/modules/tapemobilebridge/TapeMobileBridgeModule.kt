@@ -71,9 +71,10 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("toggleTrackTag") { trackId: String, tagId: String ->
             bridge { ensureOpen(); nativeToggleTrackTag(trackId, tagId) }
         }
-        AsyncFunction("setTagImage") { tagId: String, path: String? ->
+        AsyncFunction("setTagImage") { tagId: String, path: String ->
             bridge { ensureOpen(); nativeSetTagImage(tagId, path) }
         }
+        AsyncFunction("generatePicture") { bridge { ensureOpen(); nativeGeneratePicture() } }
         AsyncFunction("addAlbumsToTag") { tagId: String, albumIdsJson: String ->
             bridge { ensureOpen(); nativeAddAlbumsToTag(tagId, albumIdsJson) }
         }

@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/13`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/14`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -276,7 +276,7 @@ plays           id, track_id, device, at_ms,          one row per RecordPlay
 tags            id, name, name_v,
                 display_name,                         name, or "name - 1" if taken
                 description,   description_v,        optional, one version per
-                image_blob_id, image_size, image_v    editable field
+                image_blob_id, image_size, image_v    editable field; the image is not null
 track_tag_associations
                 track_id, tag_id, device, last_add    one row per device that tagged it
 track_tag_positions
@@ -517,11 +517,13 @@ fails and is logged.
 
 #### `RegisterTag`: the user created a tag
 
-Fields: name. The tag id is this operation's id.
+Fields: name and image (a blob and its size). The tag id is this operation's
+id. Every tag has an image from its creation: the app generates a picture
+when the user creates the tag.
 
 - Inserts the `tags` row with `name_v` = this operation's version, and
-  `description_v` and `image_v` too: no description, no image, and any
-  later edit wins over them.
+  `description_v` and `image_v` too: no description, the image of the
+  operation, and any later edit wins over them.
 - If another live tag has the same name, the one with the higher version
   gets the display name "jazz - 1" ("jazz - 2" for a third, and so on).
   This is recomputed whenever a tag is created, renamed or deleted, so it
@@ -539,23 +541,27 @@ Fields: tag id, new name.
   then the display names of tags sharing the old or new name are recomputed.
 - Ignored if the tag was deleted.
 
-#### `SetTagField` / `ClearTagField`: a tag's description or image changed
+#### `SetTagField` / `ClearTagDescription`: a tag's description or image changed
 
-Fields: tag id, which field (`u8`), and for `SetTagField` the new value:
-a `String` for the description, a blob id and size for the image. One
+`SetTagField` has the tag id, which field (`u8`) and the new value: a
+`String` for the description, a blob id and size for the image. One
 operation per field, since each field has its own version.
-`ClearTagField` removes the field.
+`ClearTagDescription` (tag id only) removes the description. The image is
+never cleared: the user replaces it, with a chosen or a newly generated
+picture.
 
 - `UPDATE tags SET field = ?, field_v = ? WHERE id = ? AND ? > field_v`
   (`NULL` for a clear). The image is stored in two columns
-  (`image_blob_id`, `image_size`) under one version, `image_v`.
-- Both are optional and shown with the tag, on every device. The app
+  (`image_blob_id`, `image_size`, both `NOT NULL`) under one version,
+  `image_v`.
+- Both are shown with the tag, on every device; only the description is
+  optional. The app
   keeps a description to one line of plain text, at most 240 characters
   (line breaks become spaces); the operation itself only has the general
   text limit.
 - The image is a cover: a blob, prepared and stored like a track's cover
-  art (only a device with an importer, the desktop, sets one), and
-  downloaded by every device of the library ([0005](0005-downloads.md),
+  art (any device prepares and places one, [0006](0006-importing-files.md)),
+  and downloaded by every device of the library ([0005](0005-downloads.md),
   "Covers").
 - Ignored if the tag was deleted.
 
@@ -1079,7 +1085,7 @@ failure: the whole request is answered with `BadRequest`.
 
 #### Messages
 
-Protocol identifier: **`tape.replication/13`**. The version changes with any
+Protocol identifier: **`tape.replication/14`**. The version changes with any
 incompatible change to the messages; a device that does not serve this
 identifier answers `NoHandler` (section 7).
 
@@ -1143,7 +1149,7 @@ the kind's fields:
 | `ClearTrackField` | 3 | `track: op_id`, `field: u8` |
 | `DeleteTrack` | 4 | `track: op_id` |
 | `RecordPlay` | 5 | `track: op_id`, `listens: u32`, `seconds: u32` |
-| `RegisterTag` | 6 | `name: text` |
+| `RegisterTag` | 6 | `name: text`, `image: (blob, u64)` |
 | `RenameTag` | 7 | `tag: op_id`, `name: text` |
 | `DeleteTag` | 8 | `tag: op_id` |
 | `AddTagToTrack` | 9 | `track: op_id`, `tag: op_id`, `position` |
@@ -1156,14 +1162,14 @@ the kind's fields:
 | `ReleasedFile` | 16 | `blob` |
 | `MoveTrackInTag` | 17 | `track: op_id`, `tag: op_id`, `position` |
 | `SetTagField` | 18 | `tag: op_id`, `field: u8`, then the value: `text` for field 0, `blob` and `size: u64` for 1 |
-| `ClearTagField` | 19 | `tag: op_id`, `field: u8` |
+| `ClearTagDescription` | 19 | `tag: op_id` |
 | `RecordPlayIntent` | 20 | `source: u8`, then `id: text` for sources 0 and 1, `tag: op_id` for 2 |
 | `SetArtistImage` | 21 | `artist: text`, `image: optional (blob_id, size: u64)` |
 | `SetArtistBanner` | 22 | `artist: text`, `image: optional (blob_id, size: u64)` |
 
 Track fields: 0 title, 1 artist, 2 album, 3 album artist, 4 track number,
 5 disc number, 6 year, 7 cover, 8 artist sort name, 9 album-artist sort name,
-10 loudness. Tag fields: 0 description, 1 image. Play
+10 loudness. Tag value kinds: 0 description, 1 image. Play
 intent sources: 0 album, 1 artist, 2 tag. A
 track or a tag is the `op_id` of the
 operation that created it. An unknown tag, kind, field or source byte is

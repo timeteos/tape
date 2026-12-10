@@ -80,10 +80,15 @@ export async function toggleTrackTag(trackId: string, tagId: string): Promise<vo
 
 /**
  * The picture at `path` (a file path, not a URI) becomes the tag's: the app
- * checks it and keeps its own copy. `null` removes the tag's picture.
+ * checks it and keeps its own copy.
  */
-export async function setTagImage(tagId: string, path: string | null): Promise<void> {
+export async function setTagImage(tagId: string, path: string): Promise<void> {
   await TapeMobileBridgeModule.setTagImage(tagId, path);
+}
+
+/** A new generated picture: the path of a PNG file, not yet any tag's. */
+export async function generatePicture(): Promise<string> {
+  return TapeMobileBridgeModule.generatePicture();
 }
 
 /** Add the tracks of these albums, each in its order. */

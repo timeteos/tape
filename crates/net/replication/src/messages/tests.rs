@@ -10,6 +10,10 @@ fn messages_round_trip() {
         timestamp: Timestamp(5),
         kind: OperationKind::RegisterTag {
             name: "jazz".into(),
+            image: tape_core::ops::Cover {
+                blob: tape_core::BlobId([5; 32]),
+                size: 77,
+            },
         },
     };
     let requests = [

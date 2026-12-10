@@ -13,7 +13,7 @@
 //! [`Encoder`] and [`Decoder`] are public so that protocol crates can frame
 //! their messages the same way.
 
-use super::{DevicePlatform, Position, TagField, TagValue};
+use super::{DevicePlatform, Position, TagValue};
 use std::fmt;
 
 use super::clock::{Clock, Timestamp};
@@ -190,7 +190,7 @@ mod kind {
     pub const RELEASED_FILE: u8 = 16;
     pub const MOVE_TRACK_IN_TAG: u8 = 17;
     pub const SET_TAG_FIELD: u8 = 18;
-    pub const CLEAR_TAG_FIELD: u8 = 19;
+    pub const CLEAR_TAG_DESCRIPTION: u8 = 19;
     pub const RECORD_PLAY_INTENT: u8 = 20;
     pub const SET_ARTIST_IMAGE: u8 = 21;
     pub const SET_ARTIST_BANNER: u8 = 22;
@@ -212,7 +212,7 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
         OperationKind::RegisterTag { .. } => kind::REGISTER_TAG,
         OperationKind::RenameTag { .. } => kind::RENAME_TAG,
         OperationKind::SetTagField { .. } => kind::SET_TAG_FIELD,
-        OperationKind::ClearTagField { .. } => kind::CLEAR_TAG_FIELD,
+        OperationKind::ClearTagDescription { .. } => kind::CLEAR_TAG_DESCRIPTION,
         OperationKind::DeleteTag { .. } => kind::DELETE_TAG,
         OperationKind::MoveTrackInTag { .. } => kind::MOVE_TRACK_IN_TAG,
         OperationKind::AddTagToTrack { .. } => kind::ADD_TAG_TO_TRACK,
@@ -242,24 +242,6 @@ fn field_tag(field: TrackField) -> u8 {
         TrackField::ArtistSortName => 8,
         TrackField::AlbumArtistSortName => 9,
         TrackField::Loudness => 10,
-    }
-}
-
-fn tag_field_code(field: TagField) -> u8 {
-    match field {
-        TagField::Description => 0,
-        TagField::Image => 1,
-    }
-}
-
-fn tag_field_from_code(tag: u8) -> Result<TagField, DecodeError> {
-    match tag {
-        0 => Ok(TagField::Description),
-        1 => Ok(TagField::Image),
-        tag => Err(DecodeError::UnknownTag {
-            what: "tag field",
-            tag,
-        }),
     }
 }
 
@@ -354,13 +336,17 @@ impl Encoder {
         Ok(())
     }
 
+    fn cover(&mut self, cover: Cover) {
+        self.bytes.extend_from_slice(&cover.blob.0);
+        self.u64(cover.size);
+    }
+
     fn option_cover(&mut self, cover: Option<Cover>) {
         match cover {
             None => self.u8(0),
             Some(cover) => {
                 self.u8(1);
-                self.bytes.extend_from_slice(&cover.blob.0);
-                self.u64(cover.size);
+                self.cover(cover);
             }
         }
     }
@@ -448,8 +434,9 @@ impl Encoder {
                 self.u32(*listens);
                 self.u32(*seconds);
             }
-            OperationKind::RegisterTag { name } => {
+            OperationKind::RegisterTag { name, image } => {
                 self.text(name)?;
+                self.cover(*image);
             }
             OperationKind::RenameTag { tag, name } => {
                 self.op_id(tag.0);
@@ -460,10 +447,13 @@ impl Encoder {
             }
             OperationKind::SetTagField { tag, value } => {
                 self.op_id(tag.0);
-                self.u8(tag_field_code(value.field()));
                 match value {
-                    TagValue::Description(text) => self.text(text)?,
+                    TagValue::Description(text) => {
+                        self.u8(0);
+                        self.text(text)?;
+                    }
                     TagValue::Image { blob, size } => {
+                        self.u8(1);
                         self.bytes.extend_from_slice(&blob.0);
                         self.u64(*size);
                     }
@@ -488,9 +478,8 @@ impl Encoder {
                     self.op_id(tag.0);
                 }
             },
-            OperationKind::ClearTagField { tag, field } => {
+            OperationKind::ClearTagDescription { tag } => {
                 self.op_id(tag.0);
-                self.u8(tag_field_code(*field));
             }
             OperationKind::AddTagToTrack {
                 track,
@@ -762,7 +751,10 @@ impl<'a> Decoder<'a> {
                 listens: self.u32()?,
                 seconds: self.u32()?,
             },
-            kind::REGISTER_TAG => OperationKind::RegisterTag { name: self.text()? },
+            kind::REGISTER_TAG => OperationKind::RegisterTag {
+                name: self.text()?,
+                image: self.cover()?,
+            },
             kind::RENAME_TAG => OperationKind::RenameTag {
                 tag: self.tag()?,
                 name: self.text()?,
@@ -770,12 +762,18 @@ impl<'a> Decoder<'a> {
             kind::DELETE_TAG => OperationKind::DeleteTag { tag: self.tag()? },
             kind::SET_TAG_FIELD => {
                 let tag = self.tag()?;
-                let value = match tag_field_from_code(self.u8()?)? {
-                    TagField::Description => TagValue::Description(self.text()?),
-                    TagField::Image => TagValue::Image {
+                let value = match self.u8()? {
+                    0 => TagValue::Description(self.text()?),
+                    1 => TagValue::Image {
                         blob: self.blob()?,
                         size: self.u64()?,
                     },
+                    tag => {
+                        return Err(DecodeError::UnknownTag {
+                            what: "tag field",
+                            tag,
+                        });
+                    }
                 };
                 OperationKind::SetTagField { tag, value }
             }
@@ -800,10 +798,7 @@ impl<'a> Decoder<'a> {
                     }
                 },
             },
-            kind::CLEAR_TAG_FIELD => OperationKind::ClearTagField {
-                tag: self.tag()?,
-                field: tag_field_from_code(self.u8()?)?,
-            },
+            kind::CLEAR_TAG_DESCRIPTION => OperationKind::ClearTagDescription { tag: self.tag()? },
             kind::ADD_TAG_TO_TRACK => OperationKind::AddTagToTrack {
                 track: self.track()?,
                 tag: self.tag()?,

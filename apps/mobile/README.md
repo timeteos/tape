@@ -289,9 +289,9 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    player pushes on the stack shown, unless another one is shown once it has
    shrunk. **Settings → Library** lists devices and their sync status. **Leave library**
    returns the app to setup.
-3. **Home** is the first tab. It shows rows of cards: recently played (albums,
-   artists and tags), recently imported albums, albums not played in a while,
-   and the tags last updated. A card's play button plays the album, artist or
+3. **Home** is the first tab. It shows rows of cards, each scrolling sideways:
+   recently played (albums, artists and tags), the tags last updated, recently
+   imported albums, and albums not played in a while. A card's play button plays the album, artist or
    tag (`PlaybackCommand::PlayTag` for a tag) if some of it is on the phone;
    a tap opens the album, artist or tag page over the tab. Home reads the
    catalog's Home view from `library.data` and keeps what it last showed under

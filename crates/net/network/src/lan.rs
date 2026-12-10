@@ -609,6 +609,7 @@ impl Inner {
             Ok(slot) => slot,
             Err(_) => {
                 let Ok(_queued) = Arc::clone(&self.anonymous_queue).try_acquire_owned() else {
+                    log::warn!("download connection dropped: all slots and the queue are full");
                     return;
                 };
                 struct Waiter<'a>(&'a AtomicUsize);
@@ -627,7 +628,10 @@ impl Inner {
                 .await
                 {
                     Ok(Ok(slot)) => slot,
-                    _ => return,
+                    _ => {
+                        log::warn!("download connection dropped: no slot freed in time");
+                        return;
+                    }
                 }
             }
         };

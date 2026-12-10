@@ -537,17 +537,23 @@ logged as failure.
 
 ## Metadata and library care
 
-Tags expose an optional description and local image path in `TagViewModel`.
+Tags expose an optional description and the local artwork of their image in
+`TagViewModel`. Every tag has an image: creating a tag generates a picture with `tape-generative-art` (`files/images.rs`
+`generate`: random family and seed, a 512 px PNG), places it like a chosen
+cover, and `RegisterTag` carries it. `artwork` is `None` only while the file
+is not on this device yet.
 `TagCommand::SetDescription` collapses whitespace, trims, clears empty text,
-and rejects more than 240 Unicode characters. `SetImage` places a cover as
-`prepare_cover` does, or clears it with `None`. Unchanged values write no
-operation. Tag images participate in the same downloads and thumbnails as track
-covers. `RemoveTracksFromTag` takes tracks out of a tag in one write; they stay
+and rejects more than 240 Unicode characters. `SetImage(Some(path))` places a
+cover as `prepare_cover` does; `SetImage(None)` places a new generated
+picture. An image is never cleared. Unchanged values write no operation. An
+import creates a new tag with its own picture when it has one, else a
+generated one. Tag images participate in the same downloads and thumbnails as
+track covers. `RemoveTracksFromTag` takes tracks out of a tag in one write; they stay
 in the library.
 
-A chosen picture (a track's cover, a tag's image) is checked and copied by
-`files/images.rs`, not by the importer: every device can set one, including a
-phone, which has no importer.
+A chosen or generated picture (a track's cover, a tag's image) is checked or
+drawn, and copied, by `files/images.rs`, not by the importer: every device can
+set one, including a phone, which has no importer.
 
 `TapeApp::track_details` reads all editable fields and local artwork for the desktop
 editor. `album_track_order_details` loads an album's tracks for the track-order screen.

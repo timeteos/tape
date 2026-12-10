@@ -14,7 +14,9 @@ import javax.net.ssl.X509TrustManager
 import java.security.cert.X509Certificate
 import kotlin.concurrent.withLock
 import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import okhttp3.*
 
 /** WorkManager can mark a cancelled work finished before its socket has closed.
@@ -36,14 +38,19 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
         val url = inputData.getString(URL) ?: return Result.failure()
         val silent = inputData.getBoolean(SILENT, false)
         var call: Call? = null
+        // Made on an IO thread: making it waits for WorkManager, whose work runs
+        // on Dispatchers.Default too; workers blocking every Default thread on it
+        // at startup left WorkManager none to answer with.
+        val notifications = if (silent) null
+            else withContext(Dispatchers.IO) { DownloadNotifications.get(applicationContext) }
         return try {
             require(size >= 0 && destination.isAbsolute) { "invalid download job" }
             val request = Request.Builder().url(url).build()
             require(request.url.isHttps) { "ticket URL must use HTTPS" }
             call = client.newCall(request)
-            val notifications = if (silent) null else DownloadNotifications.get(applicationContext)
             if (notifications != null) {
-                setForeground(notifications.begin(id.toString(), size) { setForegroundAsync(it) })
+                val entered = notifications.begin(id.toString(), size) { setForegroundAsync(it) }
+                withContext(Dispatchers.IO) { entered.get() }
             }
             val transfer = call
             suspendCancellableCoroutine { continuation ->
@@ -59,6 +66,7 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
                                 throw java.io.IOException("cancelled")
                             }
                             ownsFile = true
+                            notifications?.transferring(id.toString(), true)
                             destination.parentFile?.mkdirs()
                             transfer.execute().use { response ->
                                 Log.i("TapeDownloadPerf", "headers work=$id elapsed_ms=${SystemClock.elapsedRealtime() - ioStarted}")
@@ -87,6 +95,8 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
                             // path: a later attempt might already be writing it.
                             if (ownsFile) destination.delete()
                             failure(error)
+                        } finally {
+                            if (ownsFile) notifications?.transferring(id.toString(), false)
                         }
                     }
                     continuation.resume(result)
@@ -96,7 +106,7 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
             call?.cancel()
             failure(error)
         } finally {
-            if (!silent) DownloadNotifications.get(applicationContext).leave(id.toString())
+            notifications?.leave(id.toString())
         }
     }
 

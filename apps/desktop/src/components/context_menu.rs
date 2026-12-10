@@ -470,7 +470,8 @@ fn tag_entries(
     ));
     entries.push(Entry::item(
         "Export tag…",
-        can_export && (tag.files.local > 0 || tag.has_image),
+        // Its tracks or its picture must be on this device.
+        can_export && (tag.files.local > 0 || tag.artwork.is_some()),
         MenuAction::Export(ExportScope::Tag(tag.id.clone())),
     ));
     entries.extend([

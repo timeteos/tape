@@ -1,4 +1,4 @@
-//! `tape.replication/13`: synchronizes a library's operation log between
+//! `tape.replication/14`: synchronizes a library's operation log between
 //! devices.
 //!
 //! The crate depends on neither SQLite nor sockets. It talks to peers through

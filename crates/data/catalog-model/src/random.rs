@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 use tape_core::lyrics::{LyricCue, LyricTimeUnit, TimedLyrics};
 use tape_core::ops::{
     BlobId, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret, NewTrack, Operation,
-    OperationKind, PlaySource, Readiness, TagField, TagValue, Timestamp, TrackField, TrackValue,
-    readiness,
+    OperationKind, PlaySource, Readiness, TagValue, Timestamp, TrackField, TrackValue, readiness,
 };
 
 use tape_core::Loudness;
@@ -87,7 +86,7 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::RegisterTag { .. } => "RegisterTag",
         OperationKind::RenameTag { .. } => "RenameTag",
         OperationKind::SetTagField { .. } => "SetTagField",
-        OperationKind::ClearTagField { .. } => "ClearTagField",
+        OperationKind::ClearTagDescription { .. } => "ClearTagDescription",
         OperationKind::DeleteTag { .. } => "DeleteTag",
         OperationKind::AddTagToTrack { .. } => "AddTagToTrack",
         OperationKind::MoveTrackInTag { .. } => "MoveTrackInTag",
@@ -147,6 +146,10 @@ impl Sim {
             }
             12..=19 => OperationKind::RegisterTag {
                 name: rng.pick(&TAG_NAMES)?.to_string(),
+                image: tape_core::ops::Cover {
+                    blob: BlobId([100 + rng.below(3) as u8; 32]),
+                    size: 500,
+                },
             },
             20..=31 => {
                 let track = *rng.pick(&tracks)?;
@@ -220,13 +223,8 @@ impl Sim {
                     }
                 },
             },
-            58..=59 => OperationKind::ClearTagField {
+            58..=59 => OperationKind::ClearTagDescription {
                 tag: *rng.pick(&tags)?,
-                field: if rng.chance(0.5) {
-                    TagField::Description
-                } else {
-                    TagField::Image
-                },
             },
             60..=62 => OperationKind::RenameTag {
                 tag: *rng.pick(&tags)?,

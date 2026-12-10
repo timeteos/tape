@@ -636,9 +636,9 @@ pub struct TagsViewModel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagViewModel {
     pub description: Option<String>,
+    /// Every tag has an image; it is `None` while the file is not on this
+    /// device yet.
     pub artwork: Option<Artwork>,
-    /// The image may exist in the catalog before its local download finishes.
-    pub has_image: bool,
     pub id: TagId,
     pub name: String,
     /// The audio files of the tracks carrying it.

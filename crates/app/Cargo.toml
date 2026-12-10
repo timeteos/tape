@@ -23,6 +23,7 @@ rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tape-catalog.workspace = true
+tape-generative-art.workspace = true
 tape-storage.workspace = true
 tape-core.workspace = true
 tape-network = { workspace = true, features = ["lan"] }

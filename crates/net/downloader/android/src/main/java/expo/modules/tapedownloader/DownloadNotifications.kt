@@ -16,6 +16,7 @@ import androidx.work.WorkManager
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Future
 
 /** Independent of the Rust receiver: progress survives host detach, pruning and process death.
  * Workers all enter the foreground with the SAME aggregate. A single ticker renders it,
@@ -27,8 +28,18 @@ internal class DownloadNotifications private constructor(private val context: Co
     private var lastSave = 0L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var ticker: Job? = null
-    private var foregroundStarted = false
-    private val workers = mutableMapOf<String, (ForegroundInfo) -> Unit>()
+    /** The workers in the foreground, in the order they entered it, as WorkManager keeps them. */
+    private val workers = linkedMapOf<String, (ForegroundInfo) -> Future<*>>()
+    private val transferring = mutableSetOf<String>()
+    /** The worker whose notification WorkManager shows. WorkManager shows the
+     * first to enter the foreground and, when it ends, the last one. On every
+     * worker's update, it shows this one's cached notification again. */
+    private var shown: String? = null
+    private val open by lazy {
+        context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+            PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
+    }
 
     init {
         if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(
@@ -54,20 +65,35 @@ internal class DownloadNotifications private constructor(private val context: Co
         jobs.forEach { (id, size) -> progress.register(id, size) }
         save()
     }
-    @Synchronized fun begin(id: String, size: Long, update: (ForegroundInfo) -> Unit): ForegroundInfo {
+    /** Enters the worker into the foreground. Sent under this lock, so WorkManager
+     * receives the workers in the order of [workers]. */
+    @Synchronized fun begin(id: String, size: Long, update: (ForegroundInfo) -> Future<*>): Future<*> {
         workers[id] = update
+        if (shown == null) shown = id
         progress.register(id, size)
         progress.begin(id)
-        foregroundStarted = true
-        if (ticker == null || ticker?.isActive != true) ticker = scope.launch {
+        if (ticker?.isActive != true) ticker = scope.launch {
             while (isActive) {
                 delay(1_000)
                 if (!render()) break
             }
         }
-        return foregroundInfo(notification())
+        return update(foregroundInfo(notification(snapshot())))
     }
-    @Synchronized fun leave(id: String) { workers.remove(id) }
+    @Synchronized fun transferring(id: String, moving: Boolean) {
+        if (moving) transferring += id else transferring -= id
+    }
+    @Synchronized fun leave(id: String) {
+        workers.remove(id)
+        if (shown == id) shown = workers.keys.lastOrNull()
+        // None left, say the network went: WorkManager removed the notification,
+        // and the ticker must not post it again until a worker comes back.
+        if (workers.isEmpty()) {
+            ticker?.cancel()
+            ticker = null
+            manager.cancel(ID)
+        }
+    }
     @Synchronized fun bytes(id: String, bytes: Long) {
         progress.progress(id, bytes, SystemClock.elapsedRealtime())
         if (SystemClock.elapsedRealtime() - lastSave >= 1_000) save()
@@ -94,27 +120,20 @@ internal class DownloadNotifications private constructor(private val context: Co
     @Synchronized internal fun storedSnapshot(): String? = preferences.getString("jobs", null)
 
     @Synchronized private fun render(): Boolean {
-        val snapshot = snapshot()
-        if (snapshot.running == 0) {
-            // WorkManager owns removing the foreground notification. Do not post a
-            // second completion alert or leave a stale ongoing notice behind.
-            if (foregroundStarted) manager.cancel(ID)
-            foregroundStarted = false
-            return false
-        }
-        if (foregroundStarted) {
-            val notification = notification()
-            // WorkManager caches each worker's ForegroundInfo and restores another
-            // one when a worker ends. Keep those caches aggregate too, otherwise
-            // the next track completion can briefly restore an old 0% snapshot.
-            val foreground = foregroundInfo(notification)
-            workers.values.forEach { it(foreground) }
-            manager.notify(ID, notification)
-        }
+        if (workers.isEmpty()) return false
+        val notification = notification(snapshot())
+        // WorkManager caches each worker's ForegroundInfo and shows the cache of
+        // the shown one (see [shown]), which becomes the last to enter when it
+        // ends. Refresh those two and those moving bytes, not every queued
+        // worker: hundreds of refreshes a second, on the main thread, froze the app.
+        val foreground = foregroundInfo(notification)
+        val last = workers.keys.last()
+        workers.filterKeys { it == shown || it == last || it in transferring }
+            .values.forEach { update -> update(foreground) }
+        manager.notify(ID, notification)
         return true
     }
-    private fun notification(): Notification {
-        val snapshot = snapshot()
+    private fun notification(snapshot: DownloadProgress.Snapshot): Notification {
         val counts = buildString {
             append("${snapshot.completed} / ${snapshot.total} files")
             if (snapshot.failed > 0) append(" · ${snapshot.failed} failed")
@@ -133,12 +152,8 @@ internal class DownloadNotifications private constructor(private val context: Co
             .setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setProgress(100, percentDone(snapshot.bytes, snapshot.expected), snapshot.expected == 0L)
-            .apply {
-                context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
-                    setContentIntent(PendingIntent.getActivity(context, 0, it,
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-                }
-            }.build()
+            .setContentIntent(open)
+            .build()
     }
     private fun foregroundInfo(notification: Notification) = if (Build.VERSION.SDK_INT >= 29)
         ForegroundInfo(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)

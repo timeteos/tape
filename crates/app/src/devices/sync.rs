@@ -506,7 +506,8 @@ impl Change {
                 }) | tape_core::ops::OperationKind::SetTrackField {
                     value: tape_core::ops::TrackValue::Cover { .. },
                     ..
-                } | tape_core::ops::OperationKind::SetArtistImage { image: Some(_), .. }
+                } | tape_core::ops::OperationKind::RegisterTag { .. }
+                    | tape_core::ops::OperationKind::SetArtistImage { image: Some(_), .. }
                     | tape_core::ops::OperationKind::SetArtistBanner { image: Some(_), .. }
                     | tape_core::ops::OperationKind::SetTagField {
                         value: tape_core::ops::TagValue::Image { .. },

@@ -1,7 +1,7 @@
-//! A picture the user chose (a track's cover, a tag's image), made ready to
-//! place: checked, then copied into the scratch folder under the hash of its
-//! bytes. Every device does this itself, with or without an importer
-//! (ADR 0006): choosing a picture imports no music.
+//! A picture the user chose (a track's cover, a tag's image) or the app
+//! generated, made ready to place: checked, then copied into the scratch
+//! folder under the hash of its bytes. Every device does this itself, with or
+//! without an importer (ADR 0006): choosing a picture imports no music.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -29,16 +29,37 @@ pub(crate) fn prepare(path: &Path, scratch: &Path) -> Result<PreparedFile, AppEr
         return Err(refused());
     };
     decode(&bytes)?;
+    store(&bytes, extension, scratch)
+}
+
+/// The side of a generated picture: a tag's picture is drawn at the size of
+/// the largest place it is shown.
+const GENERATED_SIDE: u32 = 512;
+
+/// A new generated picture (random family and seed) as a PNG in `scratch`.
+/// Blocking, like [`prepare`]: drawing takes up to a few hundred milliseconds.
+pub(crate) fn generate(scratch: &Path) -> Result<PreparedFile, AppError> {
+    use tape_generative_art::{Family, generate_image};
+    let family = Family::ALL[rand::random_range(0..Family::ALL.len())];
+    let picture = generate_image(family, rand::random(), GENERATED_SIDE);
+    let mut bytes = Vec::new();
+    picture
+        .write_to(&mut io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .map_err(|error| AppError::Failed(format!("cannot encode the picture: {error}")))?;
+    store(&bytes, "png", scratch)
+}
+
+fn store(bytes: &[u8], extension: &'static str, scratch: &Path) -> Result<PreparedFile, AppError> {
     fs::create_dir_all(scratch).map_err(write_error)?;
     let copy = scratch.join(scratch_name());
     let mut file = File::create_new(&copy).map_err(write_error)?;
-    if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         let _ = fs::remove_file(&copy);
         return Err(write_error(error));
     }
     Ok(PreparedFile {
         path: copy,
-        blob: BlobId(*blake3::hash(&bytes).as_bytes()),
+        blob: BlobId(*blake3::hash(bytes).as_bytes()),
         size: bytes.len() as u64,
         extension,
     })

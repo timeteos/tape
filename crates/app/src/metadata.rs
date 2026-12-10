@@ -368,19 +368,50 @@ impl TapeApp {
 
     /// Validate and store artwork, returning its blob and byte size.
     pub(crate) async fn prepare_image(&self, path: PathBuf) -> AppResult<(BlobId, u64)> {
-        let state = self.app_state()?;
+        self.place_picture(move |scratch| crate::files::images::prepare(&path, scratch))
+            .await
+    }
+
+    /// Generate and store a new picture (random family and seed).
+    pub(crate) async fn generated_image(&self) -> AppResult<(BlobId, u64)> {
+        self.place_picture(crate::files::images::generate).await
+    }
+
+    /// Generate a new picture (random family and seed) as a PNG in the import
+    /// scratch folder, to show before it is chosen. It is not placed in the
+    /// library: setting it as an image copies it.
+    pub async fn generate_picture(&self) -> AppResult<PathBuf> {
         let scratch = self.inner.config.import_scratch();
         self.on_app_runtime(async move {
             let file =
-                tokio::task::spawn_blocking(move || crate::files::images::prepare(&path, &scratch))
+                tokio::task::spawn_blocking(move || crate::files::images::generate(&scratch))
                     .await
                     .map_err(|e| crate::AppError::Failed(e.to_string()))??;
+            Ok(file.path)
+        })
+        .await
+    }
+
+    /// Make a picture ready on a blocking thread, then place it in the library.
+    async fn place_picture(
+        &self,
+        make: impl FnOnce(&std::path::Path) -> AppResult<tape_core::import::PreparedFile>
+        + Send
+        + 'static,
+    ) -> AppResult<(BlobId, u64)> {
+        let state = self.app_state()?;
+        let scratch = self.inner.config.import_scratch();
+        self.on_app_runtime(async move {
+            let file = tokio::task::spawn_blocking(move || make(&scratch))
+                .await
+                .map_err(|e| crate::AppError::Failed(e.to_string()))??;
             crate::files::imports::place(&state.library, &file, crate::files::imports::Kind::Cover)
                 .await?;
             Ok((file.blob, file.size))
         })
         .await
     }
+
     pub async fn scan_library(&self) -> AppResult<CareReport> {
         let state = self.app_state()?;
         self.on_app_runtime(async move {

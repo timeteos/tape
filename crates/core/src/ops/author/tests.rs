@@ -1,10 +1,17 @@
 use super::*;
+use crate::ops::{BlobId, Cover};
 
 const LAPTOP: DeviceId = DeviceId(1);
 const PHONE: DeviceId = DeviceId(2);
 
 fn tag(name: &str) -> OperationKind {
-    OperationKind::RegisterTag { name: name.into() }
+    OperationKind::RegisterTag {
+        name: name.into(),
+        image: Cover {
+            blob: BlobId([5; 32]),
+            size: 77,
+        },
+    }
 }
 
 #[test]

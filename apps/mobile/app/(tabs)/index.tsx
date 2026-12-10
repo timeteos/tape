@@ -27,10 +27,6 @@ const open = opener("home");
 const CARD_WIDTH = 144;
 const CARD_GAP = 12;
 const GUTTER = 16;
-/** A tag tile's thumbnail. */
-const TILE_THUMB = 40;
-/** The tag tiles shown, two per line. */
-const MAX_TAGS = 6;
 
 /** What a card is about: where a tap goes and what its play button plays. */
 type Subject =
@@ -194,23 +190,14 @@ function HomeSections({
   const played = home.played.map((item) => playedCard(item));
   const added = home.added.map((item) => datedAlbumCard("added", item));
   const forgotten = home.forgotten.map((item) => datedAlbumCard("forgotten", item));
-  const tags = home.tags.slice(0, MAX_TAGS);
+  const tags = home.tags.map((tag) => tagCard("tags", tag, null));
 
   return (
     <ScrollView ref={ref} contentContainerStyle={styles.content}>
       <CardRow title="Recently played" cards={played} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
+      <CardRow title="Recently updated tags" cards={tags} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
       <CardRow title="Recently imported" cards={added} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
       <CardRow title="Not played in a while" cards={forgotten} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
-      {tags.length > 0 ? (
-        <View style={styles.section}>
-          <Text accessibilityRole="header" style={styles.sectionTitle}>Recently updated tags</Text>
-          <View style={styles.tiles}>
-            {tags.map((tag) => (
-              <TagTile key={tag.id} tag={tag} onOpen={onOpen} onPlay={onPlay} />
-            ))}
-          </View>
-        </View>
-      ) : null}
     </ScrollView>
   );
 }
@@ -242,19 +229,21 @@ function playedCard({ atMs, item }: PlayedDto): CardData {
         playable: artist.files.local > 0,
       };
     }
-    case "tag": {
-      const { tag } = item;
-      return {
-        key: `tag:${tag.id}`,
-        subject: { kind: "tag", id: tag.id, title: tag.name },
-        title: `#${tag.name}`,
-        subtitle: plural(tag.files.tracks, "track"),
-        caption,
-        artwork: tag.artwork,
-        playable: tag.files.local > 0,
-      };
-    }
+    case "tag":
+      return tagCard("played", item.tag, caption);
   }
+}
+
+function tagCard(section: string, tag: TagSummaryDto, caption: string | null): CardData {
+  return {
+    key: `${section}:tag:${tag.id}`,
+    subject: { kind: "tag", id: tag.id, title: tag.name },
+    title: `#${tag.name}`,
+    subtitle: plural(tag.files.tracks, "track"),
+    caption,
+    artwork: tag.artwork,
+    playable: tag.files.local > 0,
+  };
 }
 
 function datedAlbumCard(section: string, { atMs, album }: DatedAlbumDto): CardData {
@@ -370,50 +359,6 @@ function Picture({ card }: { card: CardData }) {
   );
 }
 
-function TagTile({
-  tag,
-  onOpen,
-  onPlay,
-}: {
-  tag: TagSummaryDto;
-  onOpen: (subject: Subject) => void;
-  onPlay: (subject: Subject) => void;
-}) {
-  const styles = useStyles();
-  const subject: Subject = { kind: "tag", id: tag.id, title: tag.name };
-  const tracks = plural(tag.files.tracks, "track");
-  const name = tag.name || "Unknown";
-  const uri = artworkUri(tag.artwork, TILE_THUMB);
-  return (
-    <View style={styles.tile}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`Tag ${name}, ${tracks}`}
-        onPress={() => onOpen(subject)}
-        style={({ pressed }) => [styles.tilePress, pressed && styles.pressed]}
-      >
-        {uri != null ? (
-          <Image source={{ uri }} style={styles.tileThumb} />
-        ) : (
-          <View style={[styles.tileThumb, styles.emptyPicture]}>
-            <Text style={styles.hashSmall}>#</Text>
-          </View>
-        )}
-        <View style={styles.tileText}>
-          <Text numberOfLines={1} style={styles.cardTitle}>{name}</Text>
-          <Text numberOfLines={1} style={styles.cardSubtitle}>{tracks}</Text>
-        </View>
-      </Pressable>
-      <PlayButton
-        label={`Play tag ${name}`}
-        disabled={tag.files.local === 0}
-        onPress={() => onPlay(subject)}
-        style={styles.tilePlay}
-      />
-    </View>
-  );
-}
-
 function PlayButton({
   label,
   disabled,
@@ -473,7 +418,6 @@ const useStyles = makeStyles((colors) => ({
   },
   // A tag without a picture: the desktop's "#", in its mono font.
   hash: { color: colors.faint, fontFamily: fonts.mono, fontSize: 32 },
-  hashSmall: { color: colors.faint, fontFamily: fonts.mono, fontSize: 18 },
   caption: { gap: 2, paddingTop: 6 },
   cardTitle: { color: colors.text, fontSize: 14 },
   cardSubtitle: { color: colors.muted, fontSize: 12 },
@@ -488,28 +432,6 @@ const useStyles = makeStyles((colors) => ({
     width: 32,
   },
   cardPlay: { position: "absolute", right: 8, top: CARD_WIDTH - 40 },
-  tiles: { flexDirection: "row", flexWrap: "wrap", gap: CARD_GAP, paddingHorizontal: GUTTER },
-  tile: {
-    backgroundColor: colors.surface,
-    borderColor: colors.line,
-    borderRadius: 8,
-    borderWidth: 1,
-    flexBasis: "47%",
-    flexGrow: 1,
-    flexDirection: "row",
-    minHeight: TILE_THUMB + 16,
-  },
-  tilePress: {
-    alignItems: "center",
-    flex: 1,
-    flexDirection: "row",
-    gap: 8,
-    minWidth: 0,
-    padding: 7,
-  },
-  tileThumb: { backgroundColor: colors.raised, borderRadius: 6, height: TILE_THUMB, width: TILE_THUMB },
-  tileText: { flex: 1, minWidth: 0, gap: 2 },
-  tilePlay: { alignSelf: "center", marginRight: 8 },
   banner: { paddingHorizontal: GUTTER, paddingTop: 8 },
   heading: { color: colors.text, fontSize: 16, fontWeight: "600" },
   muted: { color: colors.muted, fontSize: 14, textAlign: "center" },

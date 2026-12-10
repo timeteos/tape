@@ -7,7 +7,7 @@ from it. See [ADR 0001](../../../docs/decisions/0001-operation-log-and-replicati
 ## What it does
 
 - **Writes** user actions as operations of this device (`write`, and helpers
-  such as `register_tracks`, `create_tag`, `add_tag_to_tracks`,
+  such as `register_tracks`, `create_tag` (which takes the tag's image), `add_tag_to_tracks`,
   `set_track_field`, `delete_track`, `delete_tracks`), applied in one transaction. The
   `Author` that numbers them is restored from the log when the catalog opens.
 - **Appends** operations received from peers (`append`), each causally

@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use tape_core::ops::{BlobId, Cover, NewTrack, TagField, TagValue};
-use tape_core::{Loudness, Placement, TagId, TagQuery};
+use tape_core::ops::{BlobId, Cover, NewTrack, TagValue};
+use tape_core::{Loudness, Placement, TagQuery};
 use tape_storage::{ImportedSource, Status, StoredFile};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
@@ -372,13 +372,48 @@ impl Import {
             if cancelled.load(Ordering::Acquire) {
                 break;
             }
+            // The user's picture, if the import has one for this tag.
+            let mut picture = None;
+            if let Some(path) = &image {
+                match tag_picture(&state, service, Some(path), cancelled).await {
+                    Ok(Some(cover)) => picture = Some(cover),
+                    Ok(None) => break,
+                    Err(error) => {
+                        self.problem(Some(path), &error.to_string(), false);
+                        self.show(false);
+                    }
+                }
+            }
             let tag = if let Some(id) = by_name.get(&name) {
+                if let Some(Cover { blob, size }) = picture {
+                    let value = TagValue::Image { blob, size };
+                    // Say, the tag was deleted meanwhile: the other tags still import.
+                    if let Err(error) = catalog.edit_tag_field(id, value).await {
+                        self.problem(image.as_deref(), &error.to_string(), false);
+                        self.show(false);
+                        continue;
+                    }
+                }
                 id.clone()
             } else {
-                let id = catalog.create_tag(name.clone()).await?;
+                // A new tag is created with the user's picture, else a generated one.
+                let cover = match picture {
+                    Some(cover) => cover,
+                    None => match tag_picture(&state, service, None, cancelled).await? {
+                        Some(cover) => cover,
+                        None => break,
+                    },
+                };
+                let id = catalog.create_tag(name.clone(), cover).await?;
                 by_name.insert(name, id.clone());
                 id
             };
+            // Counted once the catalog has it.
+            if picture.is_some() {
+                self.progress.done += 1;
+                self.progress.tag_images_imported += 1;
+                self.show(false);
+            }
             if cancelled.load(Ordering::Acquire) {
                 break;
             }
@@ -386,27 +421,12 @@ impl Import {
                 match crate::catalog::tags::normalize_description(Some(description)) {
                     Ok(Some(description)) => {
                         catalog
-                            .edit_tag_field(
-                                &tag,
-                                TagField::Description,
-                                Some(TagValue::Description(description)),
-                            )
+                            .edit_tag_field(&tag, TagValue::Description(description))
                             .await?;
                     }
                     Ok(None) => {}
                     Err(error) => log::warn!("import: {error}"),
                 }
-            }
-            if let Some(path) = image {
-                match import_tag_image(&state, service, &tag, &path, cancelled).await {
-                    Ok(true) => {
-                        self.progress.done += 1;
-                        self.progress.tag_images_imported += 1;
-                    }
-                    Ok(false) => break,
-                    Err(error) => self.problem(Some(&path), &error.to_string(), false),
-                }
-                self.show(false);
             }
             if cancelled.load(Ordering::Acquire) {
                 break;
@@ -580,38 +600,32 @@ impl Import {
     }
 }
 
-async fn import_tag_image(
+/// A tag's picture placed in the library: the file at `path`, or a generated
+/// one. `None` when the import was cancelled.
+async fn tag_picture(
     state: &AppState,
     service: &Arc<ImportService>,
-    tag: &TagId,
-    path: &Path,
+    path: Option<&Path>,
     cancelled: &AtomicBool,
-) -> AppResult<bool> {
+) -> AppResult<Option<Cover>> {
     let service = Arc::clone(service);
-    let path = path.to_owned();
-    let file =
-        tokio::task::spawn_blocking(move || crate::files::images::prepare(&path, &service.scratch))
-            .await
-            .map_err(|error| AppError::Failed(error.to_string()))??;
+    let path = path.map(Path::to_owned);
+    let file = tokio::task::spawn_blocking(move || match path {
+        Some(path) => crate::files::images::prepare(&path, &service.scratch),
+        None => crate::files::images::generate(&service.scratch),
+    })
+    .await
+    .map_err(|error| AppError::Failed(error.to_string()))??;
     let _placing = state.device.unused_files.lock().await;
     if cancelled.load(Ordering::Acquire) {
         discard(&file).await;
-        return Ok(false);
+        return Ok(None);
     }
     place(&state.library, &file, Kind::Cover).await?;
-    state
-        .library
-        .catalog
-        .edit_tag_field(
-            tag,
-            TagField::Image,
-            Some(TagValue::Image {
-                blob: file.blob,
-                size: file.size,
-            }),
-        )
-        .await?;
-    Ok(true)
+    Ok(Some(Cover {
+        blob: file.blob,
+        size: file.size,
+    }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
