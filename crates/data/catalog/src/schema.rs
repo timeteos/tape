@@ -114,9 +114,9 @@ pub(crate) struct Track {
     pub(crate) year: Option<i64>,
     pub(crate) album_year: Option<i64>,
     pub(crate) year_v: Vec<u8>,
-    // 1 when this device has the audio file: local, kept by the app (see
-    // the module's docs).
-    pub(crate) on_device: i64,
+    // Whether this device has the audio file, kept by the app (see the
+    // module's docs). SQLite stores it as 0 or 1.
+    pub(crate) on_device: bool,
     pub(crate) cover_blob_id: Option<String>,
     pub(crate) cover_size: Option<i64>,
     pub(crate) cover_v: Vec<u8>,
