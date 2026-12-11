@@ -88,6 +88,9 @@ pub struct Track {
     pub cover_art_size_bytes: Option<u64>,
     /// The sum of the track's recorded listens.
     pub listen_count: u64,
+    /// Its loudness, from its tags or measured; `None` if neither gave one
+    /// (ADR 0007).
+    pub loudness: Option<tape_core::Loudness>,
 }
 
 /// A track a search found, with its own cover (if it has one).
@@ -166,7 +169,7 @@ pub struct CatalogTrackRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CollectionFiles {
     pub tracks: u32,
-    /// Tracks whose file this device reported having (`availability`).
+    /// Tracks whose file this device has (`on_device`).
     pub local: u32,
     /// Tracks whose file is being downloaded (the `downloading` table).
     pub downloading: u32,
@@ -174,6 +177,32 @@ pub struct CollectionFiles {
     pub pending: u32,
     pub bytes: u64,
     pub local_bytes: u64,
+}
+
+/// What changed in this device's downloads, written together (ADR 0005).
+/// A blob is in one list of each pair at most.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DownloadChanges {
+    /// Queued, waiting for a ticket (`pending_downloads`).
+    pub queued: Vec<BlobId>,
+    /// No longer queued: started, ended, or left the queue.
+    pub unqueued: Vec<BlobId>,
+    /// Being downloaded (`downloading`).
+    pub began: Vec<BlobId>,
+    /// No longer being downloaded.
+    pub ended: Vec<BlobId>,
+    /// Downloaded: the device storage has them (`on_device`).
+    pub arrived: Vec<BlobId>,
+}
+
+impl DownloadChanges {
+    pub fn is_empty(&self) -> bool {
+        self.queued.is_empty()
+            && self.unqueued.is_empty()
+            && self.began.is_empty()
+            && self.ended.is_empty()
+            && self.arrived.is_empty()
+    }
 }
 
 /// Catalog estimates for removing a scope's local audio files.

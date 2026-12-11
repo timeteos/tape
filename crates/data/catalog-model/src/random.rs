@@ -442,5 +442,7 @@ pub fn new_track(blob: u8) -> OperationKind {
             }],
         }),
         cover: None,
+        // Some files carry their loudness in their tags.
+        loudness: (blob & 8 != 0).then(|| Loudness::from_hundredths(-900 - i16::from(blob))),
     })
 }

@@ -101,6 +101,11 @@ impl Operation {
                 {
                     return Err(InvalidOperation::InvalidTimedLyrics);
                 }
+                if let Some(loudness) = track.loudness
+                    && !loudness.is_plausible()
+                {
+                    return Err(InvalidOperation::ImplausibleLoudness(loudness.hundredths()));
+                }
                 if track.title.is_empty()
                     || track.artist.is_empty()
                     || [
@@ -426,6 +431,9 @@ pub struct NewTrack {
     pub lyrics: Option<String>,
     pub timed_lyrics: Option<TimedLyrics>,
     pub cover: Option<Cover>,
+    /// What the file's ReplayGain track gain tag says (ADR 0007). A track
+    /// without one is measured later, by a device that can decode it.
+    pub loudness: Option<Loudness>,
 }
 
 /// The editable fields of a track, each with its own version.

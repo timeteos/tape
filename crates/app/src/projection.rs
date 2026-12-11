@@ -7,9 +7,12 @@
 //! next command while the queries run. A task computes for the latest
 //! request only, and a change made while it computes makes it compute
 //! again, so the view published last is never older than the last change.
+//! Files arriving or leaving (downloads, deletions) are shown at most once
+//! every [`FILES_EVERY`]: the other changes are computed at once.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use tape_core::{AlbumId, TrackFilter, TrackQuery};
 use tokio::sync::Notify;
@@ -43,9 +46,15 @@ enum NextSearch {
     Refresh,
 }
 
+/// The catalog and tags views follow files changing at most this often.
+const FILES_EVERY: Duration = Duration::from_secs(1);
+
 #[derive(Default)]
 pub(crate) struct Projections {
     library: Notify,
+    /// A change other than files arriving or leaving waits: the views are
+    /// computed at once.
+    urgent: AtomicBool,
     /// Advances on play records while Home is shown.
     plays: AtomicU64,
     /// How many times the library's data changed.
@@ -63,12 +72,14 @@ pub(crate) struct Projections {
 impl Projections {
     /// What the catalog should show changed (`CatalogState`).
     pub(crate) fn query_changed(&self) {
+        self.urgent.store(true, Ordering::Release);
         self.library.notify_one();
     }
 
     /// The library's tracks or tags changed.
     pub(crate) fn data_changed(&self) {
         self.data.fetch_add(1, Ordering::Release);
+        self.urgent.store(true, Ordering::Release);
         self.library.notify_one();
         self.refresh_search();
     }
@@ -81,6 +92,7 @@ impl Projections {
 
     pub(crate) fn plays_changed(&self) {
         self.plays.fetch_add(1, Ordering::Release);
+        self.urgent.store(true, Ordering::Release);
         self.library.notify_one();
     }
 
@@ -128,11 +140,32 @@ struct Shown {
 
 /// Keeps the tags and the catalog views current.
 pub(crate) async fn library(state: AppState) {
+    let projections = state.projections();
+    let mut computed: Option<tokio::time::Instant> = None;
     loop {
-        state.projections().library.notified().await;
+        projections.library.notified().await;
+        // Files changing only: shown with what else comes until it is time.
+        if let Some(computed) = computed {
+            let due = computed + FILES_EVERY;
+            while !projections.urgent.load(Ordering::Acquire) {
+                tokio::select! {
+                    biased;
+                    () = tokio::time::sleep_until(due) => break,
+                    () = projections.library.notified() => {}
+                }
+            }
+        }
+        let urgent = projections.urgent.swap(false, Ordering::AcqRel);
+        let files = projections.files.load(Ordering::Acquire);
         if let Err(error) = compute_library(&state).await {
             state.publish_last_error(error);
         }
+        // Files changing meanwhile dropped what was computed: an urgent
+        // change is computed again at once.
+        if urgent && projections.files.load(Ordering::Acquire) != files {
+            projections.urgent.store(true, Ordering::Release);
+        }
+        computed = Some(tokio::time::Instant::now());
     }
 }
 
@@ -299,8 +332,7 @@ async fn publish_rail(state: &AppState, data: u64, files: u64) -> AppResult<()> 
         return Ok(());
     }
     let marks = crate::files::downloads::download_marks(state);
-    let Some(rows) =
-        catalog::load_rail_rows(&state.library, &wanted, &marks, &view, plan).await?
+    let Some(rows) = catalog::load_rail_rows(&state.library, &wanted, &marks, &view, plan).await?
     else {
         return Ok(());
     };

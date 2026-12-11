@@ -220,6 +220,7 @@ impl tape_app::Importer for TestImporter {
                 lyrics: None,
                 timed_lyrics: None,
                 cover: None,
+                loudness: None,
             },
             audio: tape_app::PreparedFile {
                 path,
@@ -227,7 +228,6 @@ impl tape_app::Importer for TestImporter {
                 size: source.size,
                 extension: "wav",
             },
-            loudness: None,
             cover: None,
         })
     }

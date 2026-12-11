@@ -61,11 +61,10 @@ impl ImportPlan {
 /// A source made ready: its copy and its cover are written, not placed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {
-    /// The fields of `RegisterTrack`, read from the tags. `track.blob` and
-    /// `track.size` are `audio`'s.
+    /// The fields of `RegisterTrack`, read from the tags (the loudness too,
+    /// if a ReplayGain tag gives it). `track.blob` and `track.size` are
+    /// `audio`'s.
     pub track: NewTrack,
-    /// Of `audio`; `None`: it has none (not decodable, silent).
-    pub loudness: Option<Loudness>,
     pub audio: PreparedFile,
     pub cover: Option<PreparedFile>,
 }
@@ -128,6 +127,8 @@ pub struct ExportTags {
     pub lyrics: Option<String>,
     pub timed_lyrics: Option<crate::lyrics::TimedLyrics>,
     pub cover: Option<PathBuf>,
+    /// Written as a ReplayGain track gain, which an import reads back.
+    pub loudness: Option<Loudness>,
 }
 
 /// How exported tracks and playlists are organized inside the destination folder.

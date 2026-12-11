@@ -49,6 +49,17 @@ impl Loudness {
     pub fn gain(self) -> f64 {
         10f64.powf((REFERENCE_LUFS - self.lufs()).min(0.0) / 20.0)
     }
+
+    /// The loudness a ReplayGain 2.0 track gain (in dB) says: the gain
+    /// brings the track to [`REFERENCE_LUFS`]. `None` if not plausible.
+    pub fn from_replay_gain(gain_db: f64) -> Option<Self> {
+        Self::from_lufs(REFERENCE_LUFS - gain_db)
+    }
+
+    /// This loudness as a ReplayGain 2.0 track gain, in dB.
+    pub fn replay_gain(self) -> f64 {
+        REFERENCE_LUFS - self.lufs()
+    }
 }
 
 #[cfg(test)]

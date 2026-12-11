@@ -265,9 +265,6 @@ pub(crate) async fn apply(
                 .await?
                 .execute(params_from_iter(values))
                 .await?;
-            if operation.author() == local {
-                set_availability(connection, blobs, "local").await?;
-            }
             Ok(())
         }
         OperationKind::ReleasedFiles { blobs } => {
@@ -281,9 +278,6 @@ pub(crate) async fn apply(
                 .await?
                 .execute(params_from_iter(values))
                 .await?;
-            if operation.author() == local {
-                set_availability(connection, blobs, "remote").await?;
-            }
             Ok(())
         }
     }
@@ -410,7 +404,7 @@ fn placeholders(count: usize) -> String {
 /// up to the next power of two, up to 512, else `MAX_FILES_PER_OPERATION`.
 /// Statements are cached by their SQL text, so a bounded set of lengths (11)
 /// means each is compiled once instead of once per operation.
-fn shape_len(count: usize) -> usize {
+pub(crate) fn shape_len(count: usize) -> usize {
     debug_assert!((1..=MAX_FILES_PER_OPERATION).contains(&count));
     if count <= 512 {
         count.next_power_of_two()
@@ -422,7 +416,7 @@ fn shape_len(count: usize) -> usize {
 /// The keys of `blobs`, the last one repeated up to `shape_len`. A repeated
 /// blob changes nothing: `IN (...)` ignores duplicates, and a duplicate row of
 /// the `INSERT OR IGNORE` is ignored.
-fn padded_blob_keys(blobs: &[BlobId]) -> impl Iterator<Item = Value> + '_ {
+pub(crate) fn padded_blob_keys(blobs: &[BlobId]) -> impl Iterator<Item = Value> + '_ {
     let last = blobs.last().copied();
     blobs
         .iter()
@@ -430,27 +424,6 @@ fn padded_blob_keys(blobs: &[BlobId]) -> impl Iterator<Item = Value> + '_ {
         .chain(last.into_iter().cycle())
         .take(shape_len(blobs.len()))
         .map(|blob| Value::Text(blob_key(blob)))
-}
-
-/// Mark the tracks of `blobs` (at most `MAX_FILES_PER_OPERATION`, so one
-/// placeholder each stays under SQLite's bound-parameter limit) with
-/// `availability`, `local` or `remote`, in one statement.
-async fn set_availability(
-    connection: &Connection,
-    blobs: &[BlobId],
-    availability: &str,
-) -> Result<(), CatalogError> {
-    let mut values = vec![Value::Text(availability.to_owned())];
-    values.extend(padded_blob_keys(blobs));
-    connection
-        .prepare_cached(&format!(
-            "UPDATE tracks SET availability = ? WHERE blob_id IN ({})",
-            placeholders(shape_len(blobs.len()))
-        ))
-        .await?
-        .execute(params_from_iter(values))
-        .await?;
-    Ok(())
 }
 
 async fn register_track(
@@ -467,19 +440,25 @@ async fn register_track(
     // same value.
     let added_at_ms = operation.timestamp.0 as i64;
     let sql = format!(
+        // `on_device`: its first value, which the app keeps after (see
+        // `schema`): that of the other tracks of the file, else whether this
+        // device reported having the file. The loudness a tag gave has the
+        // registration's version; without one, the empty version: not
+        // measured.
         r#"INSERT INTO tracks (
-                   id, blob_id, size, duration_seconds, listens, loudness_v,
+                   id, blob_id, size, duration_seconds, listens, loudness, loudness_v,
                    title, title_v, artist, artist_v, album, album_v, album_artist, album_artist_v,
                    track_number, track_number_v, disc_number, disc_number_v, year, year_v,
                    cover_blob_id, cover_size, cover_v, created_at_ms, artist_sort, album_artist_sort,
                    artist_sort_name, artist_sort_name_v, album_artist_sort_name, album_artist_sort_name_v,
-                   artist_auto_sort, album_artist_auto_sort, album_artist_sort_override, availability,
+                   artist_auto_sort, album_artist_auto_sort, album_artist_sort_override, on_device,
                    artist_id, album_id, album_artist_id, lyrics, timed_lyrics)
-               VALUES (?1, ?2, ?3, ?4, 0, X'', ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
+               VALUES (?1, ?2, ?3, ?4, 0, ?25, CASE WHEN ?25 IS NULL THEN X'' ELSE ?11 END,
+                       ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
                        ?21, ?22, ?11, ?13, COALESCE(?19, ?14), CASE WHEN ?8 IS NULL THEN NULL ELSE COALESCE(?20, ?15) END,
                        ?17, ?11, ?18, ?11, ?14, ?15, ?20,
-                       CASE WHEN EXISTS (SELECT 1 FROM remote_storage WHERE blob_id = ?2 AND device = ?16)
-                            THEN 'local' ELSE 'remote' END,
+                       COALESCE((SELECT MAX(on_device) FROM tracks WHERE blob_id = ?2),
+                                EXISTS (SELECT 1 FROM remote_storage WHERE blob_id = ?2 AND device = ?16)),
                        {artist_id}, {album_id}, {album_artist_id}, ?23, ?24){returning}"#,
         artist_id = grouping::artist_key("?6"),
         album_id = grouping::album_key("?6", "?7", "?8"),
@@ -526,6 +505,9 @@ async fn register_track(
             .map(wire::encode_timed_lyrics)
             .transpose()
             .map_err(|error| CatalogError::Corrupt(format!("timed lyrics: {error}")))?,
+        track
+            .loudness
+            .map(|loudness| i64::from(loudness.hundredths())),
     ];
     let mut statement = connection.prepare_cached(sql).await?;
     if let Some(album_years) = album_years {

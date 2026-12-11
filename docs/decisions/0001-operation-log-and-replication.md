@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/15`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/16`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -100,14 +100,14 @@ These rules follow, and must hold in the code:
 - **Only these columns may differ between devices:** local preferences
   (`tags.last_used`), bookkeeping timestamps (`created_at_ms`),
   which membership is the device's own (`devices.local`) and
-  whether this device reported having a track's file (`tracks.availability`).
+  whether a track's file is on this device (`tracks.on_device`).
   They are excluded from convergence checks. Any new one is added to this list.
 - **A device may start from a snapshot** instead of replaying the log. The copy
   must contain the tables, the log and the clock from one consistent point in
   time, so that replication continues from exactly that clock. The copy's own
   membership is not the new device's: it becomes a member under a device id of
-  its own, the one marked `local`, and `tracks.availability` is computed again
-  for it.
+  its own, the one marked `local`, and `tracks.on_device` is set again from its
+  storage when the library opens.
 
 ### 2. What every operation carries
 
@@ -335,10 +335,10 @@ ids are made from the fields that group them (`<album artist>` NUL `<album>`,
 `devices` also says which membership is this copy's own (`local`, not
 replicated): the device id this copy writes its operations under.
 
-`tracks` also has `availability` (not replicated): `local` when this copy's own
-device has a row in `remote_storage` for the track's blob, `remote` otherwise.
-It is what the "on this device" filter reads ([0005](0005-downloads.md),
-section 3).
+`tracks` also has `on_device` (not replicated, 0 or 1): whether the device
+storage has the track's file, kept by the app, not by the operations
+([0005](0005-downloads.md), section 3, "Arrivals"). It is what the "on this
+device" filter reads. A rebuild from the log keeps it.
 
 Membership rows supply discovery candidates and revoked keys. A secret holder
 may sync even before its addition arrives; keys with only removed rows are
@@ -363,15 +363,19 @@ can conflict.
 Emitted once per imported audio file. Fields: blob id and size, duration,
 title, artist, album, album artist, optional artist and album-artist sort names,
 track and disc number, year, optional cover (`blob` and `size`), optional
-plain multiline lyrics and an independent optional timed lyric cue stream.
-Both lyric fields are set at registration. The timed stream keeps the source's
-timestamp unit and the original cue order and text.
+plain multiline lyrics, an independent optional timed lyric cue stream, and
+an optional loudness (what the file's ReplayGain track gain tag says,
+[0007](0007-playback.md), "Volume normalization"). Both lyric fields are set at
+registration. The timed stream keeps the source's timestamp unit and the
+original cue order and text.
 
 - Inserts a `tracks` row whose id is this operation's id, including its cover
-  when present. Every editable field (including `cover_v`) starts with this
-  operation's version, so any later edit or clear wins over it.
-- `availability` is computed from `remote_storage` at that moment: this device's
-  `AcquiredFiles` listing the blob may have arrived first (`AcquiredFiles`).
+  and loudness when present. Every editable field (including `cover_v`) starts
+  with this operation's version, so any later edit or clear wins over it. A
+  track without a loudness is left to measure.
+- `on_device` starts as the other tracks of the blob say, else as this device's
+  own report says: a track received for a file the device has is on it at
+  once. The app then sets it from the storage (`AcquiredFiles`).
 - The same file imported twice (on two devices offline, or after deleting its
   track) gives two different tracks pointing to the same blob, which a device
   stores once ([0003](0003-device-storage.md)); the user deletes the duplicate.
@@ -804,40 +808,39 @@ The device is the operation's author: a device only ever reports for itself, so
 two devices never write about the same row and there is nothing to merge. Covers
 are not reported.
 
-A device writes it only for a file that its storage says is `present` and that
-this library uses, so that a library never learns about the files of another one:
+A device writes it only for a file that its storage says is `present`, that
+this library uses, and that it has not reported yet, so that a library never
+learns about the files of another one. The files that arrive (imported,
+downloaded, found already here) wait in the session's arrivals and are
+reported together ([0005](0005-downloads.md), section 3, "Arrivals"): in one
+transaction with the `RegisterTrack` of the imported ones, so an imported
+track is never there without its report, when 900 files wait, 128 seconds
+after the first, or when nothing is left to import or download. Files are
+found already here:
 
-- when a download of the file ends, if the open library uses it. The device's
-  downloads tell the open session about each file that becomes `present`, whichever
-  library asked for it;
-- when an import has written its tracks, for those whose file is `present`. When
-  another job was downloading the same blob, the import goes on without the file,
-  and the end of that download reports it;
 - when the user asks to download a file that is already `present`, which makes
   that download instantaneous;
-- when the library opens, for every such file this device has not reported. This
+- when another device registers a track for a file this device has;
+- when the library opens, for every file `on_device` and not reported. This
   is how the device catches up with what happened while the library was closed:
   a mobile system finishing downloads after the app was killed, a crash between
   the storage and the log, a file brought by another library, a device paired
-  again under a new id. It runs in the background, in batches of bounded size, so
-  that opening a large library does not wait for it. The session listens for
-  finished downloads before it starts, so that no file falls between the two.
+  again under a new id. It runs in the background, so that opening a large
+  library does not wait for it. The session listens for finished downloads
+  before it starts, so that no file falls between the two.
 
-Until then the track says `remote` although its file is here, and it still plays.
-A refused write (the wall clock, section 2) does not fail the download or the
+The file plays before it is reported: what plays is what the storage has. A
+refused write (the wall clock, section 2) does not fail the download or the
 import: the next time the library opens catches up.
 
-Applying it:
-
-- Inserts the rows `(blob, author)` in `remote_storage`, those that are not there,
-  in one statement. Whether a track uses a blob does not matter, and `DeleteTrack`
-  does not touch these rows: the result must not depend on arrival order.
-- If the author is this copy's own device, sets `availability` to `local` on every
-  track with one of these blobs, in one statement.
+Applying it inserts the rows `(blob, author)` in `remote_storage`, those that
+are not there, in one statement. Whether a track uses a blob does not matter,
+and `DeleteTrack` does not touch these rows: the result must not depend on
+arrival order. It does not touch `on_device`.
 
 It is a report, not a fact about the disk. A file that went `missing`
-([0005](0005-downloads.md), section 3) stays reported and stays `local`: the track
-passes the filter, shows as missing and refuses to play. A device reported in
+([0005](0005-downloads.md), section 3) stays reported; the track shows as
+missing and refuses to play. A device reported in
 `remote_storage` may not be able to send the file either (it has another library
 open, or the file is gone). So the UI says "reported on this device", only members
 are shown (rows of a `removed` device are ignored when reading), and only the
@@ -848,18 +851,18 @@ ticket says whether a download can happen ([0005](0005-downloads.md), section 5)
 Fields: a list of blob ids, with the rules of `AcquiredFiles`. The device is the
 operation's author.
 
-Written only when the app deletes the file itself, before deleting it: a crash in
-between leaves the file `present` and unreported, and the next opening reports it
-again. Never when a file is found `missing`, since looking at a file must not write
+Written only when the app deletes the file itself, before deleting it, and only
+for the files this device reported: a crash in between leaves the file `present`
+and unreported, and the next opening reports it again. Never when a file is found `missing`, since looking at a file must not write
 to the log, and never by `DeleteTrack`: another track or another library can use
 the blob. The writer is the user's command to delete the files of some tracks
 from the device (`DeleteFiles`: a track's, an album's, …, the library's;
 [0005](0005-downloads.md), Consequences), which writes it after its checks and
-before deleting. If a deletion then fails, the file is reported again.
+before deleting, in the transaction that clears `on_device`. If a deletion then
+fails, the file joins the arrivals again.
 
-- Deletes the rows `(blob, author)` from `remote_storage`, in one statement.
-- If the author is this copy's own device, sets `availability` to `remote` on every
-  track with one of these blobs, in one statement.
+Applying it deletes the rows `(blob, author)` from `remote_storage`, in one
+statement.
 
 #### `Observed`: what a device knew when it resumed writing
 
@@ -1092,7 +1095,7 @@ failure: the whole request is answered with `BadRequest`.
 
 #### Messages
 
-Protocol identifier: **`tape.replication/15`**. The version changes with any
+Protocol identifier: **`tape.replication/16`**. The version changes with any
 incompatible change to the messages; a device that does not serve this
 identifier answers `NoHandler` (section 7).
 
@@ -1151,7 +1154,7 @@ the kind's fields:
 | Kind | Byte | Fields |
 |------|------|--------|
 | `Observed` | 0 | `clock` |
-| `RegisterTrack` | 1 | `blob`, `size: u64`, `duration_seconds: u32`, `track_number: option<u32>`, `disc_number: option<u32>`, `year: option<u32>`, `title: text`, `artist: text`, `album: option<text>`, `album_artist: option<text>`, `artist_sort_name: option<text>`, `album_artist_sort_name: option<text>`, `cover: option<(blob, u64)>`, `lyrics: option<text>`, `timed_lyrics: option<bytes>` |
+| `RegisterTrack` | 1 | `blob`, `size: u64`, `duration_seconds: u32`, `track_number: option<u32>`, `disc_number: option<u32>`, `year: option<u32>`, `title: text`, `artist: text`, `album: option<text>`, `album_artist: option<text>`, `artist_sort_name: option<text>`, `album_artist_sort_name: option<text>`, `cover: option<(blob, u64)>`, `lyrics: option<text>`, `timed_lyrics: option<bytes>`, `loudness: option<i16>` (hundredths of LUFS) |
 | `SetTrackField` | 2 | `track: op_id`, `field: u8`, then the value: `text` for fields 0 to 3 and 8 to 9, `u32` for 4 to 6, `blob` and `size: u64` for 7, `i16` for 10 |
 | `ClearTrackField` | 3 | `track: op_id`, `field: u8` |
 | `DeleteTrack` | 4 | `track: op_id` |
@@ -1446,7 +1449,8 @@ are refused all the same, since trust is checked on each one.
   `LanNetwork` is described in [0004](0004-network-and-pairing.md).
 - `crates/app/src/devices/sync.rs` and `devices/replication.rs`: the adapter `CatalogLog`
   (section 6), who to sync with and when (section 5).
-- `crates/app/src/files/reports.rs`: the one place that writes `AcquiredFiles`.
+- `crates/app/src/files/arrivals.rs`: the one place that writes `AcquiredFiles`,
+  and the imported tracks' `RegisterTrack`.
   `ReleasedFiles` is written by `files::cleanup::delete_files`
   (`FileCommand::DeleteFiles`, section 4).
 - `crates/app/src/playback/mod.rs`: the one place that writes

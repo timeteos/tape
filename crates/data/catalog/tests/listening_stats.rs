@@ -25,6 +25,7 @@ async fn tops_group_current_metadata_and_keep_five_by_listens() {
                 lyrics: None,
                 timed_lyrics: None,
                 cover: None,
+                loudness: None,
             }])
             .await
             .unwrap();
@@ -51,6 +52,7 @@ async fn tops_group_current_metadata_and_keep_five_by_listens() {
             lyrics: None,
             timed_lyrics: None,
             cover: None,
+            loudness: None,
         }])
         .await
         .unwrap();
@@ -105,6 +107,7 @@ async fn local_boundaries_tops_devices_and_deletion() {
             lyrics: None,
             timed_lyrics: None,
             cover: None,
+            loudness: None,
         }])
         .await
         .unwrap();

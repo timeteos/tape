@@ -69,6 +69,7 @@ fn every_kind() -> Vec<OperationKind> {
                 blob: BlobId([8; 32]),
                 size: 4096,
             }),
+            loudness: Some(Loudness::from_hundredths(-1234)),
         }),
         OperationKind::RegisterTrack(NewTrack {
             blob: BlobId([7; 32]),
@@ -86,6 +87,7 @@ fn every_kind() -> Vec<OperationKind> {
             lyrics: None,
             timed_lyrics: None,
             cover: None,
+            loudness: None,
         }),
         OperationKind::SetTrackField {
             track: TRACK,
@@ -497,6 +499,7 @@ fn worst_case(code: u8) -> OperationKind {
                 }],
             }),
             cover: Some(cover),
+            loudness: Some(Loudness::from_hundredths(Loudness::MAX_HUNDREDTHS)),
         }),
         2 => OperationKind::SetTrackField {
             track: TRACK,
@@ -669,6 +672,35 @@ fn an_implausible_loudness_is_invalid() {
             ))
         );
     }
+    let Some(OperationKind::RegisterTrack(mut track)) = every_kind()
+        .into_iter()
+        .find(|kind| matches!(kind, OperationKind::RegisterTrack(_)))
+    else {
+        panic!("no track registration");
+    };
+    track.loudness = Some(Loudness::from_hundredths(1001));
+    assert_eq!(
+        op(OperationKind::RegisterTrack(track)).validate(),
+        Err(crate::ops::InvalidOperation::ImplausibleLoudness(1001))
+    );
+}
+
+#[test]
+fn a_registered_track_ends_with_its_optional_loudness() {
+    let Some(OperationKind::RegisterTrack(mut track)) = every_kind()
+        .into_iter()
+        .find(|kind| matches!(kind, OperationKind::RegisterTrack(_)))
+    else {
+        panic!("no track registration");
+    };
+    track.loudness = Some(Loudness::from_hundredths(-1234));
+    let with = encode_payload(&OperationKind::RegisterTrack(track.clone())).unwrap();
+    // The option tag, then -1234 little-endian.
+    assert_eq!(with[with.len() - 3..], [1, 0x2e, 0xfb]);
+    track.loudness = None;
+    let without = encode_payload(&OperationKind::RegisterTrack(track)).unwrap();
+    assert_eq!(without[without.len() - 1], 0);
+    assert_eq!(with.len(), without.len() + 2);
 }
 
 #[test]
@@ -886,6 +918,7 @@ fn record_play_validation_and_max_op_size_invariants() {
             blob: BlobId([2; 32]),
             size: u64::MAX,
         }),
+        loudness: Some(Loudness::from_hundredths(Loudness::MIN_HUNDREDTHS)),
     }));
     assert!(max_track.validate().is_ok());
     let encoded = encode(&max_track).unwrap();

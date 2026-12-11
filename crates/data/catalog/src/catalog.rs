@@ -22,7 +22,7 @@ use crate::types::{
 use crate::util::{
     append_limit_offset, create_parent_dir, i64_to_u32, invalid_id, now_ms, option_blob, option_id,
 };
-use crate::{CatalogError, log, projection, query_sql, schema, search};
+use crate::{CatalogError, files, log, projection, query_sql, schema, search};
 
 /// A search keeps hits scoring at least this share of the best hit.
 const SEARCH_SCORE_CUT: f64 = 0.5;
@@ -581,25 +581,31 @@ impl Catalog {
             .map(|operation| operation.id)
     }
 
-    /// [`Catalog::register_tracks_with_loudness`], none of them with one.
+    /// Registers these tracks, in one write. Their ids, in order. Imports
+    /// register theirs with [`Catalog::record_arrivals`], with their files.
     pub async fn register_tracks(
         &self,
         tracks: Vec<NewTrack>,
     ) -> Result<Vec<TrackId>, CatalogError> {
-        self.register_tracks_with_loudness(tracks.into_iter().map(|track| (track, None)).collect())
-            .await
+        self.record_arrivals(tracks, Vec::new()).await
     }
 
-    /// Registers these tracks, each with the loudness its tags gave if any
-    /// (ADR 0007), in one transaction: a track is never there without the
-    /// loudness it came with. Their ids, in order.
-    pub async fn register_tracks_with_loudness(
+    /// Files arrived on this device (imported or downloaded), in one write:
+    /// `tracks` (imported) registered; the tracks of `present` (audio files
+    /// the device storage has, of these tracks or of others) marked as on
+    /// this device; and those of `present` this device has not reported
+    /// having, reported (`AcquiredFiles`). An imported track is never there
+    /// without its file. The new tracks' ids, in order.
+    pub async fn record_arrivals(
         &self,
-        tracks: Vec<(NewTrack, Option<Loudness>)>,
+        tracks: Vec<NewTrack>,
+        mut present: Vec<BlobId>,
     ) -> Result<Vec<TrackId>, CatalogError> {
-        if tracks.is_empty() {
+        if tracks.is_empty() && present.is_empty() {
             return Ok(Vec::new());
         }
+        present.sort_unstable();
+        present.dedup();
         let wall = Timestamp(now_ms());
         let mut author = self.lock_author().await;
         let mut next = author.clone();
@@ -607,22 +613,23 @@ impl Catalog {
         let mut album_years = (!schema::is_bulk(&tx).await?).then(HashSet::new);
         let mut written = Vec::new();
         let mut ids = Vec::with_capacity(tracks.len());
-        for (track, loudness) in tracks {
+        for track in tracks {
             let kind = OperationKind::RegisterTrack(track);
             self.write_one(&tx, &mut next, wall, kind, &mut written, &mut album_years)
                 .await?;
             // The track's id is its registration's.
-            let track = ops::TrackId(written.last().expect("just written").id);
-            if let Some(loudness) = loudness {
-                let kind = OperationKind::SetTrackField {
-                    track,
-                    value: TrackValue::Loudness(loudness),
-                };
-                self.write_one(&tx, &mut next, wall, kind, &mut written, &mut album_years)
-                    .await?;
-            }
-            ids.push(TrackId::from(track));
+            ids.push(TrackId::from(ops::TrackId(
+                written.last().expect("just written").id,
+            )));
         }
+        let unreported = files::unreported_among(&tx, self.inner.device_id, &present).await?;
+        for kind in file_lists(unreported.into_iter().collect(), |blobs| {
+            OperationKind::AcquiredFiles { blobs }
+        }) {
+            self.write_one(&tx, &mut next, wall, kind, &mut written, &mut album_years)
+                .await?;
+        }
+        files::set_on_device(&tx, &present, true).await?;
         self.commit(tx, album_years, &mut author, next, &written)
             .await?;
         Ok(ids)
@@ -684,33 +691,81 @@ impl Catalog {
         self.write(kinds).await.map(drop)
     }
 
-    /// This device reports having the audio files `blobs`: one operation per
-    /// [`ops::MAX_FILES_PER_OPERATION`], in one write.
-    pub async fn acquired_files(&self, blobs: Vec<BlobId>) -> Result<(), CatalogError> {
-        let kinds = file_lists(blobs, |blobs| OperationKind::AcquiredFiles { blobs });
-        self.write(kinds).await.map(drop)
+    /// This device no longer has the audio files `blobs`, in one write: their
+    /// tracks are no longer on this device, and the files it had reported
+    /// having are reported gone (`ReleasedFiles`).
+    pub async fn released_files(&self, mut blobs: Vec<BlobId>) -> Result<(), CatalogError> {
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        blobs.sort_unstable();
+        blobs.dedup();
+        let wall = Timestamp(now_ms());
+        let mut author = self.lock_author().await;
+        let mut next = author.clone();
+        let tx = self.inner.connection.unchecked_transaction().await?;
+        let mut album_years = (!schema::is_bulk(&tx).await?).then(HashSet::new);
+        let mut written = Vec::new();
+        let reported = files::reported_among(&tx, self.inner.device_id, &blobs).await?;
+        for kind in file_lists(reported.into_iter().collect(), |blobs| {
+            OperationKind::ReleasedFiles { blobs }
+        }) {
+            self.write_one(&tx, &mut next, wall, kind, &mut written, &mut album_years)
+                .await?;
+        }
+        files::set_on_device(&tx, &blobs, false).await?;
+        self.commit(tx, album_years, &mut author, next, &written)
+            .await
     }
 
-    /// This device no longer has the audio file `blob`.
-    pub async fn released_file(&self, blob: &BlobId) -> Result<(), CatalogError> {
-        self.released_files(vec![*blob]).await
+    /// The tracks of `blobs` are on this device (`true`) or not: what the
+    /// device storage says, which no operation tells. Returns whether a
+    /// track changed.
+    pub async fn set_on_device(
+        &self,
+        blobs: &[BlobId],
+        on_device: bool,
+    ) -> Result<bool, CatalogError> {
+        if blobs.is_empty() {
+            return Ok(false);
+        }
+        // Writes share the connection: one at a time.
+        let _author = self.lock_author().await;
+        let tx = self.inner.connection.unchecked_transaction().await?;
+        let changed = files::set_on_device(&tx, blobs, on_device).await?;
+        tx.commit().await?;
+        Ok(changed > 0)
     }
 
-    /// This device no longer has the audio files `blobs`: one operation per
-    /// [`ops::MAX_FILES_PER_OPERATION`], in one write.
-    pub async fn released_files(&self, blobs: Vec<BlobId>) -> Result<(), CatalogError> {
-        let kinds = file_lists(blobs, |blobs| OperationKind::ReleasedFiles { blobs });
-        self.write(kinds).await.map(drop)
+    /// The tracks on this device are those of `stored`, the audio files the
+    /// device storage has (when the library opens, or after missing some of
+    /// its changes). Only the tracks that differ are written. Returns whether
+    /// a track changed.
+    pub async fn reconcile_on_device(&self, stored: &[BlobId]) -> Result<bool, CatalogError> {
+        let stored: HashSet<BlobId> = stored.iter().copied().collect();
+        let _author = self.lock_author().await;
+        let tx = self.inner.connection.unchecked_transaction().await?;
+        let marked = files::on_device(&tx).await?;
+        let gone: Vec<BlobId> = marked.difference(&stored).copied().collect();
+        let arrived: Vec<BlobId> = stored.difference(&marked).copied().collect();
+        let changed = files::set_on_device(&tx, &gone, false).await?
+            + files::set_on_device(&tx, &arrived, true).await?;
+        tx.commit().await?;
+        Ok(changed > 0)
     }
 
-    /// Blobs of tracks this device has not reported having.
+    /// Audio files on this device that it has not reported having.
     pub async fn unreported_blobs(&self) -> Result<Vec<BlobId>, CatalogError> {
         let mut rows = self
             .inner
             .readers
             .query(
-                "SELECT DISTINCT blob_id FROM tracks WHERE availability = 'remote' ORDER BY blob_id",
-                (),
+                "SELECT DISTINCT blob_id FROM tracks
+                 WHERE on_device = 1 AND NOT EXISTS (
+                     SELECT 1 FROM remote_storage
+                     WHERE remote_storage.blob_id = tracks.blob_id AND remote_storage.device = ?1)
+                 ORDER BY blob_id",
+                [log::device_to_sql(self.inner.device_id)],
             )
             .await?;
         let mut blobs = Vec::new();
@@ -719,29 +774,6 @@ impl Catalog {
             blobs.push(BlobId::parse_text(&blob).map_err(invalid_id)?);
         }
         Ok(blobs)
-    }
-
-    /// Of `blobs`, those of tracks this device has not reported having.
-    pub async fn unreported_among(&self, blobs: &[BlobId]) -> Result<Vec<BlobId>, CatalogError> {
-        let mut unreported = Vec::new();
-        for chunk in blobs.chunks(400) {
-            let placeholders = vec!["?"; chunk.len()].join(", ");
-            let sql = format!(
-                "SELECT DISTINCT blob_id FROM tracks \
-                 WHERE availability = 'remote' AND blob_id IN ({placeholders}) ORDER BY blob_id"
-            );
-            let ids: Vec<String> = chunk.iter().map(|blob| blob.to_text()).collect();
-            let mut rows = self
-                .inner
-                .readers
-                .query(&sql, params_from_iter(ids))
-                .await?;
-            while let Some(row) = rows.next().await? {
-                let blob: String = row.get(0)?;
-                unreported.push(BlobId::parse_text(&blob).map_err(invalid_id)?);
-            }
-        }
-        Ok(unreported)
     }
 
     /// The members that reported having `blob`.
@@ -1097,6 +1129,8 @@ impl Catalog {
     pub async fn rebuild(&self) -> Result<(), CatalogError> {
         let _author = self.lock_author().await;
         let tx = self.inner.connection.unchecked_transaction().await?;
+        // Not the log's: kept (see `schema`).
+        let on_device: Vec<BlobId> = files::on_device(&tx).await?.into_iter().collect();
         schema::begin_bulk(&tx).await?;
         for table in schema::PROJECTION_TABLES {
             tx.execute(&format!("DELETE FROM {table}"), ()).await?;
@@ -1104,6 +1138,10 @@ impl Catalog {
         for operation in log::all(&tx).await? {
             projection::apply(&tx, &operation, self.inner.device_id, None).await?;
         }
+        // The replay gave new tracks a first value: replaced by the kept one.
+        tx.execute("UPDATE tracks SET on_device = 0 WHERE on_device <> 0", ())
+            .await?;
+        files::set_on_device(&tx, &on_device, true).await?;
         projection::finish_bulk(&tx).await?;
         tx.commit().await?;
         Ok(())
@@ -1133,27 +1171,38 @@ impl Catalog {
         Ok(())
     }
 
-    /// A download of `blob` began (`true`) or ended.
-    pub async fn mark_downloading(
+    /// Downloads changed, in one write (ADR 0005).
+    pub async fn record_download_changes(
         &self,
-        blob: &BlobId,
-        downloading: bool,
+        changes: &crate::DownloadChanges,
     ) -> Result<(), CatalogError> {
-        let id = blob.to_text();
+        if changes.is_empty() {
+            return Ok(());
+        }
         let _author = self.lock_author().await;
         let tx = self.inner.connection.unchecked_transaction().await?;
-        if downloading {
-            tx.execute(
-                "INSERT OR IGNORE INTO downloading (blob_id) VALUES (?1)",
-                [id.as_str()],
-            )
+        let rows = |table: &'static str| {
+            move |list: &[String]| {
+                format!(
+                    "INSERT OR IGNORE INTO {table} (blob_id) VALUES {}",
+                    files::value_rows(list)
+                )
+            }
+        };
+        let delete = |table: &'static str| {
+            move |list: &[String]| {
+                format!(
+                    "DELETE FROM {table} WHERE blob_id IN ({})",
+                    files::in_list(list)
+                )
+            }
+        };
+        files::execute_by_blob_lists(&tx, &[], &changes.unqueued, delete("pending_downloads"))
             .await?;
-        } else {
-            tx.execute("DELETE FROM downloading WHERE blob_id = ?1", [id.as_str()])
-                .await?;
-        }
-        tx.execute("DELETE FROM pending_downloads WHERE blob_id = ?1", [id])
-            .await?;
+        files::execute_by_blob_lists(&tx, &[], &changes.queued, rows("pending_downloads")).await?;
+        files::execute_by_blob_lists(&tx, &[], &changes.ended, delete("downloading")).await?;
+        files::execute_by_blob_lists(&tx, &[], &changes.began, rows("downloading")).await?;
+        files::set_on_device(&tx, &changes.arrived, true).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1171,39 +1220,6 @@ impl Catalog {
                 params_from_iter(ids),
             )
             .await?;
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Files entered (`true`) or left (`false`) the download queue before starting.
-    pub async fn mark_pending_downloads(
-        &self,
-        blobs: &[BlobId],
-        pending: bool,
-    ) -> Result<(), CatalogError> {
-        if blobs.is_empty() {
-            return Ok(());
-        }
-        let _author = self.lock_author().await;
-        let tx = self.inner.connection.unchecked_transaction().await?;
-        for chunk in blobs.chunks(400) {
-            let ids: Vec<String> = chunk.iter().map(|blob| blob.to_text()).collect();
-            if pending {
-                let values = vec!["(?)"; chunk.len()].join(", ");
-                tx.execute(
-                    &format!("INSERT OR IGNORE INTO pending_downloads (blob_id) VALUES {values}"),
-                    params_from_iter(ids),
-                )
-                .await?;
-            } else {
-                let placeholders = vec!["?"; chunk.len()].join(", ");
-                tx.execute(
-                    &format!("DELETE FROM pending_downloads WHERE blob_id IN ({placeholders})"),
-                    params_from_iter(ids),
-                )
-                .await?;
-            }
         }
         tx.commit().await?;
         Ok(())
@@ -1246,6 +1262,10 @@ impl Catalog {
                 cover_art: option_blob(row.get(13)?)?,
                 cover_art_size_bytes: row.get::<Option<i64>>(14)?.map(|value| value as u64),
                 listen_count: row.get::<i64>(15)? as u64,
+                loudness: row
+                    .get::<Option<i64>>(20)?
+                    .and_then(|hundredths| i16::try_from(hundredths).ok())
+                    .map(Loudness::from_hundredths),
             });
         }
         Ok(tracks)
@@ -1337,7 +1357,7 @@ impl Catalog {
             .readers
             .query(
                 "SELECT id, blob_id FROM tracks
-                 WHERE id > ?1 AND availability = 'local' AND loudness_v = X''
+                 WHERE id > ?1 AND on_device = 1 AND loudness_v = X''
                  ORDER BY id
                  LIMIT ?2",
                 params![
@@ -1360,7 +1380,7 @@ impl Catalog {
             .inner
             .readers
             .query(
-                "SELECT COUNT(*) FROM tracks WHERE availability = 'local' AND loudness_v = X''",
+                "SELECT COUNT(*) FROM tracks WHERE on_device = 1 AND loudness_v = X''",
                 (),
             )
             .await?;

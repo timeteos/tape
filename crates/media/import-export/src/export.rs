@@ -121,6 +121,12 @@ fn write_tags(path: &Path, file_type: FileType, fields: &ExportTags) -> Result<(
             tag.insert_text(ItemKey::Lyrics, lyrics.clone());
         }
     }
+    if let Some(loudness) = fields.loudness {
+        tag.insert_text(
+            ItemKey::ReplayGainTrackGain,
+            format!("{:.2} dB", loudness.replay_gain()),
+        );
+    }
     if let Some(cover) = &fields.cover {
         // A cover that cannot be read leaves the copy without one.
         if let Ok(mut picture) = File::open(cover)

@@ -3836,6 +3836,7 @@ fn plain_track(blob: u8) -> tape_core::ops::NewTrack {
         lyrics: None,
         timed_lyrics: None,
         cover: None,
+        loudness: None,
     }
 }
 
@@ -3914,7 +3915,10 @@ fn reopened_with(
         library.files.record(&rows).await.unwrap();
         library
             .catalog
-            .acquired_files(reported.iter().map(|blob| blob_text(*blob)).collect())
+            .record_arrivals(
+                Vec::new(),
+                reported.iter().map(|blob| blob_text(*blob)).collect(),
+            )
             .await
             .unwrap();
     });
@@ -4003,7 +4007,8 @@ fn a_downloaded_file_is_reported_and_the_others_learn_of_it() {
             .iter()
             .all(|track| holders(&phone, &track.blob_id) == [laptop_id])
     });
-    assert_eq!(unreported(&phone).len(), 2);
+    // Not on the phone: nothing to report.
+    assert!(unreported(&phone).is_empty());
     // The UI lists the members that reported the file, not this device.
     // The names of the members a row reports.
     fn reported_names(row: &crate::TrackRowViewModel) -> Vec<&str> {
@@ -4108,7 +4113,8 @@ fn files_the_storage_has_are_reported_when_the_library_opens() {
     // Written in one batch, so the others would be there if they were to be.
     assert!(holders(&app, &blob_text(2)).is_empty());
     assert!(holders(&app, &blob_text(3)).is_empty());
-    assert_eq!(unreported(&app), [blob_text(2), blob_text(3)]);
+    // Only 1 is on the device.
+    assert!(unreported(&app).is_empty());
 }
 
 #[test]
@@ -4166,7 +4172,8 @@ fn asking_for_a_download_reports_the_files_already_here() {
             .unwrap();
         (ids[0].clone(), ())
     });
-    assert_eq!(unreported(&app), [blob_text(1)]);
+    // Written behind the app's back: the library does not know it is here.
+    assert!(unreported(&app).is_empty());
 
     view.commands
         .dispatch(crate::AppCommand::Files(crate::FileCommand::Download(
@@ -4209,7 +4216,7 @@ fn app_with_two_local_tracks() -> (TempDir, TapeApp, AppCommandView) {
             .unwrap();
         library
             .catalog
-            .acquired_files(vec![blob_text(1), blob_text(3)])
+            .record_arrivals(Vec::new(), vec![blob_text(1), blob_text(3)])
             .await
             .unwrap();
     });
@@ -5168,7 +5175,7 @@ fn local_track(app: &TapeApp, view: &AppCommandView, blob: u8, cover: Option<u8>
             .unwrap();
         library
             .catalog
-            .acquired_files(vec![blob_text(blob)])
+            .record_arrivals(Vec::new(), vec![blob_text(blob)])
             .await
             .unwrap();
     });
@@ -5460,7 +5467,7 @@ fn a_file_outside_the_apps_folders_is_not_deleted_by_the_user_either() {
             .unwrap();
         library
             .catalog
-            .acquired_files(vec![blob_text(1)])
+            .record_arrivals(Vec::new(), vec![blob_text(1)])
             .await
             .unwrap();
     });
@@ -5607,11 +5614,16 @@ fn deleting_every_file_keeps_the_one_playing_and_they_can_be_downloaded_again() 
     let sim = players.handle(0);
     until("the track playing", || sim.current().is_some());
     // Only the idle track's file will be removed. The laptop has it.
-    let plan = phone
-        .inner
-        .runtime
-        .block_on(phone.plan_removal(crate::DownloadScope::Library))
-        .unwrap();
+    let plan = || {
+        phone
+            .inner
+            .runtime
+            .block_on(phone.plan_removal(crate::DownloadScope::Library))
+            .unwrap()
+    };
+    // The download marks set the tracks on this device within a second.
+    until("the tracks on the phone", || plan().local_tracks == 2);
+    let plan = plan();
     assert_eq!((plan.tracks, plan.last_copies), (1, 0));
     assert_eq!(plan.playing, Some(playing.id.clone()));
 
@@ -5683,7 +5695,7 @@ fn deleting_every_file_keeps_shared_and_external_files_but_ignores_peer_reports(
             .await
             .unwrap();
         catalog
-            .acquired_files((1u8..=3).map(blob_text).collect())
+            .record_arrivals(Vec::new(), (1u8..=3).map(blob_text).collect())
             .await
             .unwrap();
     });
@@ -5735,7 +5747,7 @@ fn deleting_tracks_deletes_only_the_files_nothing_else_uses() {
         tracks.push(copy);
         catalog.register_tracks(tracks).await.unwrap();
         catalog
-            .acquired_files((1u8..=3).map(blob_text).collect())
+            .record_arrivals(Vec::new(), (1u8..=3).map(blob_text).collect())
             .await
             .unwrap();
     });
@@ -6252,7 +6264,7 @@ fn two_albums(app: &TapeApp, view: &AppCommandView) -> (tape_core::AlbumId, tape
             .unwrap();
         library
             .catalog
-            .acquired_files((1..=3).map(blob_text).collect())
+            .record_arrivals(Vec::new(), (1..=3).map(blob_text).collect())
             .await
             .unwrap();
         tracks
@@ -6623,7 +6635,10 @@ fn the_library_marks_its_files_as_their_rows_change() {
     });
     row_change(&app, RowChange::Began(blob_text(3)));
     until("another marked", || marked(&app, &library) == 2);
-    row_change(&app, RowChange::Finished(blob_text(1)));
+    row_change(
+        &app,
+        RowChange::Finished(blob_text(1), tape_transfer::FileKind::Audio),
+    );
     until("a finished one unmarked", || marked(&app, &library) == 1);
     let album = app
         .inner
@@ -6724,7 +6739,10 @@ fn a_closed_library_does_not_touch_the_next_one() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(marked(&app, &first), 1);
     row_change(&app, RowChange::Abandoned(blob_text(1)));
-    row_change(&app, RowChange::Finished(blob_text(3)));
+    row_change(
+        &app,
+        RowChange::Finished(blob_text(3), tape_transfer::FileKind::Audio),
+    );
     until("the next library unmarked", || marked(&app, &next) == 0);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(marked(&app, &first), 1);
@@ -7246,7 +7264,10 @@ fn playing_track_metadata_and_late_artwork_refresh_without_restarting_audio() {
     assert_eq!(real_file(&app, &picture, true), cover);
     app.device()
         .row_changes
-        .send(crate::files::downloads::RowChange::Finished(cover))
+        .send(crate::files::downloads::RowChange::Finished(
+            cover,
+            tape_transfer::FileKind::Artwork,
+        ))
         .unwrap();
     wait_for(view.views.player.updates.clone(), |p| {
         p.as_ref().is_some_and(|p| {
@@ -8617,7 +8638,10 @@ fn mixed_library() -> Mixed {
     let catalog = open_library(&laptop).catalog;
     let (tag, tracks) = laptop.inner.runtime.block_on(async {
         let tracks = catalog.register_tracks(new_tracks).await.unwrap();
-        catalog.acquired_files(blobs.clone()).await.unwrap();
+        catalog
+            .record_arrivals(Vec::new(), blobs.clone())
+            .await
+            .unwrap();
         let tag = catalog.create_tag("Mix", test_cover()).await.unwrap();
         catalog.add_tag_to_tracks(&tag, &tracks[..1]).await.unwrap();
         (tag, tracks)
@@ -9137,7 +9161,10 @@ fn removal_counts_untagged_tracks_sharing_audio_with_tagged_tracks() {
             .unwrap();
         let tag = catalog.create_tag("Keep", test_cover()).await.unwrap();
         catalog.add_tag_to_tracks(&tag, &tracks[..1]).await.unwrap();
-        catalog.acquired_files(vec![blob]).await.unwrap();
+        catalog
+            .record_arrivals(Vec::new(), vec![blob])
+            .await
+            .unwrap();
         assert_ne!(tracks[0], tracks[1]);
         (tag, tracks[1].clone())
     });

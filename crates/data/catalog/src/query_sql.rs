@@ -22,7 +22,7 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
                tracks.cover_blob_id, tracks.cover_size,
                tracks.listens,
                tracks.artist_sort_name, tracks.album_artist_sort_name,
-               tracks.lyrics, tracks.timed_lyrics
+               tracks.lyrics, tracks.timed_lyrics, tracks.loudness
         FROM {from}
         "#,
     );
@@ -99,7 +99,7 @@ pub fn listing_totals_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogErr
         });
     }
     track_aggregate(
-        "COALESCE(SUM(duration_seconds), 0), COALESCE(SUM(CASE WHEN availability = 'local' THEN size END), 0)",
+        "COALESCE(SUM(duration_seconds), 0), COALESCE(SUM(CASE WHEN on_device = 1 THEN size END), 0)",
         filter,
     )
 }
@@ -376,11 +376,11 @@ pub fn artist_rail_query(
 /// The numbers of `CollectionFiles`, in its order, over `tracks` joined
 /// with the files being downloaded ([`WITH_DOWNLOADING`]).
 pub const FILES_COLUMNS: &str = "COUNT(*), \
-     SUM(CASE WHEN tracks.availability = 'local' THEN 1 ELSE 0 END), \
+     SUM(tracks.on_device), \
      SUM(CASE WHEN downloading.blob_id IS NULL THEN 0 ELSE 1 END), \
      SUM(CASE WHEN downloading.blob_id IS NULL AND pending_downloads.blob_id IS NOT NULL THEN 1 ELSE 0 END), \
      SUM(tracks.size), \
-     SUM(CASE WHEN tracks.availability = 'local' THEN tracks.size ELSE 0 END)";
+     SUM(CASE WHEN tracks.on_device = 1 THEN tracks.size ELSE 0 END)";
 
 pub const WITH_DOWNLOADING: &str = "LEFT JOIN downloading ON downloading.blob_id = tracks.blob_id \
      LEFT JOIN pending_downloads ON pending_downloads.blob_id = tracks.blob_id";
@@ -483,7 +483,7 @@ impl SqlBuilder {
                 let placeholders = self.push_texts(ids.iter().map(|id| id.0.clone()));
                 Ok(Some(format!("{track_alias}.artist_id IN ({placeholders})")))
             }
-            TrackFilter::Local => Ok(Some(format!("{track_alias}.availability = 'local'"))),
+            TrackFilter::Local => Ok(Some(format!("{track_alias}.on_device = 1"))),
             TrackFilter::And(filters) => self.boolean_filters(filters, "AND", track_alias),
             TrackFilter::Or(filters) => self.boolean_filters(filters, "OR", track_alias),
         }

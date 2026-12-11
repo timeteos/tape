@@ -218,16 +218,15 @@ fn fields(
     }
 }
 
-/// ReplayGain 2.0 sets a track to -18 LUFS, so its track gain says the
-/// loudness is `-18 - gain`. Album gains are not read, and a loudness that is
-/// not plausible ([`Loudness::from_lufs`]) is none.
+/// The loudness the ReplayGain track gain says. Album gains are not read,
+/// and a loudness that is not plausible ([`Loudness::from_lufs`]) is none.
 fn tag_loudness(tag: &Tag) -> Option<Loudness> {
     let gain = tag
         .get_string(ItemKey::ReplayGainTrackGain)
         // NUL ends ID3v2.4 values.
         .map(|value| value.replace(char::is_control, ""))
         .and_then(|value| parse_replay_gain(&value))?;
-    Loudness::from_lufs(-18.0 - gain)
+    Loudness::from_replay_gain(gain)
 }
 
 /// "-6.52 dB", with or without the unit, spaces and case.

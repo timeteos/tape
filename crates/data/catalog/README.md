@@ -32,9 +32,11 @@ from it. See [ADR 0001](../../../docs/decisions/0001-operation-log-and-replicati
 
 It does not know where files are: `files(filter)` says which blobs a scope
 needs (`covers()`: every cover of the library, each once), and the device storage (`tape-storage`, [ADR 0003](../../../docs/decisions/0003-device-storage.md))
-says which of them this device has. What it knows is what this device
-reported (`availability`) and, for the open library, what it is downloading
-(`downloading`, kept by the app: `set_downloading`, `mark_downloading`);
+says which of them this device has. What it knows is a cache of that storage
+for the open library, kept by the app: which tracks' files are on this device
+(`tracks.on_device`), and what it is downloading or queued (`downloading`,
+`pending_downloads`): `record_download_changes`, `record_arrivals`,
+`set_on_device`, `reconcile_on_device`, `set_downloading`;
 from them it counts a collection's files in one query (`CollectionFiles`:
 `collection_files`, `album_files`, `artist_files`, `tag_files`), and what a
 download or a removal would involve (`to_download`, `last_copies`), and which audio
@@ -49,7 +51,7 @@ blobs, each once with its size, a download would fetch (`audio_to_download`).
 | `operations` | the log, in local appending order (a causal order); each operation in the binary encoding of `tape_core::ops::wire` |
 | `observed` | each author's latest `Observed` clock, needed by untags |
 | `library_info` | the library's id and name |
-| `tracks`, `tags` | current values, each editable field with its version (`*_v`, 16 bytes, compared as bytes); a deleted track or tag has no row; `tracks.availability` (`local` or `remote`, not replicated) says whether this device reported having the track's file; `tracks.listens` projects the track's total listen count from `RecordPlay` operations (indexed by `idx_tracks_listens`) |
+| `tracks`, `tags` | current values, each editable field with its version (`*_v`, 16 bytes, compared as bytes); a deleted track or tag has no row; `tracks.on_device` (0 or 1, not replicated, kept by the app and kept by a rebuild) says whether the device storage has the track's file; `tracks.listens` projects the track's total listen count from `RecordPlay` operations (indexed by `idx_tracks_listens`) |
 | `artist_images` | last-writer-wins default portrait (`image_*`) and optional header banner (`banner_*`) blobs per derived `artist_id` |
 | `track_tag_associations` | per (track, tag, device), that device's latest addition; `track_tags` is a view over it |
 | `track_tag_positions` | last-writer-wins position per (tag, track), retained while untagged; indexed by (tag, position, track) |

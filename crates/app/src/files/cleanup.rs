@@ -478,13 +478,12 @@ async fn delete_audio(
             break;
         }
         // Before deleting: a crash in between leaves a file reported absent
-        // while it is there, and the next opening reports it again. A failed
-        // write is reported again.
+        // while it is there, and the next opening reports it again. Until
+        // their rows are gone, nothing marks the files on this device again.
         let released: Vec<_> = chunk.iter().map(|file| file.blob).collect();
-        if let Err(error) = library.catalog.released_files(released.clone()).await {
-            crate::files::reports::report_present(library, released).await;
-            return Err(error.into());
-        }
+        let held = state.arrivals.hold().await;
+        library.catalog.released_files(released.clone()).await?;
+        state.arrivals.forget(&released);
         let (chunk_deleted, failed) = tokio::task::spawn_blocking(move || {
             let mut deleted = Vec::new();
             let mut failed = Vec::new();
@@ -501,15 +500,6 @@ async fn delete_audio(
         })
         .await
         .map_err(|error| AppError::Failed(format!("cannot delete the files: {error}")))?;
-        if !failed.is_empty() {
-            let blobs = failed.iter().map(|(file, _)| file.blob).collect();
-            crate::files::reports::report_present(library, blobs).await;
-        }
-        removal.failed.extend(
-            (failed.iter()).map(|(file, error)| format!("{}: {error}", file.path.display())),
-        );
-        removal.deleted += chunk_deleted.len();
-        removal.bytes += chunk_deleted.iter().map(|file| file.size).sum::<u64>();
         // Not `Missing`: the files are not downloaded, which is no problem.
         let removed: Vec<BlobId> = chunk_deleted.iter().map(|file| file.blob).collect();
         library
@@ -517,6 +507,16 @@ async fn delete_audio(
             .remove_many(&removed)
             .await
             .map_err(|error| AppError::Storage(format!("storage error: {error}")))?;
+        drop(held);
+        if !failed.is_empty() {
+            let blobs: Vec<BlobId> = failed.iter().map(|(file, _)| file.blob).collect();
+            crate::files::arrivals::found_present(state, &blobs).await;
+        }
+        removal.failed.extend(
+            (failed.iter()).map(|(file, error)| format!("{}: {error}", file.path.display())),
+        );
+        removal.deleted += chunk_deleted.len();
+        removal.bytes += chunk_deleted.iter().map(|file| file.size).sum::<u64>();
         // The rows, and the counts of the tags and the library.
         state.files_changed();
         // The player may hold the path of an upcoming item prepared before:

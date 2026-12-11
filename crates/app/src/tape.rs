@@ -551,7 +551,7 @@ impl TapeApp {
         );
         crate::files::downloads::start_marks(&state, changes, &self.inner.runtime);
         crate::files::downloads::start_downloads(&state, &self.inner.runtime);
-        crate::files::reports::start_file_reports(&state, &self.inner.runtime);
+        crate::files::arrivals::start_arrivals(&state, &self.inner.runtime);
         let imports = self.inner.services.importer.clone().map(|importer| {
             Arc::new(crate::files::imports::ImportService {
                 importer,

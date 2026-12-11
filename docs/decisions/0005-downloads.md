@@ -302,59 +302,105 @@ The catalog says which blobs a track, an album or a tag needs
 section 4): reports, never read to play or send a file.
 
 **The "on this device" filter.** `CatalogRequest.local_only` lists tracks
-available locally and All Music albums and artists with at least one local
-track. On tag views it narrows the matching tracks. Album and artist detail
-pages include remote tracks so their files can be downloaded.
+whose file is on this device (`tracks.on_device`) and All Music albums and
+artists with at least one such track. On tag views it narrows the matching
+tracks. Album and artist detail pages include remote tracks so their files
+can be downloaded.
 
-**The `downloading` table.** Counting a collection's files being downloaded
-needs `storage` joined with the library's tracks, two databases. So the
-library database has one table that is neither the log nor its projection,
-listed with `library_info` and `schema_meta` as not given by a replay:
+**The library's cache of the storage.** Counting a collection's files on
+the device or being downloaded needs `storage` joined with the library's
+tracks, two databases. So the library database holds a cache of the
+storage, which is neither the log nor its projection, and which a rebuild
+leaves alone:
 
 ```sql
-CREATE TABLE downloading (blob_id TEXT PRIMARY KEY);  -- a cache of storage
+CREATE TABLE downloading (blob_id TEXT PRIMARY KEY);        -- storage rows downloading
+CREATE TABLE pending_downloads (blob_id TEXT PRIMARY KEY);  -- queued, not begun
+-- tracks.on_device INTEGER 0/1: the storage has the track's file, present
 ```
 
-The table is the open library's session's to keep; the store, which is
-the device's, knows no library. It tells each change of a `downloading`
-row on one broadcast: `Began` (the row claimed), `Finished` (the file
-taken in), `Abandoned` (the row gone without it). The open library
-listens:
+The cache is the open library's session's to keep; the store, which is
+the device's, knows no library. It tells each change of a download on one
+broadcast: `Queued` and `Dequeued` (the queue), `Began` (the row claimed),
+`Finished` (the file taken in), `Abandoned` (the row gone without it). The
+open library listens:
 
 ```mermaid
 sequenceDiagram
     participant E as Engine
     participant S as AppStore (device)
     participant M as Session marks task
-    participant L as library downloading
+    participant L as library cache
     Note over M: library opens
     M->>S: subscribe to changes
-    M->>L: set_downloading(storage rows downloading)
-    E->>S: begin / finish / abandon
-    S->>M: (blob, Began / Finished / Abandoned)
-    M->>L: mark_downloading(blob, Began)
+    M->>L: reconcile from storage and queue
+    E->>S: queue / begin / finish / abandon
+    S->>M: changes
+    Note over M: gathered for up to 1 s
+    M->>L: record_download_changes (one transaction)
     M->>M: the views are read again
-    Note over M: lagged: set_downloading from storage again
+    Note over M: lagged: reconcile from storage again
 ```
 
 - When a library opens (before its first view): it subscribes to the
-  changes, then the table is emptied and filled with the blobs whose
-  `storage` row says `downloading`. That covers a kill, a library closed
-  while another one downloaded, and a rebuild, which leaves the table
-  alone. A catalog opened without it makes it, empty.
-- While it is open: a session task applies each change, one statement
-  each (`Began` inserts the blob, the others delete it), then has the
-  views read again. If it missed changes (the broadcast lagged), it fills
-  the table from `storage` again and goes on.
-- Only the open library's table is kept; the others are filled when they
-  open. `storage` stays the truth.
+  changes, then `downloading` and `pending_downloads` are filled from the
+  `storage` rows and the queue, and `on_device` set from the `present`
+  rows. That covers a kill, a library closed while another one downloaded,
+  a rebuild, and a library copied from another device.
+- While it is open: a session task gathers the changes, the last of each
+  kind for each file, and writes them at most once a second, in one
+  transaction (`Catalog::record_download_changes`): the queue, the
+  downloads begun and ended, and `on_device` for the files finished that
+  `storage` says are `present`. Then it has the views read again, and
+  those files join the arrivals (below). If it missed changes (the
+  broadcast lagged), it reconciles from `storage` again, the files on the
+  device and not reported join the arrivals, and it goes on.
+- Only the open library's cache is kept; the others are reconciled when
+  they open. `storage` stays the truth.
 
 Subscribing before the fill means no change is lost between the read of
 `storage` and the first change applied; a change the fill already shows
-is applied again, to no effect, and changes are applied in order, so the
-last one for a blob wins. A mark that fails (a database error) is only
-logged: the blob stays wrong until its next change or the next opening.
-Rare: accepted.
+is applied again, to no effect. A write that fails (a database error) is
+only logged: the blob stays wrong until its next change or the next
+opening. Rare: accepted.
+
+**Arrivals.** A file that arrives (imported, downloaded, or found already
+here) is shown on this device at once, as above. Telling the other devices
+(`AcquiredFiles`) waits: the session's arrivals (`files/arrivals.rs`) gather
+the files, and the tracks of an import, and write them in one transaction
+(`Catalog::record_arrivals`): the imported tracks' `RegisterTrack`, one
+`AcquiredFiles` per 900 files the device has and has not reported, and
+`on_device` for them.
+
+```mermaid
+flowchart LR
+    I[import: track + file placed] --> A[(arrivals)]
+    D[download marks:<br/>files finished] --> A
+    F[found here: download asked,<br/>another device's track,<br/>a failed deletion, opening] --> A
+    A -->|900 files, 128 s after the first,<br/>or nothing left to import or download| W[one transaction:<br/>RegisterTrack + AcquiredFiles + on_device]
+    W -->|nothing left| L[loudness pass, 0007]
+```
+
+- An import writes its own arrivals while it runs, when they are due, and
+  holds the files it placed (`Device::unused_files`) until then: no deletion
+  sees as unused a file whose track is not written. The session's task
+  writes the others, and what is left when the import ends.
+- What is written is checked against `storage` first: a file deleted
+  meanwhile is not reported. A deletion takes its files out of the arrivals
+  once it has released them.
+- The files of tracks other devices register are found here from the
+  catalog's commits. If the session's task misses commits (the broadcast
+  lagged), it sets `on_device` from `storage` again, and the files on the
+  device and not reported join the arrivals.
+- When nothing is left to import or download after files arrived, the
+  loudness of what has none is measured ([0007](0007-playback.md)).
+- Closing the library or quitting writes the arrivals first, within the
+  close deadline ([0001](0001-operation-log-and-replication.md),
+  `RecordPlay`, which shares it).
+- A crash loses the arrivals not written: the imported files stay `present`
+  without a track (the next import of the same files adds them; an unused
+  file is deleted by the usual checks), and the downloaded ones are on the
+  device unreported, which the next opening catches up.
 
 ### 4. Downloading: the common part
 
@@ -465,7 +511,7 @@ nothing. A session task runs them
   disk) is not empty, so it is never resumed or added to, and a user's long
   batch is not mixed with automatic downloads. Then one query
   (`Catalog::audio_to_download`: the distinct audio blobs of the wanted tracks,
-  `availability <> 'local'`, not in `downloading`, by blob)
+  `on_device = 0`, not in `downloading`, by blob)
   gives the candidates, which are queued as `background` sources (a failure
   is not shown; the next run asks again, and `missing` audio is left to the
   user as for any request). The engine checks that it is still idle when it
@@ -504,7 +550,8 @@ holds only what a dead process loses anyway:
 | State | Where | After a kill |
 |---|---|---|
 | A file present, downloading, missing | `device.db` `storage` (section 3) | kept |
-| A track's file reported here | library `tracks.availability` (projection) | kept |
+| A track's file on this device | library `tracks.on_device` (cache of `storage`) | set again at open |
+| Files arrived, not reported yet | the session's arrivals, memory | caught up at open (imports: section 3, "Arrivals") |
 | A file being downloaded, for the open library | library `downloading` (section 3) | filled again at open |
 | A collection's counts and bytes | SQL over `tracks` and `downloading` | derived |
 | Whole library, tag choices and free-space margin | `device.db` device settings ([0013](0013-device-settings.md)) | kept |
@@ -558,7 +605,7 @@ sequenceDiagram
     A->>A: at most every 250 ms
     A->>U: DownloadsViewModel
     alt generation changed
-        A->>A: data_changed (as RefreshLibrary)
+        A->>A: files_changed (at most once a second)
         A->>U: rows, collections, tags, library counts
     end
     U->>U: a running row's ring from DownloadsViewModel.running
@@ -566,13 +613,13 @@ sequenceDiagram
 
 The app's loop wakes on the watch, publishes the downloads' view model,
 then sleeps 250 ms: changes meanwhile are coalesced by the watch. When the
-generation changed, it calls `data_changed` (what `CatalogCommand::RefreshLibrary`
-does), which runs the visible queries again: the page of rows, the visible collections' counts, the tags'
-and the library's, and the listing's totals (from `availability` in SQL,
-not from the device storage file by file). A file's report
-([0001](0001-operation-log-and-replication.md), `AcquiredFiles`) is written
-after it is `present`, and the reports' own refresh shows it local. The cost
-is that of the screen, not of the queue.
+generation changed, it calls `files_changed`, which runs the visible
+queries again: the page of rows, the visible collections' counts, the tags'
+and the library's, and the listing's totals (from `on_device` in SQL, not
+from the device storage file by file). The views follow files changing at
+most once a second (`projection.rs`); other changes are shown at once. The
+marks task's own write (section 3) shows a finished file on this device.
+The cost is that of the screen, not of the queue.
 
 **What the UI reads.**
 
@@ -696,10 +743,12 @@ mechanism compatible with platform background downloaders. None is implemented.
   who would see a track become "not downloaded" without knowing why.
 - **Asking peers which files they have** before downloading. The ticket
   answer says it, for the batch, at no extra cost.
-- **A `downloading` value in `tracks.availability`.** Every table but the
-  log's and `library_info`/`schema_meta` is the projection's alone and is
-  given back by a replay; a rebuild would erase the value, and the app and
-  the projection would race on one column. Hence the separate table.
+- **A `downloading` value in `tracks.on_device`.** A download's rows come and
+  go often; a table of its own is a smaller write than the track rows.
+- **`on_device` given by the reports** (`AcquiredFiles` of this device, the
+  first version). A file then showed on this device only once reported, and
+  an imported track first registered as not here. The reports now wait for
+  the arrivals; the screen follows the storage.
 - **A per-file map of the queue in the published state** (the first
   `DownloadState` counted waiting and running files from it at every event
   and progress tick): O(queue) per tick, too slow with 10,000 files queued.

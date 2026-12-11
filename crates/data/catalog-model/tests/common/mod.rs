@@ -26,6 +26,7 @@ pub fn new_track(title: &str, blob: u8) -> OperationKind {
         lyrics: None,
         timed_lyrics: None,
         cover: None,
+        loudness: None,
     })
 }
 

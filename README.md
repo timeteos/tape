@@ -87,6 +87,7 @@ pinned to the same Zed release revision.
 - [x] Drag and drop files (both way, import and export)
 - [ ] Distribution (installation + update)
 - [ ] Telemetry + bug report
+- [ ] Drop the automatic "The" sort hack: make it a Library care rule that suggests a real sort name (e.g. `Cure, The` for The Cure), exported like any other
 _________
 Release
 _________

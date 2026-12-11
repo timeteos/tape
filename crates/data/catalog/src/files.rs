@@ -1,16 +1,19 @@
 //! Which files a library needs. Where they are on this device is the
 //! device storage's business (ADR 0003), not the library's; what the
-//! library knows of it is what this device reported (`availability`) and
-//! what it is downloading (the `downloading` table), which is enough to
-//! count a collection's files in one query.
+//! library keeps of it (which tracks have their file here, `on_device`, and
+//! what is being downloaded, the `downloading` table) is enough to count a
+//! collection's files in one query. The app keeps both (see `schema`).
 
 use std::collections::{HashMap, HashSet};
 
+use tape_core::ops::{DeviceId, MAX_FILES_PER_OPERATION};
 use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackFilter, TrackId, TrackQuery};
-use turso::params_from_iter;
+use turso::{Connection, Value, params_from_iter};
 
 use crate::CatalogError;
 use crate::catalog::Catalog;
+use crate::log::device_to_sql;
+use crate::projection::{padded_blob_keys, shape_len};
 use crate::query_sql::{self, FILES_COLUMNS, WITH_DOWNLOADING};
 use crate::types::{
     CollectionFiles, CollectionKind, FileRole, NeededFile, RemovalCounts, StoredCollection,
@@ -218,7 +221,7 @@ impl Catalog {
         let sql = format!(
             "SELECT {key}, {name}, {FILES_COLUMNS} FROM {from} {WITH_DOWNLOADING} \
              WHERE {key} IS NOT NULL GROUP BY {key} \
-             HAVING SUM(CASE WHEN tracks.availability = 'local' THEN tracks.size ELSE 0 END) > 0 \
+             HAVING SUM(CASE WHEN tracks.on_device = 1 THEN tracks.size ELSE 0 END) > 0 \
              ORDER BY 8 DESC, 2"
         );
         let mut rows = self.inner.readers.query(&sql, ()).await?;
@@ -240,7 +243,7 @@ impl Catalog {
             &format!("SELECT COUNT(*), SUM(tracks.size) FROM tracks {WITH_DOWNLOADING}"),
             filter,
             &[
-                "tracks.availability <> 'local'",
+                "tracks.on_device = 0",
                 "downloading.blob_id IS NULL",
                 "pending_downloads.blob_id IS NULL",
             ],
@@ -267,7 +270,7 @@ impl Catalog {
             &format!("SELECT tracks.blob_id FROM tracks {WITH_DOWNLOADING}"),
             filter,
             &[
-                "tracks.availability <> 'local'",
+                "tracks.on_device = 0",
                 "downloading.blob_id IS NULL",
                 "pending_downloads.blob_id IS NULL",
             ],
@@ -304,7 +307,7 @@ impl Catalog {
             &format!("SELECT tracks.blob_id, MAX(tracks.size) FROM tracks {WITH_DOWNLOADING}"),
             filter,
             &[
-                "tracks.availability <> 'local'",
+                "tracks.on_device = 0",
                 "downloading.blob_id IS NULL",
                 "pending_downloads.blob_id IS NULL",
             ],
@@ -341,8 +344,8 @@ impl Catalog {
         let kept = kept_blobs(wanted.unwrap_or(&TrackFilter::Ids(Vec::new())))?;
         let scoped = query_sql::tracks_where(
             "SELECT tracks.blob_id, COUNT(*) AS scope_tracks,
-                    COUNT(CASE WHEN tracks.availability = 'local' THEN 1 END) AS local_tracks,
-                    MAX(CASE WHEN tracks.availability = 'local' THEN tracks.size END) AS size
+                    COUNT(CASE WHEN tracks.on_device = 1 THEN 1 END) AS local_tracks,
+                    MAX(CASE WHEN tracks.on_device = 1 THEN tracks.size END) AS size
              FROM tracks",
             scope,
             &[],
@@ -513,6 +516,165 @@ impl Catalog {
         }
         Ok(used)
     }
+}
+
+/// The statement and parameters for one list of at most
+/// [`MAX_FILES_PER_OPERATION`] blobs. `statement` is given the list's
+/// placeholders, numbered after `leading` (its own parameters); the list is
+/// padded to its shape ([`shape_len`]), so that each statement is compiled
+/// once. A blob repeated by the padding changes nothing: `IN (...)` ignores
+/// it, and the inserts ignore duplicates.
+fn for_list(
+    leading: &[Value],
+    list: &[BlobId],
+    statement: &impl Fn(&[String]) -> String,
+) -> (String, Vec<Value>) {
+    let first = leading.len() + 1;
+    let placeholders: Vec<String> = (first..first + shape_len(list.len()))
+        .map(|index| format!("?{index}"))
+        .collect();
+    let mut values = leading.to_vec();
+    values.extend(padded_blob_keys(list));
+    (statement(&placeholders), values)
+}
+
+/// Runs `statement` over `blobs`, by lists (see [`for_list`]). Returns how
+/// many rows changed.
+pub(crate) async fn execute_by_blob_lists(
+    connection: &Connection,
+    leading: &[Value],
+    blobs: &[BlobId],
+    statement: impl Fn(&[String]) -> String + Send,
+) -> Result<u64, CatalogError> {
+    let mut changed = 0;
+    for list in blobs.chunks(MAX_FILES_PER_OPERATION) {
+        let (sql, values) = for_list(leading, list, &statement);
+        changed += connection
+            .prepare_cached(&sql)
+            .await?
+            .execute(params_from_iter(values))
+            .await?;
+    }
+    Ok(changed)
+}
+
+/// The blobs `statement` selects (its first column) over `blobs`, by lists
+/// (see [`for_list`]): each once, in no order.
+async fn query_by_blob_lists(
+    connection: &Connection,
+    leading: &[Value],
+    blobs: &[BlobId],
+    statement: impl Fn(&[String]) -> String + Send,
+) -> Result<HashSet<BlobId>, CatalogError> {
+    let mut found = HashSet::new();
+    for list in blobs.chunks(MAX_FILES_PER_OPERATION) {
+        let (sql, values) = for_list(leading, list, &statement);
+        let mut rows = connection
+            .prepare_cached(&sql)
+            .await?
+            .query(params_from_iter(values))
+            .await?;
+        while let Some(row) = rows.next().await? {
+            let blob: String = row.get(0)?;
+            found.insert(BlobId::parse_text(&blob).map_err(invalid_id)?);
+        }
+    }
+    Ok(found)
+}
+
+/// `IN (...)` of the placeholders.
+pub(crate) fn in_list(placeholders: &[String]) -> String {
+    placeholders.join(", ")
+}
+
+/// `VALUES` rows of one placeholder each.
+pub(crate) fn value_rows(placeholders: &[String]) -> String {
+    placeholders
+        .iter()
+        .map(|placeholder| format!("({placeholder})"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Mark the tracks of `blobs` as on this device or not, where they are not
+/// already. Returns how many tracks changed.
+pub(crate) async fn set_on_device(
+    connection: &Connection,
+    blobs: &[BlobId],
+    on_device: bool,
+) -> Result<u64, CatalogError> {
+    execute_by_blob_lists(
+        connection,
+        &[Value::Integer(on_device.into())],
+        blobs,
+        |list| {
+            format!(
+                "UPDATE tracks SET on_device = ?1 WHERE on_device <> ?1 AND blob_id IN ({})",
+                in_list(list)
+            )
+        },
+    )
+    .await
+}
+
+/// The audio files of the tracks on this device.
+pub(crate) async fn on_device(connection: &Connection) -> Result<HashSet<BlobId>, CatalogError> {
+    let mut rows = connection
+        .query(
+            "SELECT DISTINCT blob_id FROM tracks WHERE on_device = 1",
+            (),
+        )
+        .await?;
+    let mut blobs = HashSet::new();
+    while let Some(row) = rows.next().await? {
+        blobs.insert(BlobId::parse_text(&row.get::<String>(0)?).map_err(invalid_id)?);
+    }
+    Ok(blobs)
+}
+
+/// Of `blobs`, the audio files of tracks that `device` has not reported
+/// having.
+pub(crate) async fn unreported_among(
+    connection: &Connection,
+    device: DeviceId,
+    blobs: &[BlobId],
+) -> Result<HashSet<BlobId>, CatalogError> {
+    query_by_blob_lists(
+        connection,
+        &[Value::Integer(device_to_sql(device))],
+        blobs,
+        |list| {
+            format!(
+                "SELECT DISTINCT blob_id FROM tracks
+                 WHERE blob_id IN ({}) AND NOT EXISTS (
+                     SELECT 1 FROM remote_storage
+                     WHERE remote_storage.blob_id = tracks.blob_id AND remote_storage.device = ?1)",
+                in_list(list)
+            )
+        },
+    )
+    .await
+}
+
+/// Of `blobs`, those `device` reported having, whether a track uses them or
+/// not (their tracks may be deleted already).
+pub(crate) async fn reported_among(
+    connection: &Connection,
+    device: DeviceId,
+    blobs: &[BlobId],
+) -> Result<HashSet<BlobId>, CatalogError> {
+    query_by_blob_lists(
+        connection,
+        &[Value::Integer(device_to_sql(device))],
+        blobs,
+        |list| {
+            format!(
+                "SELECT blob_id FROM remote_storage WHERE device = ?1 AND blob_id IN ({})",
+                in_list(list)
+            )
+        },
+    )
+    .await
 }
 
 fn kept_blobs(wanted: &TrackFilter) -> Result<query_sql::SqlQuery, CatalogError> {
