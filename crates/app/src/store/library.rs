@@ -247,6 +247,47 @@ impl DecodeBudget {
     }
 }
 
+/// Counting gate on thumbnail generation: at most half of the machine's cores
+/// (one at least) decode and resize covers at once, so that the window and the
+/// rest of the app keep the others while a library's covers arrive.
+struct ThumbnailWorkers {
+    running: Mutex<usize>,
+    freed: Condvar,
+}
+
+static THUMBNAIL_WORKERS: ThumbnailWorkers = ThumbnailWorkers {
+    running: Mutex::new(0),
+    freed: Condvar::new(),
+};
+
+struct ThumbnailWorkerGuard;
+
+impl Drop for ThumbnailWorkerGuard {
+    fn drop(&mut self) {
+        let mut running = THUMBNAIL_WORKERS
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *running -= 1;
+        THUMBNAIL_WORKERS.freed.notify_one();
+    }
+}
+
+impl ThumbnailWorkers {
+    fn acquire(&self) -> ThumbnailWorkerGuard {
+        static PERMITS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        let permits = *PERMITS.get_or_init(|| {
+            std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).max(1))
+        });
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        while *running >= permits {
+            running = self.freed.wait(running).unwrap_or_else(|e| e.into_inner());
+        }
+        *running += 1;
+        ThumbnailWorkerGuard
+    }
+}
+
 fn decode_budget_bytes(width: u32, height: u32) -> Option<u64> {
     if width == 0
         || height == 0
@@ -390,6 +431,7 @@ fn write_thumbnails(
     if specs.is_empty() {
         return Ok(Vec::new());
     }
+    let _cpu = THUMBNAIL_WORKERS.acquire();
     let _budget = DECODE_BUDGET.acquire(decoded_bytes);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_THUMBNAIL_SOURCE_DIMENSION);
@@ -418,6 +460,10 @@ fn write_thumbnails(
     };
     let mut resizer = fast_image_resize::Resizer::new();
     let mut staged = Vec::new();
+    // Largest first: each size is shrunk from the previous, smaller-than-the-
+    // original image, which is much cheaper than resizing the original each time.
+    specs.sort_by_key(|(_, spec)| std::cmp::Reverse(spec.edge_px));
+    let mut previous: Option<image::DynamicImage> = None;
     for (path, spec) in specs {
         let failed = |error: &dyn std::fmt::Display| {
             AppError::Failed(format!(
@@ -425,8 +471,12 @@ fn write_thumbnails(
                 path.display()
             ))
         };
-        let thumbnail =
-            shrink(&mut resizer, &image, spec.edge_px).map_err(|error| failed(&error))?;
+        let thumbnail = shrink(
+            &mut resizer,
+            previous.as_ref().unwrap_or(&image),
+            spec.edge_px,
+        )
+        .map_err(|error| failed(&error))?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 AppError::Failed(format!("failed to create {}: {error}", parent.display()))
@@ -460,6 +510,7 @@ fn write_thumbnails(
                 staged.push((partial, path));
             }
         }
+        previous = Some(thumbnail);
     }
     Ok(staged)
 }
@@ -718,8 +769,51 @@ mod tests {
         // The shorter side is the edge; from 256 on, views draw the original.
         assert_eq!(
             sizes,
-            [Some((48, 32)), Some((96, 64)), Some((192, 128)), None, None, None]
+            [
+                Some((48, 32)),
+                Some((96, 64)),
+                Some((192, 128)),
+                None,
+                None,
+                None
+            ]
         );
+    }
+
+    #[test]
+    fn cascade_writes_every_size_with_the_right_dimensions() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2000, 1500)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let edges = [32u32, 64, 128, 256, 512, 1024];
+        let specs: Vec<_> = edges
+            .into_iter()
+            .map(|edge_px| {
+                let spec = ArtworkThumbnailSpec {
+                    edge_px,
+                    format: ArtworkImageFormat::Jpeg,
+                };
+                (dir.path().join(format!("{edge_px}.jpg")), spec)
+            })
+            .collect();
+        write_thumbnails(
+            BlobId([9; 32]),
+            png.get_ref(),
+            specs.clone(),
+            ThumbnailMode::Publish,
+        )
+        .unwrap();
+        for ((path, _), edge) in specs.iter().zip(edges) {
+            let (width, height) = image::image_dimensions(path).unwrap();
+            assert_eq!(height, edge);
+            let expected = f64::from(edge) * 2000.0 / 1500.0;
+            assert!(
+                (f64::from(width) - expected).abs() <= 1.0,
+                "{edge}: {width}"
+            );
+        }
     }
 
     #[test]

@@ -40,7 +40,7 @@ pub(crate) struct Device {
     settings_task: StdMutex<Option<JoinHandle<()>>>,
     /// Each change of a `downloading` row of the device storage (ADR 0005):
     /// the open library's table and its file reports (ADR 0001, section 4,
-    /// `AcquiredFile`) follow them.
+    /// `AcquiredFiles`) follow them.
     pub(crate) row_changes: RowChanges,
     /// Blobs queued for download and waiting for a ticket, in memory.
     pub(crate) pending_downloads: PendingDownloads,

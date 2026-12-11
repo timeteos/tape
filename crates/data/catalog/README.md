@@ -55,7 +55,7 @@ blobs, each once with its size, a download would fetch (`audio_to_download`).
 | `track_tag_positions` | last-writer-wins position per (tag, track), retained while untagged; indexed by (tag, position, track) |
 | `devices` | every membership ever added: device id, key, name; `removed` ones never come back (the device may be paired again under a new id); `local` marks this copy's own |
 | `discovery_secret` | creation credential for discovery and sync; lowest-version initialization wins, including a forged earlier initialization by a hostile member (ADR 0001) |
-| `remote_storage` | per (blob, device), a device that reported having the audio file (`AcquiredFile`); rows of removed devices stay, readers ignore them |
+| `remote_storage` | per (blob, device), a device that reported having the audio file (`AcquiredFiles`); rows of removed devices stay, readers ignore them |
 | `downloading` | the blobs this device is downloading: a cache of the device storage, not the log's; filled by the app when the library opens, kept while it is open, left alone by a rebuild (ADR 0005) |
 | `search_history` | the last clicked search items on this device (`kind`, `entity_id`, `used_at_ms`), not in the log and left alone by a rebuild |
 | `albums`, `artists` | materialized views over `tracks`, kept by the database as tracks change; `tracks.album_id` and `tracks.artist_id` are plain columns, computed by SQL with the names they derive from. An album's cover is not in the view: it is looked up for the albums a read returns |

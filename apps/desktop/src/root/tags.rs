@@ -270,10 +270,11 @@ impl TapeRoot {
         self.close_overlay(window, cx);
     }
 
+    /// Shows the tag selection, or Home once no tag is selected.
     pub(crate) fn set_tag_filter(&mut self, selected_tags: Option<TagSelection>) {
         let request = match selected_tags {
             Some(tags) => RequestType::TagView(tags),
-            None => RequestType::FullLibrary(self.settings.all_music_group_by),
+            None => RequestType::Home,
         };
         self.show_catalog(request);
     }

@@ -1584,11 +1584,127 @@ async fn acquiring_nothing_writes_nothing() {
     laptop.acquired_files(Vec::new()).await.unwrap();
     assert_eq!(laptop.clock().await.unwrap(), clock);
 
-    laptop.acquired_files(vec![blob(1), blob(2)]).await.unwrap();
+    // Unsorted and duplicated, still one canonical operation.
+    laptop
+        .acquired_files(vec![blob(2), blob(1), blob(2)])
+        .await
+        .unwrap();
     assert_eq!(
         laptop.clock().await.unwrap().get(LAPTOP),
-        clock.get(LAPTOP) + 2
+        clock.get(LAPTOP) + 1
     );
+    let operations = laptop.operations().await.unwrap();
+    assert_eq!(
+        operations.last().unwrap().kind,
+        OperationKind::AcquiredFiles {
+            blobs: vec![blob(1), blob(2)]
+        }
+    );
+}
+
+/// A blob per index, in increasing order.
+fn numbered_blob(index: u32) -> BlobId {
+    let mut bytes = [0; 32];
+    bytes[..4].copy_from_slice(&index.to_be_bytes());
+    BlobId(bytes)
+}
+
+#[tokio::test]
+async fn long_file_lists_are_split_into_operations_of_at_most_the_cap() {
+    let cap = ops::MAX_FILES_PER_OPERATION;
+    let count = 2 * cap + 1;
+    let laptop = memory_catalog(LAPTOP).await;
+    let tracks = laptop
+        .register_tracks(
+            (0..count as u32)
+                .map(|index| NewTrack {
+                    blob: numbered_blob(index),
+                    title: format!("Track {index}"),
+                    ..new_track("", "Album", 0)
+                })
+                .collect(),
+        )
+        .await
+        .unwrap();
+    let blobs: Vec<BlobId> = (0..count as u32).map(numbered_blob).collect();
+    let lists = |operations: Vec<ops::Operation>| -> Vec<usize> {
+        operations
+            .into_iter()
+            .filter_map(|operation| match operation.kind {
+                OperationKind::AcquiredFiles { blobs } | OperationKind::ReleasedFiles { blobs } => {
+                    Some(blobs.len())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    laptop.acquired_files(blobs.clone()).await.unwrap();
+    assert_eq!(lists(laptop.operations().await.unwrap()), [cap, cap, 1]);
+    assert!(locals(&laptop, &tracks).await.iter().all(|local| *local));
+
+    laptop.released_files(blobs).await.unwrap();
+    assert_eq!(
+        lists(laptop.operations().await.unwrap()),
+        [cap, cap, 1, cap, cap, 1]
+    );
+    assert!(locals(&laptop, &tracks).await.iter().all(|local| !local));
+}
+
+#[tokio::test]
+async fn a_list_padded_to_its_shape_changes_only_its_own_blobs() {
+    // Three blobs are bound as four values, the last one twice.
+    let laptop = memory_catalog(LAPTOP).await;
+    let tracks = laptop
+        .register_tracks(vec![
+            new_track("One", "Album", 1),
+            new_track("Two", "Album", 2),
+            new_track("Three", "Album", 3),
+            new_track("Four", "Album", 4),
+        ])
+        .await
+        .unwrap();
+    laptop
+        .acquired_files(vec![blob(1), blob(2), blob(3)])
+        .await
+        .unwrap();
+    assert_eq!(locals(&laptop, &tracks).await, [true, true, true, false]);
+    let mut rows = 0;
+    for n in 1..=4 {
+        rows += laptop.file_holders(&blob(n)).await.unwrap().len();
+    }
+    assert_eq!(rows, 3);
+
+    laptop
+        .released_files(vec![blob(1), blob(2), blob(3)])
+        .await
+        .unwrap();
+    assert_eq!(locals(&laptop, &tracks).await, [false, false, false, false]);
+    assert!(laptop.file_holders(&blob(3)).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_received_release_removes_the_holder_without_touching_availability() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    let tracks = laptop
+        .register_tracks(vec![new_track("One", "Album", 1)])
+        .await
+        .unwrap();
+    laptop.acquired_files(vec![blob(1)]).await.unwrap();
+    phone.acquired_files(vec![blob(1)]).await.unwrap();
+    sync(&laptop, &phone).await;
+    sync(&phone, &laptop).await;
+    assert_eq!(laptop.file_holders(&blob(1)).await.unwrap().len(), 2);
+
+    phone.released_files(vec![blob(1)]).await.unwrap();
+    sync(&phone, &laptop).await;
+    let holders = laptop.file_holders(&blob(1)).await.unwrap();
+    assert_eq!(holders.len(), 1);
+    assert_eq!(holders[0].id, LAPTOP);
+    // The laptop still has the file itself.
+    assert_eq!(locals(&laptop, &tracks).await, [true]);
+    assert_eq!(locals(&phone, &tracks).await, [false]);
 }
 
 #[tokio::test]

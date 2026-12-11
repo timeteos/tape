@@ -26,7 +26,7 @@ pub use causal::{Bases, Ordered, Readiness, causal_order, readiness};
 pub use clock::{Clock, Timestamp, Version};
 pub use ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, ParseIdError, TagId, TrackId};
 pub use operation::{
-    Cover, DevicePlatform, InvalidOperation, MAX_BROWSING_ID_BYTES, MAX_DEVICES, MAX_OP_BYTES,
-    MAX_TAG_NAME_CHARS, MAX_TEXT_BYTES, NewTrack, Operation, OperationKind, PlaySource, TagValue,
-    TrackField, TrackValue,
+    Cover, DevicePlatform, InvalidOperation, MAX_BROWSING_ID_BYTES, MAX_DEVICES,
+    MAX_FILES_PER_OPERATION, MAX_OP_BYTES, MAX_TAG_NAME_CHARS, MAX_TEXT_BYTES, NewTrack, Operation,
+    OperationKind, PlaySource, TagValue, TrackField, TrackValue,
 };

@@ -187,6 +187,7 @@ const NO_DOWNLOADS: DownloadsDto = {
   failures: [],
   paused: null,
   message: null,
+  removing: null,
   warning: null,
   autoDownloadStopped: null,
 };

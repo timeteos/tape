@@ -239,8 +239,8 @@ impl Library {
             | OperationKind::RegisterTag { .. }
             | OperationKind::AddDevice { .. }
             | OperationKind::InitializeDiscoverySecret { .. }
-            | OperationKind::AcquiredFile { .. }
-            | OperationKind::ReleasedFile { .. }
+            | OperationKind::AcquiredFiles { .. }
+            | OperationKind::ReleasedFiles { .. }
             | OperationKind::RecordPlayIntent {
                 source: PlaySource::Album(_) | PlaySource::Artist(_),
             } => {}
@@ -453,11 +453,15 @@ impl Library {
                 }
                 None => self.discovery_secret = Some(Lww::new(*secret, version)),
             },
-            OperationKind::AcquiredFile { blob } => {
-                self.remote_storage.insert((*blob, operation.author()));
+            OperationKind::AcquiredFiles { blobs } => {
+                for blob in blobs {
+                    self.remote_storage.insert((*blob, operation.author()));
+                }
             }
-            OperationKind::ReleasedFile { blob } => {
-                self.remote_storage.remove(&(*blob, operation.author()));
+            OperationKind::ReleasedFiles { blobs } => {
+                for blob in blobs {
+                    self.remote_storage.remove(&(*blob, operation.author()));
+                }
             }
             OperationKind::AddTagToTrack {
                 track,

@@ -183,13 +183,24 @@ fn every_kind() -> Vec<OperationKind> {
         OperationKind::InitializeDiscoverySecret {
             secret: DiscoverySecret([9; 32]),
         },
-        OperationKind::AcquiredFile {
-            blob: BlobId([5; 32]),
+        OperationKind::AcquiredFiles {
+            blobs: vec![BlobId([5; 32]), BlobId([7; 32])],
         },
-        OperationKind::ReleasedFile {
-            blob: BlobId([6; 32]),
+        OperationKind::ReleasedFiles {
+            blobs: vec![BlobId([6; 32])],
         },
     ]
+}
+
+/// `count` distinct blobs in increasing order.
+fn blobs(count: usize) -> Vec<BlobId> {
+    (0..count)
+        .map(|index| {
+            let mut bytes = [0; 32];
+            bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            BlobId(bytes)
+        })
+        .collect()
 }
 
 #[test]
@@ -329,9 +340,298 @@ fn a_device_only_describes_itself_with_a_name() {
 #[test]
 fn file_kinds_have_their_bytes() {
     let kind_byte = |kind| encode(&op(kind)).unwrap()[HEADER_SIZE - 1];
-    let blob = BlobId([5; 32]);
-    assert_eq!(kind_byte(OperationKind::AcquiredFile { blob }), 15);
-    assert_eq!(kind_byte(OperationKind::ReleasedFile { blob }), 16);
+    let blobs = vec![BlobId([5; 32])];
+    assert_eq!(
+        kind_byte(OperationKind::AcquiredFiles {
+            blobs: blobs.clone()
+        }),
+        15
+    );
+    assert_eq!(kind_byte(OperationKind::ReleasedFiles { blobs }), 16);
+}
+
+/// The stored body of a one-blob list is `01 00` then the blob id, so a log
+/// of single-blob operations is converted by prefixing `x'0100'`.
+#[test]
+fn a_one_blob_body_is_the_count_then_the_blob() {
+    let kind = OperationKind::AcquiredFiles {
+        blobs: vec![BlobId([5; 32])],
+    };
+    let body = encode_payload(&kind).unwrap();
+    assert_eq!(body[..2], [1, 0]);
+    assert_eq!(body[2..], [5; 32]);
+    assert_eq!(body.len(), 34);
+}
+
+/// Over `Operation`, in memory and on the wire.
+fn file_list_operation(blobs: Vec<BlobId>) -> Operation {
+    op(OperationKind::ReleasedFiles { blobs })
+}
+
+/// A `ReleasedFiles` encoding with a hand-written list, bypassing validation.
+fn file_list_bytes(count: u16, list: &[BlobId]) -> Vec<u8> {
+    let mut bytes = encode(&file_list_operation(blobs(1))).unwrap();
+    bytes.truncate(HEADER_SIZE);
+    bytes.extend_from_slice(&count.to_le_bytes());
+    for blob in list {
+        bytes.extend_from_slice(&blob.0);
+    }
+    bytes
+}
+
+#[test]
+fn file_lists_round_trip_from_one_blob_to_the_cap() {
+    for count in [1, 2, MAX_FILES_PER_OPERATION] {
+        let operation = file_list_operation(blobs(count));
+        assert_eq!(operation.validate(), Ok(()));
+        let bytes = encode(&operation).unwrap();
+        assert_eq!(bytes.len(), HEADER_SIZE + 2 + 32 * count);
+        assert_eq!(decode(&bytes).unwrap(), operation);
+    }
+}
+
+#[test]
+fn only_canonical_file_lists_decode_and_validate() {
+    let list = blobs(3);
+    assert!(decode(&file_list_bytes(3, &list)).is_ok());
+    // Count 0 and above the cap are refused before any blob is read.
+    assert_eq!(
+        decode(&file_list_bytes(0, &[])),
+        Err(DecodeError::BadFileCount(0))
+    );
+    assert_eq!(
+        decode(&file_list_bytes(901, &[])),
+        Err(DecodeError::BadFileCount(901))
+    );
+    assert_eq!(
+        decode(&file_list_bytes(u16::MAX, &[])),
+        Err(DecodeError::BadFileCount(usize::from(u16::MAX)))
+    );
+    // A promised blob that is missing.
+    assert_eq!(
+        decode(&file_list_bytes(3, &list[..2])),
+        Err(DecodeError::Truncated)
+    );
+    let unsorted = vec![list[1], list[0]];
+    assert_eq!(
+        decode(&file_list_bytes(2, &unsorted)),
+        Err(DecodeError::NonCanonicalFiles)
+    );
+    let duplicate = vec![list[0], list[0]];
+    assert_eq!(
+        decode(&file_list_bytes(2, &duplicate)),
+        Err(DecodeError::NonCanonicalFiles)
+    );
+
+    use super::super::InvalidOperation;
+    assert_eq!(
+        file_list_operation(Vec::new()).validate(),
+        Err(InvalidOperation::BadFileCount(0))
+    );
+    assert_eq!(
+        file_list_operation(blobs(MAX_FILES_PER_OPERATION + 1)).validate(),
+        Err(InvalidOperation::BadFileCount(MAX_FILES_PER_OPERATION + 1))
+    );
+    assert_eq!(
+        file_list_operation(unsorted).validate(),
+        Err(InvalidOperation::FilesNotCanonical)
+    );
+    assert_eq!(
+        file_list_operation(duplicate).validate(),
+        Err(InvalidOperation::FilesNotCanonical)
+    );
+}
+
+#[test]
+fn a_file_list_too_long_for_its_count_is_not_truncated() {
+    let blobs = (0..=u32::from(u16::MAX))
+        .map(|index| {
+            let mut bytes = [0; 32];
+            bytes[..4].copy_from_slice(&index.to_be_bytes());
+            BlobId(bytes)
+        })
+        .collect::<Vec<_>>();
+    assert!(matches!(
+        encode_payload(&OperationKind::AcquiredFiles { blobs }),
+        Err(EncodeError::TooManyFiles(_))
+    ));
+}
+
+/// A valid operation of kind `code` with every field at its cap, so its
+/// encoding is as large as the kind allows. Exhaustive over the kind codes.
+fn worst_case(code: u8) -> OperationKind {
+    let text = |bytes| "a".repeat(bytes);
+    let cover = Cover {
+        blob: BlobId([2; 32]),
+        size: u64::MAX,
+    };
+    // Four bytes per character, the worst case of a tag name.
+    let tag_name = "😀".repeat(crate::ops::MAX_TAG_NAME_CHARS);
+    let max_position = Position::from_bytes(vec![1; MAX_POSITION_BYTES]).unwrap();
+    match code {
+        0 => OperationKind::Observed {
+            clock: (1..=MAX_DEVICES as u64)
+                .map(|device| (DeviceId(device), u32::MAX))
+                .collect(),
+        },
+        1 => OperationKind::RegisterTrack(NewTrack {
+            blob: BlobId([1; 32]),
+            size: u64::MAX,
+            duration_seconds: u32::MAX,
+            title: text(MAX_TEXT_BYTES),
+            artist: text(MAX_TEXT_BYTES),
+            album: Some(text(MAX_TEXT_BYTES)),
+            album_artist: Some(text(MAX_TEXT_BYTES)),
+            artist_sort_name: Some(text(MAX_TEXT_BYTES)),
+            album_artist_sort_name: Some(text(MAX_TEXT_BYTES)),
+            track_number: Some(u32::MAX),
+            disc_number: Some(u32::MAX),
+            year: Some(u32::MAX),
+            lyrics: Some(text(MAX_LYRICS_BYTES)),
+            // One cue: 1 byte of unit, 4 of timestamp, 2 of length.
+            timed_lyrics: Some(TimedLyrics {
+                unit: LyricTimeUnit::MpegFrames,
+                cues: vec![LyricCue {
+                    timestamp: u32::MAX,
+                    text: text(MAX_LYRICS_BYTES - 7),
+                }],
+            }),
+            cover: Some(cover),
+        }),
+        2 => OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Title(text(MAX_TEXT_BYTES)),
+        },
+        3 => OperationKind::ClearTrackField {
+            track: TRACK,
+            field: TrackField::Album,
+        },
+        4 => OperationKind::DeleteTrack { track: TRACK },
+        5 => OperationKind::RecordPlay {
+            track: TRACK,
+            listens: u32::MAX,
+            seconds: u32::MAX,
+        },
+        6 => OperationKind::RegisterTag {
+            name: tag_name,
+            image: cover,
+        },
+        7 => OperationKind::RenameTag {
+            tag: TAG,
+            name: tag_name,
+        },
+        8 => OperationKind::DeleteTag { tag: TAG },
+        9 => OperationKind::AddTagToTrack {
+            track: TRACK,
+            tag: TAG,
+            position: max_position,
+        },
+        10 => OperationKind::RemoveTagFromTrack {
+            track: TRACK,
+            tag: TAG,
+        },
+        11 => OperationKind::AddDevice {
+            device: DeviceId(u64::MAX),
+            key: DeviceKey([3; 33]),
+            name: text(MAX_TEXT_BYTES),
+        },
+        12 => OperationKind::DescribeDevice {
+            device: LAPTOP,
+            name: text(MAX_TEXT_BYTES),
+            platform: DevicePlatform::Ios,
+        },
+        13 => OperationKind::RemoveDevice {
+            device: DeviceId(u64::MAX),
+        },
+        14 => OperationKind::InitializeDiscoverySecret {
+            secret: DiscoverySecret([9; 32]),
+        },
+        15 => OperationKind::AcquiredFiles {
+            blobs: blobs(MAX_FILES_PER_OPERATION),
+        },
+        16 => OperationKind::ReleasedFiles {
+            blobs: blobs(MAX_FILES_PER_OPERATION),
+        },
+        17 => OperationKind::MoveTrackInTag {
+            track: TRACK,
+            tag: TAG,
+            position: max_position,
+        },
+        18 => OperationKind::SetTagField {
+            tag: TAG,
+            value: TagValue::Description(text(MAX_TEXT_BYTES)),
+        },
+        19 => OperationKind::ClearTagDescription { tag: TAG },
+        20 => OperationKind::RecordPlayIntent {
+            source: PlaySource::Album(crate::AlbumId(text(MAX_BROWSING_ID_BYTES))),
+        },
+        21 => OperationKind::SetArtistImage {
+            artist: crate::ArtistId(text(MAX_BROWSING_ID_BYTES)),
+            image: Some(cover),
+        },
+        22 => OperationKind::SetArtistBanner {
+            artist: crate::ArtistId(text(MAX_BROWSING_ID_BYTES)),
+            image: Some(cover),
+        },
+        _ => panic!("no worst case for kind code {code}"),
+    }
+}
+
+/// Without a wildcard, so a new kind does not compile until it is listed
+/// here, with the code `worst_case` must cover for it.
+fn code_of(kind: &OperationKind) -> u8 {
+    match kind {
+        OperationKind::Observed { .. } => 0,
+        OperationKind::RegisterTrack(_) => 1,
+        OperationKind::SetTrackField { .. } => 2,
+        OperationKind::ClearTrackField { .. } => 3,
+        OperationKind::DeleteTrack { .. } => 4,
+        OperationKind::RecordPlay { .. } => 5,
+        OperationKind::RegisterTag { .. } => 6,
+        OperationKind::RenameTag { .. } => 7,
+        OperationKind::DeleteTag { .. } => 8,
+        OperationKind::AddTagToTrack { .. } => 9,
+        OperationKind::RemoveTagFromTrack { .. } => 10,
+        OperationKind::AddDevice { .. } => 11,
+        OperationKind::DescribeDevice { .. } => 12,
+        OperationKind::RemoveDevice { .. } => 13,
+        OperationKind::InitializeDiscoverySecret { .. } => 14,
+        OperationKind::AcquiredFiles { .. } => 15,
+        OperationKind::ReleasedFiles { .. } => 16,
+        OperationKind::MoveTrackInTag { .. } => 17,
+        OperationKind::SetTagField { .. } => 18,
+        OperationKind::ClearTagDescription { .. } => 19,
+        OperationKind::RecordPlayIntent { .. } => 20,
+        OperationKind::SetArtistImage { .. } => 21,
+        OperationKind::SetArtistBanner { .. } => 22,
+    }
+}
+
+/// `max_payload_bytes` is what the encoder writes for the largest valid
+/// operation of every kind, which the compile-time check in `wire` relies on.
+/// Every bound is exact (none is merely conservative).
+#[test]
+fn every_kind_reaches_its_max_payload_bytes() {
+    for code in 0..=kind::LAST {
+        let operation = op(worst_case(code));
+        assert_eq!(code_of(&operation.kind), code);
+        assert_eq!(kind_code(&operation.kind), code);
+        assert_eq!(operation.validate(), Ok(()), "kind {code}");
+        let bytes = encode(&operation).unwrap();
+        assert_eq!(
+            bytes.len(),
+            HEADER_SIZE + max_payload_bytes(code),
+            "kind {code}"
+        );
+        assert!(bytes.len() <= MAX_OP_BYTES);
+        assert_eq!(decode(&bytes).unwrap(), operation, "kind {code}");
+    }
+    // The first code past `LAST` is unassigned: adding a kind makes this fail
+    // until `LAST` and the checks above cover it.
+    assert!(matches!(
+        decode_payload(kind::LAST + 1, &[]),
+        Err(DecodeError::UnknownTag { .. })
+    ));
 }
 
 #[test]
@@ -439,16 +739,16 @@ fn fixed_sizes_match_the_spec() {
         HEADER_SIZE + 32
     );
     assert_eq!(
-        size(OperationKind::AcquiredFile {
-            blob: BlobId([1; 32])
+        size(OperationKind::AcquiredFiles {
+            blobs: vec![BlobId([1; 32])]
         }),
-        HEADER_SIZE + 32
+        HEADER_SIZE + 2 + 32
     );
     assert_eq!(
-        size(OperationKind::ReleasedFile {
-            blob: BlobId([1; 32])
+        size(OperationKind::ReleasedFiles {
+            blobs: vec![BlobId([1; 32])]
         }),
-        HEADER_SIZE + 32
+        HEADER_SIZE + 2 + 32
     );
     assert_eq!(
         size(OperationKind::SetTrackField {

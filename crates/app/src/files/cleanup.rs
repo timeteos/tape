@@ -16,7 +16,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use tape_catalog::Catalog;
-use tape_core::{BlobId, LibraryId, TrackFilter, TrackId, TrackQuery};
+use tape_core::ops::MAX_FILES_PER_OPERATION;
+use tape_core::{BlobId, LibraryId, TrackFilter, TrackId};
 use tape_storage::{Status, Storage, StoredFile};
 
 use crate::files::{auto_download::wanted_tracks, downloads::scope_filter};
@@ -158,8 +159,10 @@ fn unchecked_warning(unchecked: &BTreeSet<String>) -> Option<String> {
     ))
 }
 
-/// `ReleasedFile` operations written in one batch, at most.
-const RELEASE_BATCH: usize = 500;
+/// Files deleted per round, each round written (one `ReleasedFiles`),
+/// deleted and shown before the next: the rows and counts follow a long
+/// removal.
+const DELETE_CHUNK: usize = MAX_FILES_PER_OPERATION;
 
 /// The track playing, if any.
 pub(crate) fn playing(state: &AppState) -> Option<TrackId> {
@@ -183,14 +186,20 @@ pub(crate) fn playing(state: &AppState) -> Option<TrackId> {
 pub(crate) async fn delete_files(state: &AppState, scope: DownloadScope) -> AppResult<()> {
     let one = matches!(scope, DownloadScope::Track(_));
     state.update_status(|status| status.last_error = None);
-    if !one {
-        state.publish_downloads(|view| view.message = Some("Deleting downloaded files…".into()));
-    }
+    state.publish_downloads(|view| {
+        view.removing = Some(scope.clone());
+        if !one {
+            view.message = Some("Deleting downloaded files…".into());
+        }
+    });
     let result = delete(state, &scope).await;
-    if !one {
-        let message = result.as_ref().ok().map(Removal::message);
-        state.publish_downloads(|view| view.message = message);
-    }
+    let message = result.as_ref().ok().map(Removal::message);
+    state.publish_downloads(|view| {
+        view.removing = None;
+        if !one {
+            view.message = message;
+        }
+    });
     if let Some(warning) =
         (result.as_ref().ok()).and_then(|removal| unchecked_warning(&removal.unchecked))
     {
@@ -266,19 +275,12 @@ async fn scope_tracks(
     state: &AppState,
     filter: TrackFilter,
 ) -> AppResult<(Vec<TrackId>, HashMap<BlobId, Vec<TrackId>>)> {
-    let rows = state
-        .library
-        .catalog
-        .track_view_rows(TrackQuery {
-            filter,
-            ..TrackQuery::new()
-        })
-        .await?;
-    let ids = rows.iter().map(|row| row.track_id.clone()).collect();
+    let rows = state.library.catalog.track_audio(&filter).await?;
+    let ids = rows.iter().map(|(track, _)| track.clone()).collect();
     let mut tracks_of: HashMap<BlobId, Vec<TrackId>> = HashMap::new();
-    for row in rows {
-        if let Some(blob) = row.blob_id {
-            tracks_of.entry(blob).or_default().push(row.track_id);
+    for (track, blob) in rows {
+        if let Some(blob) = blob {
+            tracks_of.entry(blob).or_default().push(track);
         }
     }
     Ok((ids, tracks_of))
@@ -289,14 +291,11 @@ pub(crate) async fn plan_removal(
     scope: &DownloadScope,
 ) -> AppResult<RemovalPlan> {
     let playing = playing(state);
+    let wanted = wanted_tracks(state);
     let counts = state
         .library
         .catalog
-        .removal_counts(
-            &scope_filter(scope),
-            wanted_tracks(state).as_ref(),
-            playing.as_ref(),
-        )
+        .removal_counts(&scope_filter(scope), wanted.as_ref(), playing.as_ref())
         .await?;
     Ok(RemovalPlan {
         scope_tracks: counts.scope_tracks,
@@ -312,7 +311,8 @@ pub(crate) async fn plan_removal(
 async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     let _preferences = state.auto_download.preferences.lock().await;
     let filter = scope_filter(scope);
-    let auto_kept = match wanted_tracks(state) {
+    let wanted = wanted_tracks(state);
+    let auto_kept = match wanted {
         Some(wanted) => {
             state
                 .library
@@ -471,64 +471,69 @@ async fn delete_audio(
         return Ok(removal);
     }
     let library = &state.library;
-    // Before deleting: a crash in between leaves a file reported absent
-    // while it is there, and the next opening reports it again. A failed
-    // batch is reported again.
-    let released: Vec<_> = files.iter().map(|file| file.blob).collect();
-    for batch in released.chunks(RELEASE_BATCH) {
-        if let Err(error) = library.catalog.released_files(batch.to_vec()).await {
-            crate::files::reports::report_present(library, released.clone()).await;
+    let mut files = files.into_iter();
+    loop {
+        let chunk: Vec<StoredFile> = files.by_ref().take(DELETE_CHUNK).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        // Before deleting: a crash in between leaves a file reported absent
+        // while it is there, and the next opening reports it again. A failed
+        // write is reported again.
+        let released: Vec<_> = chunk.iter().map(|file| file.blob).collect();
+        if let Err(error) = library.catalog.released_files(released.clone()).await {
+            crate::files::reports::report_present(library, released).await;
             return Err(error.into());
         }
-    }
-    let (deleted, failed) = tokio::task::spawn_blocking(move || {
-        let mut deleted = Vec::new();
-        let mut failed = Vec::new();
-        for file in files {
-            match std::fs::remove_file(&file.path) {
-                Ok(()) => deleted.push(file),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => deleted.push(file),
-                Err(error) => failed.push((file, error.to_string())),
+        let (chunk_deleted, failed) = tokio::task::spawn_blocking(move || {
+            let mut deleted = Vec::new();
+            let mut failed = Vec::new();
+            for file in chunk {
+                match std::fs::remove_file(&file.path) {
+                    Ok(()) => deleted.push(file),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        deleted.push(file)
+                    }
+                    Err(error) => failed.push((file, error.to_string())),
+                }
             }
-        }
-        (deleted, failed)
-    })
-    .await
-    .map_err(|error| AppError::Failed(format!("cannot delete the files: {error}")))?;
-
-    if !failed.is_empty() {
-        let blobs = failed.iter().map(|(file, _)| file.blob).collect();
-        crate::files::reports::report_present(library, blobs).await;
-    }
-    removal.failed = failed
-        .iter()
-        .map(|(file, error)| format!("{}: {error}", file.path.display()))
-        .collect();
-    removal.deleted = deleted.len();
-    removal.bytes = deleted.iter().map(|file| file.size).sum();
-    // Not `Missing`: the files are not downloaded, which is no problem.
-    let removed: Vec<BlobId> = deleted.iter().map(|file| file.blob).collect();
-    library
-        .files
-        .remove_many(&removed)
+            (deleted, failed)
+        })
         .await
-        .map_err(|error| AppError::Storage(format!("storage error: {error}")))?;
-
-    // The player may hold the path of an upcoming item prepared before:
-    // forgetting the tracks rebuilds its window without them, as for a file
-    // found missing.
-    for file in &deleted {
-        for track in &tracks_of[&file.blob] {
-            if let Ok(track) = tape_core::ops::TrackId::try_from(track) {
-                state
-                    .playback
-                    .command(tape_player::Command::Forget(track))
-                    .await;
+        .map_err(|error| AppError::Failed(format!("cannot delete the files: {error}")))?;
+        if !failed.is_empty() {
+            let blobs = failed.iter().map(|(file, _)| file.blob).collect();
+            crate::files::reports::report_present(library, blobs).await;
+        }
+        removal.failed.extend(
+            (failed.iter()).map(|(file, error)| format!("{}: {error}", file.path.display())),
+        );
+        removal.deleted += chunk_deleted.len();
+        removal.bytes += chunk_deleted.iter().map(|file| file.size).sum::<u64>();
+        // Not `Missing`: the files are not downloaded, which is no problem.
+        let removed: Vec<BlobId> = chunk_deleted.iter().map(|file| file.blob).collect();
+        library
+            .files
+            .remove_many(&removed)
+            .await
+            .map_err(|error| AppError::Storage(format!("storage error: {error}")))?;
+        // The rows, and the counts of the tags and the library.
+        state.files_changed();
+        // The player may hold the path of an upcoming item prepared before:
+        // forgetting the tracks rebuilds its window without them, as for a
+        // file found missing. Per round, so that a later failing round does
+        // not leave these deleted files in the player.
+        for file in &chunk_deleted {
+            for track in &tracks_of[&file.blob] {
+                if let Ok(track) = tape_core::ops::TrackId::try_from(track) {
+                    state
+                        .playback
+                        .command(tape_player::Command::Forget(track))
+                        .await;
+                }
             }
         }
     }
-    // The rows, and the counts of the tags and the library.
-    state.files_changed();
     Ok(removal)
 }
 
@@ -555,6 +560,8 @@ async fn sweep(
     };
 
     let mut cleanup = Cleanup::default();
+    let specs = paths.artwork_thumbnail_specs();
+    let mut doomed = Vec::new();
     for file in candidates {
         let blob = file.blob;
         if used.contains(&blob) {
@@ -568,37 +575,56 @@ async fn sweep(
             cleanup.outside += 1;
             continue;
         }
-        match tokio::fs::remove_file(&file.path).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
+        let thumbnails: Vec<_> = (specs.iter())
+            .map(|spec| paths.artwork_thumbnail_path(&blob, *spec))
+            .collect();
+        doomed.push((file, thumbnails));
+    }
+
+    // All the files in one blocking task, not one per file (Tokio's advice
+    // for many small file operations).
+    let deleted = tokio::task::spawn_blocking(move || {
+        let mut deleted = Vec::new();
+        let mut failed = 0;
+        for (file, thumbnails) in doomed {
+            if let Err(error) = std::fs::remove_file(&file.path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
                 log::warn!("cleanup: cannot delete {}: {error}", file.path.display());
-                cleanup.failed += 1;
+                failed += 1;
                 continue;
             }
-        }
-        for spec in paths.artwork_thumbnail_specs() {
-            let thumbnail = paths.artwork_thumbnail_path(&blob, spec);
-            let partial = crate::store::library::partial_thumbnail_path(&thumbnail);
-            for path in [thumbnail, partial] {
-                if let Err(error) = tokio::fs::remove_file(&path).await
-                    && error.kind() != std::io::ErrorKind::NotFound
-                {
-                    log::warn!("cleanup: cannot delete {}: {error}", path.display());
+            for thumbnail in thumbnails {
+                let partial = crate::store::library::partial_thumbnail_path(&thumbnail);
+                for path in [thumbnail, partial] {
+                    if let Err(error) = std::fs::remove_file(&path)
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        log::warn!("cleanup: cannot delete {}: {error}", path.display());
+                    }
                 }
             }
+            deleted.push(file);
         }
-        crate::store::library::invalidate_thumbnail(blob);
-        match files.remove(file.blob).await {
-            Ok(()) => {
-                cleanup.deleted += 1;
-                cleanup.bytes += file.size;
-            }
-            Err(error) => {
-                log::warn!("cleanup: cannot forget {blob:?}: {error}");
-                cleanup.failed += 1;
-            }
+        (deleted, failed)
+    });
+    let deleted = match deleted.await {
+        Ok((deleted, failed)) => {
+            cleanup.failed = failed;
+            deleted
         }
+        Err(error) => return refuse(format!("cannot delete the files: {error}")),
+    };
+    for file in &deleted {
+        crate::store::library::invalidate_thumbnail(file.blob);
+    }
+    cleanup.deleted = deleted.len();
+    cleanup.bytes = deleted.iter().map(|file| file.size).sum();
+    // The files are gone either way. Rows left behind point at nothing: the
+    // next sweep finds them absent and removes them then.
+    let blobs: Vec<BlobId> = deleted.iter().map(|file| file.blob).collect();
+    if let Err(error) = files.remove_many(&blobs).await {
+        log::warn!("cleanup: deleted the files but cannot forget their rows: {error}");
     }
     cleanup
 }

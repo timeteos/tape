@@ -15,7 +15,7 @@ use crate::query_sql::{self, FILES_COLUMNS, WITH_DOWNLOADING};
 use crate::types::{
     CollectionFiles, CollectionKind, FileRole, NeededFile, RemovalCounts, StoredCollection,
 };
-use crate::util::invalid_id;
+use crate::util::{invalid_id, option_blob};
 
 const DL_FROM: &str = "FROM downloading CROSS JOIN tracks ON tracks.blob_id = downloading.blob_id";
 const PENDING_FROM: &str =
@@ -53,6 +53,25 @@ impl Catalog {
             Some(row) => files_from(&row, 0),
             None => Ok(CollectionFiles::default()),
         }
+    }
+
+    /// Each track matching `filter`, with its audio file, in no order.
+    pub async fn track_audio(
+        &self,
+        filter: &TrackFilter,
+    ) -> Result<Vec<(TrackId, Option<BlobId>)>, CatalogError> {
+        let query =
+            query_sql::tracks_where("SELECT tracks.id, tracks.blob_id FROM tracks", filter, &[])?;
+        let mut rows = self
+            .inner
+            .readers
+            .query(&query.sql, params_from_iter(query.params))
+            .await?;
+        let mut tracks = Vec::new();
+        while let Some(row) = rows.next().await? {
+            tracks.push((TrackId(row.get(0)?), option_blob(row.get(1)?)?));
+        }
+        Ok(tracks)
     }
 
     /// The audio files of each of these albums that has tracks.
@@ -239,7 +258,7 @@ impl Catalog {
 
     /// The names of the other members that reported having at least one of
     /// the files `to_download` counts: where a download can come from. A
-    /// report, not a promise (ADR 0001, `AcquiredFile`).
+    /// report, not a promise (ADR 0001, `AcquiredFiles`).
     pub async fn download_sources(
         &self,
         filter: &TrackFilter,

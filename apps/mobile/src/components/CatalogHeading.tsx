@@ -5,6 +5,7 @@ import { CollectionSummary } from "./Downloads";
 import { GUTTER } from "./ScreenHeader";
 import SharedIcon from "./SharedIcon";
 import { artworkUri } from "@/src/tape/artwork";
+import { tagScope } from "@/src/tape/client";
 import type { TagDto } from "@/src/tape/types";
 import { makeStyles, useColors } from "./theme";
 
@@ -58,7 +59,7 @@ export default function CatalogHeading({
         {tag ? (
           <View pointerEvents="box-none" style={styles.download}>
             {/* Told, not acted on: the tag's menu (the "…") downloads. */}
-            <CollectionSummary files={tag.files} />
+            <CollectionSummary files={tag.files} scope={tagScope(tag.id)} />
             {tag.autoDownload ? (
               <View style={[styles.kept, styles.inert]}>
                 <SharedIcon name="download" size={12} color={colors.accent} />

@@ -245,7 +245,7 @@ export default function CatalogPage({
                 </View>
                 {/* An album's files are told; its menu (the "…") downloads them. */}
                 {files == null || picking ? null : route.kind === "album" ? (
-                  <CollectionSummary files={files} />
+                  <CollectionSummary files={files} scope={scope} />
                 ) : (
                   <CollectionButton scope={scope} name={title} files={files} />
                 )}

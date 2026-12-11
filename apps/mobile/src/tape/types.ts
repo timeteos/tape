@@ -358,6 +358,8 @@ export type DownloadsDto = {
   paused: string | null;
   /** About the last request or removal. */
   message: string | null;
+  /** The scope whose files are being deleted from this phone, as `Scope` names it. */
+  removing: { kind: string; id: string } | null;
   /** "Cancel all" left automatic downloads on: they queue their tracks again after the next sync. */
   warning: string | null;
   /** Bytes still wanted after automatic downloads reached the free-space margin. */

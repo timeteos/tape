@@ -298,7 +298,7 @@ starts using a file through sync without importing or downloading it.
 
 The catalog says which blobs a track, an album or a tag needs
 (`Catalog::files`). It also holds what devices reported having
-(`AcquiredFile` and `ReleasedFile`, [0001](0001-operation-log-and-replication.md),
+(`AcquiredFiles` and `ReleasedFiles`, [0001](0001-operation-log-and-replication.md),
 section 4): reports, never read to play or send a file.
 
 **The "on this device" filter.** `CatalogRequest.local_only` lists tracks
@@ -365,7 +365,7 @@ In `tape-transfer`, the same on every platform, around the `Downloader`:
    storage keeps those neither `present` nor already `downloading` (one
    job per blob on the device, whoever asked). Those already `present` are
    reported ([0001](0001-operation-log-and-replication.md),
-   `AcquiredFile`). The app refuses the request, with nothing queued, when
+   `AcquiredFiles`). The app refuses the request, with nothing queued, when
    the audio bytes neither here nor coming exceed the free space of the
    folder files go to (section 4, "Commands and plans"). A file asked for
    again leaves this session's failures.
@@ -380,7 +380,7 @@ In `tape-transfer`, the same on every platform, around the `Downloader`:
 4. **Finished**: the file's size and BLAKE3 hash are checked; it becomes
    `present` (thumbnails for a cover). A file that does not match is
    deleted and counts as failed. The open session is told, to report it
-   ([0001](0001-operation-log-and-replication.md), `AcquiredFile`).
+   ([0001](0001-operation-log-and-replication.md), `AcquiredFiles`).
 5. **Failed**: the file and its row go (`abandon`) whatever the failure;
    what comes next depends on whose side failed (section 2):
 
@@ -570,7 +570,7 @@ generation changed, it calls `data_changed` (what `CatalogCommand::RefreshLibrar
 does), which runs the visible queries again: the page of rows, the visible collections' counts, the tags'
 and the library's, and the listing's totals (from `availability` in SQL,
 not from the device storage file by file). A file's report
-([0001](0001-operation-log-and-replication.md), `AcquiredFile`) is written
+([0001](0001-operation-log-and-replication.md), `AcquiredFiles`) is written
 after it is `present`, and the reports' own refresh shows it local. The cost
 is that of the screen, not of the queue.
 
@@ -784,12 +784,14 @@ mechanism compatible with platform background downloaders. None is implemented.
      libraries; one that cannot be read refuses it all, except one made by
      another version of the app: not checked, and a warning names it,
      [0003](0003-device-storage.md)).
-  3. It writes `ReleasedFile` ([0001](0001-operation-log-and-replication.md))
-     in batches of 500, before deleting (a crash between leaves a file
+  3. It goes round by round of `MAX_FILES_PER_OPERATION` files, each round
+     written, deleted and shown before the next. A round writes one
+     `ReleasedFiles` ([0001](0001-operation-log-and-replication.md))
+     before deleting (a crash between leaves a file
      reported absent while it is there, reported again at the next
-     opening; a failed batch is reported again); deletes the files off the
+     opening; a failed write is reported again); deletes the files off the
      async runtime; removes their rows in one transaction (the files are
-     not downloaded, which is not `missing`); and makes the player forget
+     not downloaded, which is not `missing`); and finally makes the player forget
      their tracks, so that a window prepared before does not play them.
      Covers stay.
   4. A file that cannot be deleted keeps its row, is reported again and

@@ -193,9 +193,15 @@ impl Operation {
             | OperationKind::DeleteTrack { .. }
             | OperationKind::RecordPlay { .. }
             | OperationKind::DeleteTag { .. }
-            | OperationKind::RemoveTagFromTrack { .. }
-            | OperationKind::AcquiredFile { .. }
-            | OperationKind::ReleasedFile { .. } => {}
+            | OperationKind::RemoveTagFromTrack { .. } => {}
+            OperationKind::AcquiredFiles { blobs } | OperationKind::ReleasedFiles { blobs } => {
+                if blobs.is_empty() || blobs.len() > MAX_FILES_PER_OPERATION {
+                    return Err(InvalidOperation::BadFileCount(blobs.len()));
+                }
+                if !blobs.is_sorted_by(|a, b| a < b) {
+                    return Err(InvalidOperation::FilesNotCanonical);
+                }
+            }
         }
         Ok(())
     }
@@ -257,9 +263,15 @@ pub const MAX_TAG_NAME_CHARS: usize = 64;
 pub const MAX_DEVICES: usize = 1_024;
 
 /// Maximum wire-encoded byte size of any single valid operation, including
-/// its 21-byte header. Guaranteed by the per-field caps above and verified
-/// by unit tests in `wire`.
+/// its 21-byte header. Guaranteed by the per-field caps above and checked at
+/// compile time by `wire::max_payload_bytes`.
 pub const MAX_OP_BYTES: usize = 30 * 1024;
+
+/// Most audio files one `AcquiredFiles` or `ReleasedFiles` operation lists.
+/// 900 ids of 32 bytes plus the header fit under [`MAX_OP_BYTES`] with room,
+/// and stay under SQLite's classic 999 bound-parameter limit, so the
+/// projection can bind one placeholder per blob.
+pub const MAX_FILES_PER_OPERATION: usize = 900;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperationKind {
@@ -363,13 +375,14 @@ pub enum OperationKind {
     InitializeDiscoverySecret {
         secret: DiscoverySecret,
     },
-    /// The author reports having the audio file `blob`.
-    AcquiredFile {
-        blob: BlobId,
+    /// The author reports having these audio files. The list is canonical:
+    /// not empty, strictly increasing, at most [`MAX_FILES_PER_OPERATION`].
+    AcquiredFiles {
+        blobs: Vec<BlobId>,
     },
-    /// The author no longer has the audio file `blob`.
-    ReleasedFile {
-        blob: BlobId,
+    /// The author no longer has these audio files (same list rules).
+    ReleasedFiles {
+        blobs: Vec<BlobId>,
     },
 }
 
@@ -528,6 +541,10 @@ pub enum InvalidOperation {
     /// A tag name longer than [`MAX_TAG_NAME_CHARS`], with its length.
     TagNameTooLong(usize),
     TooManyDevices(usize),
+    /// A file list that is empty or longer than [`MAX_FILES_PER_OPERATION`].
+    BadFileCount(usize),
+    /// A file list that is not strictly increasing (unsorted or duplicated).
+    FilesNotCanonical,
 }
 
 impl fmt::Display for InvalidOperation {
@@ -567,6 +584,13 @@ impl fmt::Display for InvalidOperation {
                 "tag name of {len} characters exceeds {MAX_TAG_NAME_CHARS}"
             ),
             Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {MAX_DEVICES}"),
+            Self::BadFileCount(len) => write!(
+                f,
+                "list of {len} files is empty or exceeds {MAX_FILES_PER_OPERATION}"
+            ),
+            Self::FilesNotCanonical => {
+                f.write_str("file list is not sorted or contains a duplicate")
+            }
         }
     }
 }

@@ -757,6 +757,8 @@ pub struct DownloadsViewModel {
     pub paused: Option<String>,
     /// About the last request ("Nothing to download"), or the last removal.
     pub message: Option<String>,
+    /// The scope whose files are being deleted (`DeleteFiles`), until it ends.
+    pub removing: Option<crate::DownloadScope>,
     /// "Cancel all" left automatic downloads on: they queue their tracks
     /// again after the next sync. Cleared by a download asked for, or new
     /// automatic choices.

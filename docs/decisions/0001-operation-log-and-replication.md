@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/14`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/15`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -95,7 +95,7 @@ These rules follow, and must hold in the code:
   by blob id (the hash of the file); where a file is on a device, and in what
   state, is the business of its storage ([0003](0003-device-storage.md)). What a
   library does record is which device reported having which audio file
-  (`AcquiredFile`, section 4). That is a report: to play a file or to send it to
+  (`AcquiredFiles`, section 4). That is a report: to play a file or to send it to
   a peer, the app always asks the storage.
 - **Only these columns may differ between devices:** local preferences
   (`tags.last_used`), bookkeeping timestamps (`created_at_ms`),
@@ -147,9 +147,11 @@ Operation {
   e.g. `laptop/42`. Devices number their own operations, so ids never collide
   even when devices are offline, where a single incremental integer would (both
   would create track 57).
-- **Size:** every field is fixed-size except text, lyric cue streams, positions
-  and `Observed` clocks, each bounded so that any valid operation encodes in at
-  most `MAX_OP_BYTES` (30 KiB). Operations are encoded in binary, not
+- **Size:** every field is fixed-size except text, lyric cue streams, positions,
+  `Observed` clocks and file lists (at most `MAX_FILES_PER_OPERATION`, 900
+  blobs), each bounded so that any valid operation encodes in at most
+  `MAX_OP_BYTES` (30 KiB). The bound is checked at compile time: a cap raised
+  too far fails the build. Operations are encoded in binary, not
   JSON (section 5, "Encoding"); pages of operations are not compressed.
 
 #### What an operation's author had seen (its basis)
@@ -369,7 +371,7 @@ timestamp unit and the original cue order and text.
   when present. Every editable field (including `cover_v`) starts with this
   operation's version, so any later edit or clear wins over it.
 - `availability` is computed from `remote_storage` at that moment: this device's
-  `AcquiredFile` for the blob may have arrived first (`AcquiredFile`).
+  `AcquiredFiles` listing the blob may have arrived first (`AcquiredFiles`).
 - The same file imported twice (on two devices offline, or after deleting its
   track) gives two different tracks pointing to the same blob, which a device
   stores once ([0003](0003-device-storage.md)); the user deletes the duplicate.
@@ -792,11 +794,15 @@ a committed local membership therefore also has its credential after restart.
   reconnect members after both restart on new ports, without any surviving
   remembered address.
 
-#### `AcquiredFile`: a device reports having a track's audio file
+#### `AcquiredFiles`: a device reports having audio files
 
-Fields: the blob id. The device is the operation's author: a device only ever
-reports for itself, so two devices never write about the same row and there is
-nothing to merge. Covers are not reported.
+Fields: a list of blob ids, not empty, sorted, without duplicates, of at most
+`MAX_FILES_PER_OPERATION` (900). A longer report is several operations, written
+together. The cap keeps the operation under `MAX_OP_BYTES` and lets the projection
+bind one placeholder per blob (SQLite's classic limit is 999 bound parameters).
+The device is the operation's author: a device only ever reports for itself, so
+two devices never write about the same row and there is nothing to merge. Covers
+are not reported.
 
 A device writes it only for a file that its storage says is `present` and that
 this library uses, so that a library never learns about the files of another one:
@@ -823,11 +829,11 @@ import: the next time the library opens catches up.
 
 Applying it:
 
-- Inserts the row `(blob, author)` in `remote_storage`, if it is not there. Whether
-  a track uses the blob does not matter, and `DeleteTrack` does not touch these
-  rows: the result must not depend on arrival order.
+- Inserts the rows `(blob, author)` in `remote_storage`, those that are not there,
+  in one statement. Whether a track uses a blob does not matter, and `DeleteTrack`
+  does not touch these rows: the result must not depend on arrival order.
 - If the author is this copy's own device, sets `availability` to `local` on every
-  track with this blob.
+  track with one of these blobs, in one statement.
 
 It is a report, not a fact about the disk. A file that went `missing`
 ([0005](0005-downloads.md), section 3) stays reported and stays `local`: the track
@@ -837,9 +843,10 @@ open, or the file is gone). So the UI says "reported on this device", only membe
 are shown (rows of a `removed` device are ignored when reading), and only the
 ticket says whether a download can happen ([0005](0005-downloads.md), section 5).
 
-#### `ReleasedFile`: a device no longer has a file
+#### `ReleasedFiles`: a device no longer has audio files
 
-Fields: the blob id. The device is the operation's author.
+Fields: a list of blob ids, with the rules of `AcquiredFiles`. The device is the
+operation's author.
 
 Written only when the app deletes the file itself, before deleting it: a crash in
 between leaves the file `present` and unreported, and the next opening reports it
@@ -850,9 +857,9 @@ from the device (`DeleteFiles`: a track's, an album's, …, the library's;
 [0005](0005-downloads.md), Consequences), which writes it after its checks and
 before deleting. If a deletion then fails, the file is reported again.
 
-- Deletes the row `(blob, author)` from `remote_storage`.
+- Deletes the rows `(blob, author)` from `remote_storage`, in one statement.
 - If the author is this copy's own device, sets `availability` to `remote` on every
-  track with this blob.
+  track with one of these blobs, in one statement.
 
 #### `Observed`: what a device knew when it resumed writing
 
@@ -1085,7 +1092,7 @@ failure: the whole request is answered with `BadRequest`.
 
 #### Messages
 
-Protocol identifier: **`tape.replication/14`**. The version changes with any
+Protocol identifier: **`tape.replication/15`**. The version changes with any
 incompatible change to the messages; a device that does not serve this
 identifier answers `NoHandler` (section 7).
 
@@ -1158,8 +1165,8 @@ the kind's fields:
 | `DescribeDevice` | 12 | `device: u64`, `name: text`, `platform: u8` |
 | `RemoveDevice` | 13 | `device: u64` |
 | `InitializeDiscoverySecret` | 14 | `secret`: 32 bytes |
-| `AcquiredFile` | 15 | `blob` |
-| `ReleasedFile` | 16 | `blob` |
+| `AcquiredFiles` | 15 | `count: u16`, `blobs` (1 to 900, strictly increasing byte order) |
+| `ReleasedFiles` | 16 | `count: u16`, `blobs` (same rules) |
 | `MoveTrackInTag` | 17 | `track: op_id`, `tag: op_id`, `position` |
 | `SetTagField` | 18 | `tag: op_id`, `field: u8`, then the value: `text` for field 0, `blob` and `size: u64` for 1 |
 | `ClearTagDescription` | 19 | `tag: op_id` |
@@ -1380,7 +1387,7 @@ are refused all the same, since trust is checked on each one.
 - Renaming the library.
 - Switching the open library. The switch will wait for the writes to the log in
   progress. A file that finishes afterwards is reported when its library next
-  opens (`AcquiredFile`).
+  opens (`AcquiredFiles`).
 - A command to sync now (the user waits up to 30 seconds for a member that
   was not reachable), and the date of the last sync with each member kept
   across restarts (it is in memory only).
@@ -1399,9 +1406,11 @@ are refused all the same, since trust is checked on each one.
   not received its operations yet could receive an operation depending on
   them (renaming a tag it created) before them.
 - **File reports stay in the log for good.** 50,000 tracks held by 3 devices are
-  150,000 `AcquiredFile`, about 8 MB, which a device joining the library receives,
-  and each deletion followed by a new download adds two operations (estimated from
-  the encoding, not measured).
+  150,000 reports. In full lists that is about 167 operations of at most 28.8 KB,
+  about 4.8 MB (32 bytes per report); reported one file at a time (a download
+  finishing) a report costs 55 bytes, about 8 MB. A device joining the library
+  receives them, and each deletion followed by a new download adds a report and
+  a release (estimated from the encoding, not measured).
 - **A backup restored on the same machine keeps its device id.** If the
   device wrote and synced operations after the backup, and writes again
   before syncing, its new operations reuse sequence numbers its peers
@@ -1437,8 +1446,8 @@ are refused all the same, since trust is checked on each one.
   `LanNetwork` is described in [0004](0004-network-and-pairing.md).
 - `crates/app/src/devices/sync.rs` and `devices/replication.rs`: the adapter `CatalogLog`
   (section 6), who to sync with and when (section 5).
-- `crates/app/src/files/reports.rs`: the one place that writes `AcquiredFile`.
-  `ReleasedFile` is written by `files::cleanup::delete_files`
+- `crates/app/src/files/reports.rs`: the one place that writes `AcquiredFiles`.
+  `ReleasedFiles` is written by `files::cleanup::delete_files`
   (`FileCommand::DeleteFiles`, section 4).
 - `crates/app/src/playback/mod.rs`: the one place that writes
   `RecordPlayIntent`; the source is taken in `PlaybackRequest::capture`.

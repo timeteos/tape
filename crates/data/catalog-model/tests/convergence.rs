@@ -88,8 +88,8 @@ fn every_device_converges_on_random_histories() {
         "DescribeDevice",
         "RemoveDevice",
         "InitializeDiscoverySecret",
-        "AcquiredFile",
-        "ReleasedFile",
+        "AcquiredFiles",
+        "ReleasedFiles",
         "Loudness",
     ] {
         assert!(

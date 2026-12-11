@@ -3809,7 +3809,7 @@ fn dropping_the_app_flushes_before_shutting_down_its_runtime() {
     assert_eq!(track.listen_count, 1);
 }
 
-// ADR 0001, section 4, `AcquiredFile`: the device reports the audio files it
+// ADR 0001, section 4, `AcquiredFiles`: the device reports the audio files it
 // has.
 
 fn open_library(app: &TapeApp) -> crate::Library {
@@ -5144,7 +5144,7 @@ fn the_cleanup_deletes_thumbnails_and_leaves_downloads_alone() {
     assert!(partial.exists() && has_row(&app, 4));
 }
 
-// Deleting the file of a track (ADR 0001, `ReleasedFile`).
+// Deleting the file of a track (ADR 0001, `ReleasedFiles`).
 
 /// A track on `blob` whose file is here and reported, with a cover file if
 /// `cover` is a blob. Returns the audio file's path.

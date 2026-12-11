@@ -13,10 +13,10 @@
 use std::collections::HashSet;
 
 use tape_core::ops::{
-    BlobId, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, PlaySource, TagId, TagValue,
-    TrackField, TrackId, TrackValue, Version, wire,
+    BlobId, Clock, DeviceId, MAX_FILES_PER_OPERATION, NewTrack, OpId, Operation, OperationKind,
+    PlaySource, TagId, TagValue, TrackField, TrackId, TrackValue, Version, wire,
 };
-use turso::{Connection, Value, params};
+use turso::{Connection, Value, params, params_from_iter};
 
 use crate::grouping;
 use crate::log::{device_from_sql, device_to_sql};
@@ -245,27 +245,44 @@ pub(crate) async fn apply(
                 .await?;
             Ok(())
         }
-        OperationKind::AcquiredFile { blob } => {
+        // One statement per table, whatever the list length: a statement per
+        // blob made the writes of thousands of files slow on a phone. The SQL
+        // text depends on the list length rounded up to a few shapes (see
+        // `shape_len`), so the compiled statements are cached.
+        OperationKind::AcquiredFiles { blobs } => {
+            let device = device_to_sql(operation.author());
+            // `?1` is the device, `?2..` the blobs.
+            let rows = (2..shape_len(blobs.len()) + 2)
+                .map(|index| format!("(?{index}, ?1)"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut values = vec![Value::Integer(device)];
+            values.extend(padded_blob_keys(blobs));
             connection
-                .prepare_cached(
-                    "INSERT OR IGNORE INTO remote_storage (blob_id, device) VALUES (?1, ?2)",
-                )
+                .prepare_cached(&format!(
+                    "INSERT OR IGNORE INTO remote_storage (blob_id, device) VALUES {rows}"
+                ))
                 .await?
-                .execute(params![blob_key(*blob), device_to_sql(operation.author())])
+                .execute(params_from_iter(values))
                 .await?;
             if operation.author() == local {
-                set_availability(connection, *blob, "local").await?;
+                set_availability(connection, blobs, "local").await?;
             }
             Ok(())
         }
-        OperationKind::ReleasedFile { blob } => {
+        OperationKind::ReleasedFiles { blobs } => {
+            let mut values = vec![Value::Integer(device_to_sql(operation.author()))];
+            values.extend(padded_blob_keys(blobs));
             connection
-                .prepare_cached("DELETE FROM remote_storage WHERE blob_id = ?1 AND device = ?2")
+                .prepare_cached(&format!(
+                    "DELETE FROM remote_storage WHERE device = ? AND blob_id IN ({})",
+                    placeholders(shape_len(blobs.len()))
+                ))
                 .await?
-                .execute(params![blob_key(*blob), device_to_sql(operation.author())])
+                .execute(params_from_iter(values))
                 .await?;
             if operation.author() == local {
-                set_availability(connection, *blob, "remote").await?;
+                set_availability(connection, blobs, "remote").await?;
             }
             Ok(())
         }
@@ -384,16 +401,54 @@ async fn read_all(connection: &Connection, sql: &str) -> Result<Vec<turso::Row>,
     Ok(result)
 }
 
-/// `availability` is `local` or `remote`.
+/// `count` anonymous placeholders, for an `IN (...)` list.
+fn placeholders(count: usize) -> String {
+    vec!["?"; count].join(", ")
+}
+
+/// How many placeholders a statement over `count` blobs has: `count` rounded
+/// up to the next power of two, up to 512, else `MAX_FILES_PER_OPERATION`.
+/// Statements are cached by their SQL text, so a bounded set of lengths (11)
+/// means each is compiled once instead of once per operation.
+fn shape_len(count: usize) -> usize {
+    debug_assert!((1..=MAX_FILES_PER_OPERATION).contains(&count));
+    if count <= 512 {
+        count.next_power_of_two()
+    } else {
+        MAX_FILES_PER_OPERATION
+    }
+}
+
+/// The keys of `blobs`, the last one repeated up to `shape_len`. A repeated
+/// blob changes nothing: `IN (...)` ignores duplicates, and a duplicate row of
+/// the `INSERT OR IGNORE` is ignored.
+fn padded_blob_keys(blobs: &[BlobId]) -> impl Iterator<Item = Value> + '_ {
+    let last = blobs.last().copied();
+    blobs
+        .iter()
+        .copied()
+        .chain(last.into_iter().cycle())
+        .take(shape_len(blobs.len()))
+        .map(|blob| Value::Text(blob_key(blob)))
+}
+
+/// Mark the tracks of `blobs` (at most `MAX_FILES_PER_OPERATION`, so one
+/// placeholder each stays under SQLite's bound-parameter limit) with
+/// `availability`, `local` or `remote`, in one statement.
 async fn set_availability(
     connection: &Connection,
-    blob: BlobId,
+    blobs: &[BlobId],
     availability: &str,
 ) -> Result<(), CatalogError> {
+    let mut values = vec![Value::Text(availability.to_owned())];
+    values.extend(padded_blob_keys(blobs));
     connection
-        .prepare_cached("UPDATE tracks SET availability = ?1 WHERE blob_id = ?2")
+        .prepare_cached(&format!(
+            "UPDATE tracks SET availability = ? WHERE blob_id IN ({})",
+            placeholders(shape_len(blobs.len()))
+        ))
         .await?
-        .execute(params![availability, blob_key(blob)])
+        .execute(params_from_iter(values))
         .await?;
     Ok(())
 }

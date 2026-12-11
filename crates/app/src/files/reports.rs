@@ -1,5 +1,5 @@
 //! Telling the other devices which audio files this one has (ADR 0001,
-//! section 4, `AcquiredFile`).
+//! section 4, `AcquiredFiles`).
 //!
 //! - [`report_present`]: the one place that writes the reports. Only files
 //!   the open library uses, that the device storage says are `present`, and
@@ -12,6 +12,7 @@
 //! Reporting never fails what triggered it: errors are logged.
 
 use tape_core::BlobId;
+use tape_core::ops::MAX_FILES_PER_OPERATION;
 use tape_storage::Status;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -20,8 +21,8 @@ use crate::Library;
 use crate::files::downloads::RowChange;
 use crate::state::app::AppState;
 
-/// Reports written in one operation batch, at most.
-const REPORT_BATCH: usize = 500;
+/// Reports written in one batch, at most: one `AcquiredFiles` operation.
+const REPORT_BATCH: usize = MAX_FILES_PER_OPERATION;
 
 /// Report the `blobs` the device has and the library has not been told of.
 /// Returns how many were written.

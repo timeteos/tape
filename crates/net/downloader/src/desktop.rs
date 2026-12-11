@@ -20,7 +20,7 @@ use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use tape_core::ops::BlobId;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, watch};
@@ -338,15 +338,21 @@ fn server_name(host: &str) -> Result<ServerName<'static>, String> {
     }
 }
 
-async fn create(path: &Path) -> Result<tokio::fs::File, Failure> {
+/// Each write of a `tokio::fs::File` is a trip to a blocking thread: the
+/// network's small frames are gathered into writes of this size (Tokio's
+/// advice for file IO).
+const WRITE_BUFFER: usize = 1024 * 1024;
+
+async fn create(path: &Path) -> Result<BufWriter<tokio::fs::File>, Failure> {
     if let Some(folder) = path.parent() {
         tokio::fs::create_dir_all(folder)
             .await
             .map_err(|error| local(folder, error))?;
     }
-    tokio::fs::File::create(path)
+    let file = tokio::fs::File::create(path)
         .await
-        .map_err(|error| local(path, error))
+        .map_err(|error| local(path, error))?;
+    Ok(BufWriter::with_capacity(WRITE_BUFFER, file))
 }
 
 /// A failure to make or write `path`: this device's side, a full disk

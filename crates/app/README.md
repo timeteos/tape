@@ -443,7 +443,7 @@ copies and playlists and names the tracks whose file is not on this device
 ## Reporting files
 
 `src/files/reports.rs`, see [ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md),
-`AcquiredFile`: the one place that writes the reports of the audio files
+`AcquiredFiles`: the one place that writes the reports of the audio files
 this device has. `report_present` writes those the library uses, the device
 storage has as `present`, and are not reported yet. It is called after an
 import, when a download finishes (`start_file_reports` listens to the

@@ -735,7 +735,7 @@ fn blob(n: u8) -> BlobId {
 
 #[test]
 fn acquiring_then_releasing_a_file_adds_then_removes_the_device() {
-    // ADR 0001, AcquiredFile and ReleasedFile.
+    // ADR 0001, AcquiredFiles and ReleasedFiles.
     let mut laptop = Replica::new(LAPTOP);
     let track = register_track(&mut laptop, 1_000, "Song", SONG);
     assert_eq!(laptop.library().is_local(track, LAPTOP), Some(false));
@@ -743,7 +743,9 @@ fn acquiring_then_releasing_a_file_adds_then_removes_the_device() {
     write(
         &mut laptop,
         1_001,
-        OperationKind::AcquiredFile { blob: blob(SONG) },
+        OperationKind::AcquiredFiles {
+            blobs: vec![blob(SONG)],
+        },
     );
     assert_eq!(laptop.library().holders(blob(SONG)), [LAPTOP].into());
     assert_eq!(laptop.library().is_local(track, LAPTOP), Some(true));
@@ -752,7 +754,9 @@ fn acquiring_then_releasing_a_file_adds_then_removes_the_device() {
     write(
         &mut laptop,
         1_002,
-        OperationKind::ReleasedFile { blob: blob(SONG) },
+        OperationKind::ReleasedFiles {
+            blobs: vec![blob(SONG)],
+        },
     );
     assert!(laptop.library().holders(blob(SONG)).is_empty());
     assert_eq!(laptop.library().is_local(track, LAPTOP), Some(false));
@@ -765,12 +769,16 @@ fn each_device_keeps_its_own_row_and_a_release_removes_only_the_authors() {
     write(
         &mut laptop,
         1_000,
-        OperationKind::AcquiredFile { blob: blob(SONG) },
+        OperationKind::AcquiredFiles {
+            blobs: vec![blob(SONG)],
+        },
     );
     write(
         &mut phone,
         1_001,
-        OperationKind::AcquiredFile { blob: blob(SONG) },
+        OperationKind::AcquiredFiles {
+            blobs: vec![blob(SONG)],
+        },
     );
     sync_both(&mut phone, &mut laptop);
     assert_eq!(laptop.library().holders(blob(SONG)), [LAPTOP, PHONE].into());
@@ -782,7 +790,9 @@ fn each_device_keeps_its_own_row_and_a_release_removes_only_the_authors() {
     write(
         &mut phone,
         2_000,
-        OperationKind::ReleasedFile { blob: blob(SONG) },
+        OperationKind::ReleasedFiles {
+            blobs: vec![blob(SONG)],
+        },
     );
     sync_both(&mut phone, &mut laptop);
     assert_eq!(laptop.library().holders(blob(SONG)), [LAPTOP].into());
@@ -796,7 +806,9 @@ fn deleting_a_track_leaves_the_reported_files() {
     write(
         &mut laptop,
         1_001,
-        OperationKind::AcquiredFile { blob: blob(SONG) },
+        OperationKind::AcquiredFiles {
+            blobs: vec![blob(SONG)],
+        },
     );
     write(&mut laptop, 1_002, OperationKind::DeleteTrack { track });
     assert_eq!(laptop.library().holders(blob(SONG)), [LAPTOP].into());
@@ -809,7 +821,9 @@ fn a_release_without_a_report_changes_nothing() {
     write(
         &mut laptop,
         1_000,
-        OperationKind::ReleasedFile { blob: blob(SONG) },
+        OperationKind::ReleasedFiles {
+            blobs: vec![blob(SONG)],
+        },
     );
     assert!(laptop.library().remote_storage().is_empty());
 }
@@ -823,7 +837,9 @@ fn the_rows_of_a_removed_device_stay() {
     write(
         &mut phone,
         2_000,
-        OperationKind::AcquiredFile { blob: blob(SONG) },
+        OperationKind::AcquiredFiles {
+            blobs: vec![blob(SONG)],
+        },
     );
     write(
         &mut laptop,

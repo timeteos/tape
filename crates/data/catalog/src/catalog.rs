@@ -684,15 +684,10 @@ impl Catalog {
         self.write(kinds).await.map(drop)
     }
 
-    /// This device reports having the audio files `blobs`, in one write.
+    /// This device reports having the audio files `blobs`: one operation per
+    /// [`ops::MAX_FILES_PER_OPERATION`], in one write.
     pub async fn acquired_files(&self, blobs: Vec<BlobId>) -> Result<(), CatalogError> {
-        if blobs.is_empty() {
-            return Ok(());
-        }
-        let mut kinds = Vec::with_capacity(blobs.len());
-        for blob in blobs {
-            kinds.push(OperationKind::AcquiredFile { blob });
-        }
+        let kinds = file_lists(blobs, |blobs| OperationKind::AcquiredFiles { blobs });
         self.write(kinds).await.map(drop)
     }
 
@@ -701,15 +696,10 @@ impl Catalog {
         self.released_files(vec![*blob]).await
     }
 
-    /// This device no longer has the audio files `blobs`, in one write.
+    /// This device no longer has the audio files `blobs`: one operation per
+    /// [`ops::MAX_FILES_PER_OPERATION`], in one write.
     pub async fn released_files(&self, blobs: Vec<BlobId>) -> Result<(), CatalogError> {
-        if blobs.is_empty() {
-            return Ok(());
-        }
-        let mut kinds = Vec::with_capacity(blobs.len());
-        for blob in blobs {
-            kinds.push(OperationKind::ReleasedFile { blob });
-        }
+        let kinds = file_lists(blobs, |blobs| OperationKind::ReleasedFiles { blobs });
         self.write(kinds).await.map(drop)
     }
 
@@ -2825,8 +2815,8 @@ async fn check_live_targets(
         | OperationKind::DescribeDevice { .. }
         | OperationKind::RemoveDevice { .. }
         | OperationKind::InitializeDiscoverySecret { .. }
-        | OperationKind::AcquiredFile { .. }
-        | OperationKind::ReleasedFile { .. } => (None, None),
+        | OperationKind::AcquiredFiles { .. }
+        | OperationKind::ReleasedFiles { .. } => (None, None),
     };
     if let Some(track) = track {
         let key = projection::track_key(track);
@@ -2847,6 +2837,20 @@ async fn check_live_targets(
         }
     }
     Ok(())
+}
+
+/// `blobs` as file-list operations made by `kind`: canonical lists (sorted,
+/// without duplicates) of at most [`ops::MAX_FILES_PER_OPERATION`]. None for
+/// no blobs.
+fn file_lists(
+    mut blobs: Vec<BlobId>,
+    kind: impl Fn(Vec<BlobId>) -> OperationKind,
+) -> Vec<OperationKind> {
+    blobs.sort();
+    blobs.dedup();
+    (blobs.chunks(ops::MAX_FILES_PER_OPERATION))
+        .map(|chunk| kind(chunk.to_vec()))
+        .collect()
 }
 
 /// A cursor holding its pooled connection for the lifetime of the query.

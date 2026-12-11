@@ -467,6 +467,8 @@ pub struct DownloadsDto {
     pub paused: Option<String>,
     /// About the last request or removal.
     pub message: Option<String>,
+    /// The scope whose files are being deleted, as the UI names scopes.
+    pub removing: Option<ScopeDto>,
     /// "Cancel all" left automatic downloads on.
     pub warning: Option<String>,
     /// Bytes still wanted after automatic downloads reached the free-space margin.
@@ -517,9 +519,47 @@ impl From<tape_app::DownloadsViewModel> for DownloadsDto {
                 .collect(),
             paused: value.paused,
             message: value.message,
+            removing: value.removing.as_ref().and_then(ScopeDto::of),
             warning: value.warning,
             auto_download_stopped: value.auto_download_stopped,
         }
+    }
+}
+
+/// A scope as the UI names it, the other way from `parse_scope`: its kind
+/// (`track`, `files`, `album`, `artist`, `tags`, `library`) and its id, a
+/// JSON list for `files` and `tags`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeDto {
+    pub kind: String,
+    pub id: String,
+}
+
+impl ScopeDto {
+    /// `None` for a scope the UI has no name for (a selection of tracks,
+    /// several albums or artists).
+    fn of(scope: &tape_app::DownloadScope) -> Option<Self> {
+        use tape_app::DownloadScope;
+        let list = |ids: Vec<String>| serde_json::to_string(&ids).expect("strings serialize");
+        let (kind, id) = match scope {
+            DownloadScope::Track(track) => ("track", track.0.clone()),
+            DownloadScope::Files(blobs) => {
+                ("files", list(blobs.iter().map(|b| b.to_text()).collect()))
+            }
+            DownloadScope::Albums(albums) if albums.len() == 1 => ("album", albums[0].0.clone()),
+            DownloadScope::Artists(artists) if artists.len() == 1 => {
+                ("artist", artists[0].0.clone())
+            }
+            DownloadScope::Tags(tags) => ("tags", list(tags.iter().map(|t| t.0.clone()).collect())),
+            DownloadScope::Library => ("library", String::new()),
+            DownloadScope::Tracks(_) | DownloadScope::Albums(_) | DownloadScope::Artists(_) => {
+                return None;
+            }
+        };
+        Some(Self {
+            kind: kind.to_owned(),
+            id,
+        })
     }
 }
 

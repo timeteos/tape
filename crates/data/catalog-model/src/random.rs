@@ -95,9 +95,19 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::DescribeDevice { .. } => "DescribeDevice",
         OperationKind::RemoveDevice { .. } => "RemoveDevice",
         OperationKind::InitializeDiscoverySecret { .. } => "InitializeDiscoverySecret",
-        OperationKind::AcquiredFile { .. } => "AcquiredFile",
-        OperationKind::ReleasedFile { .. } => "ReleasedFile",
+        OperationKind::AcquiredFiles { .. } => "AcquiredFiles",
+        OperationKind::ReleasedFiles { .. } => "ReleasedFiles",
     }
+}
+
+/// One to three of the simulation's blobs, as a canonical file list.
+fn file_list(rng: &mut Rng) -> Vec<BlobId> {
+    let mut blobs: Vec<BlobId> = (0..=rng.below(3))
+        .map(|_| BlobId([rng.below(BLOBS) as u8; 32]))
+        .collect();
+    blobs.sort();
+    blobs.dedup();
+    blobs
 }
 
 impl Sim {
@@ -309,11 +319,11 @@ impl Sim {
             // The same blobs as the imports, so that reports and tracks
             // meet in either order. A release may target a blob the author
             // never reported: it changes nothing.
-            85..=88 => OperationKind::AcquiredFile {
-                blob: BlobId([rng.below(BLOBS) as u8; 32]),
+            85..=88 => OperationKind::AcquiredFiles {
+                blobs: file_list(rng),
             },
-            89..=90 => OperationKind::ReleasedFile {
-                blob: BlobId([rng.below(BLOBS) as u8; 32]),
+            89..=90 => OperationKind::ReleasedFiles {
+                blobs: file_list(rng),
             },
             _ => {
                 let (track, tag) = *rng.pick(&tagged)?;

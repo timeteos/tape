@@ -305,6 +305,12 @@ export function fileLabel(track: TrackRowDto) {
 
 // --- A collection ---------------------------------------------------------
 
+/** Whether `scope`'s files are being removed from this phone. */
+function useRemoving(scope: Scope | undefined) {
+  const { removing } = useDownloads();
+  return scope != null && removing != null && removing.kind === scope.kind && removing.id === scope.id;
+}
+
 /** A small mark on an album: ✓ all here, half-disc some, nothing when none. */
 export function CollectionBadge({ files }: { files: CollectionFilesDto }) {
   const colors = useColors();
@@ -333,22 +339,26 @@ function Pie({ share, size, color }: { share: number; size: number; color: strin
 
 /**
  * How much of a collection is on this phone: a pie, its tracks here of all
- * ("4/10") and their size of all ("120/300 MB"). It only tells: the collection's menu
+ * ("4/10") and their size of all ("120/300 MB"); a spinner instead of the pie
+ * while `scope`'s files are being removed. It only tells: the collection's menu
  * downloads and removes.
  */
-export function CollectionSummary({ files }: { files: CollectionFilesDto }) {
+export function CollectionSummary({ files, scope }: { files: CollectionFilesDto; scope: Scope }) {
   const colors = useColors();
   const styles = useStyles();
+  const removing = useRemoving(scope);
   if (files.tracks === 0) return null;
   const active = files.downloading > 0 || files.pending > 0;
   const share = files.downloading > 0 ? fraction(files.localBytes, files.bytes) : null;
   return (
     <View
       accessible
-      accessibilityLabel={`${files.local} of ${tracksText(files.tracks)} on this phone, ${formatBytes(files.localBytes)}${active ? ", downloading" : ""}`}
+      accessibilityLabel={`${files.local} of ${tracksText(files.tracks)} on this phone, ${formatBytes(files.localBytes)}${removing ? ", removing" : active ? ", downloading" : ""}`}
       style={styles.summary}
     >
-      {active ? (
+      {removing ? (
+        <ProgressRing size={14} share={null} color={colors.secondary} />
+      ) : active ? (
         <ProgressRing size={14} share={share} color={colors.accent} />
       ) : (
         <Pie share={files.local / files.tracks} size={14} color={colors.secondary} />
@@ -362,10 +372,13 @@ export function CollectionSummary({ files }: { files: CollectionFilesDto }) {
 /**
  * A collection's round button and what it says: download what is missing
  * (its size shown first), a spinner/ring while starting or downloading (a tap
- * stops this collection), ✓ when all is here (a tap offers removal).
+ * stops this collection), ✓ when all is here (a tap offers removal), a
+ * spinner while its files are being removed.
  */
 export function CollectionButton({ scope, name, files }: { scope: Scope; name: string; files: CollectionFilesDto }) {
   const styles = useStyles();
+  const colors = useColors();
+  const removing = useRemoving(scope);
   const { downloadState: state, local, tracks } = files;
   if (state.kind === "empty") return null;
   const remove = () => act(() => confirmRemoval(scope, name));
@@ -373,7 +386,12 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
   let lines: [string, string];
   let onPress: () => void;
   let label: string;
-  switch (state.kind) {
+  if (removing) {
+    icon = <ProgressRing size={24} share={null} color={colors.secondary} />;
+    lines = ["Removing from this phone", `${local} of ${tracks} on this phone`];
+    onPress = () => {};
+    label = "Removing from this phone";
+  } else switch (state.kind) {
     case "partial":
       icon = <SharedIcon name="download" size={18} />;
       lines = [`${local} of ${tracks} on this phone`, `${state.missingTracks} more · ${formatBytes(state.missingBytes)}`];

@@ -8,6 +8,8 @@
 //! option   u8 (0 = none, 1 = some) followed by the value
 //! clock    u16 entry count, then (device u64 | sequence u32) per entry,
 //!          devices in increasing order, sequences > 0
+//! files    u16 count (1 to MAX_FILES_PER_OPERATION), then the blob ids in
+//!          strictly increasing byte order
 //! ```
 //!
 //! [`Encoder`] and [`Decoder`] are public so that protocol crates can frame
@@ -19,7 +21,8 @@ use std::fmt;
 use super::clock::{Clock, Timestamp};
 use super::ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
 use super::operation::{
-    Cover, MAX_DEVICES, MAX_OP_BYTES, NewTrack, Operation, OperationKind, PlaySource, TrackField,
+    Cover, MAX_BROWSING_ID_BYTES, MAX_DEVICES, MAX_FILES_PER_OPERATION, MAX_OP_BYTES,
+    MAX_TAG_NAME_CHARS, MAX_TEXT_BYTES, NewTrack, Operation, OperationKind, PlaySource, TrackField,
     TrackValue,
 };
 use super::position::MAX_POSITION_BYTES;
@@ -74,6 +77,9 @@ pub const HEADER_SIZE: usize = 21;
 pub enum EncodeError {
     TextTooLong(usize),
     TooManyDevices(usize),
+    /// A file list too long for its `u16` count (a valid one has at most
+    /// [`MAX_FILES_PER_OPERATION`]).
+    TooManyFiles(usize),
     OperationTooLarge(usize),
 }
 
@@ -82,6 +88,7 @@ impl fmt::Display for EncodeError {
         match self {
             Self::TextTooLong(len) => write!(f, "text of {len} bytes exceeds {}", u16::MAX),
             Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {MAX_DEVICES}"),
+            Self::TooManyFiles(len) => write!(f, "list of {len} files exceeds {}", u16::MAX),
             Self::OperationTooLarge(len) => {
                 write!(f, "operation of {len} bytes exceeds {MAX_OP_BYTES}")
             }
@@ -106,6 +113,11 @@ pub enum DecodeError {
     /// sequence: a value `encode` never produces.
     NonCanonicalClock,
     TooManyDevices(usize),
+    /// A file list that is empty or longer than [`MAX_FILES_PER_OPERATION`].
+    BadFileCount(usize),
+    /// A file list whose blobs are not in strictly increasing order, which
+    /// `Operation::validate` refuses before anything is encoded.
+    NonCanonicalFiles,
     OperationTooLarge(usize),
 }
 
@@ -122,6 +134,11 @@ impl fmt::Display for DecodeError {
                 f.write_str("clock entries are not in increasing order or have a zero sequence")
             }
             Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {MAX_DEVICES}"),
+            Self::BadFileCount(len) => write!(
+                f,
+                "list of {len} files is empty or exceeds {MAX_FILES_PER_OPERATION}"
+            ),
+            Self::NonCanonicalFiles => f.write_str("file list is not in strictly increasing order"),
             Self::OperationTooLarge(len) => {
                 write!(f, "operation of {len} bytes exceeds {MAX_OP_BYTES}")
             }
@@ -186,15 +203,93 @@ mod kind {
     pub const DESCRIBE_DEVICE: u8 = 12;
     pub const REMOVE_DEVICE: u8 = 13;
     pub const INITIALIZE_DISCOVERY_SECRET: u8 = 14;
-    pub const ACQUIRED_FILE: u8 = 15;
-    pub const RELEASED_FILE: u8 = 16;
+    // Codes 15 and 16 carry a list; their stored body is `count u16 || blobs`.
+    pub const ACQUIRED_FILES: u8 = 15;
+    pub const RELEASED_FILES: u8 = 16;
     pub const MOVE_TRACK_IN_TAG: u8 = 17;
     pub const SET_TAG_FIELD: u8 = 18;
     pub const CLEAR_TAG_DESCRIPTION: u8 = 19;
     pub const RECORD_PLAY_INTENT: u8 = 20;
     pub const SET_ARTIST_IMAGE: u8 = 21;
     pub const SET_ARTIST_BANNER: u8 = 22;
+    /// The highest code in use; codes `0..=LAST` are all assigned.
+    pub const LAST: u8 = SET_ARTIST_BANNER;
 }
+
+/// Const `max` for `usize` (`Ord::max` is not const).
+const fn larger(a: usize, b: usize) -> usize {
+    if a > b { a } else { b }
+}
+
+/// Worst-case encoded payload size of the operation kind `code`, from the
+/// field caps, mirroring what [`Encoder::payload`] writes (length prefixes,
+/// option tags, enum tags). Panics, at compile time when evaluated in a
+/// constant, on an unknown code. Every worst case is reachable by a valid
+/// operation, so the bound is exact (the wire tests check it).
+pub const fn max_payload_bytes(code: u8) -> usize {
+    const OP_ID: usize = 12;
+    const BLOB: usize = 32;
+    const COVER: usize = BLOB + 8;
+    /// A text: `u16` length, then the bytes.
+    const fn text(max_bytes: usize) -> usize {
+        2 + max_bytes
+    }
+    // Tag names are capped in characters; a character is at most 4 UTF-8 bytes.
+    const TAG_NAME: usize = text(MAX_TAG_NAME_CHARS * 4);
+    const POSITION: usize = text(MAX_POSITION_BYTES);
+    // Plain lyrics (an option tag and a text) or a timed cue stream (an option
+    // tag, a `u32` length and at most MAX_LYRICS_BYTES of cues).
+    const LYRICS: usize = 1 + text(MAX_LYRICS_BYTES);
+    const TIMED_LYRICS: usize = 1 + 4 + MAX_LYRICS_BYTES;
+    const OPTION_TEXT: usize = 1 + text(MAX_TEXT_BYTES);
+    const OPTION_U32: usize = 1 + 4;
+    match code {
+        kind::OBSERVED => 2 + MAX_DEVICES * OP_ID,
+        kind::REGISTER_TRACK => {
+            BLOB + 8
+                + 4
+                + 3 * OPTION_U32
+                + 2 * text(MAX_TEXT_BYTES)
+                + 4 * OPTION_TEXT
+                + 1
+                + COVER
+                + LYRICS
+                + TIMED_LYRICS
+        }
+        // The field tag, then the largest value: a text (the sort names and
+        // the others), a number, a cover or a loudness.
+        kind::SET_TRACK_FIELD => OP_ID + 1 + larger(text(MAX_TEXT_BYTES), COVER),
+        kind::CLEAR_TRACK_FIELD => OP_ID + 1,
+        kind::DELETE_TRACK => OP_ID,
+        kind::RECORD_PLAY => OP_ID + 4 + 4,
+        kind::REGISTER_TAG => TAG_NAME + COVER,
+        kind::RENAME_TAG => OP_ID + TAG_NAME,
+        kind::DELETE_TAG => OP_ID,
+        kind::ADD_TAG_TO_TRACK | kind::MOVE_TRACK_IN_TAG => 2 * OP_ID + POSITION,
+        kind::REMOVE_TAG_FROM_TRACK => 2 * OP_ID,
+        kind::ADD_DEVICE => 8 + 33 + text(MAX_TEXT_BYTES),
+        kind::DESCRIBE_DEVICE => 8 + text(MAX_TEXT_BYTES) + 1,
+        kind::REMOVE_DEVICE => 8,
+        kind::INITIALIZE_DISCOVERY_SECRET => 32,
+        kind::ACQUIRED_FILES | kind::RELEASED_FILES => 2 + MAX_FILES_PER_OPERATION * BLOB,
+        kind::SET_TAG_FIELD => OP_ID + 1 + larger(text(MAX_TEXT_BYTES), COVER),
+        kind::CLEAR_TAG_DESCRIPTION => OP_ID,
+        // The source tag, then an album or artist browsing id (a tag source is
+        // smaller).
+        kind::RECORD_PLAY_INTENT => 1 + text(MAX_BROWSING_ID_BYTES),
+        kind::SET_ARTIST_IMAGE | kind::SET_ARTIST_BANNER => text(MAX_BROWSING_ID_BYTES) + 1 + COVER,
+        _ => panic!("unknown operation kind code"),
+    }
+}
+
+// No cap can grow so much that an operation exceeds MAX_OP_BYTES.
+const _: () = {
+    let mut code = 0;
+    while code <= kind::LAST {
+        assert!(HEADER_SIZE + max_payload_bytes(code) <= MAX_OP_BYTES);
+        code += 1;
+    }
+};
 
 /// The byte that identifies an operation's kind in its encoding (the last
 /// byte of the header). Storage can index it.
@@ -221,8 +316,8 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
         OperationKind::DescribeDevice { .. } => kind::DESCRIBE_DEVICE,
         OperationKind::RemoveDevice { .. } => kind::REMOVE_DEVICE,
         OperationKind::InitializeDiscoverySecret { .. } => kind::INITIALIZE_DISCOVERY_SECRET,
-        OperationKind::AcquiredFile { .. } => kind::ACQUIRED_FILE,
-        OperationKind::ReleasedFile { .. } => kind::RELEASED_FILE,
+        OperationKind::AcquiredFiles { .. } => kind::ACQUIRED_FILES,
+        OperationKind::ReleasedFiles { .. } => kind::RELEASED_FILES,
     }
 }
 
@@ -519,8 +614,13 @@ impl Encoder {
             OperationKind::InitializeDiscoverySecret { secret } => {
                 self.bytes.extend_from_slice(&secret.0);
             }
-            OperationKind::AcquiredFile { blob } | OperationKind::ReleasedFile { blob } => {
-                self.bytes.extend_from_slice(&blob.0);
+            OperationKind::AcquiredFiles { blobs } | OperationKind::ReleasedFiles { blobs } => {
+                let len = u16::try_from(blobs.len())
+                    .map_err(|_| EncodeError::TooManyFiles(blobs.len()))?;
+                self.bytes.extend_from_slice(&len.to_le_bytes());
+                for blob in blobs {
+                    self.bytes.extend_from_slice(&blob.0);
+                }
             }
         }
         Ok(())
@@ -642,6 +742,24 @@ impl<'a> Decoder<'a> {
 
     fn blob(&mut self) -> Result<BlobId, DecodeError> {
         Ok(BlobId(self.take()?))
+    }
+
+    /// A canonical file list: the count is checked before anything is read,
+    /// so a hostile count cannot make the decoder allocate much.
+    fn blobs(&mut self) -> Result<Vec<BlobId>, DecodeError> {
+        let len = usize::from(u16::from_le_bytes(self.take()?));
+        if len == 0 || len > MAX_FILES_PER_OPERATION {
+            return Err(DecodeError::BadFileCount(len));
+        }
+        let mut blobs: Vec<BlobId> = Vec::with_capacity(len);
+        for _ in 0..len {
+            let blob = self.blob()?;
+            if blobs.last().is_some_and(|previous| *previous >= blob) {
+                return Err(DecodeError::NonCanonicalFiles);
+            }
+            blobs.push(blob);
+        }
+        Ok(blobs)
     }
 
     fn track(&mut self) -> Result<TrackId, DecodeError> {
@@ -835,8 +953,12 @@ impl<'a> Decoder<'a> {
             kind::INITIALIZE_DISCOVERY_SECRET => OperationKind::InitializeDiscoverySecret {
                 secret: DiscoverySecret(self.take()?),
             },
-            kind::ACQUIRED_FILE => OperationKind::AcquiredFile { blob: self.blob()? },
-            kind::RELEASED_FILE => OperationKind::ReleasedFile { blob: self.blob()? },
+            kind::ACQUIRED_FILES => OperationKind::AcquiredFiles {
+                blobs: self.blobs()?,
+            },
+            kind::RELEASED_FILES => OperationKind::ReleasedFiles {
+                blobs: self.blobs()?,
+            },
             tag => {
                 return Err(DecodeError::UnknownTag {
                     what: "operation kind",
