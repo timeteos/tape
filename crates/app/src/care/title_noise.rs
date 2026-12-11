@@ -72,14 +72,14 @@ pub(super) fn check(tracks: &[&Track]) -> Option<Finding> {
             track: track.id.clone(),
             field: F::Title,
             before: track.field(F::Title),
-            after: Some(V::Title(title)),
+            after: V::Title(title),
         });
         if let Some(number) = number {
             changes.push(TrackEdit {
                 track: track.id.clone(),
                 field: F::TrackNumber,
                 before: track.field(F::TrackNumber),
-                after: Some(V::TrackNumber(number)),
+                after: V::TrackNumber(Some(number)),
             });
         }
     }

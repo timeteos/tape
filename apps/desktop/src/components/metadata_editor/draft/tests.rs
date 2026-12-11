@@ -52,7 +52,7 @@ fn an_untouched_mixed_field_that_converged_elsewhere_is_not_cleared() {
 fn the_users_own_edits_stay_after_a_conflict() {
     assert_eq!(
         after_reload(TrackField::Year, &one("2000"), "2005", false, &one("2001")),
-        Ok(Change::Set(TrackValue::Year(2005)))
+        Ok(Change::Set(TrackValue::Year(Some(2005))))
     );
     // Emptied a field with one value.
     assert_eq!(
@@ -131,7 +131,7 @@ fn a_mixed_field_stays_until_typed_into_or_cleared() {
     );
     assert_eq!(
         change(TrackField::Year, &mixed, "1999", false),
-        Ok(Change::Set(TrackValue::Year(1999)))
+        Ok(Change::Set(TrackValue::Year(Some(1999))))
     );
 }
 
@@ -145,11 +145,12 @@ fn numbers_are_whole_and_positive_with_no_range_imposed() {
         parse(TrackField::DiscNumber, "two"),
         Err("A whole number above 0")
     );
-    assert_eq!(parse(TrackField::Year, "1"), Ok(TrackValue::Year(1)));
+    assert_eq!(parse(TrackField::Year, "1"), Ok(TrackValue::Year(Some(1))));
     assert_eq!(
         parse(TrackField::Year, "12000"),
-        Ok(TrackValue::Year(12000))
+        Ok(TrackValue::Year(Some(12000)))
     );
+    assert_eq!(parse(TrackField::Album, "  "), Ok(TrackValue::Album(None)));
 }
 
 /// Two tracks on disc 1, one with a cover, and one on disc 2 without.
@@ -232,11 +233,11 @@ fn sort_names_support_mixed_values_setting_and_return_to_automatic() {
     for (field, value) in [
         (
             TrackField::ArtistSortName,
-            TrackValue::ArtistSortName("Bowie, David".into()),
+            TrackValue::ArtistSortName(Some("Bowie, David".into())),
         ),
         (
             TrackField::AlbumArtistSortName,
-            TrackValue::AlbumArtistSortName("Bowie, David".into()),
+            TrackValue::AlbumArtistSortName(Some("Bowie, David".into())),
         ),
     ] {
         let mixed = vec![(Some("Bowie, David".into()), 2), (None, 1)];

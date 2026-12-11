@@ -33,21 +33,36 @@ pub(crate) fn label(field: TrackField) -> &'static str {
     }
 }
 
-/// A value as the form shows it; a cover shows nothing.
-pub(crate) fn display(value: &TrackValue) -> String {
+/// The empty value of an optional field; `None` for required fields (title, artist).
+pub(crate) fn empty_value(field: TrackField) -> Option<TrackValue> {
+    match field {
+        TrackField::Title | TrackField::Artist => None,
+        TrackField::Album => Some(TrackValue::Album(None)),
+        TrackField::AlbumArtist => Some(TrackValue::AlbumArtist(None)),
+        TrackField::ArtistSortName => Some(TrackValue::ArtistSortName(None)),
+        TrackField::AlbumArtistSortName => Some(TrackValue::AlbumArtistSortName(None)),
+        TrackField::TrackNumber => Some(TrackValue::TrackNumber(None)),
+        TrackField::DiscNumber => Some(TrackValue::DiscNumber(None)),
+        TrackField::Year => Some(TrackValue::Year(None)),
+        TrackField::Cover => Some(TrackValue::Cover(None)),
+        TrackField::Loudness => Some(TrackValue::Loudness(None)),
+    }
+}
+
+/// A value as the form shows it; empty fields and covers show nothing.
+pub(crate) fn display(value: &TrackValue) -> Option<String> {
     match value {
-        TrackValue::Title(text)
-        | TrackValue::Artist(text)
-        | TrackValue::Album(text)
+        TrackValue::Title(text) | TrackValue::Artist(text) => Some(text.clone()),
+        TrackValue::Album(text)
         | TrackValue::AlbumArtist(text)
         | TrackValue::ArtistSortName(text)
         | TrackValue::AlbumArtistSortName(text) => text.clone(),
         TrackValue::TrackNumber(number)
         | TrackValue::DiscNumber(number)
-        | TrackValue::Year(number) => number.to_string(),
-        TrackValue::Cover { .. } => String::new(),
+        | TrackValue::Year(number) => number.map(|n| n.to_string()),
+        TrackValue::Cover(_) => None,
         // Never listed: the app's measure, not a field to edit.
-        TrackValue::Loudness(loudness) => format!("{:.1} LUFS", loudness.lufs()),
+        TrackValue::Loudness(loudness) => loudness.map(|l| format!("{:.1} LUFS", l.lufs())),
     }
 }
 
@@ -59,7 +74,7 @@ pub(crate) fn distinct(
 ) -> Vec<(Option<String>, usize)> {
     let mut values: Vec<(Option<String>, usize)> = Vec::new();
     for details in details {
-        let value = details.track.field(field).map(|value| display(&value));
+        let value = display(&details.track.field(field));
         match values.iter_mut().find(|(known, _)| *known == value) {
             Some((_, count)) => *count += 1,
             None => values.push((value, 1)),
@@ -189,17 +204,25 @@ pub(crate) fn parse(field: TrackField, text: &str) -> Result<TrackValue, &'stati
     if text.len() > MAX_TEXT_BYTES {
         return Err("Too long");
     }
+    if text.is_empty() {
+        return match field {
+            TrackField::Title | TrackField::Artist => Err("Required"),
+            TrackField::Cover | TrackField::Loudness => Err("Not a text field"),
+            _ => Ok(empty_value(field).expect("optional field has empty value")),
+        };
+    }
     match field {
-        TrackField::Title | TrackField::Artist if text.is_empty() => Err("Required"),
         TrackField::Title => Ok(TrackValue::Title(text.to_owned())),
         TrackField::Artist => Ok(TrackValue::Artist(text.to_owned())),
-        TrackField::Album => Ok(TrackValue::Album(text.to_owned())),
-        TrackField::AlbumArtist => Ok(TrackValue::AlbumArtist(text.to_owned())),
-        TrackField::ArtistSortName => Ok(TrackValue::ArtistSortName(text.to_owned())),
-        TrackField::AlbumArtistSortName => Ok(TrackValue::AlbumArtistSortName(text.to_owned())),
-        TrackField::TrackNumber => number().map(TrackValue::TrackNumber),
-        TrackField::DiscNumber => number().map(TrackValue::DiscNumber),
-        TrackField::Year => number().map(TrackValue::Year),
+        TrackField::Album => Ok(TrackValue::Album(Some(text.to_owned()))),
+        TrackField::AlbumArtist => Ok(TrackValue::AlbumArtist(Some(text.to_owned()))),
+        TrackField::ArtistSortName => Ok(TrackValue::ArtistSortName(Some(text.to_owned()))),
+        TrackField::AlbumArtistSortName => {
+            Ok(TrackValue::AlbumArtistSortName(Some(text.to_owned())))
+        }
+        TrackField::TrackNumber => number().map(|n| TrackValue::TrackNumber(Some(n))),
+        TrackField::DiscNumber => number().map(|n| TrackValue::DiscNumber(Some(n))),
+        TrackField::Year => number().map(|n| TrackValue::Year(Some(n))),
         TrackField::Cover | TrackField::Loudness => Err("Not a text field"),
     }
 }
@@ -224,7 +247,7 @@ pub(crate) fn change(
         if all_empty || (mixed && !cleared) {
             return Ok(Change::Keep);
         }
-        return if field.is_clearable() {
+        return if empty_value(field).is_some() {
             Ok(Change::Clear)
         } else {
             Err("Required")
@@ -232,7 +255,7 @@ pub(crate) fn change(
     }
     let value = parse(field, text)?;
     let shown = display(&value);
-    if !mixed && current.first().and_then(|(value, _)| value.as_deref()) == Some(shown.as_str()) {
+    if !mixed && current.first().and_then(|(value, _)| value.as_deref()) == shown.as_deref() {
         return Ok(Change::Keep);
     }
     Ok(Change::Set(value))
@@ -247,8 +270,11 @@ pub(crate) fn field_edits<'a>(
 ) -> Vec<TrackEdit> {
     let after = match change {
         Change::Keep => return Vec::new(),
-        Change::Set(value) => Some(value.clone()),
-        Change::Clear => None,
+        Change::Set(value) => value.clone(),
+        Change::Clear => match empty_value(field) {
+            Some(value) => value,
+            None => return Vec::new(),
+        },
     };
     details
         .into_iter()

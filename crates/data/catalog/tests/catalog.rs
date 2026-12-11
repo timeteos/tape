@@ -33,12 +33,12 @@ async fn artist_images_replicate_and_follow_a_rename() {
     // Before setting a default photo, the artist shows up in artists_missing_image.
     assert_eq!(a.artists_missing_image().await.unwrap().len(), 1);
 
-    a.write(vec![OperationKind::SetArtistImage {
+    a.write(vec![OperationKind::SetArtistField {
         artist: artist.clone(),
-        image: Some(ops::Cover {
+        value: ops::ArtistValue::Image(Some(ops::Cover {
             blob: avatar,
             size: 500,
-        }),
+        })),
     }])
     .await
     .unwrap();
@@ -61,12 +61,12 @@ async fn artist_images_replicate_and_follow_a_rename() {
     assert!(b.used_among(&[avatar]).await.unwrap().contains(&avatar));
 
     // Setting the optional header photo updates banner independently without overwriting image.
-    b.write(vec![OperationKind::SetArtistBanner {
+    b.write(vec![OperationKind::SetArtistField {
         artist: artist.clone(),
-        image: Some(ops::Cover {
+        value: ops::ArtistValue::Banner(Some(ops::Cover {
             blob: banner,
             size: 900,
-        }),
+        })),
     }])
     .await
     .unwrap();
@@ -90,8 +90,8 @@ async fn artist_images_replicate_and_follow_a_rename() {
         vec![tape_catalog::TrackEdit {
             track,
             field: TrackField::Artist,
-            before: Some(TrackValue::Artist("Daft Punk".into())),
-            after: Some(TrackValue::Artist("Daft Punk Duo".into())),
+            before: TrackValue::Artist("Daft Punk".into()),
+            after: TrackValue::Artist("Daft Punk Duo".into()),
         }],
     )
     .await
@@ -112,13 +112,13 @@ async fn artist_images_replicate_and_follow_a_rename() {
     );
 
     b.write(vec![
-        OperationKind::SetArtistImage {
+        OperationKind::SetArtistField {
             artist: renamed.clone(),
-            image: None,
+            value: ops::ArtistValue::Image(None),
         },
-        OperationKind::SetArtistBanner {
+        OperationKind::SetArtistField {
             artist: renamed,
-            image: None,
+            value: ops::ArtistValue::Banner(None),
         },
     ])
     .await
@@ -141,8 +141,8 @@ async fn tag_fields_merge_independently_and_images_are_covers() {
         (tag_image().blob, 1)
     );
     let blob = BlobId([67; 32]);
-    let description = |text: &str| TagValue::Description(text.into());
-    let image = TagValue::Image { blob, size: 500 };
+    let description = |text: &str| TagValue::Description(Some(text.into()));
+    let image = TagValue::Image(ops::Cover { blob, size: 500 });
     assert!(
         a.edit_tag_field(&tag, description("Quiet music"))
             .await
@@ -159,7 +159,9 @@ async fn tag_fields_merge_independently_and_images_are_covers() {
     assert_eq!(a.list_tags().await.unwrap()[0], read);
     assert_eq!(a.covers().await.unwrap()[0].blob_id, blob);
     assert!(a.used_among(&[blob]).await.unwrap().contains(&blob));
-    a.clear_tag_description(&tag).await.unwrap();
+    a.edit_tag_field(&tag, TagValue::Description(None))
+        .await
+        .unwrap();
     b.edit_tag_field(&tag, description("New")).await.unwrap();
     sync(&a, &b).await;
     sync(&b, &a).await;
@@ -208,7 +210,7 @@ fn new_track(title: &str, album: &str, blob: u8) -> NewTrack {
         duration_seconds: 200,
         title: title.into(),
         artist: "Daft Punk".into(),
-        album: Some(album.into()),
+        album: (!album.trim().is_empty()).then(|| album.into()),
         album_artist: None,
         artist_sort_name: None,
         album_artist_sort_name: None,
@@ -260,6 +262,48 @@ async fn sync(from: &Catalog, to: &Catalog) {
         .unwrap();
     assert!(!more);
     to.append(operations).await.unwrap();
+}
+
+/// `…-1` and `…-01` are one track: tagged once, and a track already tagged
+/// keeps its place.
+#[tokio::test]
+async fn two_spellings_of_a_track_are_tagged_once() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let tracks = catalog
+        .register_tracks(vec![
+            new_track("One More Time", "Discovery", 1),
+            new_track("Aerodynamic", "Discovery", 2),
+        ])
+        .await
+        .unwrap();
+    let respelled = |track: &tape_core::TrackId| {
+        let (device, sequence) = track.0.split_once('-').unwrap();
+        tape_core::TrackId(format!("{device}-0{sequence}"))
+    };
+    let tag = catalog
+        .create_tag("french house", tag_image())
+        .await
+        .unwrap();
+    catalog
+        .add_tag_to_tracks(&tag, &[tracks[0].clone(), respelled(&tracks[0])])
+        .await
+        .unwrap();
+    catalog
+        .add_tag_to_tracks(&tag, &[tracks[1].clone()])
+        .await
+        .unwrap();
+    catalog
+        .add_tag_to_tracks(&tag, &[respelled(&tracks[0])])
+        .await
+        .unwrap();
+    assert_eq!(tag_order(&catalog, &tag).await, tracks);
+    let (device, sequence) = tag.0.split_once('-').unwrap();
+    let respelled_tag = tape_core::TagId(format!("{device}-0{sequence}"));
+    catalog
+        .add_tag_to_tracks(&respelled_tag, &[tracks[0].clone()])
+        .await
+        .unwrap();
+    assert_eq!(tag_order(&catalog, &tag).await, tracks);
 }
 
 #[tokio::test]
@@ -502,13 +546,13 @@ async fn two_catalogs_converge_on_concurrent_renames_and_untags() {
         .write_at(
             Timestamp(u64::MAX / 4),
             vec![
-                OperationKind::RenameTag {
+                OperationKind::SetTagField {
                     tag: tag_op,
-                    name: "Jazz".into(),
+                    value: ops::TagValue::Name("Jazz".into()),
                 },
                 OperationKind::RemoveTagFromTrack {
-                    track: track_op,
                     tag: tag_op,
+                    tracks: vec![track_op],
                 },
             ],
         )
@@ -518,14 +562,13 @@ async fn two_catalogs_converge_on_concurrent_renames_and_untags() {
         .write_at(
             Timestamp(u64::MAX / 4 + 10),
             vec![
-                OperationKind::RenameTag {
+                OperationKind::SetTagField {
                     tag: tag_op,
-                    name: "Smooth jazz".into(),
+                    value: ops::TagValue::Name("Smooth jazz".into()),
                 },
                 OperationKind::AddTagToTrack {
-                    track: track_op,
                     tag: tag_op,
-                    position: tape_core::ops::Position::first(),
+                    entries: vec![(track_op, tape_core::ops::Position::first())],
                 },
             ],
         )
@@ -1206,7 +1249,7 @@ async fn artists_sort_by_their_lower_case_unicode_names() {
             .collect::<Vec<_>>()
     };
     catalog
-        .set_track_field(&tracks[2], TrackValue::AlbumArtist("Été".into()))
+        .set_track_field(&tracks[2], TrackValue::AlbumArtist(Some("Été".into())))
         .await
         .unwrap();
     assert_eq!(
@@ -1214,7 +1257,7 @@ async fn artists_sort_by_their_lower_case_unicode_names() {
         vec!["Ångström", "ébène", "Éclair", "Été"]
     );
     catalog
-        .clear_track_field(&tracks[2], ops::TrackField::AlbumArtist)
+        .set_track_field(&tracks[2], TrackValue::AlbumArtist(None))
         .await
         .unwrap();
     assert_eq!(
@@ -2859,11 +2902,11 @@ async fn an_edited_track_is_found_by_its_new_names_and_not_its_old_ones() {
         .write(vec![
             OperationKind::SetTrackField {
                 track: id,
-                value: TrackValue::AlbumArtist("Various Artists".into()),
+                value: TrackValue::AlbumArtist(Some("Various Artists".into())),
             },
             OperationKind::SetTrackField {
                 track: id,
-                value: TrackValue::Album("Compilation of Aliens".into()),
+                value: TrackValue::Album(Some("Compilation of Aliens".into())),
             },
         ])
         .await
@@ -2893,11 +2936,11 @@ async fn an_edited_track_is_found_by_its_new_names_and_not_its_old_ones() {
     // Clearing the album artist and the album takes the track back, and prunes
     // the now-empty album and album artist from search.
     catalog
-        .clear_track_field(&track.id, TrackField::AlbumArtist)
+        .set_track_field(&track.id, TrackValue::AlbumArtist(None))
         .await
         .unwrap();
     catalog
-        .clear_track_field(&track.id, TrackField::Album)
+        .set_track_field(&track.id, TrackValue::Album(None))
         .await
         .unwrap();
     let cleared = catalog.track(&track.id).await.unwrap().unwrap();
@@ -3190,8 +3233,8 @@ async fn metadata_patch_is_atomic_replicated_and_regroups_albums() {
         .map(|id| TrackEdit {
             track: id.clone(),
             field: TrackField::Album,
-            before: Some(TrackValue::Album("Old".into())),
-            after: Some(TrackValue::Album("New".into())),
+            before: TrackValue::Album(Some("Old".into())),
+            after: TrackValue::Album(Some("New".into())),
         })
         .collect();
     let result = catalog.edit_tracks(edits).await.unwrap();
@@ -3231,11 +3274,11 @@ async fn metadata_patch_conflict_keeps_every_field_and_deleted_track_is_a_confli
     let edit = |id: tape_core::TrackId| TrackEdit {
         track: id,
         field: TrackField::Album,
-        before: Some(TrackValue::Album("Old".into())),
-        after: Some(TrackValue::Album("Draft".into())),
+        before: TrackValue::Album(Some("Old".into())),
+        after: TrackValue::Album(Some("Draft".into())),
     };
     catalog
-        .set_track_field(&ids[0], TrackValue::Album("Peer edit".into()))
+        .set_track_field(&ids[0], TrackValue::Album(Some("Peer edit".into())))
         .await
         .unwrap();
     let count = catalog.operations().await.unwrap().len();
@@ -3281,14 +3324,14 @@ async fn metadata_patch_rolls_back_invalid_values_and_does_not_write_noops() {
     let album = TrackEdit {
         track: id.clone(),
         field: TrackField::Album,
-        before: Some(TrackValue::Album("Old".into())),
-        after: Some(TrackValue::Album("New".into())),
+        before: TrackValue::Album(Some("Old".into())),
+        after: TrackValue::Album(Some("New".into())),
     };
     let title = TrackEdit {
         track: id.clone(),
         field: TrackField::Title,
-        before: Some(TrackValue::Title("A".into())),
-        after: Some(TrackValue::Title("x".repeat(ops::MAX_TEXT_BYTES + 1))),
+        before: TrackValue::Title("A".into()),
+        after: TrackValue::Title("x".repeat(ops::MAX_TEXT_BYTES + 1)),
     };
     assert!(
         catalog
@@ -3744,8 +3787,7 @@ async fn blank_artist_variants_share_one_browsing_identity() {
         let mut track = new_track("Missing artist", "", 220 + index as u8);
         track.artist = artist.into();
         track.album = None;
-        // An empty album-artist field also resolves to the same unknown identity.
-        track.album_artist = Some(String::new());
+        track.album_artist = None;
         tracks.push(track);
     }
     let mut named = new_track("Real named artist", "", 223);
@@ -3845,7 +3887,7 @@ async fn blank_artist_variants_share_one_browsing_identity() {
     assert_eq!(catalog.track(&ids[2]).await.unwrap().unwrap().artist, "\t");
     for id in &ids[..3] {
         catalog
-            .set_track_field(id, TrackValue::Album("Named album".into()))
+            .set_track_field(id, TrackValue::Album(Some("Named album".into())))
             .await
             .unwrap();
     }
@@ -3882,15 +3924,9 @@ async fn virtual_albums_keep_loose_artwork_and_edit_navigation_correct() {
     use tape_catalog::TrackEdit;
     let catalog = memory_catalog(LAPTOP).await;
     let mut tracks = Vec::new();
-    for (index, album) in [
-        None,
-        Some("\t\n\r"),
-        Some("Named album"),
-        Some("Named album"),
-        Some("\u{a0}"),
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, album) in [None, None, Some("Named album"), Some("Named album")]
+        .into_iter()
+        .enumerate()
     {
         let mut track = new_track(&format!("Artwork track {index}"), "", 230 + index as u8);
         track.album = album.map(str::to_owned);
@@ -3923,11 +3959,6 @@ async fn virtual_albums_keep_loose_artwork_and_edit_navigation_correct() {
         Some(album_cover),
         "named albums still share artwork"
     );
-    assert_ne!(
-        row(4).album_id,
-        row(0).album_id,
-        "nonbreaking space is a literal name under the shared whitespace rule"
-    );
     let found = catalog.search("artwork", 20).await.unwrap();
     let tracks = found_tracks(&found);
     for (index, id) in ids.iter().take(2).enumerate() {
@@ -3939,8 +3970,8 @@ async fn virtual_albums_keep_loose_artwork_and_edit_navigation_correct() {
         .edit_tracks(vec![TrackEdit {
             track: ids[2].clone(),
             field: TrackField::Album,
-            before: Some(TrackValue::Album("Named album".into())),
-            after: None,
+            before: TrackValue::Album(Some("Named album".into())),
+            after: TrackValue::Album(None),
         }])
         .await
         .unwrap();
@@ -3957,7 +3988,7 @@ async fn browsing_keys_are_projected_with_metadata_and_survive_replay() {
     let mut track = new_track("Projected keys", "unused", 245);
     track.artist = "\t".into();
     track.album = None;
-    track.album_artist = Some(" ".into());
+    track.album_artist = None;
     let id = catalog
         .register_tracks(vec![track])
         .await
@@ -3989,23 +4020,10 @@ async fn browsing_keys_are_projected_with_metadata_and_survive_replay() {
     };
     assert_eq!(
         stored(catalog.clone(), id.clone()).await,
-        (
-            initial.artist_id.0,
-            initial.album_id.0,
-            Some("unknown-artist".into())
-        )
+        (initial.artist_id.0, initial.album_id.0, None)
     );
     catalog
         .set_track_field(&id, TrackValue::Artist("Named".into()))
-        .await
-        .unwrap();
-    // An explicit blank album artist still owns the album's credit.
-    assert_eq!(
-        catalog.track(&id).await.unwrap().unwrap().album_id.0,
-        "unknown-album:756E6B6E6F776E2D617274697374"
-    );
-    catalog
-        .clear_track_field(&id, TrackField::AlbumArtist)
         .await
         .unwrap();
     assert_eq!(
@@ -4017,7 +4035,7 @@ async fn browsing_keys_are_projected_with_metadata_and_survive_replay() {
         )
     );
     catalog
-        .set_track_field(&id, TrackValue::Album("Record".into()))
+        .set_track_field(&id, TrackValue::Album(Some("Record".into())))
         .await
         .unwrap();
     assert_eq!(
@@ -4033,7 +4051,7 @@ async fn browsing_keys_are_projected_with_metadata_and_survive_replay() {
         "unknown-artist-album:5265636F7264"
     );
     catalog
-        .set_track_field(&id, TrackValue::Album(" \r\n".into()))
+        .set_track_field(&id, TrackValue::Album(None))
         .await
         .unwrap();
     let before = stored(catalog.clone(), id.clone()).await;
@@ -4347,7 +4365,7 @@ async fn album_year_tracks_membership_edits_deletes_and_rebuild() {
             .collect::<Vec<_>>()
     };
     catalog
-        .set_track_field(&ids[0], TrackValue::Album("Target".to_owned()))
+        .set_track_field(&ids[0], TrackValue::Album(Some("Target".to_owned())))
         .await
         .unwrap();
     assert_eq!(
@@ -4359,7 +4377,7 @@ async fn album_year_tracks_membership_edits_deletes_and_rebuild() {
         ]
     );
     catalog
-        .clear_track_field(&ids[0], TrackField::Year)
+        .set_track_field(&ids[0], TrackValue::Year(None))
         .await
         .unwrap();
     assert_eq!(
@@ -4600,17 +4618,17 @@ async fn explicit_sort_names_survive_renames_sync_and_rebuild_and_clear_to_autom
     a.set_track_field(&id, TrackValue::Artist("The Artist".into()))
         .await
         .unwrap();
-    a.set_track_field(&id, TrackValue::AlbumArtist("The Artist".into()))
+    a.set_track_field(&id, TrackValue::AlbumArtist(Some("The Artist".into())))
         .await
         .unwrap();
     assert_eq!(
         a.artists(Default::default()).await.unwrap()[0].sort_name,
         "bowie, david"
     );
-    a.clear_track_field(&id, TrackField::AlbumArtist)
+    a.set_track_field(&id, TrackValue::AlbumArtist(None))
         .await
         .unwrap();
-    a.set_track_field(&id, TrackValue::AlbumArtist("The Artist".into()))
+    a.set_track_field(&id, TrackValue::AlbumArtist(Some("The Artist".into())))
         .await
         .unwrap();
     assert_eq!(
@@ -4624,10 +4642,10 @@ async fn explicit_sort_names_survive_renames_sync_and_rebuild_and_clear_to_autom
         b.artists(Default::default()).await.unwrap()[0].sort_name,
         "bowie, david"
     );
-    a.clear_track_field(&id, TrackField::ArtistSortName)
+    a.set_track_field(&id, TrackValue::ArtistSortName(None))
         .await
         .unwrap();
-    a.clear_track_field(&id, TrackField::AlbumArtistSortName)
+    a.set_track_field(&id, TrackValue::AlbumArtistSortName(None))
         .await
         .unwrap();
     let artists = a.artists(Default::default()).await.unwrap();
@@ -5042,4 +5060,174 @@ async fn finding_tracks_to_measure_uses_the_partial_index() {
         eprintln!("{sql}\n{plan}");
         assert!(plan.contains("idx_tracks_unmeasured"), "{sql}\n{plan}");
     }
+}
+
+#[tokio::test]
+async fn empty_values_beat_older_sets_in_lww_projection() {
+    use ops::{ArtistValue, Cover, TagValue};
+    use tape_core::Loudness;
+
+    let a = memory_catalog(LAPTOP).await;
+    let b = empty_catalog(PHONE).await;
+    let mut track_data = new_track("Song", "Initial", 10);
+    track_data.artist = "Artist".into();
+    let track_id = a.register_tracks(vec![track_data]).await.unwrap().remove(0);
+    let tag_id = a.create_tag("Chill", tag_image()).await.unwrap();
+    sync(&a, &b).await;
+
+    let track_op = ops::TrackId::try_from(&track_id).unwrap();
+    let tag_op = ops::TagId::try_from(&tag_id).unwrap();
+    let artist_id = ArtistId("artist:Artist".into());
+    let cover = Cover {
+        blob: BlobId([77; 32]),
+        size: 123,
+    };
+
+    // Older set on device B at T=1_000_000_000_000, newer empty value on device A at T+10.
+    let older = Timestamp(u64::MAX / 4);
+    let newer = Timestamp(u64::MAX / 4 + 10);
+    b.write_at(
+        older,
+        vec![
+            OperationKind::SetTrackField {
+                track: track_op,
+                value: TrackValue::Album(Some("Older album".into())),
+            },
+            OperationKind::SetTrackField {
+                track: track_op,
+                value: TrackValue::Loudness(Some(Loudness::from_hundredths(-1400))),
+            },
+            OperationKind::SetTagField {
+                tag: tag_op,
+                value: TagValue::Description(Some("Older desc".into())),
+            },
+            OperationKind::SetArtistField {
+                artist: artist_id.clone(),
+                value: ArtistValue::Image(Some(cover)),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    a.write_at(
+        newer,
+        vec![
+            OperationKind::SetTrackField {
+                track: track_op,
+                value: TrackValue::Album(None),
+            },
+            OperationKind::SetTrackField {
+                track: track_op,
+                value: TrackValue::Loudness(None),
+            },
+            OperationKind::SetTagField {
+                tag: tag_op,
+                value: TagValue::Description(None),
+            },
+            OperationKind::SetArtistField {
+                artist: artist_id.clone(),
+                value: ArtistValue::Image(None),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    // Deliver older operations to A (after A's empty values), and newer empty values to B.
+    sync(&b, &a).await;
+    sync(&a, &b).await;
+
+    for catalog in [&a, &b] {
+        let track = catalog.track(&track_id).await.unwrap().unwrap();
+        assert_eq!(track.album, None);
+        assert_eq!(track.loudness, None);
+        // Empty loudness still marks the track as measured (loudness_v != X'').
+        catalog
+            .set_on_device(&[BlobId([10; 32])], true)
+            .await
+            .unwrap();
+        assert!(
+            catalog
+                .tracks_to_measure(None, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            catalog.tag(&tag_id).await.unwrap().unwrap().description,
+            None
+        );
+        assert!(
+            catalog
+                .artist_images_by_ids(std::slice::from_ref(&artist_id))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(snapshot(&a).await, snapshot(&b).await);
+}
+
+#[tokio::test]
+async fn bulk_track_and_tag_mutations_chunk_into_list_operations() {
+    let a = memory_catalog(LAPTOP).await;
+    let b = empty_catalog(PHONE).await;
+    let count = ops::MAX_TAG_ADDS_PER_OPERATION + 5;
+    let new_tracks: Vec<_> = (0..count)
+        .map(|i| new_track(&format!("Track {i:02}"), "Bulk", i as u8))
+        .collect();
+    let ids = a.register_tracks(new_tracks).await.unwrap();
+    let tag = a.create_tag("BulkTag", tag_image()).await.unwrap();
+
+    // Add 34 tracks: 2 AddTagToTrack operations (29 + 5), preserving tag order.
+    let ops_before = a.operations().await.unwrap().len();
+    a.add_tag_to_tracks(&tag, &ids).await.unwrap();
+    let ops_after_add = a.operations().await.unwrap();
+    let add_ops: Vec<_> = ops_after_add[ops_before..]
+        .iter()
+        .filter(|op| matches!(op.kind, OperationKind::AddTagToTrack { .. }))
+        .collect();
+    assert_eq!(add_ops.len(), 2);
+    let ordered = a
+        .track_ids(
+            TrackQuery::new()
+                .filter(TrackFilter::has_tag(tag.clone()))
+                .sort([TrackSort::TagOrder]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ordered, ids);
+
+    // Remove all 34 tracks from tag: 1 RemoveTagFromTrack operation.
+    let ops_before = a.operations().await.unwrap().len();
+    a.remove_tag_from_tracks(&tag, &ids).await.unwrap();
+    let ops_after_remove = a.operations().await.unwrap();
+    let remove_ops: Vec<_> = ops_after_remove[ops_before..]
+        .iter()
+        .filter(|op| matches!(op.kind, OperationKind::RemoveTagFromTrack { .. }))
+        .collect();
+    assert_eq!(remove_ops.len(), 1);
+    assert!(
+        a.track_ids(TrackQuery::new().filter(TrackFilter::has_tag(tag.clone())))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Delete all 34 tracks: 1 DeleteTrack operation.
+    let ops_before = a.operations().await.unwrap().len();
+    a.delete_tracks(&ids).await.unwrap();
+    let ops_after_delete = a.operations().await.unwrap();
+    let delete_ops: Vec<_> = ops_after_delete[ops_before..]
+        .iter()
+        .filter(|op| matches!(op.kind, OperationKind::DeleteTrack { .. }))
+        .collect();
+    assert_eq!(delete_ops.len(), 1);
+    assert!(a.tracks(TrackQuery::new()).await.unwrap().is_empty());
+
+    // Replicating the log to B and rebuilding A both converge to empty.
+    sync(&a, &b).await;
+    assert_eq!(snapshot(&a).await, snapshot(&b).await);
+    a.rebuild().await.unwrap();
+    assert_eq!(snapshot(&a).await, snapshot(&b).await);
 }

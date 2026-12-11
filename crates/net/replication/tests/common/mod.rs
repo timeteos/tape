@@ -104,6 +104,27 @@ pub fn device(name: &str) -> DeviceId {
     DeviceId(hash)
 }
 
+pub fn track(title: &str) -> OperationKind {
+    OperationKind::RegisterTrack(tape_core::ops::NewTrack {
+        blob: tape_core::BlobId([6; 32]),
+        size: 1,
+        duration_seconds: 1,
+        title: title.to_owned(),
+        artist: "artist".to_owned(),
+        album: None,
+        album_artist: None,
+        artist_sort_name: None,
+        album_artist_sort_name: None,
+        track_number: None,
+        disc_number: None,
+        year: None,
+        lyrics: None,
+        timed_lyrics: None,
+        cover: None,
+        loudness: None,
+    })
+}
+
 pub fn tag(name: &str) -> OperationKind {
     OperationKind::RegisterTag {
         name: name.to_owned(),

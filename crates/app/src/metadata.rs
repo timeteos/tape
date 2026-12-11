@@ -345,14 +345,11 @@ impl TapeApp {
             None => None,
         };
         self.on_app_runtime(async move {
-            let op = match slot {
-                crate::ArtistImageSlot::Default => {
-                    tape_core::ops::OperationKind::SetArtistImage { artist, image }
-                }
-                crate::ArtistImageSlot::Banner => {
-                    tape_core::ops::OperationKind::SetArtistBanner { artist, image }
-                }
+            let value = match slot {
+                crate::ArtistImageSlot::Default => tape_core::ops::ArtistValue::Image(image),
+                crate::ArtistImageSlot::Banner => tape_core::ops::ArtistValue::Banner(image),
             };
+            let op = tape_core::ops::OperationKind::SetArtistField { artist, value };
             state.library.catalog.write(vec![op]).await?;
             state.data_changed();
             Ok(())
@@ -363,7 +360,10 @@ impl TapeApp {
     /// Validate and place artwork before a subsequent metadata patch. No track is edited here.
     pub async fn prepare_cover(&self, path: PathBuf) -> AppResult<TrackValue> {
         let (blob, size) = self.prepare_image(path).await?;
-        Ok(TrackValue::Cover { blob, size })
+        Ok(TrackValue::Cover(Some(tape_core::ops::Cover {
+            blob,
+            size,
+        })))
     }
 
     /// Validate and store artwork, returning its blob and byte size.
@@ -625,7 +625,10 @@ impl TapeApp {
                 let lookup = tape_lookup::Lookup::new(cache).map_err(crate::AppError::Failed)?;
                 let artists = state.library.catalog.artists_missing_image().await?;
                 let total = artists.len();
-                if tx.send(Ok(ArtistImageFillEvent::Started { total })).is_err() {
+                if tx
+                    .send(Ok(ArtistImageFillEvent::Started { total }))
+                    .is_err()
+                {
                     return Ok(None);
                 }
                 let mut updated = 0usize;
@@ -661,12 +664,14 @@ impl TapeApp {
                                                 .library
                                                 .catalog
                                                 .write(vec![
-                                                    tape_core::ops::OperationKind::SetArtistImage {
+                                                    tape_core::ops::OperationKind::SetArtistField {
                                                         artist: artist.id.clone(),
-                                                        image: Some(tape_core::ops::Cover {
-                                                            blob: file.blob,
-                                                            size: file.size,
-                                                        }),
+                                                        value: tape_core::ops::ArtistValue::Image(
+                                                            Some(tape_core::ops::Cover {
+                                                                blob: file.blob,
+                                                                size: file.size,
+                                                            }),
+                                                        ),
                                                     },
                                                 ])
                                                 .await;

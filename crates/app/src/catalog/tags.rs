@@ -20,12 +20,8 @@ pub(crate) async fn handle(
             tag_id,
             description,
         } => {
-            let value = normalize_description(description)?.map(TagValue::Description);
-            let changed = match value {
-                Some(value) => state.library.catalog.edit_tag_field(&tag_id, value).await?,
-                None => state.library.catalog.clear_tag_description(&tag_id).await?,
-            };
-            if changed {
+            let value = TagValue::Description(normalize_description(description)?);
+            if state.library.catalog.edit_tag_field(&tag_id, value).await? {
                 state.data_changed();
             }
             Ok(())
@@ -35,7 +31,7 @@ pub(crate) async fn handle(
                 Some(path) => app.prepare_image(path).await?,
                 None => app.generated_image().await?,
             };
-            let value = TagValue::Image { blob, size };
+            let value = TagValue::Image(Cover { blob, size });
             if state.library.catalog.edit_tag_field(&tag_id, value).await? {
                 state.data_changed();
             }

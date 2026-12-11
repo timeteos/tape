@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/17`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/18`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -148,11 +148,13 @@ Operation {
   even when devices are offline, where a single incremental integer would (both
   would create track 57).
 - **Size:** every field is fixed-size except text, lyric cue streams, positions,
-  `Observed` clocks and file lists (at most `MAX_FILES_PER_OPERATION`, 900
-  blobs), each bounded so that any valid operation encodes in at most
-  `MAX_OP_BYTES` (30 KiB). The bound is checked at compile time: a cap raised
-  too far fails the build. Operations are encoded in binary, not
-  JSON (section 5, "Encoding"); pages of operations are not compressed.
+  `Observed` clocks and canonical id lists (`MAX_FILES_PER_OPERATION` = 900 blobs,
+  `MAX_TRACKS_PER_OPERATION` = 900 tracks, `MAX_TAG_ADDS_PER_OPERATION` = 29
+  `(track, position)` entries, derived from `MAX_POSITION_BYTES`), each bounded
+  so that any valid operation encodes in at most `MAX_OP_BYTES` (30 KiB). The
+  bound is checked at compile time: a cap raised too far fails the build.
+  Operations are encoded in binary, not JSON (section 5, "Encoding"); pages of
+  operations are not compressed.
 
 #### What an operation's author had seen (its basis)
 
@@ -183,7 +185,7 @@ Example, the laptop's log:
 laptop/1   RegisterTag "jazz"
 laptop/2   AddTagToTrack
 laptop/3   Observed { phone: 40 }              synced with the phone
-laptop/4   RenameTag
+laptop/4   SetTagField (name)
 laptop/5   AddTagToTrack
 laptop/6   Observed { phone: 52, tablet: 7 }   synced again
 laptop/7   RemoveTagFromTrack
@@ -381,43 +383,46 @@ original cue order and text.
   stores once ([0003](0003-device-storage.md)); the user deletes the duplicate.
   A re-imported track starts with no tags and no listens.
 
-#### `SetTrackField` / `ClearTrackField`: a field of a track changed
+#### `SetTrackField`: a field of a track changed
 
-Fields: track id, which field (`u8`), and for `SetTrackField` the new value:
-a `String` for title, artist, album, album artist and the two sort names; an integer for numbers
-and year; a blob id and size for the cover art; hundredths of LUFS for the
-loudness. One operation per field,
-since each field has its own version. `ClearTrackField` empties a field;
-title and artist cannot be cleared. Explicit sort names must not be blank;
-clear them to restore automatic sorting.
+Fields: track id, which field (`u8`), and the new value: a required `String`
+for title and artist; `Option<String>` for album, album artist and the two sort
+names; `Option<u32>` for track number, disc number and year; `Option<(blob,
+size)>` for the cover art; `Option<i16>` (hundredths of LUFS) for the loudness.
+One operation per field, since each field has its own version. Writing `None`
+empties the field; title and artist have no empty form. Optional text values
+have one representation of empty: `Some(text)` with empty or whitespace-only
+text is invalid (writers emit `None`).
 
 - `UPDATE tracks SET field = ?, field_v = ? WHERE id = ? AND ? > field_v`
-  (`NULL` for a clear). The loudness's version is empty until the first
-  measure: lower than any other, it needs no other guard. The cover is stored in two columns (`cover_blob_id`, `cover_size`) under one
-  version, `cover_v`.
+  (`NULL` for `None`). The loudness's version is empty until the first
+  measure: lower than any other, it needs no other guard. The cover is stored
+  in two columns (`cover_blob_id`, `cover_size`) under one version, `cover_v`.
 - The loudness (field 10) is the app's, never a user's: the integrated loudness
   in hundredths of LUFS, an `i16`, written from the tags at import or by the
   desktop's measuring ([0007](0007-playback.md), "Volume normalization").
-  `ClearTrackField` means "measured, and there is none" (silence, audio that
+  `Loudness(None)` means "measured, and there is none" (silence, audio that
   cannot be decoded): `loudness` is `NULL` and `loudness_v` is set, so no device
   measures it again. Metadata editing refuses it.
 - The user edits fields; imported covers arrive inline on `RegisterTrack`, and
-  later edits use `SetTrackField` / `ClearTrackField`. The image itself is a
-  blob, stored and fetched like audio files.
+  later edits use `SetTrackField`. The image itself is a blob, stored and
+  fetched like audio files.
 - Editing an album (renaming it, setting "Various Artists" as album artist to
   group a compilation) is one operation per track of the album. A track imported
   concurrently with such an edit keeps the old values; that is visible and the
   user can edit it.
 - Ignored if the track was deleted.
 
-#### `DeleteTrack`: the user deleted a track
+#### `DeleteTrack`: the user deleted tracks
 
-Fields: track id.
+Fields: a list of track ids, not empty, strictly increasing, of at most
+`MAX_TRACKS_PER_OPERATION` (900). Deleting more tracks writes one operation per
+chunk.
 
-- Deletes the `tracks` row and its `track_tag_associations`,
-  `track_tag_positions` and `plays` rows. Operations on that track that arrive later
-  (edits, tags, moves, listens made concurrently on another device) change
-  nothing.
+- Deletes the `tracks` rows and their `track_tag_associations`,
+  `track_tag_positions` and `plays` rows. Operations on a deleted track that
+  arrive later (edits, tags, moves, listens made concurrently on another device)
+  change nothing.
 - Deletes no file: whether the blob can go is the app's decision
   ([0003](0003-device-storage.md)).
 
@@ -524,6 +529,16 @@ fails and is logged.
   names back; readers join it with `albums` or `artists`. Renaming an album
   or artist therefore loses when it was last played.
 
+#### `SetArtistField`: an artist's photo or banner changed
+
+Fields: artist browsing id (at most `MAX_BROWSING_ID_BYTES`), which slot (`u8`:
+0 default image, 1 banner), and `Option<(blob, size)>`. Each slot has its own
+version in `artist_images`.
+
+- Upserts the `artist_images` row and updates the targeted slot when the
+  operation's version is higher than that slot's stored version (`NULL` clears
+  it).
+
 #### `RegisterTag`: the user created a tag
 
 Fields: name and image (a blob and its size). The tag id is this operation's
@@ -542,32 +557,24 @@ when the user creates the tag.
   show the same text as a numbered "jazz". The app should refuse a name that
   equals an existing display name.
 
-#### `RenameTag`: the user renamed a tag
+#### `SetTagField`: a tag's name, description or image changed
 
-Fields: tag id, new name.
-
-- `UPDATE tags SET name = ?, name_v = ? WHERE id = ? AND ? > name_v`,
-  then the display names of tags sharing the old or new name are recomputed.
-- Ignored if the tag was deleted.
-
-#### `SetTagField` / `ClearTagDescription`: a tag's description or image changed
-
-`SetTagField` has the tag id, which field (`u8`) and the new value: a
-`String` for the description, a blob id and size for the image. One
-operation per field, since each field has its own version.
-`ClearTagDescription` (tag id only) removes the description. The image is
-never cleared: the user replaces it, with a chosen or a newly generated
-picture.
+Fields: tag id, which field (`u8`), and the new value: a required `String` for
+the name (non-empty, at most `MAX_TAG_NAME_CHARS`), `Option<String>` for the
+description (`None` removes it; `Some` must not be empty or whitespace-only),
+or `(blob, size)` for the image. One operation per field, since each field has
+its own version. The image is never cleared: the user replaces it, with a
+chosen or a newly generated picture.
 
 - `UPDATE tags SET field = ?, field_v = ? WHERE id = ? AND ? > field_v`
-  (`NULL` for a clear). The image is stored in two columns
-  (`image_blob_id`, `image_size`, both `NOT NULL`) under one version,
+  (`NULL` for `Description(None)`). When the name changes, the display names of
+  tags sharing the old or new name are recomputed. The image is stored in two
+  columns (`image_blob_id`, `image_size`, both `NOT NULL`) under one version,
   `image_v`.
-- Both are shown with the tag, on every device; only the description is
-  optional. The app
-  keeps a description to one line of plain text, at most 240 characters
-  (line breaks become spaces); the operation itself only has the general
-  text limit.
+- Description and image are shown with the tag, on every device; only the
+  description is optional. The app keeps a description to one line of plain
+  text, at most 240 characters (line breaks become spaces); the operation itself
+  only has the general text limit.
 - The image is a cover: a blob, prepared and stored like a track's cover
   art (any device prepares and places one, [0006](0006-importing-files.md)),
   and downloaded by every device of the library ([0005](0005-downloads.md),
@@ -655,17 +662,22 @@ ON CONFLICT (tag_id, track_id) DO UPDATE
   WHERE excluded.position_v > track_tag_positions.position_v;
 ```
 
-#### `AddTagToTrack`: the user tagged a track
+#### `AddTagToTrack`: the user tagged tracks
 
-Fields: track id, tag id, position.
+Fields: tag id, and a list of `(track id, position)` entries, not empty, with
+track ids strictly increasing, of at most `MAX_TAG_ADDS_PER_OPERATION` (29,
+derived from `MAX_OP_BYTES` and `MAX_POSITION_BYTES`: 21-byte header + 12-byte
+tag id + 2-byte count + 29 × (12 + 2 + 1,024) = 30,137 ≤ 30,720 bytes). Tagging
+more tracks writes one operation per chunk.
 
-- Sets `last_add` to this operation's sequence in the row
-  `(track, tag, author device)` of `track_tag_associations`, creating it
-  if needed.
-- Writes the position (see "Positions in a tag"): the author appends the
-  track after the tag's last track. The app does not write it for a track
-  that already carries the tag, which would move it to the end.
-- Ignored if the track or the tag was deleted.
+- For each live track (if the tag is live), sets `last_add` to this operation's
+  sequence in `(track, tag, author device)` of `track_tag_associations`,
+  creating it if needed.
+- Writes each entry's position (see "Positions in a tag"): the author appends
+  the tracks after the tag's last track, in order. The app skips tracks that
+  already carry the tag, which would move them to the end.
+- Entries whose track was deleted, or the whole operation if the tag was
+  deleted, change nothing.
 
 #### `MoveTrackInTag`: the user moved a track within a tag
 
@@ -677,16 +689,18 @@ Fields: track id, tag id, position.
 - Ignored if the track or the tag was deleted.
 - Moving a track to another place is one operation; moving n tracks is n.
 
-#### `RemoveTagFromTrack`: the user untagged a track
+#### `RemoveTagFromTrack`: the user untagged tracks
 
-Fields: track id, tag id.
+Fields: tag id, and a list of track ids, not empty, strictly increasing, of at
+most `MAX_TRACKS_PER_OPERATION` (900). Untagging more tracks writes one
+operation per chunk.
 
-- Cancels the additions its author had seen: for each row of `(track, tag)`
-  in `track_tag_associations`, delete it if the remover's basis covers
-  `last_add` (that device's latest addition). If that device tagged the track again
-  after what the remover saw, the row stays, and so does the tag: the user who
-  removed it had never seen that addition. A plain `DELETE` of the link would
-  cancel additions the remover never saw.
+- For each track in the list, cancels the additions its author had seen: for
+  each row of `(track, tag)` in `track_tag_associations`, delete it if the
+  remover's basis covers `last_add` (that device's latest addition). If that
+  device tagged the track again after what the remover saw, the row stays, and
+  so does the tag: the user who removed it had never seen that addition. A
+  plain `DELETE` of the link would cancel additions the remover never saw.
 - The remover's basis is read from the `observed` table (its latest
   `Observed`), plus its own operations.
 
@@ -1077,12 +1091,17 @@ The validity checks, which depend on no other operation:
 
 - the sequence is not 0;
 - every ordinary text field holds at most `MAX_TEXT_BYTES` (2,048 bytes of UTF-8);
-  browsing ids in `RecordPlayIntent` hold at most `MAX_BROWSING_ID_BYTES` (4,224 bytes);
+  browsing ids in `RecordPlayIntent` and `SetArtistField` are non-empty and hold
+  at most `MAX_BROWSING_ID_BYTES` (4,224 bytes);
 - each lyric field holds at most 8 KiB (UTF-8 for plain text and encoded bytes
   for timed lyrics), has no NUL in its text and is absent or nonempty;
-- titles and artists (`RegisterTrack`, `SetTrackField`), tag names and
-  device names are not empty;
-- `ClearTrackField` does not clear the title or the artist;
+- titles and artists (`RegisterTrack`, `SetTrackField`), tag names (`RegisterTag`,
+  `SetTagField`) and device names are not empty; optional text fields (`album`,
+  `album_artist`, sort names, tag `description`) reject `Some(text)` when empty
+  or whitespace-only (empty is `None`);
+- every id list (`AcquiredFiles`, `ReleasedFiles`, `DeleteTrack`,
+  `RemoveTagFromTrack`, `AddTagToTrack`) is non-empty, strictly increasing by
+  id, and within its cap (900 blobs, 900 tracks, 29 tag entries);
 - every position is valid and holds at most `MAX_POSITION_BYTES` (1,024 bytes);
 - an `Observed` does not list its own author, and lists at most `MAX_DEVICES`
   (1,024) devices;
@@ -1097,7 +1116,7 @@ failure: the whole request is answered with `BadRequest`.
 
 #### Messages
 
-Protocol identifier: **`tape.replication/17`**. The version changes with any
+Protocol identifier: **`tape.replication/18`**. The version changes with any
 incompatible change to the messages; a device that does not serve this
 identifier answers `NoHandler` (section 7).
 
@@ -1157,32 +1176,28 @@ the kind's fields:
 |------|------|--------|
 | `Observed` | 0 | `clock` |
 | `RegisterTrack` | 1 | `blob`, `size: u64`, `duration_seconds: u32`, `track_number: option<u32>`, `disc_number: option<u32>`, `year: option<u32>`, `title: text`, `artist: text`, `album: option<text>`, `album_artist: option<text>`, `artist_sort_name: option<text>`, `album_artist_sort_name: option<text>`, `cover: option<(blob, u64)>`, `lyrics: option<text>`, `timed_lyrics: option<bytes>`, `loudness: option<i16>` (hundredths of LUFS) |
-| `SetTrackField` | 2 | `track: op_id`, `field: u8`, then the value: `text` for fields 0 to 3 and 8 to 9, `u32` for 4 to 6, `blob` and `size: u64` for 7, `i16` for 10 |
-| `ClearTrackField` | 3 | `track: op_id`, `field: u8` |
-| `DeleteTrack` | 4 | `track: op_id` |
-| `RecordPlay` | 5 | `track: op_id`, `seconds: u32` |
-| `RegisterTag` | 6 | `name: text`, `image: (blob, u64)` |
-| `RenameTag` | 7 | `tag: op_id`, `name: text` |
-| `DeleteTag` | 8 | `tag: op_id` |
-| `AddTagToTrack` | 9 | `track: op_id`, `tag: op_id`, `position` |
-| `RemoveTagFromTrack` | 10 | `track: op_id`, `tag: op_id` |
-| `AddDevice` | 11 | `device: u64`, `key`: 33 bytes, `name: text` |
-| `DescribeDevice` | 12 | `device: u64`, `name: text`, `platform: u8` |
-| `RemoveDevice` | 13 | `device: u64` |
-| `InitializeDiscoverySecret` | 14 | `secret`: 32 bytes |
-| `AcquiredFiles` | 15 | `count: u16`, `blobs` (1 to 900, strictly increasing byte order) |
-| `ReleasedFiles` | 16 | `count: u16`, `blobs` (same rules) |
-| `MoveTrackInTag` | 17 | `track: op_id`, `tag: op_id`, `position` |
-| `SetTagField` | 18 | `tag: op_id`, `field: u8`, then the value: `text` for field 0, `blob` and `size: u64` for 1 |
-| `ClearTagDescription` | 19 | `tag: op_id` |
-| `RecordPlayIntent` | 20 | `source: u8`, then `id: text` for sources 0 and 1, `tag: op_id` for 2 |
-| `SetArtistImage` | 21 | `artist: text`, `image: optional (blob_id, size: u64)` |
-| `SetArtistBanner` | 22 | `artist: text`, `image: optional (blob_id, size: u64)` |
+| `SetTrackField` | 2 | `track: op_id`, `field: u8`, then the value: `text` for fields 0 and 1, `option<text>` for 2, 3, 8 and 9, `option<u32>` for 4 to 6, `option<(blob, u64)>` for 7, `option<i16>` for 10 |
+| `DeleteTrack` | 3 | `count: u16`, `tracks: op_id[]` (1 to 900, strictly increasing) |
+| `RecordPlay` | 4 | `track: op_id`, `seconds: u32` |
+| `RecordPlayIntent` | 5 | `source: u8`, then `id: text` for sources 0 and 1, `tag: op_id` for 2 |
+| `SetArtistField` | 6 | `artist: text`, `field: u8`, `option<(blob, u64)>` |
+| `RegisterTag` | 7 | `name: text`, `image: (blob, u64)` |
+| `SetTagField` | 8 | `tag: op_id`, `field: u8`, then the value: `text` for field 0, `option<text>` for 1, `(blob, u64)` for 2 |
+| `DeleteTag` | 9 | `tag: op_id` |
+| `AddTagToTrack` | 10 | `tag: op_id`, `count: u16`, `(track: op_id, position)[]` (1 to 29, tracks strictly increasing) |
+| `MoveTrackInTag` | 11 | `track: op_id`, `tag: op_id`, `position` |
+| `RemoveTagFromTrack` | 12 | `tag: op_id`, `count: u16`, `tracks: op_id[]` (1 to 900, strictly increasing) |
+| `AddDevice` | 13 | `device: u64`, `key`: 33 bytes, `name: text` |
+| `DescribeDevice` | 14 | `device: u64`, `name: text`, `platform: u8` |
+| `RemoveDevice` | 15 | `device: u64` |
+| `InitializeDiscoverySecret` | 16 | `secret`: 32 bytes |
+| `AcquiredFiles` | 17 | `count: u16`, `blobs` (1 to 900, strictly increasing byte order) |
+| `ReleasedFiles` | 18 | `count: u16`, `blobs` (same rules) |
 
 Track fields: 0 title, 1 artist, 2 album, 3 album artist, 4 track number,
 5 disc number, 6 year, 7 cover, 8 artist sort name, 9 album-artist sort name,
-10 loudness. Tag value kinds: 0 description, 1 image. Play
-intent sources: 0 album, 1 artist, 2 tag. A
+10 loudness. Artist fields: 0 image, 1 banner. Tag fields: 0 name,
+1 description, 2 image. Play intent sources: 0 album, 1 artist, 2 tag. A
 track or a tag is the `op_id` of the
 operation that created it. An unknown tag, kind, field or source byte is
 an error.
@@ -1403,6 +1418,12 @@ are refused all the same, since trust is checked on each one.
   the user or someone close, and any device may already do anything (there
   are no permissions), so a device has no reason to forge another's
   operations. Only paired devices are served; operations are not signed.
+- **Members are not checked against bad operations.** An operation is only
+  checked on its own (section 3, "Processing a received page"), never
+  against what its author had seen. An operation naming a track or tag its
+  author had not received, or naming a tag as a track, can only come from a
+  broken or hostile member, and devices may then disagree. A writer names
+  only what its own catalog holds, so the app does not produce them.
 - **Devices are never retired.** `Observed` lists every other device that
   ever wrote, which is fine for years of normal use. Compaction is not planned.
   If it ever is, the member list (`devices`) makes it possible: a removed

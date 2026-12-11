@@ -102,23 +102,23 @@ pub(super) fn check(tracks: &[&Track]) -> Option<Finding> {
                 track: t.id.clone(),
                 field: after.field(),
                 before: t.field(after.field()),
-                after: Some(after),
+                after,
             });
         };
         edit(V::Title(rows[i][title_column].clone()));
         if let Some(album) = album_column {
-            edit(V::Album(rows[i][album].clone()));
+            edit(V::Album(Some(rows[i][album].clone())));
         }
         if t.track_number.is_none()
             && let Some(n) = parsed(number_column, i, number)
         {
-            edit(V::TrackNumber(n));
+            edit(V::TrackNumber(Some(n)));
         }
         if write_disc
             && t.disc_number.is_none()
             && let Some(n) = parsed(disc_column, i, disc)
         {
-            edit(V::DiscNumber(n));
+            edit(V::DiscNumber(Some(n)));
         }
     }
     let mut holds = Vec::new();

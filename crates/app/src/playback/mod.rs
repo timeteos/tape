@@ -557,9 +557,7 @@ pub(crate) async fn publish_loop(
 fn changes_a_track(operation: &ops::Operation) -> bool {
     matches!(
         operation.kind,
-        ops::OperationKind::SetTrackField { .. }
-            | ops::OperationKind::ClearTrackField { .. }
-            | ops::OperationKind::DeleteTrack { .. }
+        ops::OperationKind::SetTrackField { .. } | ops::OperationKind::DeleteTrack { .. }
     ) && !operation.kind.is_loudness()
 }
 

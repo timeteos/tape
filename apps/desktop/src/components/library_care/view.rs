@@ -51,8 +51,8 @@ fn finding_icon(kind: FindingKind) -> Icon {
 fn preview_rows(fix: &Fix) -> Vec<(TrackField, String, String, usize)> {
     let mut rows: Vec<(TrackField, String, String, usize)> = Vec::new();
     for change in fix.changes.iter().filter(|c| c.before != c.after) {
-        let before = shown(change.before.as_ref());
-        let after = shown(change.after.as_ref());
+        let before = shown(&change.before);
+        let after = shown(&change.after);
         match rows
             .iter_mut()
             .find(|(f, b, a, _)| *f == change.field && *b == before && *a == after)

@@ -268,8 +268,20 @@ fn the_menu_of_a_tag_ends_with_its_deletion() {
         true,
         MenuAction::Export(ExportScope::Tag(TagId("g".to_owned()))),
     )));
+    // No track on this device: exported for its picture, once that is here.
     let mut remote_tag = menu.clone();
     remote_tag.tag.files = files(2, 0);
+    assert!(
+        lines(&tag_entries(&remote_tag, true, true, true)).contains(&"~Export tag…".to_owned())
+    );
+    remote_tag.tag.artwork = Some(tape_app::Artwork {
+        thumbnails: Vec::new(),
+        original: Some("tag.avif".into()),
+        size: tape_app::ImageSize {
+            width: 1,
+            height: 1,
+        },
+    });
     assert!(lines(&tag_entries(&remote_tag, true, true, true)).contains(&"Export tag…".to_owned()));
     let Some(Entry::Item { action, .. }) = entries.last() else {
         panic!("no last item");

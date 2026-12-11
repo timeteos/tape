@@ -2373,7 +2373,7 @@ fn set_cover(app: &TapeApp, cover: tape_core::ops::BlobId, size: u64) {
             track: track.id.clone(),
             field: crate::TrackField::Cover,
             before: track.field(crate::TrackField::Cover),
-            after: Some(crate::TrackValue::Cover { blob: cover, size }),
+            after: crate::TrackValue::Cover(Some(tape_core::ops::Cover { blob: cover, size })),
         }]))
         .unwrap();
     assert_eq!(result.written, 1);
@@ -3129,11 +3129,11 @@ fn albums_and_tags_can_be_queued_independently_of_the_current_view() {
             let track = tape_core::ops::TrackId::try_from(&row.id).unwrap();
             changes.push(tape_core::ops::OperationKind::SetTrackField {
                 track,
-                value: tape_core::ops::TrackValue::Album("Queue album".into()),
+                value: tape_core::ops::TrackValue::Album(Some("Queue album".into())),
             });
             changes.push(tape_core::ops::OperationKind::SetTrackField {
                 track,
-                value: tape_core::ops::TrackValue::TrackNumber((3 - index) as u32),
+                value: tape_core::ops::TrackValue::TrackNumber(Some((3 - index) as u32)),
             });
         }
         catalog.write(changes).await.unwrap();
@@ -5880,8 +5880,8 @@ fn the_detail_refreshes_after_album_edits_and_is_removed_when_the_album_is_delet
         .block_on(app.edit_tracks(vec![crate::TrackEdit {
             track: track.id.clone(),
             field: crate::TrackField::Title,
-            before: Some(crate::TrackValue::Title(track.title.clone())),
-            after: Some(crate::TrackValue::Title("Edited title".into())),
+            before: crate::TrackValue::Title(track.title.clone()),
+            after: crate::TrackValue::Title("Edited title".into()),
         }]))
         .unwrap();
     assert_eq!(result.written, 1);
@@ -6042,8 +6042,8 @@ fn move_album_track(track: &crate::TrackRowViewModel, album: &str) -> crate::Tra
     crate::TrackEdit {
         track: track.id.clone(),
         field: crate::TrackField::Album,
-        before: Some(crate::TrackValue::Album("A".into())),
-        after: Some(crate::TrackValue::Album(album.into())),
+        before: crate::TrackValue::Album(Some("A".into())),
+        after: crate::TrackValue::Album(Some(album.into())),
     }
 }
 
@@ -7130,8 +7130,8 @@ fn metadata_api_reads_remote_tracks_edits_without_audio_and_refreshes_views() {
     let patch = crate::TrackEdit {
         track: ids[0].clone(),
         field: crate::TrackField::Title,
-        before: Some(crate::TrackValue::Title(loaded[0].track.title.clone())),
-        after: Some(crate::TrackValue::Title("Edited remotely".into())),
+        before: crate::TrackValue::Title(loaded[0].track.title.clone()),
+        after: crate::TrackValue::Title("Edited remotely".into()),
     };
     let outcome = app
         .inner
@@ -7248,16 +7248,16 @@ fn playing_track_metadata_and_late_artwork_refresh_without_restarting_audio() {
             track: row.id.clone(),
             field: crate::TrackField::Title,
             before: track.field(crate::TrackField::Title),
-            after: Some(crate::TrackValue::Title("Now edited".into())),
+            after: crate::TrackValue::Title("Now edited".into()),
         },
         crate::TrackEdit {
             track: row.id.clone(),
             field: crate::TrackField::Cover,
             before: track.field(crate::TrackField::Cover),
-            after: Some(crate::TrackValue::Cover {
+            after: crate::TrackValue::Cover(Some(tape_core::ops::Cover {
                 blob: cover,
                 size: picture.len() as u64,
-            }),
+            })),
         },
     ];
     assert_eq!(
@@ -8120,7 +8120,7 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
         track: flac.id.clone(),
         field,
         before: flac.field(field),
-        after: Some(after),
+        after,
     };
     let result = rt
         .block_on(app.edit_tracks(vec![
@@ -8134,11 +8134,11 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
             ),
             edit(
                 crate::TrackField::Album,
-                crate::TrackValue::Album("Live".into()),
+                crate::TrackValue::Album(Some("Live".into())),
             ),
             edit(
                 crate::TrackField::TrackNumber,
-                crate::TrackValue::TrackNumber(3),
+                crate::TrackValue::TrackNumber(Some(3)),
             ),
         ]))
         .unwrap();
@@ -8318,11 +8318,11 @@ fn exported_playlists_round_trip_tag_images_order_empty_tags_and_cached_sources(
         let tag = catalog.create_tag("#été 🌿", test_cover()).await.unwrap();
         catalog.add_tag_to_tracks(&tag, &ids).await.unwrap();
         catalog
-            .edit_tag_field(&tag, TagValue::Image { blob, size })
+            .edit_tag_field(&tag, TagValue::Image(tape_core::ops::Cover { blob, size }))
             .await
             .unwrap();
         catalog
-            .edit_tag_field(&tag, TagValue::Description(description.into()))
+            .edit_tag_field(&tag, TagValue::Description(Some(description.into())))
             .await
             .unwrap();
         catalog.create_tag("Empty", test_cover()).await.unwrap();
@@ -8508,7 +8508,7 @@ fn scoped_and_drag_export_handle_tracks_albums_tags_and_multi_path_import() {
         let ids: Vec<_> = tracks.iter().map(|t| t.id.clone()).collect();
         for track in &tracks {
             catalog
-                .set_track_field(&track.id, crate::TrackValue::Album("Sun".into()))
+                .set_track_field(&track.id, crate::TrackValue::Album(Some("Sun".into())))
                 .await
                 .unwrap();
             catalog
@@ -8523,10 +8523,10 @@ fn scoped_and_drag_export_handle_tracks_albums_tags_and_multi_path_import() {
         catalog
             .edit_tag_field(
                 &tag_id,
-                TagValue::Image {
+                TagValue::Image(tape_core::ops::Cover {
                     blob: art_blob,
                     size: art_size,
-                },
+                }),
             )
             .await
             .unwrap();

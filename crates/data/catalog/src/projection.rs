@@ -13,13 +13,14 @@
 use std::collections::HashSet;
 
 use tape_core::ops::{
-    BlobId, Clock, DeviceId, MAX_FILES_PER_OPERATION, NewTrack, OpId, Operation, OperationKind,
-    PlaySource, TagId, TagValue, TrackField, TrackId, TrackValue, Version, wire,
+    ArtistValue, BlobId, Clock, DeviceId, MAX_FILES_PER_OPERATION, NewTrack, OpId, Operation,
+    OperationKind, PlaySource, Position, TagId, TagValue, TrackField, TrackId, TrackValue, Version,
+    wire,
 };
 use turso::{Connection, Value, params, params_from_iter};
 
 use crate::grouping;
-use crate::log::{device_from_sql, device_to_sql};
+use crate::log::device_to_sql;
 use crate::{CatalogError, search};
 
 /// A version as stored: timestamp then device, big-endian, so that byte
@@ -63,10 +64,9 @@ pub(crate) async fn apply(
         OperationKind::SetTrackField { track, value } => {
             set_field(connection, *track, value, &version, album_years).await
         }
-        OperationKind::ClearTrackField { track, field } => {
-            clear_field(connection, *track, *field, &version, album_years).await
+        OperationKind::DeleteTrack { tracks } => {
+            delete_tracks(connection, tracks, album_years).await
         }
-        OperationKind::DeleteTrack { track } => delete_track(connection, *track, album_years).await,
         OperationKind::RecordPlay { track, seconds } => {
             record_play(connection, operation, *track, i64::from(*seconds)).await
         }
@@ -96,82 +96,69 @@ pub(crate) async fn apply(
                 .await?;
             refresh_display_names(connection, name).await
         }
-        OperationKind::RenameTag { tag, name } => {
-            rename_tag(connection, *tag, name, &version).await
-        }
         OperationKind::DeleteTag { tag } => delete_tag(connection, *tag).await,
-        OperationKind::SetArtistImage { artist, image } => {
-            connection
-                .execute(
+        OperationKind::SetArtistField { artist, value } => {
+            let (sql, image) = match value {
+                ArtistValue::Image(image) => (
                     "INSERT INTO artist_images (artist_id, image_blob_id, image_size, image_v, banner_blob_id, banner_size, banner_v)
-                 VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5)
-                 ON CONFLICT (artist_id) DO UPDATE SET image_blob_id = excluded.image_blob_id,
-                     image_size = excluded.image_size, image_v = excluded.image_v
-                 WHERE excluded.image_v > artist_images.image_v",
-                    params![
-                        artist.0.as_str(),
-                        image.map(|i| blob_key(i.blob)),
-                        image.map(|i| i.size as i64),
-                        version,
-                        Vec::<u8>::new()
-                    ],
-                )
-                .await?;
-            Ok(())
-        }
-        OperationKind::SetArtistBanner { artist, image } => {
-            connection
-                .execute(
+                     VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5)
+                     ON CONFLICT (artist_id) DO UPDATE SET image_blob_id = excluded.image_blob_id,
+                         image_size = excluded.image_size, image_v = excluded.image_v
+                     WHERE excluded.image_v > artist_images.image_v",
+                    *image,
+                ),
+                ArtistValue::Banner(image) => (
                     "INSERT INTO artist_images (artist_id, image_blob_id, image_size, image_v, banner_blob_id, banner_size, banner_v)
-                 VALUES (?1, NULL, NULL, ?5, ?2, ?3, ?4)
-                 ON CONFLICT (artist_id) DO UPDATE SET banner_blob_id = excluded.banner_blob_id,
-                     banner_size = excluded.banner_size, banner_v = excluded.banner_v
-                 WHERE excluded.banner_v > artist_images.banner_v",
-                    params![
-                        artist.0.as_str(),
-                        image.map(|i| blob_key(i.blob)),
-                        image.map(|i| i.size as i64),
-                        version,
-                        Vec::<u8>::new()
-                    ],
-                )
+                     VALUES (?1, NULL, NULL, ?5, ?2, ?3, ?4)
+                     ON CONFLICT (artist_id) DO UPDATE SET banner_blob_id = excluded.banner_blob_id,
+                         banner_size = excluded.banner_size, banner_v = excluded.banner_v
+                     WHERE excluded.banner_v > artist_images.banner_v",
+                    *image,
+                ),
+            };
+            connection
+                .prepare_cached(sql)
+                .await?
+                .execute(params![
+                    artist.0.as_str(),
+                    image.map(|i| blob_key(i.blob)),
+                    image.map(|i| i.size as i64),
+                    version,
+                    Vec::<u8>::new()
+                ])
                 .await?;
             Ok(())
         }
         OperationKind::SetTagField { tag, value } => {
             match value {
+                TagValue::Name(name) => rename_tag(connection, *tag, name, &version).await?,
                 TagValue::Description(text) => {
-                    connection.prepare_cached("UPDATE tags SET description = ?1, description_v = ?2 WHERE id = ?3 AND ?2 > description_v").await?.execute(params![text.as_str(), version, tag_key(*tag)]).await?;
+                    connection
+                        .prepare_cached("UPDATE tags SET description = ?1, description_v = ?2 WHERE id = ?3 AND ?2 > description_v")
+                        .await?
+                        .execute(params![text.as_deref(), version, tag_key(*tag)])
+                        .await?;
                 }
-                TagValue::Image { blob, size } => {
-                    connection.prepare_cached("UPDATE tags SET image_blob_id = ?1, image_size = ?2, image_v = ?3 WHERE id = ?4 AND ?3 > image_v").await?.execute(params![blob_key(*blob), *size as i64, version, tag_key(*tag)]).await?;
+                TagValue::Image(cover) => {
+                    connection
+                        .prepare_cached("UPDATE tags SET image_blob_id = ?1, image_size = ?2, image_v = ?3 WHERE id = ?4 AND ?3 > image_v")
+                        .await?
+                        .execute(params![blob_key(cover.blob), cover.size as i64, version, tag_key(*tag)])
+                        .await?;
                 }
             }
             Ok(())
         }
-        OperationKind::ClearTagDescription { tag } => {
-            connection
-                .prepare_cached("UPDATE tags SET description = NULL, description_v = ?1 WHERE id = ?2 AND ?1 > description_v")
-                .await?
-                .execute(params![version, tag_key(*tag)])
-                .await?;
-            Ok(())
-        }
-        OperationKind::AddTagToTrack {
-            track,
-            tag,
-            position,
-        } => {
-            add_tag(connection, operation.id, *track, *tag).await?;
-            set_position(connection, *track, *tag, position, &version).await
+        OperationKind::AddTagToTrack { tag, entries } => {
+            add_tag(connection, operation.id, *tag, entries, &version).await
         }
         OperationKind::MoveTrackInTag {
             track,
             tag,
             position,
         } => set_position(connection, *track, *tag, position, &version).await,
-        OperationKind::RemoveTagFromTrack { track, tag } => {
-            remove_tag(connection, operation, *track, *tag).await
+        OperationKind::RemoveTagFromTrack { tag, tracks } => {
+            remove_tag(connection, operation, *tag, tracks).await
         }
         OperationKind::AddDevice { device, key, name } => {
             // Pairing may supply two initial names. Once the member describes
@@ -384,12 +371,20 @@ async fn read_all(connection: &Connection, sql: &str) -> Result<Vec<turso::Row>,
     Ok(result)
 }
 
+/// `count` numbered placeholders starting at `start`, e.g. `?2, ?3, ...`.
+fn numbered_placeholders(start: usize, count: usize) -> String {
+    (start..start + count)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// `count` anonymous placeholders, for an `IN (...)` list.
 fn placeholders(count: usize) -> String {
     vec!["?"; count].join(", ")
 }
 
-/// How many placeholders a statement over `count` blobs has: `count` rounded
+/// How many placeholders a statement over `count` items has: `count` rounded
 /// up to the next power of two, up to 512, else `MAX_FILES_PER_OPERATION`.
 /// Statements are cached by their SQL text, so a bounded set of lengths (11)
 /// means each is compiled once instead of once per operation.
@@ -402,17 +397,28 @@ pub(crate) fn shape_len(count: usize) -> usize {
     }
 }
 
-/// The keys of `blobs`, the last one repeated up to `shape_len`. A repeated
-/// blob changes nothing: `IN (...)` ignores duplicates, and a duplicate row of
-/// the `INSERT OR IGNORE` is ignored.
-pub(crate) fn padded_blob_keys(blobs: &[BlobId]) -> impl Iterator<Item = Value> + '_ {
-    let last = blobs.last().copied();
-    blobs
+/// Repeat the last item up to `shape_len(items.len())`, mapped to `Value`.
+/// A repeated id changes nothing in `IN (...)` or `INSERT OR IGNORE`.
+fn padded_values<'a, T: Copy>(
+    items: &'a [T],
+    map: impl Fn(T) -> Value + 'a,
+) -> impl Iterator<Item = Value> + 'a {
+    let last = items.last().copied();
+    items
         .iter()
         .copied()
         .chain(last.into_iter().cycle())
-        .take(shape_len(blobs.len()))
-        .map(|blob| Value::Text(blob_key(blob)))
+        .take(shape_len(items.len()))
+        .map(map)
+}
+
+/// The keys of `blobs`, the last one repeated up to `shape_len`.
+pub(crate) fn padded_blob_keys(blobs: &[BlobId]) -> impl Iterator<Item = Value> + '_ {
+    padded_values(blobs, |blob| Value::Text(blob_key(blob)))
+}
+
+fn padded_track_keys(tracks: &[TrackId]) -> impl Iterator<Item = Value> + '_ {
+    padded_values(tracks, |track| Value::Text(track_key(track)))
 }
 
 async fn register_track(
@@ -635,22 +641,34 @@ async fn set_field(
     album_years: Option<&mut HashSet<String>>,
 ) -> Result<(), CatalogError> {
     let text = |text: &str| Value::Text(text.to_owned());
+    let opt_text = |value: &Option<String>| value.as_deref().map_or(Value::Null, text);
+    let opt_int = |n: Option<u32>| n.map_or(Value::Null, |n| Value::Integer(i64::from(n)));
     let values = match value {
-        TrackValue::ArtistSortName(name) | TrackValue::AlbumArtistSortName(name) => {
-            vec![text(name), text(&name.trim().to_lowercase())]
-        }
         TrackValue::Title(title) => vec![text(title)],
-        TrackValue::Album(album) => vec![text(album)],
-        TrackValue::Artist(name) | TrackValue::AlbumArtist(name) => {
-            vec![text(name), text(&sort_key(name))]
-        }
+        TrackValue::Artist(name) => vec![text(name), text(&sort_key(name))],
+        TrackValue::Album(album) => vec![opt_text(album)],
+        TrackValue::AlbumArtist(name) => match name {
+            Some(name) => vec![text(name), text(&sort_key(name))],
+            None => vec![Value::Null, Value::Null],
+        },
+        TrackValue::ArtistSortName(name) | TrackValue::AlbumArtistSortName(name) => match name {
+            Some(name) => vec![text(name), text(&name.trim().to_lowercase())],
+            None => vec![Value::Null, Value::Null],
+        },
         TrackValue::TrackNumber(number)
         | TrackValue::DiscNumber(number)
-        | TrackValue::Year(number) => vec![Value::Integer(i64::from(*number))],
-        TrackValue::Cover { blob, size } => {
-            vec![Value::Text(blob_key(*blob)), Value::Integer(*size as i64)]
-        }
-        TrackValue::Loudness(loudness) => vec![Value::Integer(i64::from(loudness.hundredths()))],
+        | TrackValue::Year(number) => vec![opt_int(*number)],
+        TrackValue::Cover(cover) => match cover {
+            Some(cover) => vec![
+                Value::Text(blob_key(cover.blob)),
+                Value::Integer(cover.size as i64),
+            ],
+            None => vec![Value::Null, Value::Null],
+        },
+        TrackValue::Loudness(loudness) => vec![match loudness {
+            Some(loudness) => Value::Integer(i64::from(loudness.hundredths())),
+            None => Value::Null,
+        }],
     };
     write_field(
         connection,
@@ -661,20 +679,6 @@ async fn set_field(
         album_years,
     )
     .await
-}
-
-async fn clear_field(
-    connection: &Connection,
-    track: TrackId,
-    field: TrackField,
-    version: &[u8],
-    album_years: Option<&mut HashSet<String>>,
-) -> Result<(), CatalogError> {
-    if !field.is_clearable() {
-        return Ok(());
-    }
-    let nulls = vec![Value::Null; field_assignments(field).1];
-    write_field(connection, track, field, nulls, version, album_years).await
 }
 
 /// Last writer wins: the new values are written only if `version` is
@@ -728,46 +732,61 @@ async fn write_field(
     Ok(())
 }
 
-async fn delete_track(
+async fn delete_tracks(
     connection: &Connection,
-    track: TrackId,
+    tracks: &[TrackId],
     album_years: Option<&mut HashSet<String>>,
 ) -> Result<(), CatalogError> {
-    let key = track_key(track);
-    let old = if album_years.is_some() {
-        read_track_identities(connection, &key).await?
-    } else {
-        None
-    };
-    connection
-        .prepare_cached("DELETE FROM track_tag_positions WHERE track_id = ?1")
-        .await?
-        .execute([key.as_str()])
-        .await?;
-    connection
-        .prepare_cached("DELETE FROM track_tag_associations WHERE track_id = ?1")
-        .await?
-        .execute([key.as_str()])
-        .await?;
-    connection
-        .prepare_cached("DELETE FROM plays WHERE track_id = ?1")
-        .await?
-        .execute([key.as_str()])
-        .await?;
-    connection
-        .prepare_cached("DELETE FROM tracks WHERE id = ?1")
-        .await?
-        .execute([key.as_str()])
-        .await?;
-    if let Some(album_years) = album_years {
-        connection
-            .prepare_cached("DELETE FROM search_entries WHERE key = ?1")
+    let in_list = placeholders(shape_len(tracks.len()));
+    let keys: Vec<Value> = padded_track_keys(tracks).collect();
+    let mut old_albums = HashSet::new();
+    let mut old_artists = HashSet::new();
+    if album_years.is_some() {
+        let mut rows = connection
+            .prepare_cached(&format!(
+                "SELECT DISTINCT artist_id, album_id, album_artist_id FROM tracks WHERE id IN ({in_list})"
+            ))
             .await?
-            .execute([track_search_key(&key)])
+            .query(params_from_iter(keys.clone()))
             .await?;
-        if let Some(old) = old {
-            album_years.insert(old.1.clone());
-            prune_identities(connection, old).await?;
+        while let Some(row) = rows.next().await? {
+            old_artists.insert(row.get::<String>(0)?);
+            old_albums.insert(row.get::<String>(1)?);
+            if let Some(aa) = row.get::<Option<String>>(2)? {
+                old_artists.insert(aa);
+            }
+        }
+    }
+    for sql in [
+        format!("DELETE FROM track_tag_positions WHERE track_id IN ({in_list})"),
+        format!("DELETE FROM track_tag_associations WHERE track_id IN ({in_list})"),
+        format!("DELETE FROM plays WHERE track_id IN ({in_list})"),
+        format!("DELETE FROM tracks WHERE id IN ({in_list})"),
+    ] {
+        connection
+            .prepare_cached(&sql)
+            .await?
+            .execute(params_from_iter(keys.clone()))
+            .await?;
+    }
+    if let Some(album_years) = album_years {
+        let search_keys: Vec<Value> = padded_values(tracks, |track| {
+            Value::Text(track_search_key(&track_key(track)))
+        })
+        .collect();
+        connection
+            .prepare_cached(&format!(
+                "DELETE FROM search_entries WHERE key IN ({in_list})"
+            ))
+            .await?
+            .execute(params_from_iter(search_keys))
+            .await?;
+        for album_id in old_albums {
+            album_years.insert(album_id.clone());
+            prune_album_search(connection, &album_id).await?;
+        }
+        for artist_id in old_artists {
+            prune_artist_search(connection, &artist_id).await?;
         }
     }
     Ok(())
@@ -929,18 +948,23 @@ async fn prune_identities(
     connection: &Connection,
     (artist_id, album_id, album_artist_id): (String, String, Option<String>),
 ) -> Result<(), CatalogError> {
+    prune_album_search(connection, &album_id).await?;
+    prune_artist_search(connection, &artist_id).await?;
+    if let Some(album_artist_id) = album_artist_id {
+        prune_artist_search(connection, &album_artist_id).await?;
+    }
+    Ok(())
+}
+
+async fn prune_album_search(connection: &Connection, album_id: &str) -> Result<(), CatalogError> {
     connection
         .prepare_cached(
             "DELETE FROM search_entries \
              WHERE key = ?1 AND NOT EXISTS (SELECT 1 FROM tracks WHERE album_id = ?2)",
         )
         .await?
-        .execute(params![album_search_key(&album_id), album_id])
+        .execute(params![album_search_key(album_id), album_id])
         .await?;
-    prune_artist_search(connection, &artist_id).await?;
-    if let Some(album_artist_id) = album_artist_id {
-        prune_artist_search(connection, &album_artist_id).await?;
-    }
     Ok(())
 }
 
@@ -1056,18 +1080,30 @@ async fn delete_tag(connection: &Connection, tag: TagId) -> Result<(), CatalogEr
 async fn add_tag(
     connection: &Connection,
     id: OpId,
-    track: TrackId,
     tag: TagId,
+    entries: &[(TrackId, Position)],
+    version: &[u8],
 ) -> Result<(), CatalogError> {
-    // Only for a live track and a live tag: a deleted one has no row.
+    let tag_id = tag_key(tag);
+    let tracks: Vec<TrackId> = entries.iter().map(|(track, _)| *track).collect();
+    let in_list = numbered_placeholders(4, shape_len(tracks.len()));
+    let mut values = vec![
+        Value::Text(tag_id.clone()),
+        Value::Integer(device_to_sql(id.device)),
+        Value::Integer(i64::from(id.sequence)),
+    ];
+    values.extend(padded_track_keys(&tracks));
+    // Only for live tracks and a live tag: a deleted one has no row.
     connection
-        .prepare_cached(r#"INSERT INTO track_tag_associations (track_id, tag_id, device, last_add)
-               SELECT ?1, ?2, ?3, ?4
-               WHERE EXISTS (SELECT 1 FROM tracks WHERE id = ?1)
-                 AND EXISTS (SELECT 1 FROM tags WHERE id = ?2)
-               ON CONFLICT (track_id, tag_id, device) DO UPDATE SET last_add = MAX(last_add, excluded.last_add)"#).await?
-        .execute(params![track_key(track), tag_key(tag), device_to_sql(id.device), i64::from(id.sequence)],
-        )
+        .prepare_cached(&format!(
+            "INSERT INTO track_tag_associations (track_id, tag_id, device, last_add)
+             SELECT id, ?1, ?2, ?3 FROM tracks
+             WHERE id IN ({in_list})
+               AND EXISTS (SELECT 1 FROM tags WHERE id = ?1)
+             ON CONFLICT (track_id, tag_id, device) DO UPDATE SET last_add = MAX(last_add, excluded.last_add)"
+        ))
+        .await?
+        .execute(params_from_iter(values))
         .await?;
     // Local ordering preference: recently used tags first.
     connection
@@ -1075,40 +1111,41 @@ async fn add_tag(
             "UPDATE tags SET last_used = (SELECT MAX(last_used) FROM tags) + 1 WHERE id = ?1",
         )
         .await?
-        .execute([tag_key(tag)])
+        .execute([tag_id.as_str()])
         .await?;
+    for (track, position) in entries {
+        set_position(connection, *track, tag, position, version).await?;
+    }
     Ok(())
 }
 
 async fn remove_tag(
     connection: &Connection,
     operation: &Operation,
-    track: TrackId,
     tag: TagId,
+    tracks: &[TrackId],
 ) -> Result<(), CatalogError> {
-    // Cancel each device's latest addition if the remover had seen it.
-    let basis = basis(connection, operation).await?;
-    let mut rows = connection
-        .prepare_cached("SELECT device, last_add FROM track_tag_associations WHERE track_id = ?1 AND tag_id = ?2").await?
-        .query(params![track_key(track), tag_key(tag)],
-        )
+    // Cancel each device's latest addition if the remover had seen it: its
+    // basis is its own previous operations plus its latest `Observed`, which
+    // the `observed` table holds until this operation is applied.
+    let in_list = numbered_placeholders(4, shape_len(tracks.len()));
+    let mut values = vec![
+        Value::Text(tag_key(tag)),
+        Value::Integer(device_to_sql(operation.author())),
+        Value::Integer(i64::from(operation.id.sequence - 1)),
+    ];
+    values.extend(padded_track_keys(tracks));
+    connection
+        .prepare_cached(&format!(
+            "DELETE FROM track_tag_associations
+             WHERE tag_id = ?1 AND track_id IN ({in_list})
+               AND last_add <= CASE WHEN device = ?2 THEN ?3 ELSE COALESCE(
+                   (SELECT sequence FROM observed
+                    WHERE author = ?2 AND observed.device = track_tag_associations.device), 0) END"
+        ))
+        .await?
+        .execute(params_from_iter(values))
         .await?;
-    let mut seen = Vec::new();
-    while let Some(row) = rows.next().await? {
-        let device = device_from_sql(row.get(0)?);
-        let last_add: i64 = row.get(1)?;
-        if basis.contains(OpId::new(device, last_add as u32)) {
-            seen.push(device);
-        }
-    }
-    drop(rows);
-    for device in seen {
-        connection
-            .prepare_cached("DELETE FROM track_tag_associations WHERE track_id = ?1 AND tag_id = ?2 AND device = ?3").await?
-            .execute(params![track_key(track), tag_key(tag), device_to_sql(device)],
-            )
-            .await?;
-    }
     Ok(())
 }
 
@@ -1132,26 +1169,6 @@ async fn record_observed(
             .await?;
     }
     Ok(())
-}
-
-/// What the author of `operation` had seen: its latest `Observed` (from the
-/// `observed` table, which holds it as long as `operation` is not applied)
-/// plus its own previous operations.
-async fn basis(connection: &Connection, operation: &Operation) -> Result<Clock, CatalogError> {
-    let author = operation.author();
-    let mut rows = connection
-        .prepare_cached("SELECT device, sequence FROM observed WHERE author = ?1")
-        .await?
-        .query([device_to_sql(author)])
-        .await?;
-    let mut basis = Clock::new();
-    while let Some(row) = rows.next().await? {
-        let device = device_from_sql(row.get(0)?);
-        let sequence: i64 = row.get(1)?;
-        basis.observe(OpId::new(device, sequence as u32));
-    }
-    basis.set(author, operation.id.sequence - 1);
-    Ok(basis)
 }
 
 /// Live tags sharing `name`, ordered by the version of their name: the first

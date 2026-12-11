@@ -3,9 +3,9 @@ use std::fmt;
 
 use tape_core::Loudness;
 use tape_core::ops::{
-    Bases, BlobId, Clock, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret, InvalidOperation,
-    OpId, Operation, OperationKind, PlaySource, Position, Readiness, TagId, TagValue, TrackField,
-    TrackId, TrackValue, Version, readiness,
+    ArtistValue, Bases, BlobId, Clock, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret,
+    InvalidOperation, OpId, Operation, OperationKind, PlaySource, Position, Readiness, TagId,
+    TagValue, TrackId, TrackValue, Version, readiness,
 };
 
 use crate::snapshot::{self, Snapshot};
@@ -130,10 +130,11 @@ pub struct Library {
     /// The devices that reported having each audio file. No target check:
     /// rows stay for deleted tracks and removed devices.
     pub(crate) remote_storage: BTreeSet<(BlobId, DeviceId)>,
+    /// Artist pictures by artist id, never removed.
+    pub(crate) artist_images: BTreeMap<String, Lww<Option<tape_core::ops::Cover>>>,
+    pub(crate) artist_banners: BTreeMap<String, Lww<Option<tape_core::ops::Cover>>>,
     /// `(kind, id)` to the latest play intent: kind is "album", "artist" or
     /// "tag", id the browsing id or the tag id as text.
-    artist_images: BTreeMap<String, Lww<Option<tape_core::ops::Cover>>>,
-    artist_banners: BTreeMap<String, Lww<Option<tape_core::ops::Cover>>>,
     pub(crate) play_intents: BTreeMap<(&'static str, String), u64>,
     /// Listens and listening time, keyed by the recording operation.
     pub(crate) plays: BTreeMap<OpId, Play>,
@@ -233,8 +234,7 @@ impl Library {
         match &operation.kind {
             OperationKind::Observed { .. }
             | OperationKind::RegisterTrack(_)
-            | OperationKind::SetArtistImage { .. }
-            | OperationKind::SetArtistBanner { .. }
+            | OperationKind::SetArtistField { .. }
             | OperationKind::RegisterTag { .. }
             | OperationKind::AddDevice { .. }
             | OperationKind::InitializeDiscoverySecret { .. }
@@ -253,22 +253,32 @@ impl Library {
                 self.device(id, *device)?;
             }
             OperationKind::SetTrackField { track, .. }
-            | OperationKind::ClearTrackField { track, .. }
-            | OperationKind::DeleteTrack { track }
             | OperationKind::RecordPlay { track, .. } => {
                 self.track(id, *track)?;
             }
-            OperationKind::SetTagField { tag, .. }
-            | OperationKind::ClearTagDescription { tag }
-            | OperationKind::RenameTag { tag, .. }
-            | OperationKind::DeleteTag { tag } => {
+            OperationKind::DeleteTrack { tracks } => {
+                for track in tracks {
+                    self.track(id, *track)?;
+                }
+            }
+            OperationKind::SetTagField { tag, .. } | OperationKind::DeleteTag { tag } => {
                 self.tag(id, *tag)?;
             }
-            OperationKind::AddTagToTrack { track, tag, .. }
-            | OperationKind::MoveTrackInTag { track, tag, .. }
-            | OperationKind::RemoveTagFromTrack { track, tag } => {
+            OperationKind::AddTagToTrack { tag, entries } => {
+                self.tag(id, *tag)?;
+                for (track, _) in entries {
+                    self.track(id, *track)?;
+                }
+            }
+            OperationKind::MoveTrackInTag { track, tag, .. } => {
                 self.track(id, *track)?;
                 self.tag(id, *tag)?;
+            }
+            OperationKind::RemoveTagFromTrack { tag, tracks } => {
+                self.tag(id, *tag)?;
+                for track in tracks {
+                    self.track(id, *track)?;
+                }
             }
         }
         Ok(())
@@ -337,33 +347,32 @@ impl Library {
                     set_field(track, value, version);
                 }
             }
-            OperationKind::ClearTrackField { track, field } => {
-                if let Some(track) = self.tracks.get_mut(track) {
-                    clear_field(track, *field, version);
+            OperationKind::DeleteTrack { tracks } => {
+                for track in tracks {
+                    self.positions.retain(|(_, t), _| t != track);
+                    self.tracks.remove(track);
+                    self.deleted_tracks.insert(*track);
+                    self.tag_adds.retain(|(tagged, _), _| tagged != track);
+                    self.plays.retain(|_, play| play.track != *track);
                 }
-            }
-            OperationKind::DeleteTrack { track } => {
-                self.positions.retain(|(_, t), _| t != track);
-                self.tracks.remove(track);
-                self.deleted_tracks.insert(*track);
-                self.tag_adds.retain(|(tagged, _), _| tagged != track);
-                self.plays.retain(|_, play| play.track != *track);
             }
             OperationKind::RecordPlay { track, seconds } => {
                 self.record_play(operation, *track, *seconds);
             }
-            OperationKind::SetArtistImage { artist, image } => {
-                self.artist_images
-                    .entry(artist.0.clone())
-                    .and_modify(|current| current.set(*image, version))
-                    .or_insert_with(|| Lww::new(*image, version));
-            }
-            OperationKind::SetArtistBanner { artist, image } => {
-                self.artist_banners
-                    .entry(artist.0.clone())
-                    .and_modify(|current| current.set(*image, version))
-                    .or_insert_with(|| Lww::new(*image, version));
-            }
+            OperationKind::SetArtistField { artist, value } => match value {
+                ArtistValue::Image(image) => {
+                    self.artist_images
+                        .entry(artist.0.clone())
+                        .and_modify(|current| current.set(*image, version))
+                        .or_insert_with(|| Lww::new(*image, version));
+                }
+                ArtistValue::Banner(image) => {
+                    self.artist_banners
+                        .entry(artist.0.clone())
+                        .and_modify(|current| current.set(*image, version))
+                        .or_insert_with(|| Lww::new(*image, version));
+                }
+            },
             OperationKind::RecordPlayIntent { source } => {
                 let key = match source {
                     PlaySource::Album(id) => ("album", id.0.clone()),
@@ -382,24 +391,13 @@ impl Library {
                 };
                 self.tags.insert(TagId(operation.id), tag);
             }
-            OperationKind::RenameTag { tag, name } => {
-                if let Some(tag) = self.tags.get_mut(tag) {
-                    tag.name.set(name.clone(), version);
-                }
-            }
             OperationKind::SetTagField { tag, value } => {
                 if let Some(tag) = self.tags.get_mut(tag) {
                     match value {
-                        TagValue::Description(text) => {
-                            tag.description.set(Some(text.clone()), version)
-                        }
-                        TagValue::Image { blob, size } => tag.image.set((*blob, *size), version),
+                        TagValue::Name(name) => tag.name.set(name.clone(), version),
+                        TagValue::Description(text) => tag.description.set(text.clone(), version),
+                        TagValue::Image(cover) => tag.image.set((cover.blob, cover.size), version),
                     }
-                }
-            }
-            OperationKind::ClearTagDescription { tag } => {
-                if let Some(tag) = self.tags.get_mut(tag) {
-                    tag.description.set(None, version);
                 }
             }
             OperationKind::DeleteTag { tag } => {
@@ -461,16 +459,14 @@ impl Library {
                     self.remote_storage.remove(&(*blob, operation.author()));
                 }
             }
-            OperationKind::AddTagToTrack {
-                track,
-                tag,
-                position,
-            } => {
-                self.set_position(*tag, *track, position, version);
-                if self.tracks.contains_key(track) && self.tags.contains_key(tag) {
-                    let latest = self.tag_adds.entry((*track, *tag)).or_default();
-                    let sequence = latest.entry(operation.author()).or_insert(0);
-                    *sequence = (*sequence).max(operation.id.sequence);
+            OperationKind::AddTagToTrack { tag, entries } => {
+                for (track, position) in entries {
+                    self.set_position(*tag, *track, position, version);
+                    if self.tracks.contains_key(track) && self.tags.contains_key(tag) {
+                        let latest = self.tag_adds.entry((*track, *tag)).or_default();
+                        let sequence = latest.entry(operation.author()).or_insert(0);
+                        *sequence = (*sequence).max(operation.id.sequence);
+                    }
                 }
             }
             OperationKind::MoveTrackInTag {
@@ -478,13 +474,16 @@ impl Library {
                 tag,
                 position,
             } => self.set_position(*tag, *track, position, version),
-            OperationKind::RemoveTagFromTrack { track, tag } => {
+            OperationKind::RemoveTagFromTrack { tag, tracks } => {
                 let basis = self.bases.basis(operation);
-                if let Some(latest) = self.tag_adds.get_mut(&(*track, *tag)) {
-                    latest
-                        .retain(|device, sequence| !basis.contains(OpId::new(*device, *sequence)));
-                    if latest.is_empty() {
-                        self.tag_adds.remove(&(*track, *tag));
+                for track in tracks {
+                    if let Some(latest) = self.tag_adds.get_mut(&(*track, *tag)) {
+                        latest.retain(|device, sequence| {
+                            !basis.contains(OpId::new(*device, *sequence))
+                        });
+                        if latest.is_empty() {
+                            self.tag_adds.remove(&(*track, *tag));
+                        }
                     }
                 }
             }
@@ -496,33 +495,19 @@ fn set_field(track: &mut TrackState, value: &TrackValue, version: Version) {
     match value {
         TrackValue::Title(text) => track.title.set(text.clone(), version),
         TrackValue::Artist(text) => track.artist.set(text.clone(), version),
-        TrackValue::Album(text) => track.album.set(Some(text.clone()), version),
-        TrackValue::AlbumArtist(text) => track.album_artist.set(Some(text.clone()), version),
-        TrackValue::ArtistSortName(text) => track.artist_sort_name.set(Some(text.clone()), version),
-        TrackValue::AlbumArtistSortName(text) => track
-            .album_artist_sort_name
-            .set(Some(text.clone()), version),
-        TrackValue::TrackNumber(number) => track.track_number.set(Some(*number), version),
-        TrackValue::DiscNumber(number) => track.disc_number.set(Some(*number), version),
-        TrackValue::Year(number) => track.year.set(Some(*number), version),
-        TrackValue::Cover { blob, size } => track.cover.set(Some((*blob, *size)), version),
-        TrackValue::Loudness(loudness) => set_loudness(track, Some(*loudness), version),
-    }
-}
-
-fn clear_field(track: &mut TrackState, field: TrackField, version: Version) {
-    match field {
-        // Rejected by Operation::validate before reaching here.
-        TrackField::Title | TrackField::Artist => {}
-        TrackField::Album => track.album.set(None, version),
-        TrackField::AlbumArtist => track.album_artist.set(None, version),
-        TrackField::ArtistSortName => track.artist_sort_name.set(None, version),
-        TrackField::AlbumArtistSortName => track.album_artist_sort_name.set(None, version),
-        TrackField::TrackNumber => track.track_number.set(None, version),
-        TrackField::DiscNumber => track.disc_number.set(None, version),
-        TrackField::Year => track.year.set(None, version),
-        TrackField::Cover => track.cover.set(None, version),
-        TrackField::Loudness => set_loudness(track, None, version),
+        TrackValue::Album(text) => track.album.set(text.clone(), version),
+        TrackValue::AlbumArtist(text) => track.album_artist.set(text.clone(), version),
+        TrackValue::ArtistSortName(text) => track.artist_sort_name.set(text.clone(), version),
+        TrackValue::AlbumArtistSortName(text) => {
+            track.album_artist_sort_name.set(text.clone(), version)
+        }
+        TrackValue::TrackNumber(number) => track.track_number.set(*number, version),
+        TrackValue::DiscNumber(number) => track.disc_number.set(*number, version),
+        TrackValue::Year(number) => track.year.set(*number, version),
+        TrackValue::Cover(cover) => track
+            .cover
+            .set(cover.map(|cover| (cover.blob, cover.size)), version),
+        TrackValue::Loudness(loudness) => set_loudness(track, *loudness, version),
     }
 }
 

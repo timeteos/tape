@@ -48,7 +48,7 @@ fn tracks_text(count: usize) -> String {
 }
 
 /// An edit of `field` of `track`: `before` as it is now.
-fn edit(track: &Track, field: F, after: Option<V>) -> TrackEdit {
+fn edit(track: &Track, field: F, after: V) -> TrackEdit {
     TrackEdit {
         track: track.id.clone(),
         field,

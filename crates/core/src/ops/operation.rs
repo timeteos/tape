@@ -109,6 +109,8 @@ impl Operation {
                 if track.title.is_empty()
                     || track.artist.is_empty()
                     || [
+                        track.album.as_deref(),
+                        track.album_artist.as_deref(),
                         track.artist_sort_name.as_deref(),
                         track.album_artist_sort_name.as_deref(),
                     ]
@@ -123,30 +125,27 @@ impl Operation {
                 TrackValue::Title(text) | TrackValue::Artist(text) if text.is_empty() => {
                     return Err(InvalidOperation::EmptyRequiredText);
                 }
-                TrackValue::ArtistSortName(text) | TrackValue::AlbumArtistSortName(text)
+                TrackValue::Album(Some(text))
+                | TrackValue::AlbumArtist(Some(text))
+                | TrackValue::ArtistSortName(Some(text))
+                | TrackValue::AlbumArtistSortName(Some(text))
                     if text.trim().is_empty() =>
                 {
                     return Err(InvalidOperation::EmptyRequiredText);
                 }
-                TrackValue::Loudness(loudness) if !loudness.is_plausible() => {
+                TrackValue::Loudness(Some(loudness)) if !loudness.is_plausible() => {
                     return Err(InvalidOperation::ImplausibleLoudness(loudness.hundredths()));
                 }
                 _ => {}
             },
-            OperationKind::ClearTrackField { field, .. } => {
-                if !field.is_clearable() {
-                    return Err(InvalidOperation::NotClearable(*field));
-                }
-            }
-            OperationKind::RegisterTag { name, .. } | OperationKind::RenameTag { name, .. } => {
-                if name.is_empty() {
+            OperationKind::RegisterTag { name, .. } => validate_tag_name(name)?,
+            OperationKind::SetTagField { value, .. } => match value {
+                TagValue::Name(name) => validate_tag_name(name)?,
+                TagValue::Description(Some(text)) if text.trim().is_empty() => {
                     return Err(InvalidOperation::EmptyRequiredText);
                 }
-                let chars = name.chars().count();
-                if chars > MAX_TAG_NAME_CHARS {
-                    return Err(InvalidOperation::TagNameTooLong(chars));
-                }
-            }
+                TagValue::Description(_) | TagValue::Image(_) => {}
+            },
             OperationKind::DescribeDevice { device, name, .. } => {
                 if *device != self.author() {
                     return Err(InvalidOperation::DescribeOtherDevice);
@@ -163,18 +162,41 @@ impl Operation {
                     return Err(InvalidOperation::EmptyRequiredText);
                 }
             }
-            OperationKind::AddTagToTrack { position, .. }
-            | OperationKind::MoveTrackInTag { position, .. } => {
+            OperationKind::DeleteTrack { tracks }
+            | OperationKind::RemoveTagFromTrack { tracks, .. } => {
+                if tracks.is_empty() || tracks.len() > MAX_TRACKS_PER_OPERATION {
+                    return Err(InvalidOperation::BadListCount {
+                        what: "tracks",
+                        len: tracks.len(),
+                        max: MAX_TRACKS_PER_OPERATION,
+                    });
+                }
+                if !tracks.is_sorted_by(|a, b| a < b) {
+                    return Err(InvalidOperation::ListNotCanonical("tracks"));
+                }
+            }
+            OperationKind::AddTagToTrack { entries, .. } => {
+                if entries.is_empty() || entries.len() > MAX_TAG_ADDS_PER_OPERATION {
+                    return Err(InvalidOperation::BadListCount {
+                        what: "tag entries",
+                        len: entries.len(),
+                        max: MAX_TAG_ADDS_PER_OPERATION,
+                    });
+                }
+                if !entries.is_sorted_by(|a, b| a.0 < b.0) {
+                    return Err(InvalidOperation::ListNotCanonical("tag entries"));
+                }
+                for (_, position) in entries {
+                    position.validate().map_err(InvalidOperation::Position)?;
+                }
+            }
+            OperationKind::MoveTrackInTag { position, .. } => {
                 position.validate().map_err(InvalidOperation::Position)?
             }
             OperationKind::RecordPlayIntent {
                 source: PlaySource::Album(AlbumId(id)) | PlaySource::Artist(ArtistId(id)),
             }
-            | OperationKind::SetArtistImage {
-                artist: ArtistId(id),
-                ..
-            }
-            | OperationKind::SetArtistBanner {
+            | OperationKind::SetArtistField {
                 artist: ArtistId(id),
                 ..
             } => {
@@ -187,19 +209,19 @@ impl Operation {
             }
             OperationKind::RecordPlayIntent { .. }
             | OperationKind::RemoveDevice { .. }
-            | OperationKind::SetTagField { .. }
-            | OperationKind::ClearTagDescription { .. }
             | OperationKind::InitializeDiscoverySecret { .. }
-            | OperationKind::DeleteTrack { .. }
             | OperationKind::RecordPlay { .. }
-            | OperationKind::DeleteTag { .. }
-            | OperationKind::RemoveTagFromTrack { .. } => {}
+            | OperationKind::DeleteTag { .. } => {}
             OperationKind::AcquiredFiles { blobs } | OperationKind::ReleasedFiles { blobs } => {
                 if blobs.is_empty() || blobs.len() > MAX_FILES_PER_OPERATION {
-                    return Err(InvalidOperation::BadFileCount(blobs.len()));
+                    return Err(InvalidOperation::BadListCount {
+                        what: "files",
+                        len: blobs.len(),
+                        max: MAX_FILES_PER_OPERATION,
+                    });
                 }
                 if !blobs.is_sorted_by(|a, b| a < b) {
-                    return Err(InvalidOperation::FilesNotCanonical);
+                    return Err(InvalidOperation::ListNotCanonical("files"));
                 }
             }
         }
@@ -222,21 +244,22 @@ impl Operation {
             .flatten()
             .collect(),
             OperationKind::SetTrackField {
+                value: TrackValue::Title(text) | TrackValue::Artist(text),
+                ..
+            } => vec![text.as_str()],
+            OperationKind::SetTrackField {
                 value:
-                    TrackValue::Title(text)
-                    | TrackValue::Artist(text)
-                    | TrackValue::Album(text)
-                    | TrackValue::AlbumArtist(text)
-                    | TrackValue::ArtistSortName(text)
-                    | TrackValue::AlbumArtistSortName(text),
+                    TrackValue::Album(Some(text))
+                    | TrackValue::AlbumArtist(Some(text))
+                    | TrackValue::ArtistSortName(Some(text))
+                    | TrackValue::AlbumArtistSortName(Some(text)),
                 ..
             } => vec![text.as_str()],
             OperationKind::SetTagField {
-                value: TagValue::Description(text),
+                value: TagValue::Name(text) | TagValue::Description(Some(text)),
                 ..
             } => vec![text.as_str()],
             OperationKind::RegisterTag { name, .. }
-            | OperationKind::RenameTag { name, .. }
             | OperationKind::AddDevice { name, .. }
             | OperationKind::DescribeDevice { name, .. } => vec![name.as_str()],
             _ => Vec::new(),
@@ -273,6 +296,28 @@ pub const MAX_OP_BYTES: usize = 30 * 1024;
 /// projection can bind one placeholder per blob.
 pub const MAX_FILES_PER_OPERATION: usize = 900;
 
+/// Most tracks one `DeleteTrack` or `RemoveTagFromTrack` operation lists.
+/// Matches [`MAX_FILES_PER_OPERATION`]: fits well under [`MAX_OP_BYTES`]
+/// (12 bytes per track id) and stays under SQLite's 999 bound-parameter limit.
+pub const MAX_TRACKS_PER_OPERATION: usize = 900;
+
+/// Most `(track, position)` entries one `AddTagToTrack` operation lists.
+/// Derived from [`MAX_OP_BYTES`] (30 KiB): 21-byte header + 12-byte tag id +
+/// 2-byte count + `n * (12 + 2 + MAX_POSITION_BYTES)` <= 30,720 gives `n = 29`
+/// (30,137 bytes; 30 would be 31,175 bytes).
+pub const MAX_TAG_ADDS_PER_OPERATION: usize = 29;
+
+fn validate_tag_name(name: &str) -> Result<(), InvalidOperation> {
+    if name.is_empty() {
+        return Err(InvalidOperation::EmptyRequiredText);
+    }
+    let chars = name.chars().count();
+    if chars > MAX_TAG_NAME_CHARS {
+        return Err(InvalidOperation::TagNameTooLong(chars));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperationKind {
     /// What the author knew of other devices when it resumed writing after a
@@ -283,18 +328,15 @@ pub enum OperationKind {
     },
     /// A track was imported. The track id is this operation's id.
     RegisterTrack(NewTrack),
-    /// The user set one field of a track.
+    /// The user set or emptied one field of a track.
     SetTrackField {
         track: TrackId,
         value: TrackValue,
     },
-    /// The user emptied one field of a track (not title or artist).
-    ClearTrackField {
-        track: TrackId,
-        field: TrackField,
-    },
+    /// The user deleted one or more tracks. The list is canonical: not empty,
+    /// strictly increasing, at most [`MAX_TRACKS_PER_OPERATION`].
     DeleteTrack {
-        track: TrackId,
+        tracks: Vec<TrackId>,
     },
     /// A listen of a track, with the whole seconds heard (may be 0 for a
     /// sub-second track).
@@ -306,15 +348,10 @@ pub enum OperationKind {
     RecordPlayIntent {
         source: PlaySource,
     },
-    /// Default artist photo (shown in lists and as fallback in the artist view).
-    SetArtistImage {
+    /// The user set or cleared one photo slot of an artist.
+    SetArtistField {
         artist: ArtistId,
-        image: Option<Cover>,
-    },
-    /// Optional larger header photo for the artist view.
-    SetArtistBanner {
-        artist: ArtistId,
-        image: Option<Cover>,
+        value: ArtistValue,
     },
     /// The tag id is this operation's id. Every tag has an image from its
     /// creation.
@@ -322,35 +359,31 @@ pub enum OperationKind {
         name: String,
         image: Cover,
     },
-    RenameTag {
-        tag: TagId,
-        name: String,
-    },
+    /// The user set or emptied one field of a tag.
     SetTagField {
         tag: TagId,
         value: TagValue,
     },
-    ClearTagDescription {
-        tag: TagId,
-    },
     DeleteTag {
         tag: TagId,
     },
+    /// The user tagged one or more tracks with `tag`. `entries` is canonical:
+    /// not empty, track ids strictly increasing, at most [`MAX_TAG_ADDS_PER_OPERATION`].
     AddTagToTrack {
-        track: TrackId,
         tag: TagId,
-        position: Position,
+        entries: Vec<(TrackId, Position)>,
     },
     MoveTrackInTag {
         track: TrackId,
         tag: TagId,
         position: Position,
     },
-    /// Cancels the additions of this tag to this track that the author had
-    /// seen (its basis).
+    /// Cancels the additions of this tag to these tracks that the author had
+    /// seen (its basis). `tracks` is canonical: not empty, strictly
+    /// increasing, at most [`MAX_TRACKS_PER_OPERATION`].
     RemoveTagFromTrack {
-        track: TrackId,
         tag: TagId,
+        tracks: Vec<TrackId>,
     },
     /// A device joined the library under `device`: its key may sync it
     /// from now on.
@@ -393,11 +426,21 @@ pub enum PlaySource {
     Tag(TagId),
 }
 
+/// A new value for one of an artist's photo slots, each with its own version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtistValue {
+    /// Default artist photo (shown in lists and as fallback in the artist view).
+    Image(Option<Cover>),
+    /// Optional larger header photo for the artist view.
+    Banner(Option<Cover>),
+}
+
 /// A new value for one of a tag's editable fields, each with its own version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TagValue {
-    Description(String),
-    Image { blob: BlobId, size: u64 },
+    Name(String),
+    Description(Option<String>),
+    Image(Cover),
 }
 
 /// Artwork stored in the library: its image blob and byte size.
@@ -463,27 +506,23 @@ impl TrackField {
         TrackField::AlbumArtistSortName,
         TrackField::Loudness,
     ];
-
-    /// Title and artist cannot be empty.
-    pub fn is_clearable(self) -> bool {
-        !matches!(self, TrackField::Title | TrackField::Artist)
-    }
 }
 
-/// A new value for one editable field.
+/// A new value for one editable field. Optional fields carry `Option` so
+/// setting and emptying are the same operation; title and artist are required.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackValue {
     Title(String),
     Artist(String),
-    Album(String),
-    AlbumArtist(String),
-    ArtistSortName(String),
-    AlbumArtistSortName(String),
-    TrackNumber(u32),
-    DiscNumber(u32),
-    Year(u32),
-    Cover { blob: BlobId, size: u64 },
-    Loudness(Loudness),
+    Album(Option<String>),
+    AlbumArtist(Option<String>),
+    ArtistSortName(Option<String>),
+    AlbumArtistSortName(Option<String>),
+    TrackNumber(Option<u32>),
+    DiscNumber(Option<u32>),
+    Year(Option<u32>),
+    Cover(Option<Cover>),
+    Loudness(Option<Loudness>),
 }
 
 impl TrackValue {
@@ -498,7 +537,7 @@ impl TrackValue {
             TrackValue::TrackNumber(_) => TrackField::TrackNumber,
             TrackValue::DiscNumber(_) => TrackField::DiscNumber,
             TrackValue::Year(_) => TrackField::Year,
-            TrackValue::Cover { .. } => TrackField::Cover,
+            TrackValue::Cover(_) => TrackField::Cover,
             TrackValue::Loudness(_) => TrackField::Loudness,
         }
     }
@@ -513,9 +552,6 @@ impl OperationKind {
             OperationKind::SetTrackField {
                 value: TrackValue::Loudness(_),
                 ..
-            } | OperationKind::ClearTrackField {
-                field: TrackField::Loudness,
-                ..
             }
         )
     }
@@ -527,12 +563,12 @@ pub enum InvalidOperation {
     ZeroSequence,
     /// An `Observed` clock with an entry for its own author.
     ObservedOwnOperations,
-    /// An empty title, artist, tag name or device name.
+    /// An empty or blank text where a value is required (or `Some("")` for an
+    /// optional field that should be `None`).
     EmptyRequiredText,
     /// A device key that is not a compressed P-256 point.
     BadDeviceKey,
     DescribeOtherDevice,
-    NotClearable(TrackField),
     /// A loudness (hundredths of LUFS) outside [`Loudness::is_plausible`].
     ImplausibleLoudness(i16),
     TextTooLong(usize),
@@ -542,10 +578,14 @@ pub enum InvalidOperation {
     /// A tag name longer than [`MAX_TAG_NAME_CHARS`], with its length.
     TagNameTooLong(usize),
     TooManyDevices(usize),
-    /// A file list that is empty or longer than [`MAX_FILES_PER_OPERATION`].
-    BadFileCount(usize),
-    /// A file list that is not strictly increasing (unsorted or duplicated).
-    FilesNotCanonical,
+    /// A list that is empty or longer than its maximum count.
+    BadListCount {
+        what: &'static str,
+        len: usize,
+        max: usize,
+    },
+    /// A list that is not strictly increasing (unsorted or duplicated).
+    ListNotCanonical(&'static str),
 }
 
 impl fmt::Display for InvalidOperation {
@@ -556,12 +596,9 @@ impl fmt::Display for InvalidOperation {
             Self::ObservedOwnOperations => {
                 f.write_str("an Observed clock cannot list its author's own operations")
             }
-            Self::EmptyRequiredText => {
-                f.write_str("title, artist, sort, tag and device names cannot be empty")
-            }
+            Self::EmptyRequiredText => f.write_str("text field cannot be empty or whitespace-only"),
             Self::DescribeOtherDevice => f.write_str("a device can only describe itself"),
             Self::BadDeviceKey => f.write_str("not a compressed P-256 public key"),
-            Self::NotClearable(field) => write!(f, "{field:?} cannot be cleared"),
             Self::ImplausibleLoudness(hundredths) => {
                 write!(
                     f,
@@ -584,12 +621,11 @@ impl fmt::Display for InvalidOperation {
                 "tag name of {len} characters exceeds {MAX_TAG_NAME_CHARS}"
             ),
             Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {MAX_DEVICES}"),
-            Self::BadFileCount(len) => write!(
-                f,
-                "list of {len} files is empty or exceeds {MAX_FILES_PER_OPERATION}"
-            ),
-            Self::FilesNotCanonical => {
-                f.write_str("file list is not sorted or contains a duplicate")
+            Self::BadListCount { what, len, max } => {
+                write!(f, "list of {len} {what} is empty or exceeds {max}")
+            }
+            Self::ListNotCanonical(what) => {
+                write!(f, "{what} list is not sorted or contains a duplicate")
             }
         }
     }

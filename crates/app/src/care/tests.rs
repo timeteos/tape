@@ -134,8 +134,8 @@ fn title_rules_preserve_current_values_for_cas_and_do_not_override_number() {
     assert_eq!(fix.action, "Clean 1 titles");
     assert!(fix.input.is_none());
     assert_eq!(fix.changes.len(), 2);
-    assert_eq!(fix.changes[0].before, Some(V::Title(t.title.clone())));
-    assert_eq!(fix.changes[0].after, Some(V::Title("Song".into())));
+    assert_eq!(fix.changes[0].before, V::Title(t.title.clone()));
+    assert_eq!(fix.changes[0].after, V::Title("Song".into()));
     t.title = "01 Song".into();
     t.track_number = Some(3);
     assert!(!scan(&[t]).findings.iter().any(is_title));
@@ -204,12 +204,12 @@ fn sort_names_span_albums_and_only_fill_missing_credit_fields() {
     assert_eq!(edits[0].track, first.id);
     assert_eq!(
         edits[0].after,
-        Some(V::ArtistSortName("Simone, Nina".into()))
+        V::ArtistSortName(Some("Simone, Nina".into()))
     );
     assert_eq!(edits[1].track, second.id);
     assert_eq!(
         edits[1].after,
-        Some(V::AlbumArtistSortName("Simone, Nina".into()))
+        V::AlbumArtistSortName(Some("Simone, Nina".into()))
     );
 }
 
@@ -227,21 +227,21 @@ fn shared_title_phrase_and_numbers_are_reviewed_per_track() {
         .iter()
         .flat_map(|f| f.fix.iter().flat_map(|fix| &fix.changes))
         .filter_map(|edit| match &edit.after {
-            Some(V::Title(title)) => Some(title.as_str()),
+            V::Title(title) => Some(title.as_str()),
             _ => None,
         })
         .collect();
     assert_eq!(titles, ["Été", "Hiver"]);
     let changes = &fix_of(findings[0]).changes;
     assert!(
-        changes
-            .iter()
-            .any(|edit| edit.before.is_none() && edit.after == Some(V::TrackNumber(1)))
+        changes.iter().any(
+            |edit| edit.before == V::TrackNumber(None) && edit.after == V::TrackNumber(Some(1))
+        )
     );
     assert!(
         changes
             .iter()
-            .any(|edit| edit.before == Some(V::TrackNumber(2)) && edit.after == edit.before)
+            .any(|edit| edit.before == V::TrackNumber(Some(2)) && edit.after == edit.before)
     );
 }
 
@@ -276,8 +276,8 @@ fn number_patterns_preserve_existing_positions() {
         .filter(|edit| edit.before != edit.after)
         .collect();
     assert_eq!(writes.len(), 2);
-    assert_eq!(writes[0].after, Some(V::Title("Hello".into())));
-    assert_eq!(writes[1].after, Some(V::Title("Goodbye".into())));
+    assert_eq!(writes[0].after, V::Title("Hello".into()));
+    assert_eq!(writes[1].after, V::Title("Goodbye".into()));
 }
 
 #[test]
@@ -309,7 +309,7 @@ fn album_credit_can_be_removed_from_different_title_positions() {
         .iter()
         .flat_map(|f| f.fix.iter().flat_map(|fix| &fix.changes))
         .filter_map(|edit| match &edit.after {
-            Some(V::Title(title)) => Some(title.as_str()),
+            V::Title(title) => Some(title.as_str()),
             _ => None,
         })
         .collect();
@@ -329,8 +329,8 @@ fn a_number_that_belongs_to_the_album_credit_is_not_a_track_position() {
         .flat_map(|f| f.fix.iter().flat_map(|fix| &fix.changes))
         .collect();
     assert_eq!(edits.len(), 2);
-    assert_eq!(edits[0].after, Some(V::Title("Winter".into())));
-    assert_eq!(edits[1].after, Some(V::Title("Spring".into())));
+    assert_eq!(edits[0].after, V::Title("Winter".into()));
+    assert_eq!(edits[1].after, V::Title("Spring".into()));
 }
 
 #[test]
@@ -354,7 +354,7 @@ fn missing_album_year_finding_targets_only_undated_tracks() {
     assert_eq!((input.label.as_str(), input.value.as_str()), ("Year", ""));
     assert_eq!(input.edits.len(), 1);
     assert_eq!(input.edits[0].field, F::Year);
-    assert_eq!(input.edits[0].after, None);
+    assert_eq!(input.edits[0].after, V::Year(None));
 }
 
 #[test]
@@ -467,14 +467,14 @@ fn title_fields_fill_album_and_number_from_file_name_titles() {
         .changes
         .iter()
         .filter(|e| e.track == tracks[0].id)
-        .map(|e| (e.field, e.after.clone().unwrap()))
+        .map(|e| (e.field, e.after.clone()))
         .collect();
     assert_eq!(
         edits,
         [
             (F::Title, V::Title("Le fossoyeur".into())),
-            (F::Album, V::Album("La mauvaise réputation".into())),
-            (F::TrackNumber, V::TrackNumber(2)),
+            (F::Album, V::Album(Some("La mauvaise réputation".into()))),
+            (F::TrackNumber, V::TrackNumber(Some(2))),
         ]
     );
 }
@@ -494,17 +494,17 @@ fn title_fields_fill_track_numbers_around_an_artist_credit() {
     let after: Vec<_> = fix_of(&findings[0])
         .changes
         .iter()
-        .map(|e| e.after.clone().unwrap())
+        .map(|e| e.after.clone())
         .collect();
     assert_eq!(
         after,
         [
             V::Title("Sunday Bloody Sunday".into()),
-            V::TrackNumber(1),
+            V::TrackNumber(Some(1)),
             V::Title("'40'".into()),
-            V::TrackNumber(10),
+            V::TrackNumber(Some(10)),
             V::Title("Like a Song...".into()),
-            V::TrackNumber(4),
+            V::TrackNumber(Some(4)),
         ]
     );
 }
@@ -550,7 +550,7 @@ fn a_shared_version_label_is_stripped_in_one_finding_per_album() {
     let titles: Vec<_> = fix_of(&findings[0])
         .changes
         .iter()
-        .map(|e| e.after.clone().unwrap())
+        .map(|e| e.after.clone())
         .collect();
     assert_eq!(
         titles,
@@ -598,7 +598,7 @@ fn similar_names_rank_spellings_by_tracks_and_set_inverted_sort_names() {
     assert_eq!(fix.changes[0].track, tracks[1].id);
     assert_eq!(
         fix.changes[0].after,
-        Some(V::ArtistSortName("Brassens, Georges".into()))
+        V::ArtistSortName(Some("Brassens, Georges".into()))
     );
     let mut many = vec![
         track(3, "C", "Flunk", 180, 3),
@@ -746,7 +746,7 @@ fn the_album_name_at_the_start_of_every_title_is_removed() {
         .changes
         .iter()
         .filter_map(|edit| match &edit.after {
-            Some(V::Title(title)) => Some(title.as_str()),
+            V::Title(title) => Some(title.as_str()),
             _ => None,
         })
         .collect();

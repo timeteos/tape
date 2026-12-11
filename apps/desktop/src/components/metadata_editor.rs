@@ -234,7 +234,7 @@ impl MetadataEditor {
                             (
                                 TrackField::AlbumArtist,
                                 track.album_artist.as_deref(),
-                                TrackValue::AlbumArtist(new.clone()),
+                                TrackValue::AlbumArtist(Some(new.clone())),
                             ),
                         ] {
                             if before == Some(name.as_str()) {
@@ -242,7 +242,7 @@ impl MetadataEditor {
                                     track: track.id.clone(),
                                     field,
                                     before: track.field(field),
-                                    after: Some(after),
+                                    after,
                                 });
                             }
                         }
@@ -479,12 +479,15 @@ impl TapeRoot {
             .map(|field| field.input.read(cx).focus_handle(cx));
 
         // From Library care, care stays under the editor.
-        let artist_images = origin.artist_id().cloned().map(|artist| EditorArtistImages {
-            artist,
-            current: ArtistImageDetails::default(),
-            default: CoverDraft::Keep,
-            banner: CoverDraft::Keep,
-        });
+        let artist_images = origin
+            .artist_id()
+            .cloned()
+            .map(|artist| EditorArtistImages {
+                artist,
+                current: ArtistImageDetails::default(),
+                default: CoverDraft::Keep,
+                banner: CoverDraft::Keep,
+            });
         let editor = MetadataEditor {
             id,
             tracks: tracks.clone(),

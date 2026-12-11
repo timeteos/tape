@@ -38,7 +38,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 39;
+pub const CATALOG_SCHEMA_VERSION: i64 = 40;
 
 #[derive(toasty::Model)]
 #[table = "schema_meta"]

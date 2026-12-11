@@ -18,20 +18,50 @@ fn op(kind: OperationKind) -> Operation {
     }
 }
 
+fn tracks(count: usize) -> Vec<TrackId> {
+    (1..=count as u32)
+        .map(|sequence| TrackId(OpId::new(LAPTOP, sequence)))
+        .collect()
+}
+
 fn every_kind() -> Vec<OperationKind> {
+    let cover = Cover {
+        blob: BlobId([9; 32]),
+        size: 8192,
+    };
     vec![
         OperationKind::SetTagField {
             tag: TAG,
-            value: TagValue::Description("Late night é".into()),
+            value: TagValue::Name("Jazz".into()),
         },
         OperationKind::SetTagField {
             tag: TAG,
-            value: TagValue::Image {
-                blob: BlobId([9; 32]),
-                size: 8192,
-            },
+            value: TagValue::Description(Some("Late night é".into())),
         },
-        OperationKind::ClearTagDescription { tag: TAG },
+        OperationKind::SetTagField {
+            tag: TAG,
+            value: TagValue::Description(None),
+        },
+        OperationKind::SetTagField {
+            tag: TAG,
+            value: TagValue::Image(cover),
+        },
+        OperationKind::SetArtistField {
+            artist: crate::ArtistId("artist:Band".into()),
+            value: ArtistValue::Image(Some(cover)),
+        },
+        OperationKind::SetArtistField {
+            artist: crate::ArtistId("artist:Band".into()),
+            value: ArtistValue::Image(None),
+        },
+        OperationKind::SetArtistField {
+            artist: crate::ArtistId("artist:Band".into()),
+            value: ArtistValue::Banner(Some(cover)),
+        },
+        OperationKind::SetArtistField {
+            artist: crate::ArtistId("artist:Band".into()),
+            value: ArtistValue::Banner(None),
+        },
         OperationKind::RecordPlayIntent {
             source: PlaySource::Album(crate::AlbumId("Band\0Album".into())),
         },
@@ -95,48 +125,87 @@ fn every_kind() -> Vec<OperationKind> {
         },
         OperationKind::SetTrackField {
             track: TRACK,
-            value: TrackValue::Year(2001),
-        },
-        OperationKind::ClearTrackField {
-            track: TRACK,
-            field: TrackField::Album,
+            value: TrackValue::Artist("Better artist".into()),
         },
         OperationKind::SetTrackField {
             track: TRACK,
-            value: TrackValue::Cover {
+            value: TrackValue::Album(Some("Better album".into())),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Album(None),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::AlbumArtist(Some("Various".into())),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::AlbumArtist(None),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::TrackNumber(Some(3)),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::TrackNumber(None),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::DiscNumber(Some(2)),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::DiscNumber(None),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Year(Some(2001)),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Year(None),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Cover(Some(Cover {
                 blob: BlobId([1; 32]),
                 size: 4096,
-            },
-        },
-        OperationKind::ClearTrackField {
-            track: TRACK,
-            field: TrackField::Cover,
+            })),
         },
         OperationKind::SetTrackField {
             track: TRACK,
-            value: TrackValue::ArtistSortName("Bowie, David".into()),
+            value: TrackValue::Cover(None),
         },
         OperationKind::SetTrackField {
             track: TRACK,
-            value: TrackValue::AlbumArtistSortName("Bowie, David".into()),
-        },
-        OperationKind::ClearTrackField {
-            track: TRACK,
-            field: TrackField::ArtistSortName,
-        },
-        OperationKind::ClearTrackField {
-            track: TRACK,
-            field: TrackField::AlbumArtistSortName,
+            value: TrackValue::ArtistSortName(Some("Bowie, David".into())),
         },
         OperationKind::SetTrackField {
             track: TRACK,
-            value: TrackValue::Loudness(Loudness::from_hundredths(-1234)),
+            value: TrackValue::ArtistSortName(None),
         },
-        OperationKind::ClearTrackField {
+        OperationKind::SetTrackField {
             track: TRACK,
-            field: TrackField::Loudness,
+            value: TrackValue::AlbumArtistSortName(Some("Bowie, David".into())),
         },
-        OperationKind::DeleteTrack { track: TRACK },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::AlbumArtistSortName(None),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Loudness(Some(Loudness::from_hundredths(-1234))),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Loudness(None),
+        },
+        OperationKind::DeleteTrack {
+            tracks: vec![TRACK],
+        },
+        OperationKind::DeleteTrack { tracks: tracks(3) },
         OperationKind::RecordPlay {
             track: TRACK,
             seconds: 215,
@@ -148,10 +217,6 @@ fn every_kind() -> Vec<OperationKind> {
                 size: 2048,
             },
         },
-        OperationKind::RenameTag {
-            tag: TAG,
-            name: "Jazz".into(),
-        },
         OperationKind::DeleteTag { tag: TAG },
         OperationKind::MoveTrackInTag {
             track: TRACK,
@@ -160,13 +225,23 @@ fn every_kind() -> Vec<OperationKind> {
                 .unwrap(),
         },
         OperationKind::AddTagToTrack {
-            track: TRACK,
             tag: TAG,
-            position: Position::first(),
+            entries: vec![(TRACK, Position::first())],
+        },
+        OperationKind::AddTagToTrack {
+            tag: TAG,
+            entries: tracks(2)
+                .into_iter()
+                .zip(Position::spread(None, None, 2).unwrap())
+                .collect(),
         },
         OperationKind::RemoveTagFromTrack {
-            track: TRACK,
             tag: TAG,
+            tracks: vec![TRACK],
+        },
+        OperationKind::RemoveTagFromTrack {
+            tag: TAG,
+            tracks: tracks(3),
         },
         OperationKind::AddDevice {
             device: DeviceId(76),
@@ -210,21 +285,37 @@ fn tag_fields_use_the_specified_bytes_and_general_text_limit() {
         (
             OperationKind::SetTagField {
                 tag: TAG,
-                value: TagValue::Description("a".into()),
+                value: TagValue::Name("a".into()),
             },
-            18,
+            kind::SET_TAG_FIELD,
             0,
         ),
         (
             OperationKind::SetTagField {
                 tag: TAG,
-                value: TagValue::Image {
+                value: TagValue::Description(Some("a".into())),
+            },
+            kind::SET_TAG_FIELD,
+            1,
+        ),
+        (
+            OperationKind::SetTagField {
+                tag: TAG,
+                value: TagValue::Description(None),
+            },
+            kind::SET_TAG_FIELD,
+            1,
+        ),
+        (
+            OperationKind::SetTagField {
+                tag: TAG,
+                value: TagValue::Image(Cover {
                     blob: BlobId([2; 32]),
                     size: 10,
-                },
+                }),
             },
-            18,
-            1,
+            kind::SET_TAG_FIELD,
+            2,
         ),
     ] {
         let operation = op(kind);
@@ -232,19 +323,19 @@ fn tag_fields_use_the_specified_bytes_and_general_text_limit() {
         assert_eq!(bytes[HEADER_SIZE - 1], code);
         assert_eq!(bytes[HEADER_SIZE + 12], field);
         assert_eq!(decode(&bytes).unwrap(), operation);
-        bytes[HEADER_SIZE + 12] = 2;
+        bytes[HEADER_SIZE + 12] = 3;
         assert!(matches!(
             decode(&bytes),
             Err(DecodeError::UnknownTag {
                 what: "tag field",
-                tag: 2
+                tag: 3
             })
         ));
     }
     assert!(
         op(OperationKind::SetTagField {
             tag: TAG,
-            value: TagValue::Description("x".repeat(241))
+            value: TagValue::Description(Some("x".repeat(241)))
         })
         .validate()
         .is_ok()
@@ -252,7 +343,7 @@ fn tag_fields_use_the_specified_bytes_and_general_text_limit() {
     assert!(matches!(
         op(OperationKind::SetTagField {
             tag: TAG,
-            value: TagValue::Description("x".repeat(super::super::MAX_TEXT_BYTES + 1))
+            value: TagValue::Description(Some("x".repeat(super::super::MAX_TEXT_BYTES + 1)))
         })
         .validate(),
         Err(super::super::InvalidOperation::TextTooLong(_))
@@ -271,7 +362,13 @@ fn tag_names_have_at_most_64_characters() {
         })
         .validate()
     };
-    let rename = |name: String| op(OperationKind::RenameTag { tag: TAG, name }).validate();
+    let rename = |name: String| {
+        op(OperationKind::SetTagField {
+            tag: TAG,
+            value: TagValue::Name(name),
+        })
+        .validate()
+    };
     assert!(register("é".repeat(64)).is_ok());
     assert!(rename("é".repeat(64)).is_ok());
     assert_eq!(
@@ -281,6 +378,10 @@ fn tag_names_have_at_most_64_characters() {
     assert_eq!(
         rename("x".repeat(65)),
         Err(super::super::InvalidOperation::TagNameTooLong(65))
+    );
+    assert_eq!(
+        rename(String::new()),
+        Err(super::super::InvalidOperation::EmptyRequiredText)
     );
 }
 
@@ -346,13 +447,15 @@ fn file_kinds_have_their_bytes() {
         kind_byte(OperationKind::AcquiredFiles {
             blobs: blobs.clone()
         }),
-        15
+        kind::ACQUIRED_FILES
     );
-    assert_eq!(kind_byte(OperationKind::ReleasedFiles { blobs }), 16);
+    assert_eq!(
+        kind_byte(OperationKind::ReleasedFiles { blobs }),
+        kind::RELEASED_FILES
+    );
 }
 
-/// The stored body of a one-blob list is `01 00` then the blob id, so a log
-/// of single-blob operations is converted by prefixing `x'0100'`.
+/// The stored body of a one-blob list is `01 00` then the blob id.
 #[test]
 fn a_one_blob_body_is_the_count_then_the_blob() {
     let kind = OperationKind::AcquiredFiles {
@@ -398,15 +501,27 @@ fn only_canonical_file_lists_decode_and_validate() {
     // Count 0 and above the cap are refused before any blob is read.
     assert_eq!(
         decode(&file_list_bytes(0, &[])),
-        Err(DecodeError::BadFileCount(0))
+        Err(DecodeError::BadListCount {
+            what: "files",
+            len: 0,
+            max: MAX_FILES_PER_OPERATION,
+        })
     );
     assert_eq!(
         decode(&file_list_bytes(901, &[])),
-        Err(DecodeError::BadFileCount(901))
+        Err(DecodeError::BadListCount {
+            what: "files",
+            len: 901,
+            max: MAX_FILES_PER_OPERATION,
+        })
     );
     assert_eq!(
         decode(&file_list_bytes(u16::MAX, &[])),
-        Err(DecodeError::BadFileCount(usize::from(u16::MAX)))
+        Err(DecodeError::BadListCount {
+            what: "files",
+            len: usize::from(u16::MAX),
+            max: MAX_FILES_PER_OPERATION,
+        })
     );
     // A promised blob that is missing.
     assert_eq!(
@@ -416,30 +531,232 @@ fn only_canonical_file_lists_decode_and_validate() {
     let unsorted = vec![list[1], list[0]];
     assert_eq!(
         decode(&file_list_bytes(2, &unsorted)),
-        Err(DecodeError::NonCanonicalFiles)
+        Err(DecodeError::NonCanonicalList("files"))
     );
     let duplicate = vec![list[0], list[0]];
     assert_eq!(
         decode(&file_list_bytes(2, &duplicate)),
-        Err(DecodeError::NonCanonicalFiles)
+        Err(DecodeError::NonCanonicalList("files"))
     );
 
     use super::super::InvalidOperation;
     assert_eq!(
         file_list_operation(Vec::new()).validate(),
-        Err(InvalidOperation::BadFileCount(0))
+        Err(InvalidOperation::BadListCount {
+            what: "files",
+            len: 0,
+            max: MAX_FILES_PER_OPERATION,
+        })
     );
     assert_eq!(
         file_list_operation(blobs(MAX_FILES_PER_OPERATION + 1)).validate(),
-        Err(InvalidOperation::BadFileCount(MAX_FILES_PER_OPERATION + 1))
+        Err(InvalidOperation::BadListCount {
+            what: "files",
+            len: MAX_FILES_PER_OPERATION + 1,
+            max: MAX_FILES_PER_OPERATION,
+        })
     );
     assert_eq!(
         file_list_operation(unsorted).validate(),
-        Err(InvalidOperation::FilesNotCanonical)
+        Err(InvalidOperation::ListNotCanonical("files"))
     );
     assert_eq!(
         file_list_operation(duplicate).validate(),
-        Err(InvalidOperation::FilesNotCanonical)
+        Err(InvalidOperation::ListNotCanonical("files"))
+    );
+}
+
+#[test]
+fn track_and_tag_lists_validate_and_round_trip() {
+    use super::super::InvalidOperation;
+
+    // DeleteTrack and RemoveTagFromTrack round-trip up to MAX_TRACKS_PER_OPERATION.
+    for count in [1, 2, MAX_TRACKS_PER_OPERATION] {
+        for kind in [
+            OperationKind::DeleteTrack {
+                tracks: tracks(count),
+            },
+            OperationKind::RemoveTagFromTrack {
+                tag: TAG,
+                tracks: tracks(count),
+            },
+        ] {
+            let operation = op(kind);
+            assert_eq!(operation.validate(), Ok(()));
+            let bytes = encode(&operation).unwrap();
+            assert!(bytes.len() <= MAX_OP_BYTES);
+            assert_eq!(decode(&bytes).unwrap(), operation);
+        }
+    }
+
+    // AddTagToTrack round-trips up to MAX_TAG_ADDS_PER_OPERATION even with max positions.
+    let max_pos = Position::from_bytes(vec![1; MAX_POSITION_BYTES]).unwrap();
+    for count in [1, 2, MAX_TAG_ADDS_PER_OPERATION] {
+        let entries = tracks(count)
+            .into_iter()
+            .map(|t| (t, max_pos.clone()))
+            .collect();
+        let operation = op(OperationKind::AddTagToTrack { tag: TAG, entries });
+        assert_eq!(operation.validate(), Ok(()));
+        let bytes = encode(&operation).unwrap();
+        assert!(bytes.len() <= MAX_OP_BYTES);
+        assert_eq!(decode(&bytes).unwrap(), operation);
+    }
+
+    // One more entry with max positions would exceed MAX_OP_BYTES: cap is tight.
+    let over_entries: Vec<_> = tracks(MAX_TAG_ADDS_PER_OPERATION + 1)
+        .into_iter()
+        .map(|t| (t, max_pos.clone()))
+        .collect();
+    assert_eq!(
+        op(OperationKind::AddTagToTrack {
+            tag: TAG,
+            entries: over_entries.clone(),
+        })
+        .validate(),
+        Err(InvalidOperation::BadListCount {
+            what: "tag entries",
+            len: MAX_TAG_ADDS_PER_OPERATION + 1,
+            max: MAX_TAG_ADDS_PER_OPERATION,
+        })
+    );
+    assert!(matches!(
+        encode(&op(OperationKind::AddTagToTrack {
+            tag: TAG,
+            entries: over_entries,
+        })),
+        Err(EncodeError::OperationTooLarge(_))
+    ));
+
+    // Empty, oversized, unsorted, and duplicate lists are rejected on validate and decode.
+    let pair = tracks(2);
+    let unsorted = vec![pair[1], pair[0]];
+    let dup = vec![pair[0], pair[0]];
+
+    for make in [
+        (|t| OperationKind::DeleteTrack { tracks: t }) as fn(Vec<TrackId>) -> OperationKind,
+        (|t| OperationKind::RemoveTagFromTrack {
+            tag: TAG,
+            tracks: t,
+        }),
+    ] {
+        assert_eq!(
+            op(make(Vec::new())).validate(),
+            Err(InvalidOperation::BadListCount {
+                what: "tracks",
+                len: 0,
+                max: MAX_TRACKS_PER_OPERATION,
+            })
+        );
+        assert_eq!(
+            op(make(tracks(MAX_TRACKS_PER_OPERATION + 1))).validate(),
+            Err(InvalidOperation::BadListCount {
+                what: "tracks",
+                len: MAX_TRACKS_PER_OPERATION + 1,
+                max: MAX_TRACKS_PER_OPERATION,
+            })
+        );
+        assert_eq!(
+            op(make(unsorted.clone())).validate(),
+            Err(InvalidOperation::ListNotCanonical("tracks"))
+        );
+        assert_eq!(
+            op(make(dup.clone())).validate(),
+            Err(InvalidOperation::ListNotCanonical("tracks"))
+        );
+        let empty_wire = encode(&op(make(Vec::new()))).unwrap();
+        assert_eq!(
+            decode(&empty_wire),
+            Err(DecodeError::BadListCount {
+                what: "tracks",
+                len: 0,
+                max: MAX_TRACKS_PER_OPERATION,
+            })
+        );
+        let over_wire = encode(&op(make(tracks(MAX_TRACKS_PER_OPERATION + 1)))).unwrap();
+        assert_eq!(
+            decode(&over_wire),
+            Err(DecodeError::BadListCount {
+                what: "tracks",
+                len: MAX_TRACKS_PER_OPERATION + 1,
+                max: MAX_TRACKS_PER_OPERATION,
+            })
+        );
+        let unsorted_wire = encode(&op(make(unsorted.clone()))).unwrap();
+        assert_eq!(
+            decode(&unsorted_wire),
+            Err(DecodeError::NonCanonicalList("tracks"))
+        );
+        let dup_wire = encode(&op(make(dup.clone()))).unwrap();
+        assert_eq!(
+            decode(&dup_wire),
+            Err(DecodeError::NonCanonicalList("tracks"))
+        );
+    }
+
+    assert_eq!(
+        op(OperationKind::AddTagToTrack {
+            tag: TAG,
+            entries: Vec::new(),
+        })
+        .validate(),
+        Err(InvalidOperation::BadListCount {
+            what: "tag entries",
+            len: 0,
+            max: MAX_TAG_ADDS_PER_OPERATION,
+        })
+    );
+    let unsorted_entries = vec![(pair[1], Position::first()), (pair[0], Position::first())];
+    let dup_entries = vec![(pair[0], Position::first()), (pair[0], Position::first())];
+    assert_eq!(
+        op(OperationKind::AddTagToTrack {
+            tag: TAG,
+            entries: unsorted_entries.clone(),
+        })
+        .validate(),
+        Err(InvalidOperation::ListNotCanonical("tag entries"))
+    );
+    assert_eq!(
+        op(OperationKind::AddTagToTrack {
+            tag: TAG,
+            entries: dup_entries.clone(),
+        })
+        .validate(),
+        Err(InvalidOperation::ListNotCanonical("tag entries"))
+    );
+    assert_eq!(
+        decode(
+            &encode(&op(OperationKind::AddTagToTrack {
+                tag: TAG,
+                entries: Vec::new(),
+            }))
+            .unwrap()
+        ),
+        Err(DecodeError::BadListCount {
+            what: "tag entries",
+            len: 0,
+            max: MAX_TAG_ADDS_PER_OPERATION,
+        })
+    );
+    assert_eq!(
+        decode(
+            &encode(&op(OperationKind::AddTagToTrack {
+                tag: TAG,
+                entries: unsorted_entries,
+            }))
+            .unwrap()
+        ),
+        Err(DecodeError::NonCanonicalList("tag entries"))
+    );
+    assert_eq!(
+        decode(
+            &encode(&op(OperationKind::AddTagToTrack {
+                tag: TAG,
+                entries: dup_entries,
+            }))
+            .unwrap()
+        ),
+        Err(DecodeError::NonCanonicalList("tag entries"))
     );
 }
 
@@ -454,7 +771,7 @@ fn a_file_list_too_long_for_its_count_is_not_truncated() {
         .collect::<Vec<_>>();
     assert!(matches!(
         encode_payload(&OperationKind::AcquiredFiles { blobs }),
-        Err(EncodeError::TooManyFiles(_))
+        Err(EncodeError::ListTooLong { what: "files", .. })
     ));
 }
 
@@ -502,77 +819,69 @@ fn worst_case(code: u8) -> OperationKind {
         }),
         2 => OperationKind::SetTrackField {
             track: TRACK,
-            value: TrackValue::Title(text(MAX_TEXT_BYTES)),
+            // Optional text has the 1-byte presence tag, 1 byte larger than Title.
+            value: TrackValue::Album(Some(text(MAX_TEXT_BYTES))),
         },
-        3 => OperationKind::ClearTrackField {
-            track: TRACK,
-            field: TrackField::Album,
+        3 => OperationKind::DeleteTrack {
+            tracks: tracks(MAX_TRACKS_PER_OPERATION),
         },
-        4 => OperationKind::DeleteTrack { track: TRACK },
-        5 => OperationKind::RecordPlay {
+        4 => OperationKind::RecordPlay {
             track: TRACK,
             seconds: u32::MAX,
         },
-        6 => OperationKind::RegisterTag {
+        5 => OperationKind::RecordPlayIntent {
+            source: PlaySource::Album(crate::AlbumId(text(MAX_BROWSING_ID_BYTES))),
+        },
+        6 => OperationKind::SetArtistField {
+            artist: crate::ArtistId(text(MAX_BROWSING_ID_BYTES)),
+            value: ArtistValue::Image(Some(cover)),
+        },
+        7 => OperationKind::RegisterTag {
             name: tag_name,
             image: cover,
         },
-        7 => OperationKind::RenameTag {
+        8 => OperationKind::SetTagField {
             tag: TAG,
-            name: tag_name,
+            value: TagValue::Description(Some(text(MAX_TEXT_BYTES))),
         },
-        8 => OperationKind::DeleteTag { tag: TAG },
-        9 => OperationKind::AddTagToTrack {
+        9 => OperationKind::DeleteTag { tag: TAG },
+        10 => OperationKind::AddTagToTrack {
+            tag: TAG,
+            entries: tracks(MAX_TAG_ADDS_PER_OPERATION)
+                .into_iter()
+                .map(|track| (track, max_position.clone()))
+                .collect(),
+        },
+        11 => OperationKind::MoveTrackInTag {
             track: TRACK,
             tag: TAG,
             position: max_position,
         },
-        10 => OperationKind::RemoveTagFromTrack {
-            track: TRACK,
+        12 => OperationKind::RemoveTagFromTrack {
             tag: TAG,
+            tracks: tracks(MAX_TRACKS_PER_OPERATION),
         },
-        11 => OperationKind::AddDevice {
+        13 => OperationKind::AddDevice {
             device: DeviceId(u64::MAX),
             key: DeviceKey([3; 33]),
             name: text(MAX_TEXT_BYTES),
         },
-        12 => OperationKind::DescribeDevice {
+        14 => OperationKind::DescribeDevice {
             device: LAPTOP,
             name: text(MAX_TEXT_BYTES),
             platform: DevicePlatform::Ios,
         },
-        13 => OperationKind::RemoveDevice {
+        15 => OperationKind::RemoveDevice {
             device: DeviceId(u64::MAX),
         },
-        14 => OperationKind::InitializeDiscoverySecret {
+        16 => OperationKind::InitializeDiscoverySecret {
             secret: DiscoverySecret([9; 32]),
         },
-        15 => OperationKind::AcquiredFiles {
+        17 => OperationKind::AcquiredFiles {
             blobs: blobs(MAX_FILES_PER_OPERATION),
         },
-        16 => OperationKind::ReleasedFiles {
+        18 => OperationKind::ReleasedFiles {
             blobs: blobs(MAX_FILES_PER_OPERATION),
-        },
-        17 => OperationKind::MoveTrackInTag {
-            track: TRACK,
-            tag: TAG,
-            position: max_position,
-        },
-        18 => OperationKind::SetTagField {
-            tag: TAG,
-            value: TagValue::Description(text(MAX_TEXT_BYTES)),
-        },
-        19 => OperationKind::ClearTagDescription { tag: TAG },
-        20 => OperationKind::RecordPlayIntent {
-            source: PlaySource::Album(crate::AlbumId(text(MAX_BROWSING_ID_BYTES))),
-        },
-        21 => OperationKind::SetArtistImage {
-            artist: crate::ArtistId(text(MAX_BROWSING_ID_BYTES)),
-            image: Some(cover),
-        },
-        22 => OperationKind::SetArtistBanner {
-            artist: crate::ArtistId(text(MAX_BROWSING_ID_BYTES)),
-            image: Some(cover),
         },
         _ => panic!("no worst case for kind code {code}"),
     }
@@ -585,26 +894,22 @@ fn code_of(kind: &OperationKind) -> u8 {
         OperationKind::Observed { .. } => 0,
         OperationKind::RegisterTrack(_) => 1,
         OperationKind::SetTrackField { .. } => 2,
-        OperationKind::ClearTrackField { .. } => 3,
-        OperationKind::DeleteTrack { .. } => 4,
-        OperationKind::RecordPlay { .. } => 5,
-        OperationKind::RegisterTag { .. } => 6,
-        OperationKind::RenameTag { .. } => 7,
-        OperationKind::DeleteTag { .. } => 8,
-        OperationKind::AddTagToTrack { .. } => 9,
-        OperationKind::RemoveTagFromTrack { .. } => 10,
-        OperationKind::AddDevice { .. } => 11,
-        OperationKind::DescribeDevice { .. } => 12,
-        OperationKind::RemoveDevice { .. } => 13,
-        OperationKind::InitializeDiscoverySecret { .. } => 14,
-        OperationKind::AcquiredFiles { .. } => 15,
-        OperationKind::ReleasedFiles { .. } => 16,
-        OperationKind::MoveTrackInTag { .. } => 17,
-        OperationKind::SetTagField { .. } => 18,
-        OperationKind::ClearTagDescription { .. } => 19,
-        OperationKind::RecordPlayIntent { .. } => 20,
-        OperationKind::SetArtistImage { .. } => 21,
-        OperationKind::SetArtistBanner { .. } => 22,
+        OperationKind::DeleteTrack { .. } => 3,
+        OperationKind::RecordPlay { .. } => 4,
+        OperationKind::RecordPlayIntent { .. } => 5,
+        OperationKind::SetArtistField { .. } => 6,
+        OperationKind::RegisterTag { .. } => 7,
+        OperationKind::SetTagField { .. } => 8,
+        OperationKind::DeleteTag { .. } => 9,
+        OperationKind::AddTagToTrack { .. } => 10,
+        OperationKind::MoveTrackInTag { .. } => 11,
+        OperationKind::RemoveTagFromTrack { .. } => 12,
+        OperationKind::AddDevice { .. } => 13,
+        OperationKind::DescribeDevice { .. } => 14,
+        OperationKind::RemoveDevice { .. } => 15,
+        OperationKind::InitializeDiscoverySecret { .. } => 16,
+        OperationKind::AcquiredFiles { .. } => 17,
+        OperationKind::ReleasedFiles { .. } => 18,
     }
 }
 
@@ -636,20 +941,21 @@ fn every_kind_reaches_its_max_payload_bytes() {
 }
 
 #[test]
-fn loudness_is_track_field_10_with_an_i16() {
+fn loudness_is_track_field_10_with_an_optional_i16() {
     let set = encode(&op(OperationKind::SetTrackField {
         track: TRACK,
-        value: TrackValue::Loudness(Loudness::from_hundredths(-1234)),
+        value: TrackValue::Loudness(Some(Loudness::from_hundredths(-1234))),
     }))
     .unwrap();
-    // The field byte, then -1234 little-endian.
-    assert_eq!(set[HEADER_SIZE + 12..], [10, 0x2e, 0xfb]);
-    let clear = encode(&op(OperationKind::ClearTrackField {
+    // The field byte, presence byte 1, then -1234 little-endian.
+    assert_eq!(set[HEADER_SIZE + 12..], [10, 1, 0x2e, 0xfb]);
+    let clear = encode(&op(OperationKind::SetTrackField {
         track: TRACK,
-        field: TrackField::Loudness,
+        value: TrackValue::Loudness(None),
     }))
     .unwrap();
-    assert_eq!(clear[HEADER_SIZE + 12..], [10]);
+    // The field byte, presence byte 0.
+    assert_eq!(clear[HEADER_SIZE + 12..], [10, 0]);
 }
 
 #[test]
@@ -657,11 +963,19 @@ fn an_implausible_loudness_is_invalid() {
     let set = |hundredths| {
         op(OperationKind::SetTrackField {
             track: TRACK,
-            value: TrackValue::Loudness(Loudness::from_hundredths(hundredths)),
+            value: TrackValue::Loudness(Some(Loudness::from_hundredths(hundredths))),
         })
     };
     assert_eq!(set(-7000).validate(), Ok(()));
     assert_eq!(set(1000).validate(), Ok(()));
+    assert_eq!(
+        op(OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Loudness(None),
+        })
+        .validate(),
+        Ok(())
+    );
     for hundredths in [-7001, 1001, i16::MIN, i16::MAX] {
         assert_eq!(
             set(hundredths).validate(),
@@ -733,19 +1047,24 @@ fn fixed_sizes_match_the_spec() {
         37
     );
     assert_eq!(
-        size(OperationKind::AddTagToTrack {
-            track: TRACK,
-            tag: TAG,
-            position: Position::first()
+        size(OperationKind::DeleteTrack {
+            tracks: vec![TRACK]
         }),
-        55
+        HEADER_SIZE + 2 + 12
+    );
+    assert_eq!(
+        size(OperationKind::AddTagToTrack {
+            tag: TAG,
+            entries: vec![(TRACK, Position::first())],
+        }),
+        HEADER_SIZE + 12 + 2 + 12 + 2 + 8
     );
     assert_eq!(
         size(OperationKind::RemoveTagFromTrack {
-            track: TRACK,
-            tag: TAG
+            tag: TAG,
+            tracks: vec![TRACK],
         }),
-        45
+        HEADER_SIZE + 12 + 2 + 12
     );
     assert_eq!(
         size(OperationKind::RemoveDevice {
@@ -782,9 +1101,16 @@ fn fixed_sizes_match_the_spec() {
     assert_eq!(
         size(OperationKind::SetTrackField {
             track: TRACK,
-            value: TrackValue::Year(1999)
+            value: TrackValue::Year(Some(1999))
         }),
-        38
+        HEADER_SIZE + 12 + 1 + 1 + 4
+    );
+    assert_eq!(
+        size(OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Year(None)
+        }),
+        HEADER_SIZE + 12 + 1 + 1
     );
 }
 
@@ -946,43 +1272,61 @@ fn record_play_validation_and_max_op_size_invariants() {
     );
 
     let max_pos = op(OperationKind::AddTagToTrack {
-        track: TRACK,
         tag: TAG,
-        position: Position::from_bytes(vec![1; MAX_POSITION_BYTES]).unwrap(),
+        entries: vec![(
+            TRACK,
+            Position::from_bytes(vec![1; MAX_POSITION_BYTES]).unwrap(),
+        )],
     });
     assert!(max_pos.validate().is_ok());
     assert!(encode(&max_pos).unwrap().len() <= MAX_OP_BYTES);
 }
 
 #[test]
-fn blank_sort_names_are_rejected_in_registration_and_edits() {
+fn blank_optional_text_is_rejected_in_registration_and_edits() {
+    use crate::ops::InvalidOperation;
+
     for blank in ["", " \t\n"] {
         for value in [
-            TrackValue::ArtistSortName(blank.into()),
-            TrackValue::AlbumArtistSortName(blank.into()),
+            TrackValue::Album(Some(blank.into())),
+            TrackValue::AlbumArtist(Some(blank.into())),
+            TrackValue::ArtistSortName(Some(blank.into())),
+            TrackValue::AlbumArtistSortName(Some(blank.into())),
         ] {
-            assert!(
+            assert_eq!(
                 op(OperationKind::SetTrackField {
                     track: TRACK,
-                    value
+                    value,
                 })
-                .validate()
-                .is_err()
+                .validate(),
+                Err(InvalidOperation::EmptyRequiredText)
             );
         }
-        for album in [false, true] {
+        assert_eq!(
+            op(OperationKind::SetTagField {
+                tag: TAG,
+                value: TagValue::Description(Some(blank.into())),
+            })
+            .validate(),
+            Err(InvalidOperation::EmptyRequiredText)
+        );
+        for slot in 0..4 {
             let mut kind = every_kind()
                 .into_iter()
                 .find(|kind| matches!(kind, OperationKind::RegisterTrack(_)))
                 .unwrap();
             if let OperationKind::RegisterTrack(track) = &mut kind {
-                if album {
-                    track.album_artist_sort_name = Some(blank.into());
-                } else {
-                    track.artist_sort_name = Some(blank.into());
+                match slot {
+                    0 => track.album = Some(blank.into()),
+                    1 => track.album_artist = Some(blank.into()),
+                    2 => track.artist_sort_name = Some(blank.into()),
+                    _ => track.album_artist_sort_name = Some(blank.into()),
                 }
             }
-            assert!(op(kind).validate().is_err());
+            assert_eq!(
+                op(kind).validate(),
+                Err(InvalidOperation::EmptyRequiredText)
+            );
         }
     }
 }

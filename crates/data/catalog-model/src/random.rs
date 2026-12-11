@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 
 use tape_core::lyrics::{LyricCue, LyricTimeUnit, TimedLyrics};
 use tape_core::ops::{
-    BlobId, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret, NewTrack, Operation,
-    OperationKind, PlaySource, Readiness, TagValue, Timestamp, TrackField, TrackValue, readiness,
+    ArtistValue, BlobId, Cover, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret, NewTrack,
+    Operation, OperationKind, PlaySource, Readiness, TagValue, Timestamp, TrackId, TrackValue,
+    readiness,
 };
 
 use tape_core::Loudness;
@@ -77,16 +78,12 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::Observed { .. } => "Observed",
         OperationKind::RegisterTrack(_) => "RegisterTrack",
         OperationKind::SetTrackField { .. } => "SetTrackField",
-        OperationKind::ClearTrackField { .. } => "ClearTrackField",
         OperationKind::DeleteTrack { .. } => "DeleteTrack",
         OperationKind::RecordPlay { .. } => "RecordPlay",
         OperationKind::RecordPlayIntent { .. } => "RecordPlayIntent",
-        OperationKind::SetArtistImage { .. } => "SetArtistImage",
-        OperationKind::SetArtistBanner { .. } => "SetArtistBanner",
+        OperationKind::SetArtistField { .. } => "SetArtistField",
         OperationKind::RegisterTag { .. } => "RegisterTag",
-        OperationKind::RenameTag { .. } => "RenameTag",
         OperationKind::SetTagField { .. } => "SetTagField",
-        OperationKind::ClearTagDescription { .. } => "ClearTagDescription",
         OperationKind::DeleteTag { .. } => "DeleteTag",
         OperationKind::AddTagToTrack { .. } => "AddTagToTrack",
         OperationKind::MoveTrackInTag { .. } => "MoveTrackInTag",
@@ -98,6 +95,19 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::AcquiredFiles { .. } => "AcquiredFiles",
         OperationKind::ReleasedFiles { .. } => "ReleasedFiles",
     }
+}
+
+/// One to three tracks from `pool`, as a canonical track list.
+fn track_list(rng: &mut Rng, pool: &[TrackId]) -> Option<Vec<TrackId>> {
+    if pool.is_empty() {
+        return None;
+    }
+    let mut picked: Vec<TrackId> = (0..=rng.below(3))
+        .filter_map(|_| rng.pick(pool).copied())
+        .collect();
+    picked.sort();
+    picked.dedup();
+    Some(picked)
 }
 
 /// One to three of the simulation's blobs, as a canonical file list.
@@ -166,38 +176,39 @@ impl Sim {
                 let value = match rng.below(7) {
                     0 => TrackValue::Title(format!("Title {}", rng.below(4))),
                     1 => TrackValue::Artist(format!("Artist {}", rng.below(3))),
-                    2 => TrackValue::Album(format!("Album {}", rng.below(3))),
-                    5 => TrackValue::ArtistSortName(format!("Sort {}", rng.below(3))),
-                    6 => TrackValue::AlbumArtistSortName(format!("Sort {}", rng.below(3))),
-                    3 => TrackValue::AlbumArtist(format!("Artist {}", rng.below(3))),
-                    _ => TrackValue::Year(1990 + rng.below(5) as u32),
+                    2 => TrackValue::Album(Some(format!("Album {}", rng.below(3)))),
+                    3 => TrackValue::AlbumArtist(Some(format!("Artist {}", rng.below(3)))),
+                    5 => TrackValue::ArtistSortName(Some(format!("Sort {}", rng.below(3)))),
+                    6 => TrackValue::AlbumArtistSortName(Some(format!("Sort {}", rng.below(3)))),
+                    _ => TrackValue::Year(Some(1990 + rng.below(5) as u32)),
                 };
                 OperationKind::SetTrackField { track, value }
             }
-            32..=35 => OperationKind::ClearTrackField {
-                track: *rng.pick(&tracks)?,
-                field: *rng.pick(&[
-                    TrackField::Album,
-                    TrackField::AlbumArtist,
-                    TrackField::ArtistSortName,
-                    TrackField::AlbumArtistSortName,
-                    TrackField::TrackNumber,
-                    TrackField::DiscNumber,
-                    TrackField::Year,
-                    TrackField::Cover,
-                ])?,
-            },
+            32..=35 => {
+                let track = *rng.pick(&tracks)?;
+                let value = match rng.below(8) {
+                    0 => TrackValue::Album(None),
+                    1 => TrackValue::AlbumArtist(None),
+                    2 => TrackValue::ArtistSortName(None),
+                    3 => TrackValue::AlbumArtistSortName(None),
+                    4 => TrackValue::TrackNumber(None),
+                    5 => TrackValue::DiscNumber(None),
+                    6 => TrackValue::Year(None),
+                    _ => TrackValue::Cover(None),
+                };
+                OperationKind::SetTrackField { track, value }
+            }
             36..=39 => OperationKind::SetTrackField {
                 track: *rng.pick(&tracks)?,
-                value: TrackValue::Cover {
+                value: TrackValue::Cover(Some(Cover {
                     blob: BlobId([100 + rng.below(3) as u8; 32]),
                     size: 500,
-                },
+                })),
             },
             40..=42 => OperationKind::DeleteTrack {
-                track: *rng.pick(&tracks)?,
+                tracks: track_list(rng, &tracks)?,
             },
-            43..=54 => {
+            43..=53 => {
                 let track = *rng.pick(&tracks)?;
                 let seconds = if rng.chance(0.1) {
                     0
@@ -205,6 +216,19 @@ impl Sim {
                     1 + rng.below(300) as u32
                 };
                 OperationKind::RecordPlay { track, seconds }
+            }
+            54 => {
+                let artist = tape_core::ArtistId(format!("artist:Artist {}", rng.below(4)));
+                let cover = rng.chance(0.7).then(|| Cover {
+                    blob: BlobId([100 + rng.below(3) as u8; 32]),
+                    size: 500,
+                });
+                let value = if rng.chance(0.5) {
+                    ArtistValue::Image(cover)
+                } else {
+                    ArtistValue::Banner(cover)
+                };
+                OperationKind::SetArtistField { artist, value }
             }
             // Ids that sometimes name a grouping of the generated tracks
             // and sometimes none. A tag is live here, and may be deleted
@@ -218,33 +242,31 @@ impl Sim {
                     _ => PlaySource::Tag(*rng.pick(&tags)?),
                 },
             },
-            56..=57 => OperationKind::SetTagField {
+            56..=62 => OperationKind::SetTagField {
                 tag: *rng.pick(&tags)?,
-                value: if rng.chance(0.5) {
-                    TagValue::Description(format!("Description {}", rng.below(3)))
-                } else {
-                    TagValue::Image {
+                value: match rng.below(4) {
+                    0 => TagValue::Name(rng.pick(&TAG_NAMES)?.to_string()),
+                    1 => TagValue::Description(Some(format!("Description {}", rng.below(3)))),
+                    2 => TagValue::Description(None),
+                    _ => TagValue::Image(Cover {
                         blob: BlobId([100 + rng.below(3) as u8; 32]),
                         size: 500,
-                    }
+                    }),
                 },
-            },
-            58..=59 => OperationKind::ClearTagDescription {
-                tag: *rng.pick(&tags)?,
-            },
-            60..=62 => OperationKind::RenameTag {
-                tag: *rng.pick(&tags)?,
-                name: rng.pick(&TAG_NAMES)?.to_string(),
             },
             63..=65 => OperationKind::DeleteTag {
                 tag: *rng.pick(&tags)?,
             },
-            66..=74 => OperationKind::AddTagToTrack {
-                track: *rng.pick(&tracks)?,
-                tag: *rng.pick(&tags)?,
-                position: tape_core::ops::Position::spread(None, None, 4).unwrap()[rng.below(4)]
-                    .clone(),
-            },
+            66..=74 => {
+                let tag = *rng.pick(&tags)?;
+                let picked = track_list(rng, &tracks)?;
+                let positions = tape_core::ops::Position::spread(None, None, 4).unwrap();
+                let entries = picked
+                    .into_iter()
+                    .map(|track| (track, positions[rng.below(4)].clone()))
+                    .collect();
+                OperationKind::AddTagToTrack { tag, entries }
+            }
             75..=79 => OperationKind::MoveTrackInTag {
                 track: *rng.pick(&tracks)?,
                 tag: *rng.pick(&tags)?,
@@ -289,19 +311,14 @@ impl Sim {
             // Several authors measure the same track, to different values.
             91 => {
                 let track = *rng.pick(&tracks)?;
-                if rng.below(4) > 0 {
-                    OperationKind::SetTrackField {
-                        track,
-                        value: TrackValue::Loudness(Loudness::from_hundredths(
-                            -2000 - rng.below(500) as i16,
-                        )),
-                    }
+                let value = if rng.below(4) > 0 {
+                    TrackValue::Loudness(Some(Loudness::from_hundredths(
+                        -2000 - rng.below(500) as i16,
+                    )))
                 } else {
-                    OperationKind::ClearTrackField {
-                        track,
-                        field: TrackField::Loudness,
-                    }
-                }
+                    TrackValue::Loudness(None)
+                };
+                OperationKind::SetTrackField { track, value }
             }
             83 => OperationKind::RemoveDevice {
                 // Not its own: a device that left no longer describes itself.
@@ -322,8 +339,16 @@ impl Sim {
                 blobs: file_list(rng),
             },
             _ => {
-                let (track, tag) = *rng.pick(&tagged)?;
-                OperationKind::RemoveTagFromTrack { track, tag }
+                let (_, tag) = *rng.pick(&tagged)?;
+                let pool: Vec<_> = tagged
+                    .iter()
+                    .filter(|(_, t)| *t == tag)
+                    .map(|(track, _)| *track)
+                    .collect();
+                OperationKind::RemoveTagFromTrack {
+                    tag,
+                    tracks: track_list(rng, &pool)?,
+                }
             }
         };
         Some(kind)

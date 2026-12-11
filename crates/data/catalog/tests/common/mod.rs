@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tape_catalog::{Catalog, CatalogConfig};
 use tape_catalog_model::{AlbumView, DeviceView, Play, Snapshot, TagView, TrackView};
-use tape_core::ops::{self, DeviceId, DeviceKey};
+use tape_core::ops::{self, BlobId, DeviceId, DeviceKey};
 use tape_core::{AlbumGroupQuery, ArtistQuery, TagQuery, TrackQuery};
 
 /// The image a test tag is created with.
@@ -70,16 +70,15 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
     let mut loudness = BTreeMap::new();
     let mut rows = catalog
         .connection_for_tests()
-        .query("SELECT id, loudness FROM tracks", ())
+        .query("SELECT id, loudness, loudness_v <> X'' FROM tracks", ())
         .await
         .unwrap();
     while let Some(row) = rows.next().await.unwrap() {
         let id = tape_core::TrackId(row.get(0).unwrap());
         let hundredths: Option<i64> = row.get(1).unwrap();
-        loudness.insert(
-            id,
-            hundredths.map(|value| tape_core::Loudness::from_hundredths(value as i16)),
-        );
+        let measured = row.get::<i64>(2).unwrap() == 1;
+        let value = hundredths.map(|value| tape_core::Loudness::from_hundredths(value as i16));
+        loudness.insert(id, measured.then_some(value));
     }
     drop(rows);
     let mut tracks = BTreeMap::new();
@@ -209,6 +208,23 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
         };
         plays.insert(id, play);
     }
+    let mut artist_images = BTreeMap::new();
+    let mut rows = catalog
+        .connection_for_tests()
+        .query(
+            "SELECT artist_id, image_blob_id, image_size, banner_blob_id, banner_size FROM artist_images",
+            (),
+        )
+        .await
+        .unwrap();
+    while let Some(row) = rows.next().await.unwrap() {
+        let picture = |blob: usize, size: usize| {
+            let blob: Option<String> = row.get(blob).unwrap();
+            let size: Option<i64> = row.get(size).unwrap();
+            blob.map(|blob| (BlobId::parse_text(&blob).unwrap(), size.unwrap() as u64))
+        };
+        artist_images.insert(row.get(0).unwrap(), (picture(1, 2), picture(3, 4)));
+    }
     let mut play_intents = BTreeMap::new();
     let mut rows = catalog
         .connection_for_tests()
@@ -232,6 +248,7 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
         tags,
         albums,
         artists,
+        artist_images,
         devices,
         discovery_secret,
     }

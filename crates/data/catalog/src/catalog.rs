@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tape_core::ops::{
-    self, Author, Clock, DeviceId, DeviceKey, DiscoverySecret, NewTrack, Operation, OperationKind,
-    PlaySource, Readiness, TagValue, Timestamp, TrackField, TrackValue, readiness,
+    self, ArtistValue, Author, Clock, Cover, DeviceId, DeviceKey, DiscoverySecret, NewTrack,
+    Operation, OperationKind, PlaySource, Readiness, TagValue, Timestamp, TrackField, TrackValue,
+    readiness,
 };
 use tape_core::{
     Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, AlbumSortOrder, Artist, ArtistId,
@@ -367,11 +368,11 @@ impl Catalog {
 
     async fn edit_track_patch(
         &self,
-        edits: Vec<crate::TrackEdit>,
+        mut edits: Vec<crate::TrackEdit>,
         artist_name: Option<String>,
     ) -> Result<crate::EditResult, CatalogError> {
         let mut seen = HashSet::new();
-        for edit in &edits {
+        for edit in &mut edits {
             // The app's measure, not a user's field (ADR 0007).
             if edit.field == TrackField::Loudness {
                 return Err(CatalogError::InvalidInput(
@@ -383,27 +384,21 @@ impl Catalog {
                     "Duplicate field in metadata patch".into(),
                 ));
             }
-            for value in [&edit.before, &edit.after].into_iter().flatten() {
-                if value.field() != edit.field {
-                    return Err(CatalogError::InvalidInput(
-                        "Metadata field/value mismatch".into(),
-                    ));
-                }
-            }
-            if edit.after.is_none() && !edit.field.is_clearable() {
+            edit.after = normalize_track_value(edit.after.clone());
+            if edit.before.field() != edit.field || edit.after.field() != edit.field {
                 return Err(CatalogError::InvalidInput(
-                    "Title and artist are required".into(),
+                    "Metadata field/value mismatch".into(),
                 ));
             }
             match &edit.after {
-                Some(TrackValue::Title(s) | TrackValue::Artist(s)) if s.trim().is_empty() => {
+                TrackValue::Title(s) | TrackValue::Artist(s) if s.trim().is_empty() => {
                     return Err(CatalogError::InvalidInput(
                         "Title and artist are required".into(),
                     ));
                 }
-                Some(
-                    TrackValue::TrackNumber(0) | TrackValue::DiscNumber(0) | TrackValue::Year(0),
-                ) => {
+                TrackValue::TrackNumber(Some(0))
+                | TrackValue::DiscNumber(Some(0))
+                | TrackValue::Year(Some(0)) => {
                     return Err(CatalogError::InvalidInput(
                         "Numbers must be positive".into(),
                     ));
@@ -439,8 +434,8 @@ impl Catalog {
                 .iter()
                 .find_map(|edit| match (&edit.before, &edit.after) {
                     (
-                        Some(TrackValue::Artist(before) | TrackValue::AlbumArtist(before)),
-                        Some(TrackValue::Artist(after) | TrackValue::AlbumArtist(after)),
+                        TrackValue::Artist(before) | TrackValue::AlbumArtist(Some(before)),
+                        TrackValue::Artist(after) | TrackValue::AlbumArtist(Some(after)),
                     ) if before == old_name && after != before => Some((
                         ArtistId(format!("artist:{before}")),
                         ArtistId(format!("artist:{after}")),
@@ -454,12 +449,9 @@ impl Catalog {
                 continue;
             }
             let track = track_op_id(&edit.track)?;
-            kinds.push(match edit.after {
-                Some(value) => OperationKind::SetTrackField { track, value },
-                None => OperationKind::ClearTrackField {
-                    track,
-                    field: edit.field,
-                },
+            kinds.push(OperationKind::SetTrackField {
+                track,
+                value: edit.after,
             });
         }
         result.written = kinds.len();
@@ -643,7 +635,7 @@ impl Catalog {
         for (track, blob, size) in covers {
             kinds.push(OperationKind::SetTrackField {
                 track: track_op_id(&track)?,
-                value: TrackValue::Cover { blob, size },
+                value: TrackValue::Cover(Some(Cover { blob, size })),
             });
         }
         self.write(kinds).await.map(drop)
@@ -655,18 +647,8 @@ impl Catalog {
         value: TrackValue,
     ) -> Result<(), CatalogError> {
         let track = track_op_id(track)?;
+        let value = normalize_track_value(value);
         self.write(vec![OperationKind::SetTrackField { track, value }])
-            .await
-            .map(drop)
-    }
-
-    pub async fn clear_track_field(
-        &self,
-        track: &TrackId,
-        field: TrackField,
-    ) -> Result<(), CatalogError> {
-        let track = track_op_id(track)?;
-        self.write(vec![OperationKind::ClearTrackField { track, field }])
             .await
             .map(drop)
     }
@@ -675,19 +657,24 @@ impl Catalog {
         self.delete_tracks(std::slice::from_ref(track)).await
     }
 
-    /// Delete these tracks, in one write.
+    /// Delete these tracks, in one write: one operation per chunk of up to
+    /// [`ops::MAX_TRACKS_PER_OPERATION`].
     pub async fn delete_tracks(&self, tracks: &[TrackId]) -> Result<(), CatalogError> {
-        let kinds = tracks
+        let mut ids = tracks
             .iter()
-            .map(|track| {
-                Ok(OperationKind::DeleteTrack {
-                    track: track_op_id(track)?,
-                })
-            })
+            .map(track_op_id)
             .collect::<Result<Vec<_>, CatalogError>>()?;
-        if kinds.is_empty() {
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
             return Ok(());
         }
+        let kinds = ids
+            .chunks(ops::MAX_TRACKS_PER_OPERATION)
+            .map(|chunk| OperationKind::DeleteTrack {
+                tracks: chunk.to_vec(),
+            })
+            .collect();
         self.write(kinds).await.map(drop)
     }
 
@@ -853,9 +840,9 @@ impl Catalog {
         name: impl Into<String>,
     ) -> Result<(), CatalogError> {
         let tag = tag_op_id(tag)?;
-        self.write(vec![OperationKind::RenameTag {
+        self.write(vec![OperationKind::SetTagField {
             tag,
-            name: name.into(),
+            value: TagValue::Name(name.into()),
         }])
         .await
         .map(drop)
@@ -873,24 +860,32 @@ impl Catalog {
         tag: &TagId,
         tracks: &[TrackId],
     ) -> Result<(), CatalogError> {
+        // Read and compared parsed: two spellings of one id are one track or
+        // one tag.
+        let tag = tag_op_id(tag)?;
+        let key = projection::tag_key(tag);
         let mut author = self.lock_author().await;
         let mut rows = self
             .inner
             .connection
             .query(
                 "SELECT track_id FROM track_tag_associations WHERE tag_id = ?1",
-                [tag.0.as_str()],
+                [key.as_str()],
             )
             .await?;
         let mut seen = HashSet::new();
         while let Some(row) = rows.next().await? {
-            seen.insert(TrackId(row.get(0)?));
+            seen.insert(track_op_id(&TrackId(row.get(0)?))?);
         }
         drop(rows);
-        let tracks: Vec<_> = tracks
+        let mut tracks = tracks
             .iter()
-            .filter(|t| seen.insert((*t).clone()))
-            .collect();
+            .map(track_op_id)
+            .collect::<Result<Vec<_>, CatalogError>>()?;
+        tracks.retain(|track| seen.insert(*track));
+        if tracks.is_empty() {
+            return Ok(());
+        }
         // After the last track carrying the tag: an untagged track keeps its
         // position row, which must not count.
         let mut rows = self
@@ -901,7 +896,7 @@ impl Catalog {
                  WHERE tag_id = ?1
                    AND track_id IN (SELECT track_id FROM track_tag_associations WHERE tag_id = ?1)
                  ORDER BY position DESC LIMIT 1",
-                [tag.0.as_str()],
+                [key.as_str()],
             )
             .await?;
         let max = rows
@@ -915,15 +910,15 @@ impl Catalog {
         drop(rows);
         let positions =
             ops::Position::spread(max.as_ref(), None, tracks.len()).map_err(position_error)?;
-        let tag = tag_op_id(tag)?;
-        let mut kinds = Vec::with_capacity(tracks.len());
-        for (track, position) in tracks.into_iter().zip(positions) {
-            kinds.push(OperationKind::AddTagToTrack {
-                track: track_op_id(track)?,
+        let mut entries: Vec<_> = tracks.into_iter().zip(positions).collect();
+        entries.sort_by_key(|(track, _)| *track);
+        let kinds = entries
+            .chunks(ops::MAX_TAG_ADDS_PER_OPERATION)
+            .map(|chunk| OperationKind::AddTagToTrack {
                 tag,
-                position,
-            });
-        }
+                entries: chunk.to_vec(),
+            })
+            .collect();
         self.write_locked(&mut author, Timestamp(now_ms()), kinds)
             .await
             .map(drop)
@@ -1015,25 +1010,30 @@ impl Catalog {
             .map(drop)
     }
 
-    /// Take the tag off these tracks, in one write: one operation per track.
+    /// Take the tag off these tracks, in one write: one operation per chunk of
+    /// up to [`ops::MAX_TRACKS_PER_OPERATION`].
     pub async fn remove_tag_from_tracks(
         &self,
         tag: &TagId,
         tracks: &[TrackId],
     ) -> Result<(), CatalogError> {
-        if tracks.is_empty() {
+        let mut ids = tracks
+            .iter()
+            .map(track_op_id)
+            .collect::<Result<Vec<_>, CatalogError>>()?;
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
             return Ok(());
         }
         let tag = tag_op_id(tag)?;
-        let kinds = tracks
-            .iter()
-            .map(|track| {
-                Ok(OperationKind::RemoveTagFromTrack {
-                    track: track_op_id(track)?,
-                    tag,
-                })
+        let kinds = ids
+            .chunks(ops::MAX_TRACKS_PER_OPERATION)
+            .map(|chunk| OperationKind::RemoveTagFromTrack {
+                tag,
+                tracks: chunk.to_vec(),
             })
-            .collect::<Result<Vec<_>, CatalogError>>()?;
+            .collect();
         self.write(kinds).await.map(drop)
     }
 
@@ -1316,15 +1316,9 @@ impl Catalog {
                 continue;
             }
             let track = track_op_id(&track)?;
-            kinds.push(match loudness {
-                Some(loudness) => OperationKind::SetTrackField {
-                    track,
-                    value: TrackValue::Loudness(loudness),
-                },
-                None => OperationKind::ClearTrackField {
-                    track,
-                    field: TrackField::Loudness,
-                },
+            kinds.push(OperationKind::SetTrackField {
+                track,
+                value: TrackValue::Loudness(loudness),
             });
         }
         if kinds.is_empty() {
@@ -2523,39 +2517,30 @@ impl Catalog {
         self.tags(TagQuery::new()).await
     }
 
-    /// Set a tag's description or image, unless it already has that value.
-    /// Whether an operation was written.
+    /// Set or empty a tag's name, description or image, unless it already has
+    /// that value. Whether an operation was written.
     pub async fn edit_tag_field(&self, tag: &TagId, value: TagValue) -> Result<bool, CatalogError> {
-        self.edit_tag(tag, Some(value)).await
-    }
-
-    /// Clear a tag's description, unless it has none. A tag's image is never
-    /// cleared. Whether an operation was written.
-    pub async fn clear_tag_description(&self, tag: &TagId) -> Result<bool, CatalogError> {
-        self.edit_tag(tag, None).await
-    }
-
-    /// Compared and written under the author lock, so no sync changes the tag
-    /// in between. `None` clears the description.
-    async fn edit_tag(&self, tag: &TagId, value: Option<TagValue>) -> Result<bool, CatalogError> {
+        let value = match value {
+            TagValue::Description(Some(text)) if text.trim().is_empty() => {
+                TagValue::Description(None)
+            }
+            other => other,
+        };
         let mut author = self.lock_author().await;
         let current = self
             .tag(tag)
             .await?
             .ok_or_else(|| CatalogError::InvalidInput("Tag no longer exists".into()))?;
         let unchanged = match &value {
-            None => current.description.is_none(),
-            Some(TagValue::Description(text)) => current.description.as_ref() == Some(text),
-            Some(TagValue::Image { blob, size }) => current.image == (*blob, *size),
+            TagValue::Name(name) => current.name == *name,
+            TagValue::Description(text) => current.description == *text,
+            TagValue::Image(cover) => current.image == (cover.blob, cover.size),
         };
         if unchanged {
             return Ok(false);
         }
         let tag = tag_op_id(tag)?;
-        let kind = match value {
-            Some(value) => OperationKind::SetTagField { tag, value },
-            None => OperationKind::ClearTagDescription { tag },
-        };
+        let kind = OperationKind::SetTagField { tag, value };
         self.write_locked(&mut author, Timestamp(now_ms()), vec![kind])
             .await?;
         Ok(true)
@@ -2729,33 +2714,44 @@ async fn renamed_artist_image(
     let mut kinds = Vec::new();
     if let Some(image) = source_image {
         if !dest_has_image {
-            kinds.push(OperationKind::SetArtistImage {
+            kinds.push(OperationKind::SetArtistField {
                 artist: destination.clone(),
-                image: Some(image),
+                value: ArtistValue::Image(Some(image)),
             });
         }
         if clear_source {
-            kinds.push(OperationKind::SetArtistImage {
+            kinds.push(OperationKind::SetArtistField {
                 artist: source.clone(),
-                image: None,
+                value: ArtistValue::Image(None),
             });
         }
     }
     if let Some(banner) = source_banner {
         if !dest_has_banner {
-            kinds.push(OperationKind::SetArtistBanner {
+            kinds.push(OperationKind::SetArtistField {
                 artist: destination,
-                image: Some(banner),
+                value: ArtistValue::Banner(Some(banner)),
             });
         }
         if clear_source {
-            kinds.push(OperationKind::SetArtistBanner {
+            kinds.push(OperationKind::SetArtistField {
                 artist: source,
-                image: None,
+                value: ArtistValue::Banner(None),
             });
         }
     }
     Ok(kinds)
+}
+
+fn normalize_track_value(value: TrackValue) -> TrackValue {
+    let clean = |text: Option<String>| text.filter(|s| !s.trim().is_empty());
+    match value {
+        TrackValue::Album(text) => TrackValue::Album(clean(text)),
+        TrackValue::AlbumArtist(text) => TrackValue::AlbumArtist(clean(text)),
+        TrackValue::ArtistSortName(text) => TrackValue::ArtistSortName(clean(text)),
+        TrackValue::AlbumArtistSortName(text) => TrackValue::AlbumArtistSortName(clean(text)),
+        other => other,
+    }
 }
 
 async fn artist_has_credits(
@@ -2789,36 +2785,33 @@ async fn check_live_targets(
             return Err(CatalogError::NotFound(format!("device {device}")));
         }
     }
-    if let OperationKind::SetArtistImage {
+    if let OperationKind::SetArtistField {
         artist,
-        image: Some(_),
-    }
-    | OperationKind::SetArtistBanner {
-        artist,
-        image: Some(_),
+        value: ArtistValue::Image(Some(_)) | ArtistValue::Banner(Some(_)),
     } = &operation.kind
         && !artist_has_credits(connection, artist).await?
     {
         return Err(CatalogError::NotFound(format!("artist {}", artist.0)));
     }
-    let (track, tag) = match &operation.kind {
-        OperationKind::SetTrackField { track, .. }
-        | OperationKind::ClearTrackField { track, .. }
-        | OperationKind::DeleteTrack { track }
-        | OperationKind::RecordPlay { track, .. } => (Some(*track), None),
-        OperationKind::SetTagField { tag, .. }
-        | OperationKind::ClearTagDescription { tag }
-        | OperationKind::RenameTag { tag, .. }
-        | OperationKind::DeleteTag { tag } => (None, Some(*tag)),
-        OperationKind::AddTagToTrack { track, tag, .. }
-        | OperationKind::MoveTrackInTag { track, tag, .. }
-        | OperationKind::RemoveTagFromTrack { track, tag } => (Some(*track), Some(*tag)),
+    let (tracks, tag): (Vec<ops::TrackId>, Option<ops::TagId>) = match &operation.kind {
+        OperationKind::SetTrackField { track, .. } | OperationKind::RecordPlay { track, .. } => {
+            (vec![*track], None)
+        }
+        OperationKind::DeleteTrack { tracks } => (tracks.clone(), None),
+        OperationKind::SetTagField { tag, .. } | OperationKind::DeleteTag { tag } => {
+            (Vec::new(), Some(*tag))
+        }
+        OperationKind::AddTagToTrack { tag, entries } => (
+            entries.iter().map(|(track, _)| *track).collect(),
+            Some(*tag),
+        ),
+        OperationKind::MoveTrackInTag { track, tag, .. } => (vec![*track], Some(*tag)),
+        OperationKind::RemoveTagFromTrack { tag, tracks } => (tracks.clone(), Some(*tag)),
         OperationKind::RecordPlayIntent {
             source: PlaySource::Tag(tag),
-        } => (None, Some(*tag)),
+        } => (Vec::new(), Some(*tag)),
         OperationKind::RecordPlayIntent { .. }
-        | OperationKind::SetArtistImage { .. }
-        | OperationKind::SetArtistBanner { .. }
+        | OperationKind::SetArtistField { .. }
         | OperationKind::Observed { .. }
         | OperationKind::RegisterTrack(_)
         | OperationKind::RegisterTag { .. }
@@ -2827,15 +2820,31 @@ async fn check_live_targets(
         | OperationKind::RemoveDevice { .. }
         | OperationKind::InitializeDiscoverySecret { .. }
         | OperationKind::AcquiredFiles { .. }
-        | OperationKind::ReleasedFiles { .. } => (None, None),
+        | OperationKind::ReleasedFiles { .. } => (Vec::new(), None),
     };
-    if let Some(track) = track {
-        let key = projection::track_key(track);
+    if let [track] = tracks.as_slice() {
+        let key = projection::track_key(*track);
         let mut rows = connection
             .query("SELECT 1 FROM tracks WHERE id = ?1", [key.as_str()])
             .await?;
         if rows.next().await?.is_none() {
             return Err(CatalogError::NotFound(format!("track {key}")));
+        }
+    } else if !tracks.is_empty() {
+        let placeholders = vec!["?"; tracks.len()].join(", ");
+        let keys: Vec<String> = tracks.iter().map(|t| projection::track_key(*t)).collect();
+        let mut rows = connection
+            .query(
+                &format!("SELECT COUNT(*) FROM tracks WHERE id IN ({placeholders})"),
+                params_from_iter(keys),
+            )
+            .await?;
+        let found = rows
+            .next()
+            .await?
+            .map_or(0, |row| row.get::<i64>(0).unwrap_or(0)) as usize;
+        if found != tracks.len() {
+            return Err(CatalogError::NotFound("track".to_owned()));
         }
     }
     if let Some(tag) = tag {

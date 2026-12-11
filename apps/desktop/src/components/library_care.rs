@@ -14,7 +14,9 @@ use gpui::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use tape_app::{CareReport, Finding, FindingKind, Fix, TrackDetails, TrackEdit, TrackField};
+use tape_app::{
+    CareReport, Finding, FindingKind, Fix, TrackDetails, TrackEdit, TrackField, TrackValue,
+};
 
 use crate::components::cover_search::{CoverSearch, SearchOwner};
 use crate::components::metadata_editor::EditorOrigin;
@@ -71,9 +73,9 @@ fn fix_edits(fix: &Fix, text: &str) -> Result<Vec<TrackEdit>, &'static str> {
         let fixed = edits.len();
         for edit in &input.edits {
             let value = parse(edit.field, text)?;
-            if edit.before.as_ref() != Some(&value) {
+            if edit.before != value {
                 edits.push(TrackEdit {
-                    after: Some(value),
+                    after: value,
                     ..edit.clone()
                 });
             }
@@ -513,9 +515,13 @@ impl TapeRoot {
                 let filled: HashSet<_> = changes
                     .iter()
                     .filter(|change| {
-                        change.field == TrackField::TrackNumber
-                            && change.before.is_none()
-                            && change.after.is_some()
+                        matches!(
+                            (&change.before, &change.after),
+                            (
+                                TrackValue::TrackNumber(None),
+                                TrackValue::TrackNumber(Some(_))
+                            )
+                        )
                     })
                     .map(|change| change.track.clone())
                     .collect();

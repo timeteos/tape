@@ -46,8 +46,8 @@ pub(super) fn check(tracks: &[Track], findings: &mut Vec<Finding>) {
                         edits: ts
                             .iter()
                             .map(|t| {
-                                let after = V::AlbumArtist("Various Artists".into());
-                                edit(t, F::AlbumArtist, Some(after))
+                                let after = V::AlbumArtist(Some("Various Artists".into()));
+                                edit(t, F::AlbumArtist, after)
                             })
                             .collect(),
                     }),

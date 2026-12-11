@@ -53,8 +53,8 @@ pub(super) fn evaluate_rows(
                     edits.push(TrackEdit {
                         track: track_id.clone(),
                         field: TrackField::DiscNumber,
-                        before: current_disc.map(TrackValue::DiscNumber),
-                        after: parsed.map(TrackValue::DiscNumber),
+                        before: TrackValue::DiscNumber(current_disc),
+                        after: TrackValue::DiscNumber(parsed),
                     });
                 }
             }
@@ -68,8 +68,8 @@ pub(super) fn evaluate_rows(
                     edits.push(TrackEdit {
                         track: track_id.clone(),
                         field: TrackField::TrackNumber,
-                        before: current_track.map(TrackValue::TrackNumber),
-                        after: parsed.map(TrackValue::TrackNumber),
+                        before: TrackValue::TrackNumber(current_track),
+                        after: TrackValue::TrackNumber(parsed),
                     });
                 }
             }
@@ -120,26 +120,26 @@ mod tests {
                 TrackEdit {
                     track: id1.clone(),
                     field: TrackField::DiscNumber,
-                    before: None,
-                    after: Some(TrackValue::DiscNumber(1)),
+                    before: TrackValue::DiscNumber(None),
+                    after: TrackValue::DiscNumber(Some(1)),
                 },
                 TrackEdit {
                     track: id1,
                     field: TrackField::TrackNumber,
-                    before: None,
-                    after: Some(TrackValue::TrackNumber(1)),
+                    before: TrackValue::TrackNumber(None),
+                    after: TrackValue::TrackNumber(Some(1)),
                 },
                 TrackEdit {
                     track: id3.clone(),
                     field: TrackField::DiscNumber,
-                    before: Some(TrackValue::DiscNumber(1)),
-                    after: Some(TrackValue::DiscNumber(2)),
+                    before: TrackValue::DiscNumber(Some(1)),
+                    after: TrackValue::DiscNumber(Some(2)),
                 },
                 TrackEdit {
                     track: id3,
                     field: TrackField::TrackNumber,
-                    before: None,
-                    after: Some(TrackValue::TrackNumber(1)),
+                    before: TrackValue::TrackNumber(None),
+                    after: TrackValue::TrackNumber(Some(1)),
                 },
             ]
         );

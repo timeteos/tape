@@ -10,20 +10,24 @@
 //!          devices in increasing order, sequences > 0
 //! files    u16 count (1 to MAX_FILES_PER_OPERATION), then the blob ids in
 //!          strictly increasing byte order
+//! tracks   u16 count (1 to MAX_TRACKS_PER_OPERATION), then the track ids in
+//!          strictly increasing order
+//! entries  u16 count (1 to MAX_TAG_ADDS_PER_OPERATION), then (track id, position)
+//!          pairs with track ids in strictly increasing order
 //! ```
 //!
 //! [`Encoder`] and [`Decoder`] are public so that protocol crates can frame
 //! their messages the same way.
 
-use super::{DevicePlatform, Position, TagValue};
+use super::{ArtistValue, DevicePlatform, Position, TagValue};
 use std::fmt;
 
 use super::clock::{Clock, Timestamp};
 use super::ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
 use super::operation::{
     Cover, MAX_BROWSING_ID_BYTES, MAX_DEVICES, MAX_FILES_PER_OPERATION, MAX_OP_BYTES,
-    MAX_TAG_NAME_CHARS, MAX_TEXT_BYTES, NewTrack, Operation, OperationKind, PlaySource, TrackField,
-    TrackValue,
+    MAX_TAG_ADDS_PER_OPERATION, MAX_TAG_NAME_CHARS, MAX_TEXT_BYTES, MAX_TRACKS_PER_OPERATION,
+    NewTrack, Operation, OperationKind, PlaySource, TrackField, TrackValue,
 };
 use super::position::MAX_POSITION_BYTES;
 use crate::lyrics::{LyricCue, LyricTimeUnit, MAX_LYRICS_BYTES, TimedLyrics};
@@ -77,9 +81,11 @@ pub const HEADER_SIZE: usize = 21;
 pub enum EncodeError {
     TextTooLong(usize),
     TooManyDevices(usize),
-    /// A file list too long for its `u16` count (a valid one has at most
-    /// [`MAX_FILES_PER_OPERATION`]).
-    TooManyFiles(usize),
+    /// A list too long for its `u16` count.
+    ListTooLong {
+        what: &'static str,
+        len: usize,
+    },
     OperationTooLarge(usize),
 }
 
@@ -88,7 +94,9 @@ impl fmt::Display for EncodeError {
         match self {
             Self::TextTooLong(len) => write!(f, "text of {len} bytes exceeds {}", u16::MAX),
             Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {MAX_DEVICES}"),
-            Self::TooManyFiles(len) => write!(f, "list of {len} files exceeds {}", u16::MAX),
+            Self::ListTooLong { what, len } => {
+                write!(f, "list of {len} {what} exceeds {}", u16::MAX)
+            }
             Self::OperationTooLarge(len) => {
                 write!(f, "operation of {len} bytes exceeds {MAX_OP_BYTES}")
             }
@@ -113,11 +121,15 @@ pub enum DecodeError {
     /// sequence: a value `encode` never produces.
     NonCanonicalClock,
     TooManyDevices(usize),
-    /// A file list that is empty or longer than [`MAX_FILES_PER_OPERATION`].
-    BadFileCount(usize),
-    /// A file list whose blobs are not in strictly increasing order, which
+    /// A list that is empty or longer than its maximum count.
+    BadListCount {
+        what: &'static str,
+        len: usize,
+        max: usize,
+    },
+    /// A list whose ids are not in strictly increasing order, which
     /// `Operation::validate` refuses before anything is encoded.
-    NonCanonicalFiles,
+    NonCanonicalList(&'static str),
     OperationTooLarge(usize),
 }
 
@@ -134,11 +146,12 @@ impl fmt::Display for DecodeError {
                 f.write_str("clock entries are not in increasing order or have a zero sequence")
             }
             Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {MAX_DEVICES}"),
-            Self::BadFileCount(len) => write!(
-                f,
-                "list of {len} files is empty or exceeds {MAX_FILES_PER_OPERATION}"
-            ),
-            Self::NonCanonicalFiles => f.write_str("file list is not in strictly increasing order"),
+            Self::BadListCount { what, len, max } => {
+                write!(f, "list of {len} {what} is empty or exceeds {max}")
+            }
+            Self::NonCanonicalList(what) => {
+                write!(f, "{what} list is not in strictly increasing order")
+            }
             Self::OperationTooLarge(len) => {
                 write!(f, "operation of {len} bytes exceeds {MAX_OP_BYTES}")
             }
@@ -191,29 +204,24 @@ mod kind {
     pub const OBSERVED: u8 = 0;
     pub const REGISTER_TRACK: u8 = 1;
     pub const SET_TRACK_FIELD: u8 = 2;
-    pub const CLEAR_TRACK_FIELD: u8 = 3;
-    pub const DELETE_TRACK: u8 = 4;
-    pub const RECORD_PLAY: u8 = 5;
-    pub const REGISTER_TAG: u8 = 6;
-    pub const RENAME_TAG: u8 = 7;
-    pub const DELETE_TAG: u8 = 8;
-    pub const ADD_TAG_TO_TRACK: u8 = 9;
-    pub const REMOVE_TAG_FROM_TRACK: u8 = 10;
-    pub const ADD_DEVICE: u8 = 11;
-    pub const DESCRIBE_DEVICE: u8 = 12;
-    pub const REMOVE_DEVICE: u8 = 13;
-    pub const INITIALIZE_DISCOVERY_SECRET: u8 = 14;
-    // Codes 15 and 16 carry a list; their stored body is `count u16 || blobs`.
-    pub const ACQUIRED_FILES: u8 = 15;
-    pub const RELEASED_FILES: u8 = 16;
-    pub const MOVE_TRACK_IN_TAG: u8 = 17;
-    pub const SET_TAG_FIELD: u8 = 18;
-    pub const CLEAR_TAG_DESCRIPTION: u8 = 19;
-    pub const RECORD_PLAY_INTENT: u8 = 20;
-    pub const SET_ARTIST_IMAGE: u8 = 21;
-    pub const SET_ARTIST_BANNER: u8 = 22;
+    pub const DELETE_TRACK: u8 = 3;
+    pub const RECORD_PLAY: u8 = 4;
+    pub const RECORD_PLAY_INTENT: u8 = 5;
+    pub const SET_ARTIST_FIELD: u8 = 6;
+    pub const REGISTER_TAG: u8 = 7;
+    pub const SET_TAG_FIELD: u8 = 8;
+    pub const DELETE_TAG: u8 = 9;
+    pub const ADD_TAG_TO_TRACK: u8 = 10;
+    pub const MOVE_TRACK_IN_TAG: u8 = 11;
+    pub const REMOVE_TAG_FROM_TRACK: u8 = 12;
+    pub const ADD_DEVICE: u8 = 13;
+    pub const DESCRIBE_DEVICE: u8 = 14;
+    pub const REMOVE_DEVICE: u8 = 15;
+    pub const INITIALIZE_DISCOVERY_SECRET: u8 = 16;
+    pub const ACQUIRED_FILES: u8 = 17;
+    pub const RELEASED_FILES: u8 = 18;
     /// The highest code in use; codes `0..=LAST` are all assigned.
-    pub const LAST: u8 = SET_ARTIST_BANNER;
+    pub const LAST: u8 = RELEASED_FILES;
 }
 
 /// Const `max` for `usize` (`Ord::max` is not const).
@@ -243,6 +251,7 @@ pub const fn max_payload_bytes(code: u8) -> usize {
     const TIMED_LYRICS: usize = 1 + 4 + MAX_LYRICS_BYTES;
     const OPTION_TEXT: usize = 1 + text(MAX_TEXT_BYTES);
     const OPTION_U32: usize = 1 + 4;
+    const OPTION_COVER: usize = 1 + COVER;
     const OPTION_LOUDNESS: usize = 1 + 2;
     match code {
         kind::OBSERVED => 2 + MAX_DEVICES * OP_ID,
@@ -252,34 +261,32 @@ pub const fn max_payload_bytes(code: u8) -> usize {
                 + 3 * OPTION_U32
                 + 2 * text(MAX_TEXT_BYTES)
                 + 4 * OPTION_TEXT
-                + 1
-                + COVER
+                + OPTION_COVER
                 + LYRICS
                 + TIMED_LYRICS
                 + OPTION_LOUDNESS
         }
-        // The field tag, then the largest value: a text (the sort names and
-        // the others), a number, a cover or a loudness.
-        kind::SET_TRACK_FIELD => OP_ID + 1 + larger(text(MAX_TEXT_BYTES), COVER),
-        kind::CLEAR_TRACK_FIELD => OP_ID + 1,
-        kind::DELETE_TRACK => OP_ID,
+        // The field tag, then the largest value: an optional text (album,
+        // album artist, sort names), a required text, an optional number,
+        // an optional cover or an optional loudness.
+        kind::SET_TRACK_FIELD => OP_ID + 1 + larger(OPTION_TEXT, OPTION_COVER),
+        kind::DELETE_TRACK => 2 + MAX_TRACKS_PER_OPERATION * OP_ID,
         kind::RECORD_PLAY => OP_ID + 4,
+        // The source tag, then an album or artist browsing id (a tag source is
+        // smaller).
+        kind::RECORD_PLAY_INTENT => 1 + text(MAX_BROWSING_ID_BYTES),
+        kind::SET_ARTIST_FIELD => text(MAX_BROWSING_ID_BYTES) + 1 + OPTION_COVER,
         kind::REGISTER_TAG => TAG_NAME + COVER,
-        kind::RENAME_TAG => OP_ID + TAG_NAME,
+        kind::SET_TAG_FIELD => OP_ID + 1 + larger(OPTION_TEXT, COVER),
         kind::DELETE_TAG => OP_ID,
-        kind::ADD_TAG_TO_TRACK | kind::MOVE_TRACK_IN_TAG => 2 * OP_ID + POSITION,
-        kind::REMOVE_TAG_FROM_TRACK => 2 * OP_ID,
+        kind::ADD_TAG_TO_TRACK => OP_ID + 2 + MAX_TAG_ADDS_PER_OPERATION * (OP_ID + POSITION),
+        kind::MOVE_TRACK_IN_TAG => 2 * OP_ID + POSITION,
+        kind::REMOVE_TAG_FROM_TRACK => OP_ID + 2 + MAX_TRACKS_PER_OPERATION * OP_ID,
         kind::ADD_DEVICE => 8 + 33 + text(MAX_TEXT_BYTES),
         kind::DESCRIBE_DEVICE => 8 + text(MAX_TEXT_BYTES) + 1,
         kind::REMOVE_DEVICE => 8,
         kind::INITIALIZE_DISCOVERY_SECRET => 32,
         kind::ACQUIRED_FILES | kind::RELEASED_FILES => 2 + MAX_FILES_PER_OPERATION * BLOB,
-        kind::SET_TAG_FIELD => OP_ID + 1 + larger(text(MAX_TEXT_BYTES), COVER),
-        kind::CLEAR_TAG_DESCRIPTION => OP_ID,
-        // The source tag, then an album or artist browsing id (a tag source is
-        // smaller).
-        kind::RECORD_PLAY_INTENT => 1 + text(MAX_BROWSING_ID_BYTES),
-        kind::SET_ARTIST_IMAGE | kind::SET_ARTIST_BANNER => text(MAX_BROWSING_ID_BYTES) + 1 + COVER,
         _ => panic!("unknown operation kind code"),
     }
 }
@@ -300,19 +307,15 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
         OperationKind::Observed { .. } => kind::OBSERVED,
         OperationKind::RegisterTrack(_) => kind::REGISTER_TRACK,
         OperationKind::SetTrackField { .. } => kind::SET_TRACK_FIELD,
-        OperationKind::ClearTrackField { .. } => kind::CLEAR_TRACK_FIELD,
         OperationKind::DeleteTrack { .. } => kind::DELETE_TRACK,
         OperationKind::RecordPlay { .. } => kind::RECORD_PLAY,
         OperationKind::RecordPlayIntent { .. } => kind::RECORD_PLAY_INTENT,
-        OperationKind::SetArtistImage { .. } => kind::SET_ARTIST_IMAGE,
-        OperationKind::SetArtistBanner { .. } => kind::SET_ARTIST_BANNER,
+        OperationKind::SetArtistField { .. } => kind::SET_ARTIST_FIELD,
         OperationKind::RegisterTag { .. } => kind::REGISTER_TAG,
-        OperationKind::RenameTag { .. } => kind::RENAME_TAG,
         OperationKind::SetTagField { .. } => kind::SET_TAG_FIELD,
-        OperationKind::ClearTagDescription { .. } => kind::CLEAR_TAG_DESCRIPTION,
         OperationKind::DeleteTag { .. } => kind::DELETE_TAG,
-        OperationKind::MoveTrackInTag { .. } => kind::MOVE_TRACK_IN_TAG,
         OperationKind::AddTagToTrack { .. } => kind::ADD_TAG_TO_TRACK,
+        OperationKind::MoveTrackInTag { .. } => kind::MOVE_TRACK_IN_TAG,
         OperationKind::RemoveTagFromTrack { .. } => kind::REMOVE_TAG_FROM_TRACK,
         OperationKind::AddDevice { .. } => kind::ADD_DEVICE,
         OperationKind::DescribeDevice { .. } => kind::DESCRIBE_DEVICE,
@@ -448,6 +451,28 @@ impl Encoder {
         }
     }
 
+    fn option_loudness(&mut self, loudness: Option<Loudness>) {
+        match loudness {
+            None => self.u8(0),
+            Some(loudness) => {
+                self.u8(1);
+                self.i16(loudness.hundredths());
+            }
+        }
+    }
+
+    fn tracks(&mut self, tracks: &[TrackId]) -> Result<(), EncodeError> {
+        let len = u16::try_from(tracks.len()).map_err(|_| EncodeError::ListTooLong {
+            what: "tracks",
+            len: tracks.len(),
+        })?;
+        self.bytes.extend_from_slice(&len.to_le_bytes());
+        for track in tracks {
+            self.op_id(track.0);
+        }
+        Ok(())
+    }
+
     pub fn position(&mut self, position: &Position) {
         self.bytes
             .extend_from_slice(&(position.as_bytes().len() as u16).to_le_bytes());
@@ -494,40 +519,26 @@ impl Encoder {
                     }
                     None => self.u8(0),
                 }
-                match track.loudness {
-                    Some(loudness) => {
-                        self.u8(1);
-                        self.i16(loudness.hundredths());
-                    }
-                    None => self.u8(0),
-                }
+                self.option_loudness(track.loudness);
             }
             OperationKind::SetTrackField { track, value } => {
                 self.op_id(track.0);
                 self.u8(field_tag(value.field()));
                 match value {
-                    TrackValue::Title(text)
-                    | TrackValue::Artist(text)
-                    | TrackValue::Album(text)
+                    TrackValue::Title(text) | TrackValue::Artist(text) => self.text(text)?,
+                    TrackValue::Album(text)
                     | TrackValue::AlbumArtist(text)
                     | TrackValue::ArtistSortName(text)
-                    | TrackValue::AlbumArtistSortName(text) => self.text(text)?,
+                    | TrackValue::AlbumArtistSortName(text) => self.option_text(text.as_deref())?,
                     TrackValue::TrackNumber(number)
                     | TrackValue::DiscNumber(number)
-                    | TrackValue::Year(number) => self.u32(*number),
-                    TrackValue::Cover { blob, size } => {
-                        self.bytes.extend_from_slice(&blob.0);
-                        self.u64(*size);
-                    }
-                    TrackValue::Loudness(loudness) => self.i16(loudness.hundredths()),
+                    | TrackValue::Year(number) => self.option_u32(*number),
+                    TrackValue::Cover(cover) => self.option_cover(*cover),
+                    TrackValue::Loudness(loudness) => self.option_loudness(*loudness),
                 }
             }
-            OperationKind::ClearTrackField { track, field } => {
-                self.op_id(track.0);
-                self.u8(field_tag(*field));
-            }
-            OperationKind::DeleteTrack { track } => {
-                self.op_id(track.0);
+            OperationKind::DeleteTrack { tracks } => {
+                self.tracks(tracks)?;
             }
             OperationKind::RecordPlay { track, seconds } => {
                 self.op_id(track.0);
@@ -537,31 +548,38 @@ impl Encoder {
                 self.text(name)?;
                 self.cover(*image);
             }
-            OperationKind::RenameTag { tag, name } => {
-                self.op_id(tag.0);
-                self.text(name)?;
-            }
             OperationKind::DeleteTag { tag } => {
                 self.op_id(tag.0);
             }
             OperationKind::SetTagField { tag, value } => {
                 self.op_id(tag.0);
                 match value {
-                    TagValue::Description(text) => {
+                    TagValue::Name(name) => {
                         self.u8(0);
-                        self.text(text)?;
+                        self.text(name)?;
                     }
-                    TagValue::Image { blob, size } => {
+                    TagValue::Description(text) => {
                         self.u8(1);
-                        self.bytes.extend_from_slice(&blob.0);
-                        self.u64(*size);
+                        self.option_text(text.as_deref())?;
+                    }
+                    TagValue::Image(cover) => {
+                        self.u8(2);
+                        self.cover(*cover);
                     }
                 }
             }
-            OperationKind::SetArtistImage { artist, image }
-            | OperationKind::SetArtistBanner { artist, image } => {
+            OperationKind::SetArtistField { artist, value } => {
                 self.text(&artist.0)?;
-                self.option_cover(*image);
+                match value {
+                    ArtistValue::Image(image) => {
+                        self.u8(0);
+                        self.option_cover(*image);
+                    }
+                    ArtistValue::Banner(image) => {
+                        self.u8(1);
+                        self.option_cover(*image);
+                    }
+                }
             }
             OperationKind::RecordPlayIntent { source } => match source {
                 PlaySource::Album(AlbumId(id)) => {
@@ -577,15 +595,19 @@ impl Encoder {
                     self.op_id(tag.0);
                 }
             },
-            OperationKind::ClearTagDescription { tag } => {
+            OperationKind::AddTagToTrack { tag, entries } => {
                 self.op_id(tag.0);
+                let len = u16::try_from(entries.len()).map_err(|_| EncodeError::ListTooLong {
+                    what: "tag entries",
+                    len: entries.len(),
+                })?;
+                self.bytes.extend_from_slice(&len.to_le_bytes());
+                for (track, position) in entries {
+                    self.op_id(track.0);
+                    self.position(position);
+                }
             }
-            OperationKind::AddTagToTrack {
-                track,
-                tag,
-                position,
-            }
-            | OperationKind::MoveTrackInTag {
+            OperationKind::MoveTrackInTag {
                 track,
                 tag,
                 position,
@@ -594,9 +616,9 @@ impl Encoder {
                 self.op_id(tag.0);
                 self.position(position);
             }
-            OperationKind::RemoveTagFromTrack { track, tag } => {
-                self.op_id(track.0);
+            OperationKind::RemoveTagFromTrack { tag, tracks } => {
                 self.op_id(tag.0);
+                self.tracks(tracks)?;
             }
             OperationKind::AddDevice { device, key, name } => {
                 self.u64(device.0);
@@ -619,8 +641,10 @@ impl Encoder {
                 self.bytes.extend_from_slice(&secret.0);
             }
             OperationKind::AcquiredFiles { blobs } | OperationKind::ReleasedFiles { blobs } => {
-                let len = u16::try_from(blobs.len())
-                    .map_err(|_| EncodeError::TooManyFiles(blobs.len()))?;
+                let len = u16::try_from(blobs.len()).map_err(|_| EncodeError::ListTooLong {
+                    what: "files",
+                    len: blobs.len(),
+                })?;
                 self.bytes.extend_from_slice(&len.to_le_bytes());
                 for blob in blobs {
                     self.bytes.extend_from_slice(&blob.0);
@@ -753,17 +777,71 @@ impl<'a> Decoder<'a> {
     fn blobs(&mut self) -> Result<Vec<BlobId>, DecodeError> {
         let len = usize::from(u16::from_le_bytes(self.take()?));
         if len == 0 || len > MAX_FILES_PER_OPERATION {
-            return Err(DecodeError::BadFileCount(len));
+            return Err(DecodeError::BadListCount {
+                what: "files",
+                len,
+                max: MAX_FILES_PER_OPERATION,
+            });
         }
         let mut blobs: Vec<BlobId> = Vec::with_capacity(len);
         for _ in 0..len {
             let blob = self.blob()?;
             if blobs.last().is_some_and(|previous| *previous >= blob) {
-                return Err(DecodeError::NonCanonicalFiles);
+                return Err(DecodeError::NonCanonicalList("files"));
             }
             blobs.push(blob);
         }
         Ok(blobs)
+    }
+
+    /// A canonical track list: checked before allocating, strictly increasing.
+    fn tracks(&mut self) -> Result<Vec<TrackId>, DecodeError> {
+        let len = usize::from(u16::from_le_bytes(self.take()?));
+        if len == 0 || len > MAX_TRACKS_PER_OPERATION {
+            return Err(DecodeError::BadListCount {
+                what: "tracks",
+                len,
+                max: MAX_TRACKS_PER_OPERATION,
+            });
+        }
+        let mut tracks: Vec<TrackId> = Vec::with_capacity(len);
+        for _ in 0..len {
+            let track = self.track()?;
+            if tracks.last().is_some_and(|previous| *previous >= track) {
+                return Err(DecodeError::NonCanonicalList("tracks"));
+            }
+            tracks.push(track);
+        }
+        Ok(tracks)
+    }
+
+    /// A canonical list of `(track, position)` entries for `AddTagToTrack`.
+    fn tag_entries(&mut self) -> Result<Vec<(TrackId, Position)>, DecodeError> {
+        let len = usize::from(u16::from_le_bytes(self.take()?));
+        if len == 0 || len > MAX_TAG_ADDS_PER_OPERATION {
+            return Err(DecodeError::BadListCount {
+                what: "tag entries",
+                len,
+                max: MAX_TAG_ADDS_PER_OPERATION,
+            });
+        }
+        let mut entries: Vec<(TrackId, Position)> = Vec::with_capacity(len);
+        for _ in 0..len {
+            let track = self.track()?;
+            if entries
+                .last()
+                .is_some_and(|(previous, _)| *previous >= track)
+            {
+                return Err(DecodeError::NonCanonicalList("tag entries"));
+            }
+            let position = self.position()?;
+            entries.push((track, position));
+        }
+        Ok(entries)
+    }
+
+    fn loudness(&mut self) -> Result<Loudness, DecodeError> {
+        Ok(Loudness::from_hundredths(self.i16()?))
     }
 
     fn track(&mut self) -> Result<TrackId, DecodeError> {
@@ -835,8 +913,7 @@ impl<'a> Decoder<'a> {
                     cover: self.option(Self::cover)?,
                     lyrics: self.option(Self::text)?,
                     timed_lyrics: self.option(|decoder| decode_timed_lyrics(decoder.bytes()?))?,
-                    loudness: self
-                        .option(|decoder| Ok(Loudness::from_hundredths(decoder.i16()?)))?,
+                    loudness: self.option(Self::loudness)?,
                 })
             }
             kind::SET_TRACK_FIELD => {
@@ -844,31 +921,24 @@ impl<'a> Decoder<'a> {
                 let value = match field_from_tag(self.u8()?)? {
                     TrackField::Title => TrackValue::Title(self.text()?),
                     TrackField::Artist => TrackValue::Artist(self.text()?),
-                    TrackField::Album => TrackValue::Album(self.text()?),
-                    TrackField::AlbumArtist => TrackValue::AlbumArtist(self.text()?),
-                    TrackField::ArtistSortName => TrackValue::ArtistSortName(self.text()?),
+                    TrackField::Album => TrackValue::Album(self.option(Self::text)?),
+                    TrackField::AlbumArtist => TrackValue::AlbumArtist(self.option(Self::text)?),
+                    TrackField::ArtistSortName => {
+                        TrackValue::ArtistSortName(self.option(Self::text)?)
+                    }
                     TrackField::AlbumArtistSortName => {
-                        TrackValue::AlbumArtistSortName(self.text()?)
+                        TrackValue::AlbumArtistSortName(self.option(Self::text)?)
                     }
-                    TrackField::TrackNumber => TrackValue::TrackNumber(self.u32()?),
-                    TrackField::DiscNumber => TrackValue::DiscNumber(self.u32()?),
-                    TrackField::Year => TrackValue::Year(self.u32()?),
-                    TrackField::Cover => TrackValue::Cover {
-                        blob: self.blob()?,
-                        size: self.u64()?,
-                    },
-                    TrackField::Loudness => {
-                        TrackValue::Loudness(Loudness::from_hundredths(self.i16()?))
-                    }
+                    TrackField::TrackNumber => TrackValue::TrackNumber(self.option(Self::u32)?),
+                    TrackField::DiscNumber => TrackValue::DiscNumber(self.option(Self::u32)?),
+                    TrackField::Year => TrackValue::Year(self.option(Self::u32)?),
+                    TrackField::Cover => TrackValue::Cover(self.option(Self::cover)?),
+                    TrackField::Loudness => TrackValue::Loudness(self.option(Self::loudness)?),
                 };
                 OperationKind::SetTrackField { track, value }
             }
-            kind::CLEAR_TRACK_FIELD => OperationKind::ClearTrackField {
-                track: self.track()?,
-                field: field_from_tag(self.u8()?)?,
-            },
             kind::DELETE_TRACK => OperationKind::DeleteTrack {
-                track: self.track()?,
+                tracks: self.tracks()?,
             },
             kind::RECORD_PLAY => OperationKind::RecordPlay {
                 track: self.track()?,
@@ -878,19 +948,13 @@ impl<'a> Decoder<'a> {
                 name: self.text()?,
                 image: self.cover()?,
             },
-            kind::RENAME_TAG => OperationKind::RenameTag {
-                tag: self.tag()?,
-                name: self.text()?,
-            },
             kind::DELETE_TAG => OperationKind::DeleteTag { tag: self.tag()? },
             kind::SET_TAG_FIELD => {
                 let tag = self.tag()?;
                 let value = match self.u8()? {
-                    0 => TagValue::Description(self.text()?),
-                    1 => TagValue::Image {
-                        blob: self.blob()?,
-                        size: self.u64()?,
-                    },
+                    0 => TagValue::Name(self.text()?),
+                    1 => TagValue::Description(self.option(Self::text)?),
+                    2 => TagValue::Image(self.cover()?),
                     tag => {
                         return Err(DecodeError::UnknownTag {
                             what: "tag field",
@@ -900,14 +964,20 @@ impl<'a> Decoder<'a> {
                 };
                 OperationKind::SetTagField { tag, value }
             }
-            kind::SET_ARTIST_IMAGE => OperationKind::SetArtistImage {
-                artist: ArtistId(self.text()?),
-                image: self.option(Self::cover)?,
-            },
-            kind::SET_ARTIST_BANNER => OperationKind::SetArtistBanner {
-                artist: ArtistId(self.text()?),
-                image: self.option(Self::cover)?,
-            },
+            kind::SET_ARTIST_FIELD => {
+                let artist = ArtistId(self.text()?);
+                let value = match self.u8()? {
+                    0 => ArtistValue::Image(self.option(Self::cover)?),
+                    1 => ArtistValue::Banner(self.option(Self::cover)?),
+                    tag => {
+                        return Err(DecodeError::UnknownTag {
+                            what: "artist field",
+                            tag,
+                        });
+                    }
+                };
+                OperationKind::SetArtistField { artist, value }
+            }
             kind::RECORD_PLAY_INTENT => OperationKind::RecordPlayIntent {
                 source: match self.u8()? {
                     0 => PlaySource::Album(AlbumId(self.text()?)),
@@ -921,11 +991,9 @@ impl<'a> Decoder<'a> {
                     }
                 },
             },
-            kind::CLEAR_TAG_DESCRIPTION => OperationKind::ClearTagDescription { tag: self.tag()? },
             kind::ADD_TAG_TO_TRACK => OperationKind::AddTagToTrack {
-                track: self.track()?,
                 tag: self.tag()?,
-                position: self.position()?,
+                entries: self.tag_entries()?,
             },
             kind::MOVE_TRACK_IN_TAG => OperationKind::MoveTrackInTag {
                 track: self.track()?,
@@ -933,8 +1001,8 @@ impl<'a> Decoder<'a> {
                 position: self.position()?,
             },
             kind::REMOVE_TAG_FROM_TRACK => OperationKind::RemoveTagFromTrack {
-                track: self.track()?,
                 tag: self.tag()?,
+                tracks: self.tracks()?,
             },
             kind::ADD_DEVICE => OperationKind::AddDevice {
                 device: DeviceId(self.u64()?),

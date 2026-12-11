@@ -86,11 +86,10 @@ impl TapeRoot {
 }
 
 /// A field's value as text; a dash when there is none.
-pub(super) fn shown(value: Option<&TrackValue>) -> String {
+pub(super) fn shown(value: &TrackValue) -> String {
     match value {
-        None => "—".to_owned(),
-        Some(TrackValue::Cover { .. }) => "Cover".to_owned(),
-        Some(value) => display(value),
+        TrackValue::Cover(Some(_)) => "Cover".to_owned(),
+        value => display(value).unwrap_or_else(|| "—".to_owned()),
     }
 }
 
@@ -122,7 +121,7 @@ fn duplicate_table(details: &[TrackDetails]) -> gpui::AnyElement {
     let text_row = |field: TrackField| {
         let values: Vec<String> = shown_tracks
             .iter()
-            .map(|d| shown(d.track.field(field).as_ref()))
+            .map(|d| shown(&d.track.field(field)))
             .collect();
         let differs = values.iter().any(|v| *v != values[0]);
         row(

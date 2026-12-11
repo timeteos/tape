@@ -357,19 +357,20 @@ impl TapeRoot {
                 cx.notify();
             }))
         });
-        let clear: Option<OnClick> = (mixed && field.is_clearable() && !input.cleared && editable)
-            .then(|| -> OnClick {
-                Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let Some(editor) = this.editor_mut() else {
-                        return;
-                    };
-                    if let Some(f) = editor.fields.iter_mut().find(|f| f.field == field) {
-                        f.cleared = true;
-                        f.input.update(cx, |input, cx| input.set_text("", cx));
-                    }
-                    cx.notify();
-                }))
-            });
+        let clear: Option<OnClick> =
+            (mixed && super::draft::empty_value(field).is_some() && !input.cleared && editable)
+                .then(|| -> OnClick {
+                    Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let Some(editor) = this.editor_mut() else {
+                            return;
+                        };
+                        if let Some(f) = editor.fields.iter_mut().find(|f| f.field == field) {
+                            f.cleared = true;
+                            f.input.update(cx, |input, cx| input.set_text("", cx));
+                        }
+                        cx.notify();
+                    }))
+                });
 
         let mut label_row = h_flex()
             .id(("editor-field-label", field as usize))
@@ -481,15 +482,14 @@ impl TapeRoot {
             });
         let regroup = (!moved.is_empty() && !matches!(editor.origin, EditorOrigin::Artist { .. })).then(|| {
             let album = match evaluation.change(TrackField::Album) {
-                Some(Ok(Change::Set(value))) => {
-                    let value = display(value);
+                Some(Ok(Change::Set(value))) => display(value).map(|value| {
                     let mut chars = value.chars();
                     let mut label: String = chars.by_ref().take(64).collect();
                     if chars.next().is_some() {
                         label.push('…');
                     }
-                    Some(label)
-                },
+                    label
+                }),
                 _ => None,
             };
             match album {

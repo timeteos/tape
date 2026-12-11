@@ -22,9 +22,8 @@ are not descriptive metadata and are read-only.
 `tape-app` owns the editor API and library checks. `Catalog::edit_tracks` validates
 and compares every edited field with its loaded value under the same author lock
 used by local writes and replication. Any missing track or differing field rejects
-the entire patch. Otherwise only real differences are written as existing
-SetTrackField / ClearTrackField operations, in one transaction. No wire-format or
-projection rule changes are needed. Value comparison does not detect a change
+the entire patch. Otherwise only real differences are written as
+`SetTrackField` operations, in one transaction. Value comparison does not detect a change
 that was subsequently changed back to the exact loaded value.
 
 Artwork is decoded with allocation/dimension/byte limits, prepared through the
@@ -192,13 +191,13 @@ parallel by the artist name (filtering out unrelated artist recommendations),
 using the album artwork preview and download pipeline, and also accept local
 images.
 
-The catalog stores two independent photo slots per derived artist id: a default
-photo (`SetArtistImage`, shown as a round avatar in artist lists and search
-results) and an optional artist view photo (`SetArtistBanner`, shown in the
-artist view, falling back to the default photo when unset). Both replicate and
-devices fetch the artwork blobs after sync. A desktop rename copies each set
-slot in the same transaction if the destination lacks it, and clears the source
-only when no tracks still use that credit.
+The catalog stores two independent photo slots per derived artist id (updated
+by `SetArtistField`): a default photo (`Image`, shown as a round avatar in
+artist lists and search results) and an optional artist view photo (`Banner`,
+shown in the artist view, falling back to the default photo when unset). Both
+replicate and devices fetch the artwork blobs after sync. A desktop rename
+copies each set slot in the same transaction if the destination lacks it, and
+clears the source only when no tracks still use that credit.
 
 Library care also offers an explicit bulk action to automatically fill missing
 default artist photos with the first matching Deezer or MusicBrainz result per

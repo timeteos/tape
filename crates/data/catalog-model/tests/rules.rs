@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use tape_catalog_model::Replica;
 use tape_core::ops::{
-    BlobId, DeviceId, DeviceKey, DiscoverySecret, OperationKind, TrackField, TrackValue,
+    BlobId, DeviceId, DeviceKey, DiscoverySecret, OperationKind, TagValue, TrackValue,
 };
 
 #[test]
@@ -21,9 +21,8 @@ fn a_removal_keeps_an_addition_its_author_had_not_seen() {
         &mut phone,
         1_002,
         OperationKind::AddTagToTrack {
-            track,
             tag,
-            position: tape_core::ops::Position::first(),
+            entries: vec![(track, tape_core::ops::Position::first())],
         },
     );
     sync(&phone, &mut laptop);
@@ -33,20 +32,25 @@ fn a_removal_keeps_an_addition_its_author_had_not_seen() {
     write(
         &mut laptop,
         2_000,
-        OperationKind::RemoveTagFromTrack { track, tag },
+        OperationKind::RemoveTagFromTrack {
+            tag,
+            tracks: vec![track],
+        },
     );
     write(
         &mut phone,
         2_001,
-        OperationKind::RemoveTagFromTrack { track, tag },
+        OperationKind::RemoveTagFromTrack {
+            tag,
+            tracks: vec![track],
+        },
     );
     write(
         &mut phone,
         2_002,
         OperationKind::AddTagToTrack {
-            track,
             tag,
-            position: tape_core::ops::Position::first(),
+            entries: vec![(track, tape_core::ops::Position::first())],
         },
     );
 
@@ -73,9 +77,8 @@ fn a_removal_cancels_every_addition_its_author_had_seen() {
         &mut phone,
         1_002,
         OperationKind::AddTagToTrack {
-            track,
             tag,
-            position: tape_core::ops::Position::first(),
+            entries: vec![(track, tape_core::ops::Position::first())],
         },
     );
     sync(&phone, &mut laptop);
@@ -83,9 +86,8 @@ fn a_removal_cancels_every_addition_its_author_had_seen() {
         &mut laptop,
         1_003,
         OperationKind::AddTagToTrack {
-            track,
             tag,
-            position: tape_core::ops::Position::first(),
+            entries: vec![(track, tape_core::ops::Position::first())],
         },
     );
     sync(&laptop, &mut phone);
@@ -93,7 +95,10 @@ fn a_removal_cancels_every_addition_its_author_had_seen() {
     write(
         &mut phone,
         2_000,
-        OperationKind::RemoveTagFromTrack { track, tag },
+        OperationKind::RemoveTagFromTrack {
+            tag,
+            tracks: vec![track],
+        },
     );
     sync_both(&mut phone, &mut laptop);
 
@@ -121,17 +126,17 @@ fn concurrent_renames_are_won_by_the_latest_timestamp() {
     write(
         &mut laptop,
         2_000,
-        OperationKind::RenameTag {
+        OperationKind::SetTagField {
             tag,
-            name: "Jazz".into(),
+            value: TagValue::Name("Jazz".into()),
         },
     );
     write(
         &mut phone,
         5_000,
-        OperationKind::RenameTag {
+        OperationKind::SetTagField {
             tag,
-            name: "Smooth jazz".into(),
+            value: TagValue::Name("Smooth jazz".into()),
         },
     );
     sync_both(&mut laptop, &mut phone);
@@ -188,7 +193,7 @@ fn fields_have_independent_versions() {
         3_000,
         OperationKind::SetTrackField {
             track,
-            value: TrackValue::Year(1999),
+            value: TrackValue::Year(Some(1999)),
         },
     );
     sync_both(&mut phone, &mut laptop);
@@ -199,29 +204,35 @@ fn fields_have_independent_versions() {
 }
 
 #[test]
-fn a_cleared_field_is_empty_and_title_cannot_be_cleared() {
+fn an_empty_value_clears_a_field_and_beats_an_older_set() {
     let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
     let track = register_track(&mut phone, 1_000, "Song", 1);
+    sync(&phone, &mut laptop);
+
+    // Phone sets Album at 2_000; laptop clears it at 3_000.
     write(
         &mut phone,
         2_000,
-        OperationKind::ClearTrackField {
+        OperationKind::SetTrackField {
             track,
-            field: TrackField::Album,
+            value: TrackValue::Album(Some("Older".into())),
         },
     );
-    assert_eq!(phone.snapshot().tracks[&track].album, None);
-    assert!(
-        phone
-            .write(
-                tape_core::ops::Timestamp(3_000),
-                OperationKind::ClearTrackField {
-                    track,
-                    field: TrackField::Title
-                }
-            )
-            .is_err()
+    write(
+        &mut laptop,
+        3_000,
+        OperationKind::SetTrackField {
+            track,
+            value: TrackValue::Album(None),
+        },
     );
+    // Arrival order differs: laptop receives the older set after its own empty value.
+    sync(&phone, &mut laptop);
+    sync(&laptop, &mut phone);
+    assert_eq!(laptop.snapshot().tracks[&track].album, None);
+    assert_eq!(phone.snapshot().tracks[&track].album, None);
+    assert_eq!(laptop.snapshot(), phone.snapshot());
 }
 
 #[test]
@@ -239,24 +250,26 @@ fn deleting_a_tag_wins_over_its_concurrent_uses() {
         &mut phone,
         3_000,
         OperationKind::AddTagToTrack {
-            track,
             tag,
-            position: tape_core::ops::Position::first(),
+            entries: vec![(track, tape_core::ops::Position::first())],
         },
     );
     write(
         &mut phone,
         3_001,
-        OperationKind::RenameTag {
+        OperationKind::SetTagField {
             tag,
-            name: "Jazz".into(),
+            value: TagValue::Name("Jazz".into()),
         },
     );
     write(&mut phone, 3_002, OperationKind::DeleteTag { tag });
     write(
         &mut phone,
         3_003,
-        OperationKind::RemoveTagFromTrack { track, tag },
+        OperationKind::RemoveTagFromTrack {
+            tag,
+            tracks: vec![track],
+        },
     );
     sync_both(&mut laptop, &mut phone);
 
@@ -277,14 +290,19 @@ fn deleting_a_track_wins_over_its_concurrent_uses() {
     let tag = register_tag(&mut laptop, 1_001, "jazz");
     sync(&laptop, &mut phone);
 
-    write(&mut laptop, 2_000, OperationKind::DeleteTrack { track });
+    write(
+        &mut laptop,
+        2_000,
+        OperationKind::DeleteTrack {
+            tracks: vec![track],
+        },
+    );
     write(
         &mut phone,
         3_000,
         OperationKind::AddTagToTrack {
-            track,
             tag,
-            position: tape_core::ops::Position::first(),
+            entries: vec![(track, tape_core::ops::Position::first())],
         },
     );
     write(
@@ -316,9 +334,8 @@ fn importing_a_deleted_file_again_creates_a_new_untagged_track() {
         &mut laptop,
         1_002,
         OperationKind::AddTagToTrack {
-            track: old,
             tag,
-            position: tape_core::ops::Position::first(),
+            entries: vec![(old, tape_core::ops::Position::first())],
         },
     );
     write(
@@ -332,7 +349,7 @@ fn importing_a_deleted_file_again_creates_a_new_untagged_track() {
     write(
         &mut laptop,
         1_004,
-        OperationKind::DeleteTrack { track: old },
+        OperationKind::DeleteTrack { tracks: vec![old] },
     );
 
     let new = register_track(&mut laptop, 2_000, "Song", 1);
@@ -380,9 +397,9 @@ fn tags_with_the_same_name_are_both_kept_and_the_later_one_is_numbered() {
     write(
         &mut laptop,
         4_000,
-        OperationKind::RenameTag {
+        OperationKind::SetTagField {
             tag: first,
-            name: "bebop".into(),
+            value: TagValue::Name("bebop".into()),
         },
     );
     let tags = laptop.snapshot().tags;
@@ -406,7 +423,7 @@ fn albums_are_computed_from_track_fields() {
             2_000,
             OperationKind::SetTrackField {
                 track,
-                value: TrackValue::Album("Renamed".into()),
+                value: TrackValue::Album(Some("Renamed".into())),
             },
         );
     }
@@ -464,7 +481,13 @@ fn listens_add_up_across_devices() {
     assert_eq!(snapshot, phone.snapshot());
 
     // Listens recorded on another device are removed with the track, in any order.
-    write(&mut laptop, 3_000, OperationKind::DeleteTrack { track });
+    write(
+        &mut laptop,
+        3_000,
+        OperationKind::DeleteTrack {
+            tracks: vec![track],
+        },
+    );
     write(
         &mut phone,
         3_000,
@@ -795,7 +818,13 @@ fn deleting_a_track_leaves_the_reported_files() {
             blobs: vec![blob(SONG)],
         },
     );
-    write(&mut laptop, 1_002, OperationKind::DeleteTrack { track });
+    write(
+        &mut laptop,
+        1_002,
+        OperationKind::DeleteTrack {
+            tracks: vec![track],
+        },
+    );
     assert_eq!(laptop.library().holders(blob(SONG)), [LAPTOP].into());
     assert_eq!(laptop.library().is_local(track, LAPTOP), None);
 }
@@ -850,9 +879,8 @@ fn positions_survive_untag_and_concurrent_moves_but_not_deletions() {
         &mut phone,
         1002,
         OperationKind::AddTagToTrack {
-            track,
             tag,
-            position: Position::first(),
+            entries: vec![(track, Position::first())],
         },
     );
     sync(&phone, &mut laptop);
@@ -860,7 +888,10 @@ fn positions_survive_untag_and_concurrent_moves_but_not_deletions() {
     write(
         &mut phone,
         2000,
-        OperationKind::RemoveTagFromTrack { track, tag },
+        OperationKind::RemoveTagFromTrack {
+            tag,
+            tracks: vec![track],
+        },
     );
     write(
         &mut laptop,
@@ -891,7 +922,9 @@ fn positions_survive_untag_and_concurrent_moves_but_not_deletions() {
         let mut deleting = phone.clone();
         let mut moving = laptop.clone();
         let kind = if delete_track {
-            OperationKind::DeleteTrack { track }
+            OperationKind::DeleteTrack {
+                tracks: vec![track],
+            }
         } else {
             OperationKind::DeleteTag { tag }
         };

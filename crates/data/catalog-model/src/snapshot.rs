@@ -17,6 +17,8 @@ pub struct Snapshot {
     pub tags: BTreeMap<TagId, TagView>,
     pub albums: BTreeSet<AlbumView>,
     pub artists: BTreeSet<String>,
+    /// Artist pictures ever set, by artist id: the image and the banner.
+    pub artist_images: BTreeMap<String, (Option<Picture>, Option<Picture>)>,
     /// Members of the library.
     pub devices: BTreeMap<DeviceId, DeviceView>,
     pub discovery_secret: Option<DiscoverySecret>,
@@ -25,6 +27,9 @@ pub struct Snapshot {
     /// Listens and listening time, by the id of the recording operation.
     pub plays: BTreeMap<OpId, Play>,
 }
+
+/// An image blob and its byte size.
+pub type Picture = (BlobId, u64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceView {
@@ -51,7 +56,8 @@ pub struct TrackView {
     pub disc_number: Option<u32>,
     pub year: Option<u32>,
     pub cover: Option<(BlobId, u64)>,
-    pub loudness: Option<Loudness>,
+    /// `None`: not measured. `Some(None)`: measured, nothing measurable.
+    pub loudness: Option<Option<Loudness>>,
     pub tags: BTreeSet<TagId>,
 }
 
@@ -103,7 +109,7 @@ pub(crate) fn build(library: &Library) -> Snapshot {
                 disc_number: track.disc_number.value,
                 year: track.year.value,
                 cover: track.cover.value,
-                loudness: track.loudness.as_ref().and_then(|loudness| loudness.value),
+                loudness: track.loudness.as_ref().map(|loudness| loudness.value),
                 tags: BTreeSet::new(),
             };
             (*id, view)
@@ -199,12 +205,22 @@ pub(crate) fn build(library: &Library) -> Snapshot {
         })
         .collect();
 
+    let mut artist_images: BTreeMap<_, (Option<_>, Option<_>)> = BTreeMap::new();
+    let pair = |cover: Option<tape_core::ops::Cover>| cover.map(|c| (c.blob, c.size));
+    for (artist, image) in &library.artist_images {
+        artist_images.entry(artist.clone()).or_default().0 = pair(image.value);
+    }
+    for (artist, banner) in &library.artist_banners {
+        artist_images.entry(artist.clone()).or_default().1 = pair(banner.value);
+    }
+
     Snapshot {
         positions: library.positions.clone(),
         tracks,
         tags,
         albums,
         artists,
+        artist_images,
         devices,
         discovery_secret: library.discovery_secret.as_ref().map(|secret| secret.value),
         play_intents: library.play_intents.clone(),

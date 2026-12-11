@@ -80,7 +80,7 @@ fn group(key: &str, what: &str, uses: &[Use], findings: &mut Vec<Finding>) {
     let mut changes = Vec::new();
     for u in uses {
         // The value is the typed one; tracks that already have it are left out.
-        edits.push(edit(u.track, u.field, Some(named(u.field, target))));
+        edits.push(edit(u.track, u.field, named(u.field, target)));
         // A "Last, First" spelling of a "First Last" name is already a sort
         // name; "Tyler, the Creator" for "Tyler, The Creator" is not.
         if u.field != F::Album && inverted(u.name).is_some() && inverted(target).is_none() {
@@ -88,8 +88,12 @@ fn group(key: &str, what: &str, uses: &[Use], findings: &mut Vec<Finding>) {
                 F::Artist => F::ArtistSortName,
                 _ => F::AlbumArtistSortName,
             };
-            if u.track.field(sort).is_none() {
-                changes.push(edit(u.track, sort, Some(named(sort, u.name))));
+            let empty = match sort {
+                F::ArtistSortName => u.track.artist_sort_name.is_none(),
+                _ => u.track.album_artist_sort_name.is_none(),
+            };
+            if empty {
+                changes.push(edit(u.track, sort, named(sort, u.name)));
             }
         }
     }
@@ -142,9 +146,9 @@ fn named(field: F, name: &str) -> V {
     let name = name.to_owned();
     match field {
         F::Artist => V::Artist(name),
-        F::AlbumArtist => V::AlbumArtist(name),
-        F::ArtistSortName => V::ArtistSortName(name),
-        F::AlbumArtistSortName => V::AlbumArtistSortName(name),
-        _ => V::Album(name),
+        F::AlbumArtist => V::AlbumArtist(Some(name)),
+        F::ArtistSortName => V::ArtistSortName(Some(name)),
+        F::AlbumArtistSortName => V::AlbumArtistSortName(Some(name)),
+        _ => V::Album(Some(name)),
     }
 }

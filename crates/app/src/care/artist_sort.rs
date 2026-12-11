@@ -24,10 +24,10 @@ pub(super) fn check(tracks: &[Track], findings: &mut Vec<Finding>) {
         for (track, credit_field) in credits {
             affected.insert(track.id.clone());
             let sort = match credit_field {
-                F::Artist => V::ArtistSortName(sort_name.clone()),
-                _ => V::AlbumArtistSortName(sort_name.clone()),
+                F::Artist => V::ArtistSortName(Some(sort_name.clone())),
+                _ => V::AlbumArtistSortName(Some(sort_name.clone())),
             };
-            edits.push(edit(track, sort.field(), Some(sort)));
+            edits.push(edit(track, sort.field(), sort));
             // The suggestion also depends on the credit keeping its scanned name.
             guards.push(edit(track, credit_field, track.field(credit_field)));
         }

@@ -390,8 +390,8 @@ impl Import {
                 }
             }
             let tag = if let Some(id) = by_name.get(&name) {
-                if let Some(Cover { blob, size }) = picture {
-                    let value = TagValue::Image { blob, size };
+                if let Some(cover) = picture {
+                    let value = TagValue::Image(cover);
                     // Say, the tag was deleted meanwhile: the other tags still import.
                     if let Err(error) = catalog.edit_tag_field(id, value).await {
                         self.problem(image.as_deref(), &error.to_string(), false);
@@ -426,7 +426,7 @@ impl Import {
                 match crate::catalog::tags::normalize_description(Some(description)) {
                     Ok(Some(description)) => {
                         catalog
-                            .edit_tag_field(&tag, TagValue::Description(description))
+                            .edit_tag_field(&tag, TagValue::Description(Some(description)))
                             .await?;
                     }
                     Ok(None) => {}

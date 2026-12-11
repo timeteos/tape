@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use common::{Node, device, record, tag};
+use common::{Node, device, record, tag, track};
 use tape_core::ops::{Clock, MAX_CLOCK_LEAD_MS, OpId, OperationKind, TagId, Timestamp, TrackId};
 use tape_network::sim::{SimConfig, SimNetwork};
 use tape_replication::{
@@ -45,15 +45,16 @@ async fn a_relayed_removal_arrives_after_the_addition_it_cancels() {
     let beta = Node::new(&net, "beta");
 
     let tag_id = TagId(zeta.record(tag("g")).id);
-    // The log does not check targets; any track id will do.
-    let track = TrackId(OpId::new(device("zeta"), 99));
+    let track = TrackId(zeta.record(track("t")).id);
     let add = zeta.record(OperationKind::AddTagToTrack {
-        track,
         tag: tag_id,
-        position: tape_core::ops::Position::first(),
+        entries: vec![(track, tape_core::ops::Position::first())],
     });
     alpha.replicator.sync_with(&zeta.id).await.unwrap();
-    let remove = alpha.record(OperationKind::RemoveTagFromTrack { track, tag: tag_id });
+    let remove = alpha.record(OperationKind::RemoveTagFromTrack {
+        tag: tag_id,
+        tracks: vec![track],
+    });
 
     beta.replicator.sync_with(&alpha.id).await.unwrap();
 

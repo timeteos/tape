@@ -46,7 +46,10 @@ pub(super) fn check(albums: &BTreeMap<&str, Vec<&Track>>, findings: &mut Vec<Fin
                     value: String::new(),
                     hint: None,
                     suggestions: Vec::new(),
-                    edits: missing.iter().map(|t| edit(t, field, None)).collect(),
+                    edits: missing
+                        .iter()
+                        .map(|t| edit(t, field, t.field(field)))
+                        .collect(),
                 }),
             });
             findings.push(Finding {
