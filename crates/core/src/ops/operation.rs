@@ -167,11 +167,6 @@ impl Operation {
             | OperationKind::MoveTrackInTag { position, .. } => {
                 position.validate().map_err(InvalidOperation::Position)?
             }
-            OperationKind::RecordPlay {
-                listens: 0,
-                seconds: 0,
-                ..
-            } => return Err(InvalidOperation::EmptyPlay),
             OperationKind::RecordPlayIntent {
                 source: PlaySource::Album(AlbumId(id)) | PlaySource::Artist(ArtistId(id)),
             }
@@ -301,11 +296,10 @@ pub enum OperationKind {
     DeleteTrack {
         track: TrackId,
     },
-    /// A play delta: listen count (usually 0 or 1) and/or heard seconds.
-    /// At least one of `listens` and `seconds` must be non-zero.
+    /// A listen of a track, with the whole seconds heard (may be 0 for a
+    /// sub-second track).
     RecordPlay {
         track: TrackId,
-        listens: u32,
         seconds: u32,
     },
     /// The user chose to play an album, an artist or a tag.
@@ -541,7 +535,6 @@ pub enum InvalidOperation {
     NotClearable(TrackField),
     /// A loudness (hundredths of LUFS) outside [`Loudness::is_plausible`].
     ImplausibleLoudness(i16),
-    EmptyPlay,
     TextTooLong(usize),
     InvalidLyrics,
     InvalidTimedLyrics,
@@ -575,7 +568,6 @@ impl fmt::Display for InvalidOperation {
                     "a loudness of {hundredths} hundredths of LUFS is not real audio"
                 )
             }
-            Self::EmptyPlay => f.write_str("a play must record a listen or listening seconds"),
             Self::TextTooLong(len) => write!(f, "text of {len} bytes exceeds {MAX_TEXT_BYTES}"),
             Self::InvalidLyrics => {
                 f.write_str("plain lyrics are empty, contain NUL or exceed the byte limit")

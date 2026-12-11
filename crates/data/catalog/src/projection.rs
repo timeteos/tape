@@ -67,19 +67,8 @@ pub(crate) async fn apply(
             clear_field(connection, *track, *field, &version, album_years).await
         }
         OperationKind::DeleteTrack { track } => delete_track(connection, *track, album_years).await,
-        OperationKind::RecordPlay {
-            track,
-            listens,
-            seconds,
-        } => {
-            record_play(
-                connection,
-                operation,
-                *track,
-                i64::from(*listens),
-                i64::from(*seconds),
-            )
-            .await
+        OperationKind::RecordPlay { track, seconds } => {
+            record_play(connection, operation, *track, i64::from(*seconds)).await
         }
         OperationKind::RecordPlayIntent { source } => {
             let (kind, id) = match source {
@@ -974,14 +963,13 @@ async fn record_play(
     connection: &Connection,
     operation: &Operation,
     track: TrackId,
-    listens: i64,
     seconds: i64,
 ) -> Result<(), CatalogError> {
     let key = track_key(track);
     connection
         .prepare_cached(
-            r#"INSERT INTO plays (id, track_id, device, at_ms, listens, seconds)
-               SELECT ?1, ?2, ?3, ?4, ?5, ?6
+            r#"INSERT INTO plays (id, track_id, device, at_ms, seconds)
+               SELECT ?1, ?2, ?3, ?4, ?5
                WHERE EXISTS (SELECT 1 FROM tracks WHERE id = ?2)"#,
         )
         .await?
@@ -990,17 +978,14 @@ async fn record_play(
             key.as_str(),
             device_to_sql(operation.author()),
             operation.timestamp.0 as i64,
-            listens,
             seconds
         ])
         .await?;
-    if listens != 0 {
-        connection
-            .prepare_cached("UPDATE tracks SET listens = listens + ?1 WHERE id = ?2")
-            .await?
-            .execute(params![listens, key.as_str()])
-            .await?;
-    }
+    connection
+        .prepare_cached("UPDATE tracks SET listens = listens + 1 WHERE id = ?1")
+        .await?
+        .execute(params![key.as_str()])
+        .await?;
     Ok(())
 }
 

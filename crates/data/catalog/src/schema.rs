@@ -38,7 +38,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 38;
+pub const CATALOG_SCHEMA_VERSION: i64 = 39;
 
 #[derive(toasty::Model)]
 #[table = "schema_meta"]
@@ -251,7 +251,7 @@ pub(crate) struct PlayIntent {
     pub(crate) last_played_ms: i64,
 }
 
-/// One row per `RecordPlay` operation (listens, seconds, or both).
+/// One row per `RecordPlay` operation (one listen, with whole seconds heard).
 #[derive(toasty::Model)]
 #[table = "plays"]
 #[index(track_id, name = "idx_plays_track")]
@@ -262,7 +262,6 @@ pub(crate) struct Play {
     pub(crate) track_id: String,
     pub(crate) device: i64,
     pub(crate) at_ms: i64,
-    pub(crate) listens: i64,
     pub(crate) seconds: i64,
 }
 

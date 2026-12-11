@@ -115,11 +115,7 @@ fn concurrent_renames_are_won_by_the_latest_timestamp() {
         write(
             &mut laptop,
             1_100 + i,
-            OperationKind::RecordPlay {
-                track,
-                listens: 1,
-                seconds: 0,
-            },
+            OperationKind::RecordPlay { track, seconds: 0 },
         );
     }
     write(
@@ -294,11 +290,7 @@ fn deleting_a_track_wins_over_its_concurrent_uses() {
     write(
         &mut phone,
         3_001,
-        OperationKind::RecordPlay {
-            track,
-            listens: 1,
-            seconds: 0,
-        },
+        OperationKind::RecordPlay { track, seconds: 0 },
     );
     write(
         &mut phone,
@@ -334,8 +326,7 @@ fn importing_a_deleted_file_again_creates_a_new_untagged_track() {
         1_003,
         OperationKind::RecordPlay {
             track: old,
-            listens: 3,
-            seconds: 0,
+            seconds: 180,
         },
     );
     write(
@@ -444,46 +435,40 @@ fn listens_add_up_across_devices() {
         2_000,
         OperationKind::RecordPlay {
             track,
-            listens: 2,
-            seconds: 0,
+            seconds: 120,
         },
     );
     write(
         &mut phone,
         2_000,
-        OperationKind::RecordPlay {
-            track,
-            listens: 3,
-            seconds: 0,
-        },
+        OperationKind::RecordPlay { track, seconds: 60 },
     );
     write(
         &mut phone,
         2_001,
-        OperationKind::RecordPlay {
-            track,
-            listens: 0,
-            seconds: 60,
-        },
+        OperationKind::RecordPlay { track, seconds: 0 },
     );
     sync_both(&mut laptop, &mut phone);
-    let plays = laptop.snapshot().plays;
-    assert_eq!(plays.len(), 3);
-    assert_eq!(plays.values().map(|play| play.listens).sum::<u32>(), 5);
-    assert_eq!(plays.values().map(|play| play.seconds).sum::<u32>(), 60);
-    assert!(plays.values().all(|play| play.track == track));
-    assert_eq!(laptop.snapshot(), phone.snapshot());
+    let snapshot = laptop.snapshot();
+    assert_eq!(snapshot.plays.len(), 3);
+    assert_eq!(snapshot.tracks[&track].listen_count, 3);
+    assert_eq!(
+        snapshot
+            .plays
+            .values()
+            .map(|play| play.seconds)
+            .sum::<u32>(),
+        180
+    );
+    assert!(snapshot.plays.values().all(|play| play.track == track));
+    assert_eq!(snapshot, phone.snapshot());
 
     // Listens recorded on another device are removed with the track, in any order.
     write(&mut laptop, 3_000, OperationKind::DeleteTrack { track });
     write(
         &mut phone,
         3_000,
-        OperationKind::RecordPlay {
-            track,
-            listens: 1,
-            seconds: 0,
-        },
+        OperationKind::RecordPlay { track, seconds: 90 },
     );
     sync_both(&mut laptop, &mut phone);
     assert!(laptop.snapshot().plays.is_empty());

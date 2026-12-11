@@ -86,7 +86,7 @@ pub struct Track {
     pub year: Option<u32>,
     pub cover_art: Option<BlobId>,
     pub cover_art_size_bytes: Option<u64>,
-    /// The sum of the track's recorded listens.
+    /// Number of recorded listens for the track.
     pub listen_count: u64,
     /// Its loudness, from its tags or measured; `None` if neither gave one
     /// (ADR 0007).

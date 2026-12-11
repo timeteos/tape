@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/16`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/17`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -273,8 +273,8 @@ tracks          id, blob_id, size, duration_seconds,  set once, by the import
                 year,          year_v,
                 cover_blob_id, cover_size, cover_v,
                 loudness,      loudness_v             empty loudness_v: never measured
-plays           id, track_id, device, at_ms,          one row per RecordPlay
-                listens, seconds
+plays           id, track_id, device, at_ms,          one row per RecordPlay (one listen)
+                seconds
 tags            id, name, name_v,
                 display_name,                         name, or "name - 1" if taken
                 description,   description_v,        optional, one version per
@@ -421,11 +421,10 @@ Fields: track id.
 - Deletes no file: whether the blob can go is the app's decision
   ([0003](0003-device-storage.md)).
 
-#### `RecordPlay`: a track was played
+#### `RecordPlay`: a track was listened to
 
-Emitted by the app from what the player reports. Fields: track id, `listens`
-(count), and `seconds` (whole seconds heard). At least one of `listens` or
-`seconds` must be non-zero.
+Emitted by the app from what the player reports. Fields: `track` id and
+`seconds` (whole seconds heard; may be 0 for a sub-second track).
 
 **What counts as a listen.** The unit is a *play*: one occurrence of a
 track that started playing (the player's `Started`) until another track
@@ -435,46 +434,50 @@ a play. Starting the track playing over (a click on it, "previous" after
 the same track heard twice in a row is two plays; any other seek stays
 within the play.
 
-- **Heard time** of a play: the time it actually played, paused time
-  excluded. A seek does not count as heard: jumping to the end of a track
-  hears nothing.
+- **Heard time** of a play: the time it actually played, with paused and
+  interrupted time excluded. A seek does not count as heard: jumping to
+  the end of a track hears nothing.
 - **A play is a listen** once its heard time reaches half the track's
   duration or 4 minutes, whichever is shorter (the rule Last.fm uses,
   without its 30-second minimum: a 20-second interlude counts after 10
   seconds). A track whose duration is unknown counts after 4 minutes. A
   play counts at most one listen.
-- **Listening time** is the heard time of every play, listens or not.
 
-**When it is written.** Not while playing: each one is an operation sent
-to every device. When a play ends, the app writes one `RecordPlay` carrying
-its listen count (0 or 1) and its heard time in whole seconds, if either is
-non-zero. It writes it early when playback pauses,
-so a listen is not lost if the app is killed while paused; the play then
-goes on counting from there, and still counts at most one listen. What is
-heard when the app is killed while playing is lost. A normal library close
-or app quit instead ends the current play like Stop and flushes it. The app
-drains queued catalog writes while the library is still open, before aborting
-session tasks. Concurrent close callers share one drain-then-abort operation.
-Waiting for in-flight playback commands and draining the writer share one
-three-second deadline (a library being replaced when the app quits shares it
-too); what is stuck past it is logged and shutdown continues, so writes still
-pending then may be lost.
+**When it is written.** Heard time is kept in memory only: nothing is
+written while playing, on pause, or on interruption. When a play ends
+(another `Started`, `Stopped`, lag recovery, or a normal library close or
+app quit), the app writes exactly one `RecordPlay { track, seconds }` if
+and only if its heard time reached the threshold, with `seconds` equal to
+the whole seconds of the play's total heard time (including time heard
+after the threshold). A play that never reached the threshold writes
+nothing.
+
+A normal library close or app quit ends the current play like `Stopped`
+and drains queued catalog writes while the library is still open, before
+aborting session tasks. Concurrent close callers share one
+drain-then-abort operation. Waiting for in-flight playback commands and
+draining the writer share one three-second deadline (a library being
+replaced when the app quits shares it too); what is stuck past it is
+logged and shutdown continues, so writes still pending then may be lost.
+
+**Accepted loss.** A play still in memory when the app is killed (a crash,
+or the mobile OS killing a paused app) is lost. Exactness is not required
+for these for-fun statistics, so no local checkpoint or persistence table
+is kept to avoid it.
 
 **What it does to the tables.**
 
 - Inserts one `plays` row, keyed by the operation's id: its track, its
-  author device, its timestamp as `at_ms` (when the play ended or paused),
-  `listens`, and `seconds`. An insert keyed by the
+  author device, its timestamp as `at_ms` (when the play ended), and
+  `seconds`; increments `tracks.listens` by 1. An insert keyed by the
   operation does not depend on order, and a rebuild gives the same rows.
 - Ignored if the track was deleted; `DeleteTrack` deletes the track's rows.
   Either order gives no row.
 
-Everything about listens is read from `plays`: a track's listen count and
-listening time are sums over its rows, when it was last played is the
-latest `at_ms` among its rows with `listens` > 0 (a play that was not a
-listen was not "played"), and statistics over a period group the rows by
-`at_ms`. One play is usually one or two rows (a listen and its heard time),
-more when it was paused.
+Every row in `plays` is one listen: a track's listen count is the number
+of its rows (projected onto `tracks.listens`), listening time is the sum
+of `seconds`, when it was last played is the latest `at_ms` among its
+rows, and statistics over a period aggregate rows by `at_ms`.
 
 #### `RecordPlayIntent`: the user chose to play an album, an artist or a tag
 
@@ -1080,7 +1083,6 @@ The validity checks, which depend on no other operation:
 - titles and artists (`RegisterTrack`, `SetTrackField`), tag names and
   device names are not empty;
 - `ClearTrackField` does not clear the title or the artist;
-- `RecordPlay` has at least one of `listens` or `seconds` non-zero;
 - every position is valid and holds at most `MAX_POSITION_BYTES` (1,024 bytes);
 - an `Observed` does not list its own author, and lists at most `MAX_DEVICES`
   (1,024) devices;
@@ -1095,7 +1097,7 @@ failure: the whole request is answered with `BadRequest`.
 
 #### Messages
 
-Protocol identifier: **`tape.replication/16`**. The version changes with any
+Protocol identifier: **`tape.replication/17`**. The version changes with any
 incompatible change to the messages; a device that does not serve this
 identifier answers `NoHandler` (section 7).
 
@@ -1158,7 +1160,7 @@ the kind's fields:
 | `SetTrackField` | 2 | `track: op_id`, `field: u8`, then the value: `text` for fields 0 to 3 and 8 to 9, `u32` for 4 to 6, `blob` and `size: u64` for 7, `i16` for 10 |
 | `ClearTrackField` | 3 | `track: op_id`, `field: u8` |
 | `DeleteTrack` | 4 | `track: op_id` |
-| `RecordPlay` | 5 | `track: op_id`, `listens: u32`, `seconds: u32` |
+| `RecordPlay` | 5 | `track: op_id`, `seconds: u32` |
 | `RegisterTag` | 6 | `name: text`, `image: (blob, u64)` |
 | `RenameTag` | 7 | `tag: op_id`, `name: text` |
 | `DeleteTag` | 8 | `tag: op_id` |

@@ -263,7 +263,7 @@ pub const fn max_payload_bytes(code: u8) -> usize {
         kind::SET_TRACK_FIELD => OP_ID + 1 + larger(text(MAX_TEXT_BYTES), COVER),
         kind::CLEAR_TRACK_FIELD => OP_ID + 1,
         kind::DELETE_TRACK => OP_ID,
-        kind::RECORD_PLAY => OP_ID + 4 + 4,
+        kind::RECORD_PLAY => OP_ID + 4,
         kind::REGISTER_TAG => TAG_NAME + COVER,
         kind::RENAME_TAG => OP_ID + TAG_NAME,
         kind::DELETE_TAG => OP_ID,
@@ -529,13 +529,8 @@ impl Encoder {
             OperationKind::DeleteTrack { track } => {
                 self.op_id(track.0);
             }
-            OperationKind::RecordPlay {
-                track,
-                listens,
-                seconds,
-            } => {
+            OperationKind::RecordPlay { track, seconds } => {
                 self.op_id(track.0);
-                self.u32(*listens);
                 self.u32(*seconds);
             }
             OperationKind::RegisterTag { name, image } => {
@@ -877,7 +872,6 @@ impl<'a> Decoder<'a> {
             },
             kind::RECORD_PLAY => OperationKind::RecordPlay {
                 track: self.track()?,
-                listens: self.u32()?,
                 seconds: self.u32()?,
             },
             kind::REGISTER_TAG => OperationKind::RegisterTag {

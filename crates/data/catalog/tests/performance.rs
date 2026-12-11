@@ -267,7 +267,7 @@ async fn measure(size: usize) {
     .await;
     let one = catalog.tracks(TrackQuery::new().limit(1)).await.unwrap();
     timed("write: record_play, one track", async {
-        catalog.record_play(&one[0].id, 1, 180).await.unwrap()
+        catalog.record_play(&one[0].id, 180).await.unwrap()
     })
     .await;
 

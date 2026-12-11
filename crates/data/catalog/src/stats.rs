@@ -56,8 +56,8 @@ impl Catalog {
         let reader = self.inner.readers.lease().await?;
         let mut rows = reader
             .query(
-                r#"SELECT COALESCE(SUM(seconds), 0), COALESCE(SUM(listens), 0),
-                          COUNT(DISTINCT CASE WHEN listens > 0 THEN track_id END),
+                r#"SELECT COALESCE(SUM(seconds), 0), COUNT(*),
+                          COUNT(DISTINCT track_id),
                           COUNT(DISTINCT date(at_ms / 1000 + ?3, 'unixepoch')),
                           (SELECT COUNT(*) FROM tracks),
                           (SELECT MIN(at_ms) FROM plays)
@@ -94,10 +94,10 @@ impl Catalog {
         .await?;
         stats.artists = entries(
             &reader,
-            r#"SELECT t.artist, '', SUM(p.listens)
+            r#"SELECT t.artist, '', COUNT(*)
                FROM plays p JOIN tracks t ON t.id = p.track_id
                WHERE p.at_ms >= ?1 AND p.at_ms < ?2
-               GROUP BY t.artist_id HAVING SUM(p.listens) > 0
+               GROUP BY t.artist_id
                ORDER BY 3 DESC, 1 LIMIT 5"#,
             params![from_ms, to_ms],
         )
@@ -105,20 +105,20 @@ impl Catalog {
         stats.albums = entries(
             &reader,
             r#"SELECT COALESCE(t.album, 'Unknown album'), COALESCE(t.album_artist, t.artist),
-                      SUM(p.listens)
+                      COUNT(*)
                FROM plays p JOIN tracks t ON t.id = p.track_id
                WHERE p.at_ms >= ?1 AND p.at_ms < ?2
-               GROUP BY t.album_id HAVING SUM(p.listens) > 0
+               GROUP BY t.album_id
                ORDER BY 3 DESC, 1 LIMIT 5"#,
             params![from_ms, to_ms],
         )
         .await?;
         stats.top_tracks = entries(
             &reader,
-            r#"SELECT t.title, t.artist, SUM(p.listens)
+            r#"SELECT t.title, t.artist, COUNT(*)
                FROM plays p JOIN tracks t ON t.id = p.track_id
                WHERE p.at_ms >= ?1 AND p.at_ms < ?2
-               GROUP BY t.id HAVING SUM(p.listens) > 0
+               GROUP BY t.id
                ORDER BY 3 DESC, 1 LIMIT 5"#,
             params![from_ms, to_ms],
         )

@@ -10,12 +10,8 @@ fn track(n: u32) -> ops::TrackId {
     ops::TrackId(OpId::new(DeviceId(1), n))
 }
 
-fn play(track: ops::TrackId, listens: u32, seconds: u32) -> Write {
-    Write {
-        track,
-        listens,
-        seconds,
-    }
+fn play(track: ops::TrackId, seconds: u32) -> Write {
+    Write { track, seconds }
 }
 
 async fn blocked_writer(start_during_interruption: bool) {
@@ -64,6 +60,18 @@ async fn blocked_writer(start_during_interruption: bool) {
         PlaybackEvent::Status(PlayerState::Playing),
     )
     .await;
+    // Complete one short listen so the writer is blocked on it when the
+    // interruption happens on the next track.
+    send(
+        &events,
+        &received,
+        PlaybackEvent::Started {
+            track: track(0),
+            duration_ms: Some(10_000),
+        },
+    )
+    .await;
+    seconds.store(5, Ordering::SeqCst);
     send(
         &events,
         &received,
@@ -73,12 +81,12 @@ async fn blocked_writer(start_during_interruption: bool) {
         },
     )
     .await;
-    seconds.store(5, Ordering::SeqCst);
+    seconds.store(11, Ordering::SeqCst);
     send(&events, &received, PlaybackEvent::Interrupted(true)).await;
-    // The writer is blocked on the first five heard seconds. All later
-    // transitions must still reach the accounting reader in order.
+    // The writer is blocked on track(0). All later transitions must still
+    // reach the accounting reader in order.
     if start_during_interruption {
-        seconds.store(10, Ordering::SeqCst);
+        seconds.store(15, Ordering::SeqCst);
         send(
             &events,
             &received,
@@ -91,11 +99,14 @@ async fn blocked_writer(start_during_interruption: bool) {
     }
     seconds.store(100, Ordering::SeqCst);
     send(&events, &received, PlaybackEvent::Interrupted(false)).await;
-    seconds.store(103, Ordering::SeqCst);
+    seconds.store(
+        if start_during_interruption { 112 } else { 106 },
+        Ordering::SeqCst,
+    );
     send(
         &events,
         &received,
-        PlaybackEvent::Status(PlayerState::Paused),
+        PlaybackEvent::Status(PlayerState::Stopped),
     )
     .await;
     assert!(output.try_recv().is_err());
@@ -110,8 +121,8 @@ async fn blocked_writer(start_during_interruption: bool) {
     assert_eq!(
         actual,
         vec![
-            play(track(1), 0, 5),
-            play(track(if start_during_interruption { 2 } else { 1 }), 0, 3),
+            play(track(0), 5),
+            play(track(if start_during_interruption { 2 } else { 1 }), 12),
         ]
     );
 }
@@ -162,7 +173,7 @@ fn lost_start_cannot_charge_another_tracks_time_to_the_old_play() {
     account.event(
         Ok(PlaybackEvent::Started {
             track: track(1),
-            duration_ms: None,
+            duration_ms: Some(10_000),
         }),
         &states,
         at(0),
@@ -180,7 +191,7 @@ fn lost_start_cannot_charge_another_tracks_time_to_the_old_play() {
             &states,
             at(100),
         ),
-        Some(play(track(1), 0, 5))
+        Some(play(track(1), 5))
     );
     for (n, status) in [
         (110, PlayerState::Paused),
@@ -220,7 +231,7 @@ fn next_start_repairs_lost_interruption_and_intent_from_watch() {
                 .event(
                     Ok(PlaybackEvent::Started {
                         track: track(2),
-                        duration_ms: None
+                        duration_ms: Some(6_000)
                     }),
                     &states,
                     at(10)
@@ -233,12 +244,12 @@ fn next_start_repairs_lost_interruption_and_intent_from_watch() {
                 .is_none()
         );
         let actual = account.event(
-            Ok(PlaybackEvent::Status(PlayerState::Paused)),
+            Ok(PlaybackEvent::Status(PlayerState::Stopped)),
             &states,
             at(103),
         );
         let expected = if status == PlayerState::Playing {
-            Some(play(track(2), 0, 3))
+            Some(play(track(2), 3))
         } else {
             None
         };
@@ -379,7 +390,7 @@ async fn close_accounting(paused: bool, stuck: bool) {
         while let Some(item) = output.recv().await {
             actual.push(item);
         }
-        assert_eq!(actual, vec![play(track(1), 1, 5)]);
+        assert_eq!(actual, vec![play(track(1), 5)]);
     }
 }
 
@@ -419,9 +430,9 @@ async fn concurrent_shutdowns_share_the_whole_drain_then_abort() {
         .await;
         let _ = finished.send(());
     });
-    let expected = vec![play(track(1), 1, 0), play(track(1), 0, 5)];
-    writes.send(play(track(1), 1, 0)).unwrap();
-    writes.send(play(track(1), 0, 5)).unwrap();
+    let expected = vec![play(track(1), 0), play(track(1), 5)];
+    writes.send(play(track(1), 0)).unwrap();
+    writes.send(play(track(1), 5)).unwrap();
     drop(writes);
     let returned = Arc::new(AtomicU64::new(0));
     let drains = Arc::new(AtomicU64::new(0));

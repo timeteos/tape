@@ -196,10 +196,7 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
     let mut plays = BTreeMap::new();
     let mut rows = catalog
         .connection_for_tests()
-        .query(
-            "SELECT id, track_id, device, at_ms, listens, seconds FROM plays",
-            (),
-        )
+        .query("SELECT id, track_id, device, at_ms, seconds FROM plays", ())
         .await
         .unwrap();
     while let Some(row) = rows.next().await.unwrap() {
@@ -208,8 +205,7 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
             track: ops::TrackId::try_from(&tape_core::TrackId(row.get(1).unwrap())).unwrap(),
             device: DeviceId(row.get::<i64>(2).unwrap() as u64),
             at_ms: row.get::<i64>(3).unwrap() as u64,
-            listens: row.get::<i64>(4).unwrap() as u32,
-            seconds: row.get::<i64>(5).unwrap() as u32,
+            seconds: row.get::<i64>(4).unwrap() as u32,
         };
         plays.insert(id, play);
     }

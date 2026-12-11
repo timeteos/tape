@@ -139,7 +139,6 @@ fn every_kind() -> Vec<OperationKind> {
         OperationKind::DeleteTrack { track: TRACK },
         OperationKind::RecordPlay {
             track: TRACK,
-            listens: 1,
             seconds: 215,
         },
         OperationKind::RegisterTag {
@@ -512,7 +511,6 @@ fn worst_case(code: u8) -> OperationKind {
         4 => OperationKind::DeleteTrack { track: TRACK },
         5 => OperationKind::RecordPlay {
             track: TRACK,
-            listens: u32::MAX,
             seconds: u32::MAX,
         },
         6 => OperationKind::RegisterTag {
@@ -730,10 +728,9 @@ fn fixed_sizes_match_the_spec() {
     assert_eq!(
         size(OperationKind::RecordPlay {
             track: TRACK,
-            listens: 1,
             seconds: 215,
         }),
-        41
+        37
     );
     assert_eq!(
         size(OperationKind::AddTagToTrack {
@@ -870,20 +867,10 @@ fn invalid_positions_do_not_decode() {
 fn record_play_validation_and_max_op_size_invariants() {
     use super::super::{InvalidOperation, MAX_BROWSING_ID_BYTES, MAX_TEXT_BYTES};
 
-    assert_eq!(
-        op(OperationKind::RecordPlay {
-            track: TRACK,
-            listens: 0,
-            seconds: 0,
-        })
-        .validate(),
-        Err(InvalidOperation::EmptyPlay)
-    );
-    for (listens, seconds) in [(1, 0), (0, 30), (1, 180)] {
+    for seconds in [0, 30, 180] {
         assert!(
             op(OperationKind::RecordPlay {
                 track: TRACK,
-                listens,
                 seconds,
             })
             .validate()

@@ -29,18 +29,17 @@ async fn tops_group_current_metadata_and_keep_five_by_listens() {
             }])
             .await
             .unwrap();
-        catalog
-            .record_play(&ids[0], u32::from(7 - i), 0)
-            .await
-            .unwrap();
+        for _ in 0..(7 - i) {
+            catalog.record_play(&ids[0], 180).await.unwrap();
+        }
     }
-    // A time-only track is not a distinct track listened to and has no top entry.
-    let ids = catalog
+    // An unplayed track counts in the library total, not among listened tracks.
+    catalog
         .register_tracks(vec![NewTrack {
             blob: ops::BlobId([9; 32]),
             size: 10,
             duration_seconds: 180,
-            title: "Time only".into(),
+            title: "Unplayed".into(),
             artist: "Other".into(),
             album: None,
             album_artist: None,
@@ -56,7 +55,6 @@ async fn tops_group_current_metadata_and_keep_five_by_listens() {
         }])
         .await
         .unwrap();
-    catalog.record_play(&ids[0], 0, 50).await.unwrap();
     let stats = catalog
         .listening_stats(0, i64::MAX, 0, StatsBucket::Month)
         .await
@@ -122,12 +120,19 @@ async fn local_boundaries_tops_devices_and_deletion() {
         .unwrap();
     // Sunday 2026-02-01 22:30 UTC becomes Monday Feb 2 00:30 at +02:00.
     // Jan 31 22:30 UTC is Feb 1 locally, testing a month boundary too.
-    for (key, at, seconds, listens) in [
-        ("a", 1769898600000_i64, 60, 0),
-        ("b", 1769985000000, 120, 0),
-        ("c", 1769985000000, 0, 3),
+    for (key, at, seconds) in [
+        ("a", 1769898600000_i64, 60),
+        ("b", 1769985000000, 120),
+        ("c", 1769985000000, 0),
     ] {
-        catalog.connection_for_tests().execute("INSERT INTO plays(id,track_id,device,at_ms,seconds,listens) VALUES (?1,?2,1,?3,?4,?5)",params![key,id.0.clone(),at,seconds,listens]).await.unwrap();
+        catalog
+            .connection_for_tests()
+            .execute(
+                "INSERT INTO plays(id,track_id,device,at_ms,seconds) VALUES (?1,?2,1,?3,?4)",
+                params![key, id.0.clone(), at, seconds],
+            )
+            .await
+            .unwrap();
     }
     let stats = catalog
         .listening_stats(1769898600000, 1769985000001, 7200, StatsBucket::Day)
@@ -165,7 +170,7 @@ async fn local_boundaries_tops_devices_and_deletion() {
     assert_eq!(stats.top_tracks[0].name, "Song");
     assert_eq!(stats.devices[0].name, format!("device {}", DeviceId(1)));
     assert_eq!(stats.devices[0].value, 180);
-    catalog.connection_for_tests().execute("INSERT INTO plays(id,track_id,device,at_ms,seconds,listens) VALUES ('phone',?1,2,1769985000000,30,0)",params![id.0.clone()]).await.unwrap();
+    catalog.connection_for_tests().execute("INSERT INTO plays(id,track_id,device,at_ms,seconds) VALUES ('phone',?1,2,1769985000000,30)",params![id.0.clone()]).await.unwrap();
     let devices = catalog
         .listening_stats(0, i64::MAX, 7200, StatsBucket::Day)
         .await
@@ -190,7 +195,7 @@ async fn local_boundaries_tops_devices_and_deletion() {
         .listening_stats(1769898600000, 1769985000000, 7200, StatsBucket::Day)
         .await
         .unwrap();
-    assert_eq!((exclusive.seconds, exclusive.listens), (60, 0));
+    assert_eq!((exclusive.seconds, exclusive.listens), (60, 1));
     catalog.delete_track(id).await.unwrap();
     let empty = catalog
         .listening_stats(0, i64::MAX, 7200, StatsBucket::Day)

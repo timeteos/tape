@@ -815,20 +815,11 @@ impl Catalog {
         Ok(holders)
     }
 
-    pub async fn record_play(
-        &self,
-        track: &TrackId,
-        listens: u32,
-        seconds: u32,
-    ) -> Result<(), CatalogError> {
+    pub async fn record_play(&self, track: &TrackId, seconds: u32) -> Result<(), CatalogError> {
         let track = track_op_id(track)?;
-        self.write(vec![OperationKind::RecordPlay {
-            track,
-            listens,
-            seconds,
-        }])
-        .await
-        .map(drop)
+        self.write(vec![OperationKind::RecordPlay { track, seconds }])
+            .await
+            .map(drop)
     }
 
     pub async fn record_play_intent(&self, source: PlaySource) -> Result<(), CatalogError> {
@@ -2078,7 +2069,7 @@ impl Catalog {
             .query(
                 &format!(
                     "{}, listened.last_ms FROM ( \
-                       SELECT t.album_id, SUM(p.listens) AS listens, MAX(p.at_ms) AS last_ms \
+                       SELECT t.album_id, COUNT(*) AS listens, MAX(p.at_ms) AS last_ms \
                        FROM plays p JOIN tracks t ON t.id = p.track_id \
                        GROUP BY t.album_id HAVING MAX(p.at_ms) < ?1 \
                      ) listened JOIN albums ON albums.id = listened.album_id \

@@ -55,7 +55,8 @@ impl Accounting {
                 match event {
                     PlaybackEvent::Status(status) => self.status(status, now),
                     PlaybackEvent::Interrupted(interrupted) => {
-                        self.listens.interrupted(interrupted, now)
+                        self.listens.interrupted(interrupted, now);
+                        None
                     }
                     PlaybackEvent::Missing(_)
                     | PlaybackEvent::Failed { .. }
@@ -72,7 +73,10 @@ impl Accounting {
                 self.listens.playing(now);
                 None
             }
-            PlayerState::Paused => self.listens.paused(now),
+            PlayerState::Paused => {
+                self.listens.paused(now);
+                None
+            }
             PlayerState::Stopped => self.listens.stopped(now),
         }
     }
@@ -118,7 +122,7 @@ pub(crate) async fn write_one(state: &AppState, write: Write) {
     let result = state
         .library
         .catalog
-        .record_play(&write.track.into(), write.listens, write.seconds)
+        .record_play(&write.track.into(), write.seconds)
         .await;
     match result {
         // The home page shows what was played.

@@ -199,16 +199,12 @@ impl Sim {
             },
             43..=54 => {
                 let track = *rng.pick(&tracks)?;
-                let (listens, seconds) = match rng.below(3) {
-                    0 => (1 + rng.below(2) as u32, 0),
-                    1 => (0, 1 + rng.below(300) as u32),
-                    _ => (1, 1 + rng.below(300) as u32),
+                let seconds = if rng.chance(0.1) {
+                    0
+                } else {
+                    1 + rng.below(300) as u32
                 };
-                OperationKind::RecordPlay {
-                    track,
-                    listens,
-                    seconds,
-                }
+                OperationKind::RecordPlay { track, seconds }
             }
             // Ids that sometimes name a grouping of the generated tracks
             // and sometimes none. A tag is live here, and may be deleted

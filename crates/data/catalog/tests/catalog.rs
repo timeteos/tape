@@ -1289,22 +1289,21 @@ async fn plays_and_play_intents_follow_the_log() {
     let tag = a.create_tag("Evening", tag_image()).await.unwrap();
     sync(&a, &b).await;
     assert!(snapshot(&a).await.plays.is_empty());
-    a.record_play(&track, 0, 5).await.unwrap();
-    a.record_play(&track, 2, 0).await.unwrap();
-    a.record_play(&gone, 1, 0).await.unwrap();
+    a.record_play(&track, 5).await.unwrap();
+    a.record_play(&track, 0).await.unwrap();
+    a.record_play(&gone, 120).await.unwrap();
     let plays = snapshot(&a).await.plays;
     assert_eq!(plays.len(), 3);
     let key = ops::TrackId::try_from(&track).unwrap();
     let mine: Vec<_> = plays.values().filter(|play| play.track == key).collect();
     assert_eq!(mine.len(), 2);
     assert!(mine.iter().all(|play| play.device == LAPTOP));
-    assert_eq!(mine.iter().map(|play| play.listens).sum::<u32>(), 2);
     assert_eq!(mine.iter().map(|play| play.seconds).sum::<u32>(), 5);
     assert_eq!(a.track(&track).await.unwrap().unwrap().listen_count, 2);
     // Deleted on one device while the other listens to it, then each applies
     // the other's operation in the opposite order.
     sync(&a, &b).await;
-    b.record_play(&gone, 1, 0).await.unwrap();
+    b.record_play(&gone, 90).await.unwrap();
     a.delete_track(&gone).await.unwrap();
     assert_eq!(snapshot(&a).await.plays.len(), 2);
 
@@ -1436,11 +1435,12 @@ async fn forgotten_albums_are_the_much_listened_and_not_lately_ones() {
         let track = ops::TrackId::try_from(id).unwrap();
         let listen = OperationKind::RecordPlay {
             track,
-            listens: count,
-            seconds: 0,
+            seconds: 180,
         };
+        // Each op in a batch gets a strictly increasing timestamp (+1 ms),
+        // so starting `count - 1` ms earlier puts the last play at `time`.
         catalog
-            .write_at(Timestamp(time), vec![listen])
+            .write_at(Timestamp(time - (count as u64 - 1)), vec![listen; count])
             .await
             .unwrap();
     }

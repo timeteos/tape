@@ -52,13 +52,12 @@ pub(crate) struct TrackState {
     pub(crate) loudness: Option<Lww<Option<Loudness>>>,
 }
 
-/// One `RecordPlay` operation: listens and/or whole seconds heard.
+/// One `RecordPlay` operation: one listen, with whole seconds heard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Play {
     pub track: TrackId,
     pub device: DeviceId,
     pub at_ms: u64,
-    pub listens: u32,
     pub seconds: u32,
 }
 
@@ -288,14 +287,13 @@ impl Library {
         }
     }
 
-    fn record_play(&mut self, operation: &Operation, track: TrackId, listens: u32, seconds: u32) {
+    fn record_play(&mut self, operation: &Operation, track: TrackId, seconds: u32) {
         if let Some(state) = self.tracks.get_mut(&track) {
-            state.listen_count += u64::from(listens);
+            state.listen_count += 1;
             let play = Play {
                 track,
                 device: operation.author(),
                 at_ms: operation.timestamp.0,
-                listens,
                 seconds,
             };
             self.plays.insert(operation.id, play);
@@ -351,12 +349,8 @@ impl Library {
                 self.tag_adds.retain(|(tagged, _), _| tagged != track);
                 self.plays.retain(|_, play| play.track != *track);
             }
-            OperationKind::RecordPlay {
-                track,
-                listens,
-                seconds,
-            } => {
-                self.record_play(operation, *track, *listens, *seconds);
+            OperationKind::RecordPlay { track, seconds } => {
+                self.record_play(operation, *track, *seconds);
             }
             OperationKind::SetArtistImage { artist, image } => {
                 self.artist_images

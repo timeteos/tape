@@ -396,7 +396,7 @@ Problems (`Missing`, `Failed`, `Error`) write nothing; a task of its own
 subscribes to the events and shows them.
 Interrupted time is excluded and the current play survives the interruption.
 On broadcast lag, the reader ends the old play at the timestamp of its last
-read event and flushes that known heard time. It ignores all subsequent events
+read event (writing a listen if its known heard time reached the threshold). It ignores all subsequent events
 until Started; Pause/Play cannot revive the old track after a lost start.
 At that Started only, it reads `states.borrow()` to resynchronize both intent
 and interruption before beginning the new play. Later Status/Interrupted
@@ -418,8 +418,8 @@ command, so the stuck command plays nothing when it resumes. This relies on
 replaced library is still draining waits for it too, within the same
 deadline, and no library is opened after quit begins. A timeout is logged
 before the remaining tasks are aborted. A cancelled writer completion is
-logged as failure. A process kill still loses heard time
-not written yet ([0001](0001-operation-log-and-replication.md), `RecordPlay`).
+logged as failure. A process kill still loses any play in memory
+([0001](0001-operation-log-and-replication.md), `RecordPlay`).
 
 The player reports what happens to the items and nothing of what it was
 told: whether it plays or is paused is what the app and the system asked

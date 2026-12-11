@@ -3,8 +3,10 @@
 //! A *play* is one start of a track (the player's `Started`) until another
 //! track starts or playback stops. [`Listens`] is fed with what happens and
 //! the time it happens, and says what to write. It knows nothing of the
-//! catalog or of clocks, so it is tested without waiting. Heard time is the
-//! time spent playing: a seek is not fed to it, and so is not heard time.
+//! catalog or of clocks, so it is tested without waiting. Heard time is kept
+//! in memory only and counts time spent playing: pauses, interruptions and
+//! seeks are excluded. A play writes one `RecordPlay` when it ends if and
+//! only if its heard time reached the threshold.
 
 use std::time::{Duration, Instant};
 
@@ -13,12 +15,10 @@ use tape_core::ops::TrackId;
 /// A play is a listen after half its track, or this, whichever is shorter.
 const LISTEN_AFTER: Duration = Duration::from_secs(4 * 60);
 
-/// One `RecordPlay` operation to write (at least one of `listens` or
-/// `seconds` is non-zero).
+/// One `RecordPlay` operation to write when a play that became a listen ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Write {
     pub(crate) track: TrackId,
-    pub(crate) listens: u32,
     pub(crate) seconds: u32,
 }
 
@@ -28,10 +28,7 @@ struct Play {
     threshold: Duration,
     /// Time heard so far, up to `since`.
     heard: Duration,
-    /// Whole seconds of `heard` already written.
-    written: Duration,
-    listened: bool,
-    /// Since when it is playing; `None` while paused.
+    /// Since when it is playing; `None` while paused or interrupted.
     since: Option<Instant>,
 }
 
@@ -60,8 +57,6 @@ impl Listens {
             track,
             threshold,
             heard: Duration::ZERO,
-            written: Duration::ZERO,
-            listened: false,
             since: (self.playing && !self.interrupted).then_some(now),
         });
         write
@@ -77,31 +72,27 @@ impl Listens {
         }
     }
 
-    /// Playback is paused: what was heard is written, the play goes on.
-    pub(crate) fn paused(&mut self, now: Instant) -> Option<Write> {
+    /// Playback is paused: heard time stops accumulating, the play stays in memory.
+    pub(crate) fn paused(&mut self, now: Instant) {
         self.playing = false;
-        let play = self.play.as_mut()?;
-        let write = play.flush(now);
-        play.since = None;
-        write
+        if let Some(play) = &mut self.play {
+            play.accumulate(now);
+        }
     }
 
     /// A temporary interruption stops heard time without changing user intent.
-    pub(crate) fn interrupted(&mut self, interrupted: bool, now: Instant) -> Option<Write> {
+    pub(crate) fn interrupted(&mut self, interrupted: bool, now: Instant) {
         if self.interrupted == interrupted {
-            return None;
+            return;
         }
         self.interrupted = interrupted;
-        let play = self.play.as_mut()?;
+        let Some(play) = &mut self.play else {
+            return;
+        };
         if interrupted {
-            let write = play.flush(now);
-            play.since = None;
-            write
-        } else {
-            if self.playing {
-                play.since = Some(now);
-            }
-            None
+            play.accumulate(now);
+        } else if self.playing {
+            play.since = Some(now);
         }
     }
 
@@ -120,34 +111,22 @@ impl Listens {
     }
 
     fn stopped_playing(&mut self, now: Instant) -> Option<Write> {
-        self.play.take()?.flush(now)
+        self.play.take()?.finish(now)
     }
 }
 
 impl Play {
-    /// Adds the time heard since `since`, and returns what is new to write.
-    fn flush(&mut self, now: Instant) -> Option<Write> {
-        if let Some(since) = self.since {
+    fn accumulate(&mut self, now: Instant) {
+        if let Some(since) = self.since.take() {
             self.heard += now.saturating_duration_since(since);
-            self.since = Some(now);
         }
-        let listens = if !self.listened && self.heard >= self.threshold {
-            self.listened = true;
-            1
-        } else {
-            0
-        };
-        let whole_seconds = (self.heard - self.written).as_secs();
-        let seconds = if whole_seconds > 0 {
-            self.written += Duration::from_secs(whole_seconds);
-            u32::try_from(whole_seconds).unwrap_or(u32::MAX)
-        } else {
-            0
-        };
-        (listens > 0 || seconds > 0).then_some(Write {
+    }
+
+    fn finish(mut self, now: Instant) -> Option<Write> {
+        self.accumulate(now);
+        (self.heard >= self.threshold).then(|| Write {
             track: self.track,
-            listens,
-            seconds,
+            seconds: u32::try_from(self.heard.as_secs()).unwrap_or(u32::MAX),
         })
     }
 }
