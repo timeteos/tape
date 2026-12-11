@@ -2,17 +2,24 @@
 //!
 //! - `operations` is the replicated truth; `library_info` and `schema_meta`
 //!   are written once, when the catalog is created.
-//! - `downloading` is the one table neither the log nor the projection
-//!   gives: the audio files this device is downloading, a cache of the
-//!   device storage's `downloading` rows (ADR 0005), so that a collection's
-//!   files are counted in one query. The app fills it when the library
-//!   opens and keeps it while it is open; a rebuild leaves it alone.
+//! - What this device has, a cache of the device storage (ADR 0003, ADR
+//!   0005), so that a collection's files are counted in one query. The app
+//!   sets it when the library opens and keeps it while it is open; a rebuild
+//!   leaves it alone:
+//!   - `downloading` and `pending_downloads`: the audio files this device is
+//!     downloading, or waits to;
+//!   - `tracks.on_device` (0 or 1): this device has the track's audio file.
+//!     The projection gives a new track its first value (1 if this device
+//!     reported having the file) and never changes it after: files arrive
+//!     and leave before this device tells the others (`AcquiredFiles` and
+//!     `ReleasedFiles`), and the screen follows them at once. It is a column
+//!     of `tracks`, not a table, because the album and artist views count it.
 //! - Every other table is the projection of the log, written by
 //!   [`crate::projection`] alone: `observed` (each author's latest
 //!   `Observed` clock, which untags need), `tracks`, `tags`,
 //!   `track_tag_associations` (which tracks carry which tags), `devices`,
 //!   `discovery_secret`, `remote_storage` (which device reported which
-//!   audio file; `tracks.availability` is derived from it) and `plays`
+//!   audio file) and `plays`
 //!   (listens and listening time, one row per operation). Each editable
 //!   field has a version column (`*_v`): 16 bytes, timestamp then device id,
 //!   big-endian, so that SQLite's byte comparison orders versions.
@@ -31,7 +38,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 37;
+pub const CATALOG_SCHEMA_VERSION: i64 = 38;
 
 #[derive(toasty::Model)]
 #[table = "schema_meta"]
@@ -107,8 +114,9 @@ pub(crate) struct Track {
     pub(crate) year: Option<i64>,
     pub(crate) album_year: Option<i64>,
     pub(crate) year_v: Vec<u8>,
-    // 'local' when this device reported having the file (not replicated).
-    pub(crate) availability: String,
+    // 1 when this device has the audio file: local, kept by the app (see
+    // the module's docs).
+    pub(crate) on_device: i64,
     pub(crate) cover_blob_id: Option<String>,
     pub(crate) cover_size: Option<i64>,
     pub(crate) cover_v: Vec<u8>,
@@ -301,13 +309,13 @@ CREATE VIEW track_tags AS SELECT DISTINCT track_id, tag_id FROM track_tag_associ
 CREATE UNIQUE INDEX idx_devices_local ON devices(local) WHERE local = 1;
 "#;
 
-// Browsing indexes built after a bulk fill. The blob index stays in place
-// for availability updates during the fill.
+// Browsing indexes built after a bulk fill. The blob index, a model index,
+// stays in place.
 const TRACK_INDEXES_SQL: &str = r#"
 CREATE INDEX idx_tracks_artist ON tracks(artist_id);
 CREATE INDEX idx_tracks_album_artist ON tracks(album_artist_id);
 CREATE INDEX idx_tracks_cover ON tracks(cover_blob_id);
-CREATE INDEX idx_tracks_availability ON tracks(availability);
+CREATE INDEX idx_tracks_on_device ON tracks(on_device);
 CREATE INDEX idx_tracks_artist_sort ON tracks(artist_sort, id);
 CREATE INDEX idx_tracks_title ON tracks(title COLLATE NOCASE, id);
 CREATE INDEX idx_tracks_album ON tracks(album_id, disc_number, track_number, title COLLATE NOCASE, id);
@@ -318,7 +326,7 @@ CREATE INDEX idx_tracks_default_sort ON tracks(
 );
 CREATE INDEX idx_tracks_listens ON tracks(listens, id);
 CREATE INDEX idx_tracks_unmeasured ON tracks(id)
-    WHERE availability = 'local' AND loudness_v = X'';
+    WHERE on_device = 1 AND loudness_v = X'';
 
 "#;
 
@@ -338,9 +346,9 @@ SELECT album_id AS id,
        MIN(created_at_ms) AS created_at_ms,
        COUNT(*) AS tracks,
        SUM(duration_seconds) AS duration,
-       SUM(CASE WHEN availability = 'local' THEN 1 ELSE 0 END) AS local_tracks,
+       SUM(on_device) AS local_tracks,
        SUM(size) AS bytes,
-       SUM(CASE WHEN availability = 'local' THEN size ELSE 0 END) AS local_bytes
+       SUM(CASE WHEN on_device = 1 THEN size ELSE 0 END) AS local_bytes
 FROM tracks
 GROUP BY album_id, COALESCE(album_artist_id, artist_id);
 "#;
@@ -359,9 +367,9 @@ WHERE album_artist_id IS NOT NULL
 const ARTIST_FILES_SQL: &str = r#"
 CREATE MATERIALIZED VIEW artist_files AS
 SELECT artist_id AS id, COUNT(*) AS tracks,
-       SUM(CASE WHEN availability = 'local' THEN 1 ELSE 0 END) AS local_tracks,
+       SUM(on_device) AS local_tracks,
        SUM(size) AS bytes,
-       SUM(CASE WHEN availability = 'local' THEN size ELSE 0 END) AS local_bytes
+       SUM(CASE WHEN on_device = 1 THEN size ELSE 0 END) AS local_bytes
 FROM tracks
 GROUP BY artist_id;
 "#;
@@ -398,7 +406,7 @@ pub const PROJECTION_TABLES: &[&str] = &[
 fn table_check(table: &str) -> Option<&'static str> {
     match table {
         "library_info" | "discovery_secret" => Some("id = 1"),
-        "tracks" => Some("availability IN ('local', 'remote')"),
+        "tracks" => Some("on_device IN (0, 1)"),
         "play_intents" => Some("kind IN ('album', 'artist', 'tag')"),
         "search_entries" => Some("kind IN ('track', 'album', 'artist')"),
         // `tape_core::ops::MAX_TAG_NAME_CHARS`; SQLite's `length` counts
@@ -455,7 +463,7 @@ pub(crate) async fn begin_bulk(connection: &Connection) -> Result<(), CatalogErr
          DROP INDEX idx_tracks_artist;
          DROP INDEX idx_tracks_album_artist;
          DROP INDEX idx_tracks_cover;
-         DROP INDEX idx_tracks_availability;
+         DROP INDEX idx_tracks_on_device;
          DROP INDEX idx_tracks_artist_sort;
          DROP INDEX idx_tracks_title;
          DROP INDEX idx_tracks_album;

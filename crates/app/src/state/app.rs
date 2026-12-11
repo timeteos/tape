@@ -77,6 +77,8 @@ pub(crate) struct LibrarySession {
     pub(crate) device: Arc<Device>,
     /// The imports asked for in this session.
     pub(crate) imports: crate::files::imports::ImportQueue,
+    /// The files arrived that the other devices are not told of yet.
+    pub(crate) arrivals: crate::files::arrivals::Arrivals,
     /// What tells the catalog, tags and search views to be computed again.
     projections: crate::projection::Projections,
     pub(crate) tag_images: Mutex<HashMap<tape_core::TagId, tape_core::BlobId>>,
@@ -157,6 +159,7 @@ impl AppState {
             accounting_done: watch::channel(true).0,
             device,
             imports: Default::default(),
+            arrivals: Default::default(),
             projections: Default::default(),
             tag_images: Default::default(),
             auto_download: Default::default(),
@@ -257,24 +260,33 @@ impl AppState {
 
     /// Stop the long-lived tasks owned by this session. Called when the app
     /// transitions away from this state. Closes playback, then waits for
-    /// accounting to flush, within the deadline.
+    /// accounting to flush and writes what arrived (an import's tracks among
+    /// them), within the deadline.
     pub(crate) fn start_shutdown(
         &self,
         runtime: &Handle,
         deadline: std::time::Instant,
     ) -> tokio::sync::watch::Receiver<bool> {
-        let playback = self.playback.clone();
+        let state = self.clone();
         let mut done = self.accounting_done.subscribe();
         self.session_tasks.start_shutdown(runtime, async move {
-            playback.close().await;
+            state.playback.close().await;
             bounded_drain(deadline, async {
-                match done.wait_for(|done| *done).await {
+                let accounted = match done.wait_for(|done| *done).await {
                     Ok(_) => true,
                     Err(_) => {
                         log::warn!("accounting writer was cancelled before its drain completed");
                         false
                     }
-                }
+                };
+                let arrived = match state.arrivals.write(&state).await {
+                    Ok(()) => true,
+                    Err(error) => {
+                        log::warn!("cannot record the files arrived: {error}");
+                        false
+                    }
+                };
+                accounted && arrived
             })
             .await
         })

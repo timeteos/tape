@@ -287,6 +287,7 @@ async fn locate_tracks(
                 disc_number: track.disc_number,
                 year: track.year,
                 cover,
+                loudness: track.loudness,
             },
         });
     }

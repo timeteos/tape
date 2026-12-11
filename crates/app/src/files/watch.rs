@@ -162,19 +162,25 @@ fn not_listed(files: Vec<StoredFile>) -> Vec<StoredFile> {
 /// `Storage::locate` records missing those really gone (it looks again,
 /// and changes a row only if it still says here); the views follow.
 async fn record_gone(state: &AppState, files: Vec<StoredFile>) {
-    let mut changed = false;
+    // No file marked on this device between the look and the write.
+    let _held = state.arrivals.hold().await;
+    let mut gone = Vec::new();
     for blob in files
         .into_iter()
         .map(|file| file.blob)
         .collect::<Vec<BlobId>>()
     {
         match state.library.files.locate(blob).await {
-            Ok(None) => changed = true,
+            Ok(None) => gone.push(blob),
             Ok(Some(_)) => {}
             Err(error) => log::warn!("cannot check a file: {error}"),
         }
     }
-    if changed {
+    // No longer on this device; still reported (ADR 0001, `AcquiredFiles`).
+    if let Err(error) = state.library.catalog.set_on_device(&gone, false).await {
+        log::warn!("cannot record files gone: {error:?}");
+    }
+    if !gone.is_empty() {
         log::info!("files gone from the disk: views published again");
         state.files_changed();
     }

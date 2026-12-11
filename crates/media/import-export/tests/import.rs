@@ -239,7 +239,7 @@ fn prepare_reads_the_loudness_from_the_gain_tags_and_never_decodes() {
         tag.insert_text(key, value.to_owned());
         tag.save_to_path(&path, WriteOptions::default()).unwrap();
         let prepared = prepare(&source(&path), scratch.path()).unwrap();
-        prepared.loudness.map(|loudness| loudness.lufs())
+        prepared.track.loudness.map(|loudness| loudness.lufs())
     };
     let near = |found: Option<f64>, expected: f64| {
         assert!((found.unwrap() - expected).abs() < 0.01, "{found:?}")
@@ -264,7 +264,7 @@ fn prepare_reads_the_loudness_from_the_gain_tags_and_never_decodes() {
     );
     // An untagged file is not measured: no loudness.
     let untagged = prepare(&source(&fixture("sine.wav")), scratch.path()).unwrap();
-    assert_eq!(untagged.loudness, None);
+    assert_eq!(untagged.track.loudness, None);
 }
 
 #[test]

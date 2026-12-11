@@ -182,9 +182,8 @@ pub struct PreparedFile {
 ```
 
 `prepare` never decodes the audio. It reads the source's ReplayGain track gain
-tag as a loudness (`Prepared::loudness`, `None` without one); the app writes it
-as the track's `Loudness` field in the same transaction as the track: see
-[0007](0007-playback.md), "Volume normalization".
+tag as a loudness (`NewTrack::loudness`, `None` without one), registered with
+the track: see [0007](0007-playback.md), "Volume normalization".
 
 One file per call: the app decides how many files are prepared at a time,
 shows the progress, stops when asked, and goes on after a file that fails.
@@ -205,16 +204,19 @@ seen half written at its place. It is emptied when the app starts.
 3. **A new file**: its `storage` row is reserved (`downloading`: not to
    be read), the copy is renamed to its place (`audio/ab/<blob>.<extension>`, `ab` the first two characters of the blob),
    and the row becomes `present`. Same for the cover. Its track joins the
-   next batch.
+   arrivals.
 
-Tracks are written by batches of `RegisterTrack` (100 at a time, and
-whatever is left at the end), each with the operation setting its cover in
-the same transaction: they appear in the library while the import runs,
-and a crash loses at most the batch in progress, never a cover alone (the
-track would then be known at the next import, which would not set it). A
-file is in place before its track is written, unless a download of the same
-blob is running, which then brings it: after a crash, at worst a file is in
-place without a track, and the next import of that file finds it there.
+Tracks are written with the files that arrived, in one transaction: their
+`RegisterTrack` (each with its cover), the `AcquiredFiles` of their files,
+and `on_device` ([0005](0005-downloads.md), section 3, "Arrivals"). The
+import writes them when 900 files wait, 128 seconds after the first, and at
+its end: they appear in the library in steps while the import runs, an
+imported track is never there without its file on this device, and a crash
+loses at most the tracks not written yet, never a cover alone. A file is in
+place before its track is written, unless a download of the same blob is
+running, which then brings it: after a crash, at worst a file is in place
+without a track, and the next import of that file finds it there. The
+progress counts each track when its file is placed.
 
 Placing a file (row reserved, file renamed, row `present`) runs on a task
 of its own, which the session ending does not cut. A crash in between
@@ -274,8 +276,8 @@ UI, not sync, not playback.
   your file IO](https://docs.rs/tokio/1.53.1/tokio/fs/index.html#tuning-your-file-io)).
 - At most cores − 1 files are prepared at a time (16 at most), so that
   playback and the UI keep a core.
-- The library is written by short transactions (a batch of 100 tracks,
-  a few milliseconds): browsing and sync go on between two batches.
+- The library is written by a transaction every 900 tracks or 128 seconds:
+  browsing and sync go on between two.
 
 ### 7. The device storage
 
@@ -291,7 +293,9 @@ local files. The platform importer receives the whole export snapshot; it owns
 `Artist/Album/tracks`, safe filenames, numbered collisions, audio tagging and
 M3U8 writing, and reports progress after each copied, skipped or failed track.
 Only catalog metadata and available artwork are written, not internal search
-sort keys. Missing audio is reported.
+sort keys. A track's loudness is written as its ReplayGain track gain
+(gain = −18 − loudness, in dB), which an import of the export reads back
+([0007](0007-playback.md), "Volume normalization"). Missing audio is reported.
 Every tag becomes a relative M3U8 playlist, including empty tags.
 
 | Audio | Plain lyrics | Timed lyrics |

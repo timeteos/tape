@@ -8,7 +8,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{availability, empty_catalog, snapshot};
+use common::{empty_catalog, snapshot};
 use tape_catalog::Catalog;
 use tape_catalog_model::Library;
 use tape_catalog_model::random::Sim;
@@ -51,45 +51,24 @@ async fn remote_storage(connection: &Connection) -> BTreeSet<(ops::BlobId, Devic
     set
 }
 
-/// `tracks.availability` is the model's answer for the catalog's own device.
-async fn check_reports(
-    seed: u64,
-    label: &str,
-    catalog: &Catalog,
-    device: DeviceId,
-    model: &Library,
-) {
+/// The reports are the model's. (`tracks.on_device` is the device storage's,
+/// not the log's: the catalog tests check it.)
+async fn check_reports(seed: u64, label: &str, catalog: &Catalog, model: &Library) {
     assert_eq!(
         &remote_storage(catalog.connection_for_tests()).await,
         model.remote_storage(),
         "seed {seed}: {label}: remote_storage disagrees with the model"
     );
-    let expected = availability(catalog)
-        .await
-        .into_keys()
-        .map(|track| (track, model.is_local(track, device).unwrap()))
-        .collect();
-    assert_eq!(
-        availability(catalog).await,
-        expected,
-        "seed {seed}: {label}: availability disagrees with the model"
-    );
 }
 
-async fn check_device(
-    seed: u64,
-    label: &str,
-    catalog: &Catalog,
-    device: DeviceId,
-    model: &Library,
-) {
+async fn check_device(seed: u64, label: &str, catalog: &Catalog, model: &Library) {
     let expected = &model.snapshot();
     assert_eq!(
         &snapshot(catalog).await,
         expected,
         "seed {seed}: {label}: the catalog disagrees with the model"
     );
-    check_reports(seed, label, catalog, device, model).await;
+    check_reports(seed, label, catalog, model).await;
     let connection = catalog.connection_for_tests();
     let incremental = dump(connection).await;
     catalog.rebuild().await.unwrap();
@@ -113,17 +92,16 @@ async fn check_seed(seed: u64) {
             catalog.append(page.to_vec()).await.unwrap();
         }
         let label = format!("device {i}");
-        check_device(seed, &label, &catalog, replica.device(), replica.library()).await;
+        check_device(seed, &label, &catalog, replica.library()).await;
     }
     sim.sync_everyone();
     let replica = &sim.replicas[1];
     let catalog = empty_catalog(replica.device()).await;
     catalog.append(replica.log().to_vec()).await.unwrap();
-    let device = replica.device();
-    check_device(seed, "after full sync", &catalog, device, replica.library()).await;
+    check_device(seed, "after full sync", &catalog, replica.library()).await;
     // Every device, its log in its own order, ends with the same rows, also
     // those the snapshot does not show (removed members, reports of removed
-    // devices). `tracks.availability` is left out: it is the device's own.
+    // devices). `tracks.on_device` is left out: it is the device's own.
     let mut first: Option<Vec<String>> = None;
     for (i, replica) in sim.replicas.iter().enumerate() {
         let catalog = empty_catalog(replica.device()).await;

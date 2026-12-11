@@ -46,6 +46,7 @@ fn tags(cover: Option<PathBuf>) -> ExportTags {
         lyrics: None,
         timed_lyrics: None,
         cover,
+        loudness: tape_core::Loudness::from_lufs(-9.37),
     }
 }
 
@@ -127,6 +128,12 @@ fn export_copies_each_format_with_the_library_fields_and_cover() {
         assert_eq!(
             imported.track.album_artist_sort_name.as_deref(),
             Some("Artist, Edited")
+        );
+        // The loudness comes back: no measure needed after a round trip.
+        assert_eq!(
+            imported.track.loudness,
+            tape_core::Loudness::from_lufs(-9.37),
+            "{fixture}"
         );
         fs::remove_file(path).unwrap();
     }

@@ -557,21 +557,24 @@ is not real audio). It is the track field `Loudness`
 writer wins, and `None` ("measured, and there is none") is a clear, so nothing
 measures it again. A track whose `loudness_v` is empty is not measured yet; a
 measure only fills those, so it never overwrites another device's. It is the
-app's, never a user's: the metadata editor refuses it, and Library care, lookup,
-export tags and search ignore it. Replication and the views take no notice of
+app's, never a user's: the metadata editor refuses it, and Library care, lookup
+and search ignore it. Replication and the views take no notice of
 it: the catalog announces each commit with its operations, and the sync and the
 player skip the loudness ones, so they wake no early sync and refresh nothing.
 Two sources:
 
 - **Tags, at import.** `prepare` ([0006](0006-importing-files.md)) never decodes.
   It reads the source's ReplayGain track gain (loudness = −18 − gain), and the
-  import writes the field with the track, in the same transaction. Without a
-  tag, it writes nothing.
+  track is registered with it (`NewTrack::loudness`). Without a tag, the track
+  is left to measure. An export writes the gain back ([0006](0006-importing-files.md)),
+  so a library exported and imported again is not measured twice.
 - **Measuring, on the desktop.** A background task of the library session, only
   on a device with an importer (the phone has none and receives the field by
   sync), decodes the files of this device whose track is not measured yet and
   feeds `ebur128` (symphonia decoding, planar samples). A pass runs when the
-  library opens and after each import ends. It goes through the tracks by
+  library opens, and when nothing is left to import or download after files
+  arrived ([0005](0005-downloads.md), "Arrivals"): tracks show and play first,
+  and are measured after. It goes through the tracks by
   batches of 64 keyed by track id, on `max(1, cores / 4)` dedicated threads at
   the lowest priority (nice 19 on Linux, the background quality of service on
   macOS, nothing elsewhere), and writes each batch. A file that cannot be opened

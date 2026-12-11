@@ -3,8 +3,8 @@
 
 mod common;
 
-use common::{availability, empty_catalog, memory_catalog, snapshot, tag_image};
-use tape_catalog::{Catalog, CatalogError};
+use common::{empty_catalog, memory_catalog, on_device, snapshot, tag_image};
+use tape_catalog::{Catalog, CatalogError, DownloadChanges};
 use tape_core::ops::{
     self, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, Timestamp, TrackField,
     TrackValue,
@@ -218,7 +218,38 @@ fn new_track(title: &str, album: &str, blob: u8) -> NewTrack {
         lyrics: None,
         timed_lyrics: None,
         cover: None,
+        loudness: None,
     }
+}
+
+/// The device storage of `catalog` has the audio files `blobs`: their tracks
+/// are on the device, and the files reported.
+async fn has(catalog: &Catalog, blobs: Vec<BlobId>) {
+    catalog.record_arrivals(Vec::new(), blobs).await.unwrap();
+}
+
+/// `catalog`'s device reports having `blobs`, whether its library uses them
+/// or not: the operation alone.
+async fn report(catalog: &Catalog, mut blobs: Vec<BlobId>) {
+    blobs.sort_unstable();
+    catalog
+        .write(vec![OperationKind::AcquiredFiles { blobs }])
+        .await
+        .unwrap();
+}
+
+/// A download of `blob` began (`true`) or ended.
+async fn downloading(catalog: &Catalog, blob: BlobId, began: bool) {
+    let mut changes = DownloadChanges {
+        unqueued: vec![blob],
+        ..DownloadChanges::default()
+    };
+    if began {
+        changes.began.push(blob);
+    } else {
+        changes.ended.push(blob);
+    }
+    catalog.record_download_changes(&changes).await.unwrap();
 }
 
 /// Send everything `to` is missing from `from`, as the protocol would.
@@ -277,10 +308,7 @@ async fn tracks_and_tags_are_written_and_read_back() {
         catalog.count_album_groups(&TrackFilter::All).await.unwrap(),
         2
     );
-    catalog
-        .acquired_files(vec![ops::BlobId([1; 32])])
-        .await
-        .unwrap();
+    has(&catalog, vec![ops::BlobId([1; 32])]).await;
     let totals = catalog
         .listing_totals(&TrackFilter::has_tag(tag.clone()))
         .await
@@ -1548,9 +1576,9 @@ fn blob(n: u8) -> BlobId {
     BlobId([n; 32])
 }
 
-/// Whether each track of `catalog` is `local`, in the order of `tracks`.
+/// Whether each track of `catalog` is on its device, in the order of `tracks`.
 async fn locals(catalog: &Catalog, tracks: &[tape_core::TrackId]) -> Vec<bool> {
-    let all = availability(catalog).await;
+    let all = on_device(catalog).await;
     tracks
         .iter()
         .map(|track| all[&ops::TrackId::try_from(track).unwrap()])
@@ -1558,7 +1586,7 @@ async fn locals(catalog: &Catalog, tracks: &[tape_core::TrackId]) -> Vec<bool> {
 }
 
 #[tokio::test]
-async fn own_reports_make_every_track_with_the_blob_local() {
+async fn an_arrived_file_puts_every_track_with_the_blob_on_the_device() {
     let laptop = memory_catalog(LAPTOP).await;
     let tracks = laptop
         .register_tracks(vec![
@@ -1570,25 +1598,67 @@ async fn own_reports_make_every_track_with_the_blob_local() {
         .unwrap();
     assert_eq!(locals(&laptop, &tracks).await, [false, false, false]);
 
-    laptop.acquired_files(vec![blob(1)]).await.unwrap();
+    has(&laptop, vec![blob(1)]).await;
     assert_eq!(locals(&laptop, &tracks).await, [true, true, false]);
+    assert_eq!(laptop.file_holders(&blob(1)).await.unwrap().len(), 1);
 
-    laptop.released_file(&blob(1)).await.unwrap();
+    laptop.released_files(vec![blob(1)]).await.unwrap();
     assert_eq!(locals(&laptop, &tracks).await, [false, false, false]);
+    assert!(laptop.file_holders(&blob(1)).await.unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn acquiring_nothing_writes_nothing() {
+async fn imported_tracks_arrive_with_their_files_in_one_write() {
     let laptop = memory_catalog(LAPTOP).await;
-    let clock = laptop.clock().await.unwrap();
-    laptop.acquired_files(Vec::new()).await.unwrap();
-    assert_eq!(laptop.clock().await.unwrap(), clock);
-
-    // Unsorted and duplicated, still one canonical operation.
-    laptop
-        .acquired_files(vec![blob(2), blob(1), blob(2)])
+    let mut commits = laptop.subscribe_commits();
+    let tracks = laptop
+        .record_arrivals(
+            vec![new_track("One", "Album", 1), new_track("Two", "Album", 2)],
+            vec![blob(1), blob(2)],
+        )
         .await
         .unwrap();
+    assert_eq!(locals(&laptop, &tracks).await, [true, true]);
+    let kinds: Vec<_> = commits
+        .try_recv()
+        .unwrap()
+        .operations
+        .iter()
+        .filter_map(|operation| match &operation.kind {
+            OperationKind::Observed { .. } => None,
+            OperationKind::RegisterTrack(_) => Some("register"),
+            OperationKind::AcquiredFiles { blobs } => {
+                assert_eq!(blobs, &[blob(1), blob(2)]);
+                Some("acquired")
+            }
+            _ => Some("other"),
+        })
+        .collect();
+    assert_eq!(kinds, ["register", "register", "acquired"]);
+    assert!(commits.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn files_are_reported_once_and_released_only_if_reported() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let clock = laptop.clock().await.unwrap();
+    has(&laptop, Vec::new()).await;
+    laptop.released_files(Vec::new()).await.unwrap();
+    assert_eq!(laptop.clock().await.unwrap(), clock);
+
+    laptop
+        .register_tracks(vec![
+            new_track("One", "Album", 1),
+            new_track("Two", "Album", 2),
+        ])
+        .await
+        .unwrap();
+    let clock = laptop.clock().await.unwrap();
+    // A file no track uses is not reported.
+    has(&laptop, vec![blob(9)]).await;
+    assert_eq!(laptop.clock().await.unwrap(), clock);
+    // Unsorted and duplicated, still one canonical operation.
+    has(&laptop, vec![blob(2), blob(1), blob(2)]).await;
     assert_eq!(
         laptop.clock().await.unwrap().get(LAPTOP),
         clock.get(LAPTOP) + 1
@@ -1600,6 +1670,64 @@ async fn acquiring_nothing_writes_nothing() {
             blobs: vec![blob(1), blob(2)]
         }
     );
+    // Reported already: nothing more is written.
+    has(&laptop, vec![blob(1)]).await;
+    assert_eq!(
+        laptop.clock().await.unwrap().get(LAPTOP),
+        clock.get(LAPTOP) + 1
+    );
+
+    // A file never reported leaves without a release.
+    laptop
+        .register_tracks(vec![new_track("Three", "Album", 3)])
+        .await
+        .unwrap();
+    laptop.set_on_device(&[blob(3)], true).await.unwrap();
+    let clock = laptop.clock().await.unwrap();
+    laptop.released_files(vec![blob(3)]).await.unwrap();
+    assert_eq!(laptop.clock().await.unwrap(), clock);
+    assert!(laptop.unreported_blobs().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_file_of_a_deleted_track_is_released() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let tracks = laptop
+        .register_tracks(vec![new_track("One", "Album", 1)])
+        .await
+        .unwrap();
+    has(&laptop, vec![blob(1)]).await;
+    // Deleting tracks deletes their unused files after them.
+    laptop.delete_tracks(&tracks).await.unwrap();
+    laptop.released_files(vec![blob(1)]).await.unwrap();
+    assert_eq!(
+        laptop.operations().await.unwrap().last().unwrap().kind,
+        OperationKind::ReleasedFiles {
+            blobs: vec![blob(1)]
+        }
+    );
+    assert!(laptop.file_holders(&blob(1)).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_rebuild_keeps_a_released_file_off_the_device() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let first = laptop
+        .register_tracks(vec![new_track("One", "Album", 1)])
+        .await
+        .unwrap();
+    has(&laptop, vec![blob(1)]).await;
+    laptop.delete_tracks(&first).await.unwrap();
+    // Registered while the file was reported: replayed, it starts on the
+    // device; the release after it does not say otherwise.
+    let second = laptop
+        .register_tracks(vec![new_track("One again", "Album", 1)])
+        .await
+        .unwrap();
+    laptop.released_files(vec![blob(1)]).await.unwrap();
+    assert_eq!(locals(&laptop, &second).await, [false]);
+    laptop.rebuild().await.unwrap();
+    assert_eq!(locals(&laptop, &second).await, [false]);
 }
 
 /// A blob per index, in increasing order.
@@ -1639,7 +1767,7 @@ async fn long_file_lists_are_split_into_operations_of_at_most_the_cap() {
             .collect()
     };
 
-    laptop.acquired_files(blobs.clone()).await.unwrap();
+    has(&laptop, blobs.clone()).await;
     assert_eq!(lists(laptop.operations().await.unwrap()), [cap, cap, 1]);
     assert!(locals(&laptop, &tracks).await.iter().all(|local| *local));
 
@@ -1664,10 +1792,7 @@ async fn a_list_padded_to_its_shape_changes_only_its_own_blobs() {
         ])
         .await
         .unwrap();
-    laptop
-        .acquired_files(vec![blob(1), blob(2), blob(3)])
-        .await
-        .unwrap();
+    has(&laptop, vec![blob(1), blob(2), blob(3)]).await;
     assert_eq!(locals(&laptop, &tracks).await, [true, true, true, false]);
     let mut rows = 0;
     for n in 1..=4 {
@@ -1684,16 +1809,16 @@ async fn a_list_padded_to_its_shape_changes_only_its_own_blobs() {
 }
 
 #[tokio::test]
-async fn a_received_release_removes_the_holder_without_touching_availability() {
+async fn a_received_release_removes_the_holder_without_touching_on_device() {
     let laptop = memory_catalog(LAPTOP).await;
     let phone = memory_catalog(PHONE).await;
     let tracks = laptop
         .register_tracks(vec![new_track("One", "Album", 1)])
         .await
         .unwrap();
-    laptop.acquired_files(vec![blob(1)]).await.unwrap();
-    phone.acquired_files(vec![blob(1)]).await.unwrap();
+    has(&laptop, vec![blob(1)]).await;
     sync(&laptop, &phone).await;
+    has(&phone, vec![blob(1)]).await;
     sync(&phone, &laptop).await;
     assert_eq!(laptop.file_holders(&blob(1)).await.unwrap().len(), 2);
 
@@ -1708,19 +1833,18 @@ async fn a_received_release_removes_the_holder_without_touching_availability() {
 }
 
 #[tokio::test]
-async fn another_devices_report_does_not_change_availability() {
+async fn another_devices_report_does_not_change_on_device() {
     let laptop = memory_catalog(LAPTOP).await;
     let phone = memory_catalog(PHONE).await;
     let tracks = laptop
         .register_tracks(vec![new_track("One", "Album", 1)])
         .await
         .unwrap();
-    phone.acquired_files(vec![blob(1)]).await.unwrap();
     sync(&laptop, &phone).await;
+    has(&phone, vec![blob(1)]).await;
     sync(&phone, &laptop).await;
 
     assert_eq!(locals(&laptop, &tracks).await, [false]);
-    // The phone reported the file itself, so it is local there.
     assert_eq!(locals(&phone, &tracks).await, [true]);
     let holders = laptop.file_holders(&blob(1)).await.unwrap();
     assert_eq!(holders.len(), 1);
@@ -1728,11 +1852,16 @@ async fn another_devices_report_does_not_change_availability() {
 }
 
 #[tokio::test]
-async fn a_track_registered_by_another_device_is_local_in_either_arrival_order() {
-    // The report arrives before the track.
+async fn a_track_received_for_a_file_reported_here_starts_on_the_device() {
+    // The laptop has the file, for a track of its own, when the phone's
+    // track with the same file arrives.
     let laptop = memory_catalog(LAPTOP).await;
     let phone = memory_catalog(PHONE).await;
-    laptop.acquired_files(vec![blob(1)]).await.unwrap();
+    laptop
+        .register_tracks(vec![new_track("Mine", "Album", 1)])
+        .await
+        .unwrap();
+    has(&laptop, vec![blob(1)]).await;
     let tracks = phone
         .register_tracks(vec![new_track("One", "Album", 1)])
         .await
@@ -1740,7 +1869,7 @@ async fn a_track_registered_by_another_device_is_local_in_either_arrival_order()
     sync(&phone, &laptop).await;
     assert_eq!(locals(&laptop, &tracks).await, [true]);
 
-    // The track arrives before the report.
+    // The track arrives before the file.
     let laptop = memory_catalog(LAPTOP).await;
     let phone = memory_catalog(PHONE).await;
     let tracks = phone
@@ -1749,12 +1878,46 @@ async fn a_track_registered_by_another_device_is_local_in_either_arrival_order()
         .unwrap();
     sync(&phone, &laptop).await;
     assert_eq!(locals(&laptop, &tracks).await, [false]);
-    laptop.acquired_files(vec![blob(1)]).await.unwrap();
+    has(&laptop, vec![blob(1)]).await;
     assert_eq!(locals(&laptop, &tracks).await, [true]);
+    // A report alone, without the device storage, changes nothing here.
+    let other = phone
+        .register_tracks(vec![new_track("Two", "Album", 2)])
+        .await
+        .unwrap();
+    sync(&phone, &laptop).await;
+    report(&laptop, vec![blob(2)]).await;
+    assert_eq!(locals(&laptop, &other).await, [false]);
 }
 
 #[tokio::test]
-async fn unreported_blobs_are_the_remote_ones_once_each() {
+async fn a_new_track_of_a_file_starts_as_the_other_tracks_of_the_file() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    laptop
+        .register_tracks(vec![
+            new_track("Here", "Album", 1),
+            new_track("Not here", "Album", 2),
+        ])
+        .await
+        .unwrap();
+    // On the device, not reported yet; reported, but gone since.
+    laptop.set_on_device(&[blob(1)], true).await.unwrap();
+    has(&laptop, vec![blob(2)]).await;
+    laptop.set_on_device(&[blob(2)], false).await.unwrap();
+    let tracks = phone
+        .register_tracks(vec![
+            new_track("Same as here", "Other", 1),
+            new_track("Same as not here", "Other", 2),
+        ])
+        .await
+        .unwrap();
+    sync(&phone, &laptop).await;
+    assert_eq!(locals(&laptop, &tracks).await, [true, false]);
+}
+
+#[tokio::test]
+async fn unreported_blobs_are_those_on_the_device_once_each() {
     let laptop = memory_catalog(LAPTOP).await;
     assert!(laptop.unreported_blobs().await.unwrap().is_empty());
     laptop
@@ -1766,26 +1929,57 @@ async fn unreported_blobs_are_the_remote_ones_once_each() {
         ])
         .await
         .unwrap();
+    assert!(laptop.unreported_blobs().await.unwrap().is_empty());
+
+    assert!(
+        laptop
+            .set_on_device(&[blob(1), blob(2), blob(3)], true)
+            .await
+            .unwrap()
+    );
+    assert!(!laptop.set_on_device(&[blob(1)], true).await.unwrap());
     assert_eq!(
         laptop.unreported_blobs().await.unwrap(),
         vec![blob(1), blob(2), blob(3)]
     );
 
-    laptop.acquired_files(vec![blob(2)]).await.unwrap();
+    has(&laptop, vec![blob(2)]).await;
     assert_eq!(
         laptop.unreported_blobs().await.unwrap(),
         vec![blob(1), blob(3)]
     );
+}
 
-    // Among some blobs: the unreported ones, whatever else is asked.
-    assert_eq!(
+#[tokio::test]
+async fn reconciling_sets_on_device_from_the_device_storage() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let tracks = laptop
+        .register_tracks(vec![
+            new_track("One", "Album", 1),
+            new_track("Same file", "Other", 1),
+            new_track("Two", "Album", 2),
+            new_track("Three", "Album", 3),
+        ])
+        .await
+        .unwrap();
+    has(&laptop, vec![blob(1), blob(2)]).await;
+    let clock = laptop.clock().await.unwrap();
+    // The storage has "One" and "Three" (and a file no track uses), not "Two".
+    assert!(
         laptop
-            .unreported_among(&[blob(1), blob(2), blob(9)])
+            .reconcile_on_device(&[blob(1), blob(3), blob(9)])
             .await
-            .unwrap(),
-        vec![blob(1)]
+            .unwrap()
     );
-    assert!(laptop.unreported_among(&[]).await.unwrap().is_empty());
+    assert_eq!(locals(&laptop, &tracks).await, [true, true, false, true]);
+    // Nothing is written to the log: telling the others is the app's.
+    assert_eq!(laptop.clock().await.unwrap(), clock);
+    assert!(
+        !laptop
+            .reconcile_on_device(&[blob(1), blob(3)])
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -1808,10 +2002,10 @@ async fn removal_counts_protect_audio_shared_with_a_tagged_track_outside_the_sco
     let tag = laptop.create_tag("Keep", tag_image()).await.unwrap();
     laptop.add_tag_to_tracks(&tag, &tracks[..1]).await.unwrap();
     laptop
-        .acquired_files(vec![blob(1), blob(2), blob(3)])
+        .record_arrivals(Vec::new(), vec![blob(1), blob(2), blob(3)])
         .await
         .unwrap();
-    phone.acquired_files(vec![blob(3), blob(4)]).await.unwrap();
+    report(&phone, vec![blob(3), blob(4)]).await;
     sync(&phone, &laptop).await;
     let album = laptop.track(&tracks[1]).await.unwrap().unwrap().album_id;
     let scope = TrackFilter::album(album);
@@ -1874,7 +2068,7 @@ async fn collections_count_their_files_here_and_being_downloaded() {
         ])
         .await
         .unwrap();
-    laptop.acquired_files(vec![blob(1), blob(4)]).await.unwrap();
+    has(&laptop, vec![blob(1), blob(4)]).await;
     // A blob no track uses counts for nothing.
     laptop.set_downloading(&[blob(2), blob(9)]).await.unwrap();
     let tag = laptop.create_tag("Mix", tag_image()).await.unwrap();
@@ -1922,10 +2116,10 @@ async fn collections_count_their_files_here_and_being_downloaded() {
     );
 
     // One download ends, another begins.
-    laptop.mark_downloading(&blob(2), false).await.unwrap();
-    laptop.mark_downloading(&blob(3), true).await.unwrap();
+    downloading(&laptop, blob(2), false).await;
+    downloading(&laptop, blob(3), true).await;
     // Asked twice: no harm.
-    laptop.mark_downloading(&blob(3), true).await.unwrap();
+    downloading(&laptop, blob(3), true).await;
     let in_album = TrackFilter::album(album.clone());
     assert_eq!(
         laptop.collection_files(&in_album).await.unwrap(),
@@ -1935,7 +2129,10 @@ async fn collections_count_their_files_here_and_being_downloaded() {
     assert_eq!(laptop.to_download(&in_album).await.unwrap(), (1, 4_000));
     // Marking it pending counts it as pending and excludes it from `to_download`.
     laptop
-        .mark_pending_downloads(&[blob(2)], true)
+        .record_download_changes(&DownloadChanges {
+            queued: vec![blob(2)],
+            ..DownloadChanges::default()
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -1947,7 +2144,10 @@ async fn collections_count_their_files_here_and_being_downloaded() {
     );
     assert_eq!(laptop.to_download(&in_album).await.unwrap(), (0, 0));
     laptop
-        .mark_pending_downloads(&[blob(2)], false)
+        .record_download_changes(&DownloadChanges {
+            unqueued: vec![blob(2)],
+            ..DownloadChanges::default()
+        })
         .await
         .unwrap();
     assert_eq!(laptop.to_download(&in_album).await.unwrap(), (1, 4_000));
@@ -1983,7 +2183,7 @@ async fn collections_count_their_files_here_and_being_downloaded() {
     );
 
     // The phone has "Four" too: only "One" has its last copy here.
-    phone.acquired_files(vec![blob(4)]).await.unwrap();
+    report(&phone, vec![blob(4)]).await;
     sync(&phone, &laptop).await;
     let holders = laptop
         .file_holders_among(&[blob(1), blob(4)])
@@ -2022,7 +2222,7 @@ async fn collections_count_their_files_here_and_being_downloaded() {
         wanted(TrackFilter::All).await,
         [(blob(2), 4_000), (blob(3), 4_000)]
     );
-    laptop.mark_downloading(&blob(2), true).await.unwrap();
+    downloading(&laptop, blob(2), true).await;
     assert_eq!(wanted(TrackFilter::All).await, [(blob(3), 4_000)]);
     // The tag holds "One" (here) and "Three".
     let tagged = TrackFilter::has_any_tag(vec![tag.clone(), TagId("tag:none".into())]);
@@ -2041,8 +2241,8 @@ async fn file_holders_are_the_members_that_reported_the_file() {
     let phone = memory_catalog(PHONE).await;
     assert!(laptop.file_holders(&blob(1)).await.unwrap().is_empty());
 
-    laptop.acquired_files(vec![blob(1)]).await.unwrap();
-    phone.acquired_files(vec![blob(1), blob(2)]).await.unwrap();
+    report(&laptop, vec![blob(1)]).await;
+    report(&phone, vec![blob(1), blob(2)]).await;
     sync(&phone, &laptop).await;
     let ids = |holders: Vec<tape_catalog::Device>| -> Vec<DeviceId> {
         let mut ids: Vec<_> = holders.into_iter().map(|device| device.id).collect();
@@ -2066,7 +2266,12 @@ async fn file_holders_are_the_members_that_reported_the_file() {
     );
     assert!(laptop.file_holders(&blob(2)).await.unwrap().is_empty());
 
-    laptop.released_file(&blob(1)).await.unwrap();
+    laptop
+        .write(vec![OperationKind::ReleasedFiles {
+            blobs: vec![blob(1)],
+        }])
+        .await
+        .unwrap();
     assert!(laptop.file_holders(&blob(1)).await.unwrap().is_empty());
 }
 
@@ -2084,12 +2289,12 @@ async fn download_sources_are_the_other_members_with_files_to_download() {
         ])
         .await
         .unwrap();
-    laptop.acquired_files(vec![blob(1)]).await.unwrap();
+    has(&laptop, vec![blob(1)]).await;
     phone
         .describe_device(PHONE, "My phone", ops::DevicePlatform::Android)
         .await
         .unwrap();
-    phone.acquired_files(vec![blob(1), blob(2)]).await.unwrap();
+    report(&phone, vec![blob(1), blob(2)]).await;
     sync(&phone, &laptop).await;
     let album = |track: usize| {
         let laptop = laptop.clone();
@@ -2112,9 +2317,9 @@ async fn download_sources_are_the_other_members_with_files_to_download() {
             .is_empty()
     );
     // "Two" coming: nothing left to download from the phone.
-    laptop.mark_downloading(&blob(2), true).await.unwrap();
+    downloading(&laptop, blob(2), true).await;
     assert!(sources(in_album.clone()).await.is_empty());
-    laptop.mark_downloading(&blob(2), false).await.unwrap();
+    downloading(&laptop, blob(2), false).await;
     // A removed member is no source.
     laptop.remove_device(PHONE).await.unwrap();
     assert!(sources(in_album).await.is_empty());
@@ -2124,8 +2329,8 @@ async fn download_sources_are_the_other_members_with_files_to_download() {
 async fn file_holders_among_lists_each_blob_once_in_one_order() {
     let laptop = memory_catalog(LAPTOP).await;
     let phone = memory_catalog(PHONE).await;
-    laptop.acquired_files(vec![blob(1)]).await.unwrap();
-    phone.acquired_files(vec![blob(1), blob(2)]).await.unwrap();
+    report(&laptop, vec![blob(1)]).await;
+    report(&phone, vec![blob(1), blob(2)]).await;
     sync(&phone, &laptop).await;
 
     // More blobs than one chunk holds: the ones reported are all found.
@@ -2176,10 +2381,7 @@ async fn catalog_with_two_local_tracks() -> (Catalog, tape_core::TagId) {
         .unwrap();
     let tag = catalog.create_tag("favourites", tag_image()).await.unwrap();
     catalog.add_tag_to_tracks(&tag, &tracks[..2]).await.unwrap();
-    catalog
-        .acquired_files(vec![blob(1), blob(3)])
-        .await
-        .unwrap();
+    has(&catalog, vec![blob(1), blob(3)]).await;
     (catalog, tag)
 }
 
@@ -2210,7 +2412,7 @@ async fn the_local_filter_keeps_the_tracks_on_this_device() {
     assert_eq!(catalog.count_tracks(tagged).await.unwrap(), 1);
 
     // A file that leaves the device leaves the filter.
-    catalog.released_file(&blob(1)).await.unwrap();
+    catalog.released_files(vec![blob(1)]).await.unwrap();
     assert_eq!(titles(&catalog, TrackFilter::local()).await, ["Gamma"]);
 }
 
@@ -2926,10 +3128,7 @@ async fn artist_filters_match_all_tags_and_local_status_on_the_same_track() {
         .released_files(vec![blob(41), blob(42), blob(43)])
         .await
         .unwrap();
-    catalog
-        .acquired_files(vec![blob(42), blob(43)])
-        .await
-        .unwrap();
+    has(&catalog, vec![blob(42), blob(43)]).await;
     let a = catalog.create_tag("a", tag_image()).await.unwrap();
     let b = catalog.create_tag("b", tag_image()).await.unwrap();
     catalog.add_tag_to_tracks(&a, &tracks[..2]).await.unwrap();
@@ -2959,7 +3158,7 @@ async fn artist_filters_match_all_tags_and_local_status_on_the_same_track() {
         catalog.artists(local.clone()).await.unwrap().is_empty(),
         "another local track by Alpha must not satisfy the tags on its remote track"
     );
-    catalog.acquired_files(vec![blob(41)]).await.unwrap();
+    has(&catalog, vec![blob(41)]).await;
     assert_eq!(
         names(catalog.artists(local.clone()).await.unwrap()),
         ["Alpha", "Credit"]
@@ -4103,10 +4302,7 @@ async fn catalog_to_rail() -> (Catalog, tape_core::TagId) {
         ])
         .await
         .unwrap();
-    catalog
-        .acquired_files(vec![blob(1), blob(4)])
-        .await
-        .unwrap();
+    has(&catalog, vec![blob(1), blob(4)]).await;
     let tag = catalog.create_tag("Evening", tag_image()).await.unwrap();
     catalog.add_tag_to_tracks(&tag, &tracks[..3]).await.unwrap();
     (catalog, tag)
@@ -4662,35 +4858,33 @@ async fn named_album_by_artist_with_unknown_album_prefix_is_searchable() {
 }
 
 #[tokio::test]
-async fn a_track_registered_with_its_loudness_is_measured_in_the_same_commit() {
+async fn a_track_registered_with_its_loudness_is_measured_by_its_registration() {
     let catalog = memory_catalog(LAPTOP).await;
     let lufs = tape_core::Loudness::from_lufs;
     let mut commits = catalog.subscribe_commits();
     let ids = catalog
-        .register_tracks_with_loudness(vec![
-            (new_track("Tagged", "Album", 1), lufs(-12.0)),
-            (new_track("Untagged", "Other", 2), None),
+        .register_tracks(vec![
+            NewTrack {
+                loudness: lufs(-12.0),
+                ..new_track("Tagged", "Album", 1)
+            },
+            new_track("Untagged", "Other", 2),
         ])
         .await
         .unwrap();
     let commit = commits.try_recv().unwrap();
-    assert_eq!(
+    assert!(
         commit
             .operations
             .iter()
-            .filter(|operation| operation.kind.is_loudness())
-            .count(),
-        1
+            .all(|operation| !operation.kind.is_loudness())
     );
     assert!(commits.try_recv().is_err());
     assert_eq!(
         catalog.playback_loudness(&ids[0]).await.unwrap(),
         lufs(-12.0)
     );
-    catalog
-        .acquired_files(vec![ops::BlobId([1; 32]), ops::BlobId([2; 32])])
-        .await
-        .unwrap();
+    has(&catalog, vec![ops::BlobId([1; 32]), ops::BlobId([2; 32])]).await;
     assert_eq!(
         catalog.tracks_to_measure(None, 10).await.unwrap(),
         [(ids[1].clone(), ops::BlobId([2; 32]))]
@@ -4748,14 +4942,15 @@ async fn playback_loudness_is_the_albums_or_the_tracks_own() {
 
     // Only the tracks whose file this device has, and that nobody measured,
     // are left to measure ("measured, no loudness" counts as measured).
-    catalog
-        .acquired_files(vec![
+    has(
+        &catalog,
+        vec![
             ops::BlobId([3; 32]),
             ops::BlobId([4; 32]),
             ops::BlobId([5; 32]),
-        ])
-        .await
-        .unwrap();
+        ],
+    )
+    .await;
     assert_eq!(catalog.count_tracks_to_measure().await.unwrap(), 1);
     let to_measure = catalog.tracks_to_measure(None, 10).await.unwrap();
     assert_eq!(to_measure, [(ids[2].clone(), ops::BlobId([3; 32]))]);
@@ -4831,8 +5026,8 @@ async fn concurrent_loudness_measures_converge_and_never_overwrite_a_measure() {
 async fn finding_tracks_to_measure_uses_the_partial_index() {
     let catalog = memory_catalog(LAPTOP).await;
     for sql in [
-        "SELECT COUNT(*) FROM tracks WHERE availability = 'local' AND loudness_v = X''",
-        "SELECT id, blob_id FROM tracks WHERE id > '' AND availability = 'local' \
+        "SELECT COUNT(*) FROM tracks WHERE on_device = 1 AND loudness_v = X''",
+        "SELECT id, blob_id FROM tracks WHERE id > '' AND on_device = 1 \
          AND loudness_v = X'' ORDER BY id LIMIT 64",
     ] {
         let mut rows = catalog

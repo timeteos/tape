@@ -63,8 +63,8 @@ pub fn prepare(source: &Source, scratch: &Path) -> Result<Prepared, ImportError>
             disc_number: fields.disc_number,
             year: fields.year,
             cover: None,
+            loudness: fields.loudness,
         },
-        loudness: fields.loudness,
         audio,
         cover,
     })

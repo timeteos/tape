@@ -60,6 +60,7 @@ fn track(title: &str, blob: u8) -> NewTrack {
         lyrics: None,
         timed_lyrics: None,
         cover: None,
+        loudness: None,
     }
 }
 

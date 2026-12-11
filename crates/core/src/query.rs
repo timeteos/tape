@@ -17,7 +17,7 @@ pub enum TrackFilter {
     Albums(Vec<AlbumId>),
     /// Tracks of these artists (`artist_id IN (...)`).
     Artists(Vec<ArtistId>),
-    /// Tracks whose audio file is on this device (`availability = 'local'`).
+    /// Tracks whose audio file is on this device (`tracks.on_device`).
     Local,
     And(Vec<TrackFilter>),
     Or(Vec<TrackFilter>),

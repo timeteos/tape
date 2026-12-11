@@ -146,7 +146,9 @@ them. It changes what to show (`CatalogState`, the text searched) or the library
 One task per session computes the catalog, detail and tags views, another the search, each for the latest
 request only; a change made while one computes makes it compute again. So a slow query never holds
 up the next command, and the view published last is never older than the last change. Background
-work that changes the data (sync, downloads, imports, file reports) calls `data_changed` too.
+work that changes the data (sync, imports) calls `data_changed` too; work that only changes
+which files are here (downloads, deletions) calls `files_changed`, which the task follows at
+most once a second.
 
 One function, `projection::compute_library`, computes the catalog, detail and tags views for the data and
 the `CatalogState` as they are, unless they already show them. Opening a library calls it once
@@ -281,7 +283,7 @@ playback/     commands to tape-player's Playback, the player and tracklist views
               and listen accounting (mod.rs), listens.rs, source.rs
 devices/      members and invitations (mod.rs), sync.rs, replication.rs, create_library.rs,
               join_library.rs, leave.rs, device_name.rs
-files/        downloads.rs, cleanup.rs, reports.rs, imports.rs, importer.rs, images.rs
+files/        downloads.rs, cleanup.rs, arrivals.rs, imports.rs, importer.rs, images.rs
 ```
 
 `AppCommand` is grouped by owner: `Playback`, `Catalog`, `Files`, `Imports`, `Tags`, `Devices` and
@@ -393,12 +395,14 @@ enter app mode; a catalog command only needs `AppState`.
   device storage (`tape-storage`), for the device; `MemberSources`, given
   with each request, says which library tickets are asked for and gives
   the open library credential, known peers, removed keys and remembered addresses;
-- `AppStore` tells each change of a `downloading` row (`RowChange`:
-  began, finished, abandoned) on one broadcast, `Device::row_changes`; the
-  open library's `downloading` table is its session's to keep:
-  `open_downloading` subscribes, then sets the table from the device
-  storage, and `start_marks` applies each change (`mark_downloading`),
-  setting it from the storage again if it missed some;
+- `AppStore` tells each change of a download (`RowChange`: queued,
+  dequeued, began, finished, abandoned) on one broadcast,
+  `Device::row_changes`; the open library's cache of the storage
+  (`downloading`, `pending_downloads`, `tracks.on_device`) is its session's
+  to keep: `open_downloading` subscribes, then sets it from the device
+  storage, and `start_marks` writes the changes at most once a second in
+  one transaction (`record_download_changes`), setting it from the storage
+  again if it missed some;
 - after each successful sync round, and when a peer pushes a cover,
   `download_covers` asks for every cover the library's tracks refer to that
   the device storage has no row for, never audio, with `background`
@@ -440,15 +444,23 @@ folder inside the app's own files is refused. `ExportReport` counts the
 copies and playlists and names the tracks whose file is not on this device
 (skipped) and those that failed. Desktop only: it needs the importer.
 
-## Reporting files
+## Arrivals
 
-`src/files/reports.rs`, see [ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md),
-`AcquiredFiles`: the one place that writes the reports of the audio files
-this device has. `report_present` writes those the library uses, the device
-storage has as `present`, and are not reported yet. It is called after an
-import, when a download finishes (`start_file_reports` listens to the
-`Finished` changes of `Device::row_changes`), when a download is asked, and by `catch_up` when
-the library opens.
+`src/files/arrivals.rs`, see [ADR 0005](../../docs/decisions/0005-downloads.md),
+section 3, "Arrivals": the one place that writes the imported tracks and the
+reports of the audio files this device has (`AcquiredFiles`). `Arrivals`
+(`AppState::arrivals`) gathers the imported tracks and the files that arrived,
+and `Arrivals::write` writes them in one transaction (`record_arrivals`):
+when 900 files wait, 128 seconds after the first, or when nothing is left to
+import or download. An import writes its own while it runs; the download
+marks (`start_marks`) add the files downloaded; `start_arrivals` gathers the
+files of tracks other devices register (setting `on_device` from the storage
+again if it missed some), catches up with `unreported_blobs` when the library
+opens, and writes the rest. Closing the session writes what is left, within
+the close deadline. `found_present` marks the files the storage has that the
+library did not expect (a download asked for, a deletion that failed). When
+nothing is left after files arrived, it asks for a loudness pass
+(`Arrivals::measure`).
 
 ## Playback
 

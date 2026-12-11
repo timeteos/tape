@@ -21,7 +21,7 @@ pub use error::CatalogError;
 pub use search::words as normalize_words;
 pub use types::{
     ArtistImages, CatalogConfig, CatalogTrackRow, CollectionFiles, CollectionKind, Device,
-    EditResult, FileRole, FoundAlbum, FoundArtist, FoundTrack, LibraryInfo, ListingTotals,
-    NeededFile, RemovalCounts, SearchItem, SearchResult, SortValue, StoredCollection, Tag, Track,
-    TrackEdit,
+    DownloadChanges, EditResult, FileRole, FoundAlbum, FoundArtist, FoundTrack, LibraryInfo,
+    ListingTotals, NeededFile, RemovalCounts, SearchItem, SearchResult, SortValue,
+    StoredCollection, Tag, Track, TrackEdit,
 };

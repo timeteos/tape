@@ -514,7 +514,7 @@ pub(crate) async fn publish_loop(
             changed = pages.changed() => if changed.is_err() { return; },
             changed = files.recv() => {
                 match changed {
-                    Ok(crate::files::downloads::RowChange::Finished(blob)) => {
+                    Ok(crate::files::downloads::RowChange::Finished(blob, _)) => {
                         if cached.as_ref().is_some_and(|t| t.artwork_blob == Some(blob) || t.audio_blob == blob) { cached = None; }
                         version = u64::MAX;
                     }

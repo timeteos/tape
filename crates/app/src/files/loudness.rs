@@ -2,7 +2,8 @@
 //! gave one for (ADR 0007, "Volume normalization"). Only on a device with an
 //! importer, which can decode them.
 //!
-//! A pass runs when the library opens and after each import. It goes through
+//! A pass runs when the library opens, and when nothing is left to import or
+//! download after files arrived (`crate::files::arrivals`). It goes through
 //! the tracks to measure by batches, keyed by track id, on a few threads of
 //! its own at the lowest priority, and writes what they found by batches.
 
@@ -29,13 +30,13 @@ const MAX_FAILED_WRITES: usize = 3;
 
 type Found = (TrackId, Option<Loudness>);
 
-/// The session's measuring task: a pass, then one more each time an import
-/// ends. Runs as a session task: it ends with the library, and its threads
+/// The session's measuring task: a pass, then one more each time the
+/// arrivals ask for it. Runs as a session task: it ends with the library, and its threads
 /// with it.
 pub(crate) async fn measure_tracks(state: AppState, importer: Arc<dyn Importer>) {
     loop {
         pass(&state, &importer).await;
-        state.imports.measure.notified().await;
+        state.arrivals.measure.notified().await;
     }
 }
 

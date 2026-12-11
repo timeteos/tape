@@ -243,6 +243,7 @@ pub const fn max_payload_bytes(code: u8) -> usize {
     const TIMED_LYRICS: usize = 1 + 4 + MAX_LYRICS_BYTES;
     const OPTION_TEXT: usize = 1 + text(MAX_TEXT_BYTES);
     const OPTION_U32: usize = 1 + 4;
+    const OPTION_LOUDNESS: usize = 1 + 2;
     match code {
         kind::OBSERVED => 2 + MAX_DEVICES * OP_ID,
         kind::REGISTER_TRACK => {
@@ -255,6 +256,7 @@ pub const fn max_payload_bytes(code: u8) -> usize {
                 + COVER
                 + LYRICS
                 + TIMED_LYRICS
+                + OPTION_LOUDNESS
         }
         // The field tag, then the largest value: a text (the sort names and
         // the others), a number, a cover or a loudness.
@@ -489,6 +491,13 @@ impl Encoder {
                     Some(lyrics) => {
                         self.u8(1);
                         self.bytes(&encode_timed_lyrics(lyrics)?);
+                    }
+                    None => self.u8(0),
+                }
+                match track.loudness {
+                    Some(loudness) => {
+                        self.u8(1);
+                        self.i16(loudness.hundredths());
                     }
                     None => self.u8(0),
                 }
@@ -831,6 +840,8 @@ impl<'a> Decoder<'a> {
                     cover: self.option(Self::cover)?,
                     lyrics: self.option(Self::text)?,
                     timed_lyrics: self.option(|decoder| decode_timed_lyrics(decoder.bytes()?))?,
+                    loudness: self
+                        .option(|decoder| Ok(Loudness::from_hundredths(decoder.i16()?)))?,
                 })
             }
             kind::SET_TRACK_FIELD => {

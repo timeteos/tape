@@ -170,9 +170,9 @@ impl Library {
         &self.remote_storage
     }
 
-    /// Whether `device` reported having the file of `track`: what a copy
-    /// whose own device is `device` stores in `tracks.availability`.
-    /// `None` if the track is not live.
+    /// Whether `device` reported having the file of `track`. (Whether a
+    /// copy's own device has it, `tracks.on_device`, is the device storage's
+    /// business, not the log's.) `None` if the track is not live.
     pub fn is_local(&self, track: TrackId, device: DeviceId) -> Option<bool> {
         let track = self.tracks.get(&track)?;
         Some(self.remote_storage.contains(&(track.blob, device)))
@@ -326,7 +326,11 @@ impl Library {
                     disc_number: Lww::new(new.disc_number, version),
                     year: Lww::new(new.year, version),
                     cover: Lww::new(new.cover.map(|cover| (cover.blob, cover.size)), version),
-                    loudness: None,
+                    // A tag's loudness has the registration's version; none:
+                    // not measured.
+                    loudness: new
+                        .loudness
+                        .map(|loudness| Lww::new(Some(loudness), version)),
                 };
                 self.tracks.insert(TrackId(operation.id), track);
             }

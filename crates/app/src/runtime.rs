@@ -107,7 +107,7 @@ pub(crate) async fn bounded_drain(deadline: Instant, drain: impl Future<Output =
     match tokio::time::timeout_at(deadline.into(), drain).await {
         Ok(successful) => successful,
         Err(_) => {
-            log::warn!("close deadline reached while draining playback accounting");
+            log::warn!("close deadline reached while draining the session's writes");
             false
         }
     }

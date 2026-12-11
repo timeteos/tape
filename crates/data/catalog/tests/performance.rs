@@ -93,6 +93,7 @@ fn artist_tracks(artist: usize, random: &mut Lcg) -> Vec<NewTrack> {
                 lyrics: None,
                 timed_lyrics: None,
                 cover,
+                loudness: None,
             });
         }
     }
@@ -260,8 +261,8 @@ async fn measure(size: usize) {
         .into_iter()
         .map(|track| track.blob_id)
         .collect();
-    timed("write: acquired_files, 1,000 blobs", async {
-        catalog.acquired_files(blobs).await.unwrap()
+    timed("write: record_arrivals, 1,000 blobs", async {
+        catalog.record_arrivals(Vec::new(), blobs).await.unwrap()
     })
     .await;
     let one = catalog.tracks(TrackQuery::new().limit(1)).await.unwrap();

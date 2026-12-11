@@ -132,7 +132,7 @@ pub(crate) enum RowChange {
     /// The row was claimed: the file is being downloaded.
     Began(BlobId),
     /// The file arrived and was checked: it is present.
-    Finished(BlobId),
+    Finished(BlobId, FileKind),
     /// The download ended without the file being taken in (failed,
     /// cancelled, or the file came from elsewhere meanwhile).
     Abandoned(BlobId),
@@ -356,7 +356,12 @@ impl Store for AppStore {
             }
             for (row, finished) in files.iter().zip(finished) {
                 let change = if finished {
-                    RowChange::Finished(row.blob)
+                    let kind = if is_artwork_path(&*self.paths, &row.blob, &row.path) {
+                        FileKind::Artwork
+                    } else {
+                        FileKind::Audio
+                    };
+                    RowChange::Finished(row.blob, kind)
                 } else {
                     RowChange::Abandoned(row.blob)
                 };
@@ -547,9 +552,10 @@ pub(crate) async fn open_downloading(
     receiver
 }
 
-/// The library's `downloading` and `pending_downloads` tables say what the
-/// device storage and queue say.
+/// The library's `downloading` and `pending_downloads` tables, and which
+/// tracks are on this device, say what the device storage and queue say.
 async fn reconcile_downloading(library: &Library, pending: &PendingDownloads) {
+    mark_stored(library).await;
     let queued_set: HashSet<BlobId> = pending.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let downloading: Vec<BlobId> = match library.files.with_status(Status::Downloading).await {
         Ok(rows) => rows
@@ -572,10 +578,34 @@ async fn reconcile_downloading(library: &Library, pending: &PendingDownloads) {
     }
 }
 
+/// The tracks on this device are those whose audio file the device storage
+/// has. Called under [`crate::files::arrivals::Arrivals::hold`].
+pub(crate) async fn mark_stored(library: &Library) {
+    match library.files.with_status(Status::Present).await {
+        Ok(rows) => {
+            let stored: Vec<BlobId> = rows
+                .into_iter()
+                .filter(|row| !is_artwork_path(&*library.storage, &row.blob, &row.path))
+                .map(|row| row.blob)
+                .collect();
+            if let Err(error) = library.catalog.reconcile_on_device(&stored).await {
+                log::warn!("cannot record the files on this device: {error:?}");
+            }
+        }
+        Err(error) => log::warn!("cannot read the device storage: {error}"),
+    }
+}
+
+/// The download marks are written at most this often.
+const MARKS_EVERY: Duration = Duration::from_secs(1);
+
 /// For as long as the session lives, the library's `downloading` and
-/// `pending_downloads` tables follow the row changes; if some were missed
-/// (lagged), they are set from the device storage and queue again. The views
-/// are read again after each batch: the downloads' own refresh may have come
+/// `pending_downloads` tables, and the tracks on this device, follow the row
+/// changes: the changes of [`MARKS_EVERY`] in one write, after which the
+/// files downloaded join the arrivals, to be reported. If some were missed
+/// (lagged), they are set from the device storage and queue again, and the
+/// unreported files join the arrivals. The views
+/// are read again after each write: the downloads' own refresh may have come
 /// first.
 pub(crate) fn start_marks(
     state: &AppState,
@@ -584,51 +614,143 @@ pub(crate) fn start_marks(
 ) {
     let shown = state.clone();
     state.spawn_session_task(runtime, async move {
+        let library = &shown.library;
+        let mut next_write = tokio::time::Instant::now();
         loop {
-            match changes.recv().await {
-                Ok(first) => {
-                    apply_row_change(&shown.library, first).await;
-                    let mut lagged = false;
-                    loop {
-                        match changes.try_recv() {
-                            Ok(next) => apply_row_change(&shown.library, next).await,
-                            Err(broadcast::error::TryRecvError::Lagged(_)) => {
-                                lagged = true;
-                                break;
-                            }
-                            Err(
-                                broadcast::error::TryRecvError::Empty
-                                | broadcast::error::TryRecvError::Closed,
-                            ) => break,
-                        }
-                    }
-                    if lagged {
-                        reconcile_downloading(&shown.library, &shown.device.pending_downloads)
-                            .await;
-                    }
+            let mut marks = Marks::default();
+            let received = marks.gather(&mut changes, next_write).await;
+            let held = shown.arrivals.hold().await;
+            match received {
+                // The downloads finished meanwhile are among the unreported.
+                Received::Lagged => {
+                    reconcile_downloading(library, &shown.device.pending_downloads).await;
+                    drop(held);
+                    crate::files::arrivals::catch_up(&shown).await;
                 }
-                Err(RecvError::Lagged(_)) => {
-                    reconcile_downloading(&shown.library, &shown.device.pending_downloads).await;
+                Received::Due | Received::Closed => {
+                    let arrived = marks.write(library).await;
+                    drop(held);
+                    shown.arrivals.add_files(arrived);
                 }
-                Err(RecvError::Closed) => return,
             }
             shown.files_changed();
+            if received == Received::Closed {
+                return;
+            }
+            next_write = tokio::time::Instant::now() + MARKS_EVERY;
         }
     });
 }
 
-async fn apply_row_change(library: &Library, change: RowChange) {
-    let catalog = &library.catalog;
-    let result = match change {
-        RowChange::Queued(blobs) => catalog.mark_pending_downloads(&blobs, true).await,
-        RowChange::Dequeued(blobs) => catalog.mark_pending_downloads(&blobs, false).await,
-        RowChange::Began(blob) => catalog.mark_downloading(&blob, true).await,
-        RowChange::Finished(blob) | RowChange::Abandoned(blob) => {
-            catalog.mark_downloading(&blob, false).await
+/// How gathering the row changes of one write ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Received {
+    /// The write is due.
+    Due,
+    /// Some changes were missed.
+    Lagged,
+    /// No more will come.
+    Closed,
+}
+
+/// The row changes of one write, the last of each kind for each file.
+#[derive(Default)]
+struct Marks {
+    /// Whether each file is waiting for a download.
+    pending: HashMap<BlobId, bool>,
+    /// Whether each file is being downloaded.
+    downloading: HashMap<BlobId, bool>,
+    finished: HashSet<BlobId>,
+}
+
+impl Marks {
+    /// The next change, and those that come until `due`, with those already
+    /// there then.
+    async fn gather(
+        &mut self,
+        changes: &mut broadcast::Receiver<RowChange>,
+        due: tokio::time::Instant,
+    ) -> Received {
+        let ended = |error| match error {
+            RecvError::Lagged(_) => Received::Lagged,
+            RecvError::Closed => Received::Closed,
+        };
+        match changes.recv().await {
+            Ok(change) => self.add(change),
+            Err(error) => return ended(error),
         }
-    };
-    if let Err(error) = result {
-        log::warn!("cannot record a download in the library: {error:?}");
+        loop {
+            tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(due) => break,
+                change = changes.recv() => match change {
+                    Ok(change) => self.add(change),
+                    Err(error) => return ended(error),
+                },
+            }
+        }
+        loop {
+            match changes.try_recv() {
+                Ok(change) => self.add(change),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => return Received::Lagged,
+                Err(_) => return Received::Due,
+            }
+        }
+    }
+
+    fn add(&mut self, change: RowChange) {
+        match change {
+            RowChange::Queued(blobs) => self.pending.extend(blobs.into_iter().map(|b| (b, true))),
+            RowChange::Dequeued(blobs) => {
+                self.pending.extend(blobs.into_iter().map(|b| (b, false)));
+            }
+            // A download begun or ended is no longer queued.
+            RowChange::Began(blob) => {
+                self.pending.insert(blob, false);
+                self.downloading.insert(blob, true);
+            }
+            RowChange::Finished(blob, kind) => {
+                self.pending.insert(blob, false);
+                self.downloading.insert(blob, false);
+                if kind == FileKind::Audio {
+                    self.finished.insert(blob);
+                }
+            }
+            RowChange::Abandoned(blob) => {
+                self.pending.insert(blob, false);
+                self.downloading.insert(blob, false);
+            }
+        }
+    }
+
+    /// Returns the downloaded files the device storage has: they arrived.
+    async fn write(self, library: &Library) -> Vec<BlobId> {
+        fn split(marks: HashMap<BlobId, bool>) -> (Vec<BlobId>, Vec<BlobId>) {
+            let (yes, no): (Vec<_>, Vec<_>) = marks.into_iter().partition(|(_, mark)| *mark);
+            let blobs = |marks: Vec<(BlobId, bool)>| marks.into_iter().map(|(b, _)| b).collect();
+            (blobs(yes), blobs(no))
+        }
+        let (queued, unqueued) = split(self.pending);
+        let (began, ended) = split(self.downloading);
+        // Only what the device storage has: a file finished, then deleted.
+        let finished: Vec<BlobId> = self.finished.into_iter().collect();
+        let arrived = crate::files::arrivals::present(library, &finished)
+            .await
+            .unwrap_or_else(|error| {
+                log::warn!("cannot read the device storage: {error}");
+                Vec::new()
+            });
+        let changes = tape_catalog::DownloadChanges {
+            queued,
+            unqueued,
+            began,
+            ended,
+            arrived,
+        };
+        if let Err(error) = library.catalog.record_download_changes(&changes).await {
+            log::warn!("cannot record the downloads in the library: {error:?}");
+        }
+        changes.arrived
     }
 }
 
@@ -875,10 +997,8 @@ async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()>
         .filter(|file| file.role == FileRole::Audio)
         .map(|file| file.blob_id)
         .collect();
-    // The files this device has are reported first, network or not.
-    if crate::files::reports::report_present(&state.library, audio.clone()).await > 0 {
-        state.files_changed();
-    }
+    // The files this device has are marked first, network or not.
+    crate::files::arrivals::found_present(state, &audio).await;
     let network = (state.device.network)
         .as_ref()
         .ok_or(AppError::Unavailable(
@@ -1074,6 +1194,22 @@ pub(crate) async fn storage(state: &AppState, kind: CollectionKind) -> AppResult
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_begun_or_ended_is_no_longer_queued() {
+        let (a, b, c) = (BlobId([1; 32]), BlobId([2; 32]), BlobId([3; 32]));
+        let mut marks = Marks::default();
+        marks.add(RowChange::Queued(vec![a, b, c]));
+        marks.add(RowChange::Began(a));
+        marks.add(RowChange::Finished(a, FileKind::Audio));
+        marks.add(RowChange::Began(b));
+        marks.add(RowChange::Abandoned(b));
+        marks.add(RowChange::Finished(c, FileKind::Artwork));
+        assert!(marks.pending.values().all(|queued| !queued));
+        assert!(marks.downloading.values().all(|downloading| !downloading));
+        // Covers are not tracks' files.
+        assert_eq!(marks.finished, HashSet::from([a]));
+    }
 
     fn active_state(batch_id: u64, transferred_bytes: u64) -> DownloadState {
         let mut state = DownloadState {
@@ -1275,7 +1411,10 @@ mod tests {
             .unwrap();
         assert!(store.verify(&row).await);
         store.finish_many(&[row]).await.unwrap();
-        assert_eq!(sent.try_recv().unwrap(), RowChange::Finished(blob));
+        assert_eq!(
+            sent.try_recv().unwrap(),
+            RowChange::Finished(blob, FileKind::Artwork)
+        );
         for spec in &specs {
             let thumb = paths.artwork_thumbnail_path(&blob, *spec);
             assert!(thumb.exists(), "thumbnail not published on finish_many");

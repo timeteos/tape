@@ -4,8 +4,9 @@
 //! One import at a time; another one asked for waits its turn. Each file
 //! is prepared by the device's [`Importer`] in a `spawn_blocking` of its
 //! own, a few at a time. The copies are moved into place as they come, and
-//! their tracks written by batches: they appear in the library while the
-//! import runs.
+//! their tracks join the arrivals (`crate::files::arrivals`), which the
+//! import writes when they are due: the tracks appear in the library while
+//! the import runs.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -13,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use tape_core::ops::{BlobId, Cover, NewTrack, TagValue};
-use tape_core::{Loudness, Placement, TagQuery};
+use tape_core::ops::{BlobId, Cover, TagValue};
+use tape_core::{Placement, TagQuery};
 use tape_storage::{ImportedSource, Status, StoredFile};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
@@ -28,8 +29,6 @@ use crate::{
     AppError, AppResult, ImportCommand, ImportProgressPhase, ImportProgressViewModel, Library,
 };
 
-/// Tracks written at a time.
-const BATCH: usize = 100;
 /// The progress is shown at most this often.
 const SHOW_EVERY: Duration = Duration::from_millis(100);
 /// Problems kept to show, per import.
@@ -40,8 +39,6 @@ const MAX_PROBLEMS: usize = 100;
 pub(crate) struct ImportQueue {
     waiting: Mutex<Waiting>,
     wake: Notify,
-    /// Asks the measuring task for a pass: an import ended (ADR 0007).
-    pub(crate) measure: Notify,
 }
 
 #[derive(Default)]
@@ -56,6 +53,17 @@ impl ImportQueue {
         self.waiting
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether an import is running (it writes its arrivals itself).
+    pub(crate) fn is_running(&self) -> bool {
+        self.lock().running.is_some()
+    }
+
+    /// Whether no import runs or waits.
+    pub(crate) fn is_idle(&self) -> bool {
+        let waiting = self.lock();
+        waiting.running.is_none() && waiting.paths.is_empty()
     }
 }
 
@@ -96,7 +104,7 @@ pub(crate) fn start_imports(
                 Some((root, cancelled)) => {
                     run(&state, &service, root, &cancelled).await;
                     state.imports.lock().running = None;
-                    state.imports.measure.notify_one();
+                    state.arrivals.import_ended();
                 }
                 None => state.imports.wake.notified().await,
             }
@@ -180,14 +188,16 @@ async fn run(
             waiting: state.imports.lock().paths.len(),
         },
         shown: Instant::now(),
-        batch: Vec::new(),
-        sources: Vec::new(),
-        in_batch: HashSet::new(),
+        pending: HashSet::new(),
         resolved: HashMap::new(),
         placing: None,
     };
     import.show(true);
-    let outcome = import.run(service, roots, cancelled).await;
+    let mut outcome = import.run(service, roots, cancelled).await;
+    // Failed or not: the tracks of the files placed are written while the
+    // files are held.
+    let written = import.write().await;
+    outcome = outcome.and(written);
     import.progress.phase = if cancelled.load(Ordering::Acquire) {
         ImportProgressPhase::Cancelled
     } else {
@@ -212,19 +222,14 @@ struct Import {
     state: AppState,
     progress: ImportProgressViewModel,
     shown: Instant,
-    /// The tracks to register, each with the loudness its tags gave (ADR
-    /// 0007).
-    batch: Vec<(NewTrack, Option<Loudness>)>,
-    /// The sources dealt with since the last batch, remembered with it.
-    sources: Vec<ImportedSource>,
-    /// The blobs of the batch: a second source with the same audio is the
-    /// same track.
-    in_batch: HashSet<BlobId>,
+    /// The blobs of the tracks in the arrivals, not written yet: a second
+    /// source with the same audio is the same track.
+    pending: HashSet<BlobId>,
     /// Successfully imported (or cached) source paths for playlist membership.
     resolved: HashMap<PathBuf, BlobId>,
-    /// Held from the first file of a batch being put in place until its
-    /// tracks are written (`Device::unused_files`): no deletion sees a file
-    /// placed for a track that is not written yet as unused.
+    /// Held from the first file put in place until its track is written
+    /// (`Device::unused_files`): no deletion sees a file placed for a track
+    /// that is not written yet as unused.
     placing: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
@@ -294,12 +299,12 @@ impl Import {
                     self.problem(Some(&source.path), &message, false)
                 }
             }
-            if self.batch.len() >= BATCH {
-                self.write_batch().await?;
+            if self.state.arrivals.is_due() {
+                self.write().await?;
             }
             self.show(false);
         }
-        self.write_batch().await?;
+        self.write().await?;
         if !cancelled.load(Ordering::Acquire) {
             let tags = plan
                 .playlists
@@ -322,7 +327,7 @@ impl Import {
         Ok(())
     }
 
-    /// Apply playlists only after every audio batch has been committed. Existing
+    /// Apply playlists only after every track has been written. Existing
     /// members stay tagged; playlist members are ordered together after the first.
     async fn import_tags(
         &mut self,
@@ -498,7 +503,7 @@ impl Import {
     }
 
     /// A prepared source: its copy moved into place, its track joining the
-    /// batch unless the library has it already.
+    /// arrivals unless the library has it already.
     async fn take(&mut self, source: &Source, prepared: Prepared) -> AppResult<()> {
         let blob = prepared.audio.blob;
         if self.placing.is_none() {
@@ -506,7 +511,7 @@ impl Import {
             self.placing = Some(unused_files.lock_owned().await);
         }
         let library = &self.state.library;
-        let known = self.in_batch.contains(&blob)
+        let known = self.pending.contains(&blob)
             || !library.catalog.tracks_with_blob(&blob).await?.is_empty();
         // Even for a known track: the file may not be here (imported by
         // another device, or missing), and the import then serves as a
@@ -519,7 +524,8 @@ impl Import {
             return Ok(());
         }
         self.resolved.insert(source.path.clone(), blob);
-        self.sources.push(ImportedSource {
+        let arrivals = &self.state.arrivals;
+        arrivals.add_source(ImportedSource {
             path: source.path.clone(),
             size: source.size,
             modified: nanos(source.modified),
@@ -530,6 +536,8 @@ impl Import {
             if let Some(cover) = &prepared.cover {
                 discard(cover).await;
             }
+            // Its file may have been missing here.
+            arrivals.add_files([blob]);
             self.progress.already_there += 1;
             return Ok(());
         }
@@ -548,30 +556,18 @@ impl Import {
         };
         let mut track = prepared.track;
         track.cover = cover;
-        self.in_batch.insert(blob);
-        self.batch.push((track, prepared.loudness));
+        self.pending.insert(blob);
+        arrivals.add_track(track);
+        self.progress.imported += 1;
         Ok(())
     }
 
-    /// Writes the tracks of the batch, their covers, and the sources dealt
-    /// with, then asks for the views to be refreshed.
-    async fn write_batch(&mut self) -> AppResult<()> {
-        // Released when the batch is written, or failed to be.
+    /// Writes the arrivals: the tracks of the files placed, with them.
+    async fn write(&mut self) -> AppResult<()> {
+        // Released when the tracks are written, or failed to be.
         let _placing = self.placing.take();
-        let batch = std::mem::take(&mut self.batch);
-        let sources = std::mem::take(&mut self.sources);
-        self.in_batch.clear();
-        let library = &self.state.library;
-        if !batch.is_empty() {
-            let audio: Vec<BlobId> = batch.iter().map(|(track, _)| track.blob).collect();
-            let ids = library.catalog.register_tracks_with_loudness(batch).await?;
-            self.progress.imported += ids.len();
-            // A file another job is still downloading is reported when that
-            // download ends.
-            crate::files::reports::report_present(library, audio).await;
-            self.state.data_changed();
-        }
-        library.files.record_imported_sources(&sources).await?;
+        self.pending.clear();
+        self.state.arrivals.write(&self.state).await?;
         Ok(())
     }
 
