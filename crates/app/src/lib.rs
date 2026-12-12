@@ -45,8 +45,9 @@ pub use devices::replication::CatalogLog;
 pub use error::{AppError, AppResult, ErrorNotice};
 pub use files::availability::{CollectionAvailability, CollectionState};
 pub use files::importer::{
-    ExportLayout, ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags,
-    ExportTrack, ImportError, ImportPlan, Importer, Playlist, Prepared, PreparedFile, Source,
+    ExportArtist, ExportLayout, ExportPhase, ExportPlaylist, ExportProgress, ExportReport,
+    ExportTags, ExportTrack, ImportError, ImportPlan, Importer, Playlist, Prepared, PreparedFile,
+    Source,
 };
 pub use navigation::{Entry, EntryId, Navigation, Route, StackId};
 pub use runtime::{CommandSender, CommandView, ViewNode};

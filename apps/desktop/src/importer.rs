@@ -21,10 +21,11 @@ impl Importer for DesktopImporter {
         folder: &Path,
         tracks: Vec<tape_app::ExportTrack>,
         playlists: Vec<tape_app::ExportPlaylist>,
+        artists: Vec<tape_app::ExportArtist>,
         layout: ExportLayout,
         progress: &dyn Fn(tape_app::ExportProgress),
     ) -> Result<tape_app::ExportReport, ImportError> {
-        tape_import_export::export(folder, tracks, playlists, layout, progress)
+        tape_import_export::export(folder, tracks, playlists, artists, layout, progress)
     }
 
     fn prepare(&self, source: &Source, scratch: &Path) -> Result<Prepared, ImportError> {

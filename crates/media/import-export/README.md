@@ -22,9 +22,11 @@ desktop only: the desktop app adapts these functions to the app's
   symphonia's decoding), for the app's background measuring: `Ok(None)` for
   damaged audio and silence, `Err` when
   the file cannot be opened or read.
-- `export(folder, tracks, playlists, layout, progress)`: writes a catalog snapshot into
+- `export(folder, tracks, playlists, artists, layout, progress)`: writes a catalog snapshot into
   artist/album folders, tags copies of the stored audio, and creates M3U8
-  playlists. This crate owns the layout, safe names, collision numbering and
+  playlists. With the structured layout, `artists` photos are copied as
+  `<Artist>/artist.<ext>` and `<Artist>/banner.<ext>`; `scan` finds them again in
+  `ImportPlan::artist_images`. This crate owns the layout, safe names, collision numbering and
   progress; no existing file is replaced. Formats are detected from content,
   including extensionless stored files.
 

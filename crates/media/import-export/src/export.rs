@@ -19,8 +19,8 @@ use lofty::probe::Probe;
 use lofty::tag::{ItemKey, ItemValue, Tag, TagItem, TagType};
 use tape_core::TrackId;
 use tape_core::import::{
-    ExportLayout, ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags,
-    ExportTrack, ImportError,
+    ArtistImageKind, ExportArtist, ExportLayout, ExportPhase, ExportPlaylist, ExportProgress,
+    ExportReport, ExportTags, ExportTrack, ImportError, file_name as safe_name,
 };
 use tape_core::lyrics::LyricTimeUnit;
 
@@ -186,6 +186,7 @@ pub fn export(
     folder: &Path,
     tracks: Vec<ExportTrack>,
     playlists: Vec<ExportPlaylist>,
+    artists: Vec<ExportArtist>,
     layout: ExportLayout,
     progress: &dyn Fn(ExportProgress),
 ) -> Result<ExportReport, ImportError> {
@@ -202,6 +203,7 @@ pub fn export(
             &tag_dir,
             tracks,
             playlists,
+            Vec::new(),
             ExportLayout::Structured,
             progress,
         )?;
@@ -290,6 +292,29 @@ pub fn export(
         }
         current.processed += 1;
         progress(current);
+    }
+    if layout == ExportLayout::Structured {
+        for artist in &artists {
+            let name = safe_name(&artist.name, "Unknown Artist");
+            let slots = [
+                (ArtistImageKind::Image, &artist.image),
+                (ArtistImageKind::Banner, &artist.banner),
+            ];
+            for (kind, source) in slots {
+                let Some(source) = source else { continue };
+                match write_artist_image(folder, &name, kind, source) {
+                    Ok(()) => {
+                        report.artist_images += 1;
+                        record_item(folder.join(&name), true, &mut report);
+                    }
+                    Err(error) => {
+                        report
+                            .failed
+                            .push(format!("{} {}: {error}", artist.name, kind.stem()))
+                    }
+                }
+            }
+        }
     }
     current.phase = ExportPhase::Playlists;
     progress(current);
@@ -407,50 +432,6 @@ fn one_line(text: &str) -> String {
     text.replace(char::is_control, " ")
 }
 
-/// `name` as a file or folder name on any system: no separator, no
-/// character Windows refuses, no leading dot, at most 120 bytes; `fallback`
-/// when nothing is left.
-fn safe_name(name: &str, fallback: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_control() || r#"/\:*?"<>|"#.contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let mut short = String::new();
-    for c in cleaned
-        .trim_matches(|c: char| c == '.' || c.is_whitespace())
-        .chars()
-    {
-        if short.len() + c.len_utf8() > 120 {
-            break;
-        }
-        short.push(c);
-    }
-    let short = short.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
-    if short.is_empty() {
-        return fallback.to_owned();
-    }
-    let base = short
-        .split('.')
-        .next()
-        .unwrap_or(short)
-        .to_ascii_uppercase();
-    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (base.len() == 4
-            && (base.starts_with("COM") || base.starts_with("LPT"))
-            && base.as_bytes()[3].is_ascii_digit());
-    if reserved {
-        format!("_{short}")
-    } else {
-        short.to_owned()
-    }
-}
-
 /// A playlist and its artwork share the same numbered stem.
 fn write_playlist(
     dir: &Path,
@@ -511,6 +492,32 @@ fn write_playlist(
     unreachable!()
 }
 
+/// Copies the photo at `source` to `folder/artist/kind.ext`, as it is, never
+/// over a file: the import looks for exactly that name.
+fn write_artist_image(
+    folder: &Path,
+    artist: &str,
+    kind: ArtistImageKind,
+    source: &Path,
+) -> Result<(), ImportError> {
+    let (bytes, extension, _) =
+        crate::prepare::read_artwork(source).map_err(|error| failed(source, error))?;
+    let dir = folder.join(artist);
+    create_export_dirs(folder, Path::new(artist)).map_err(|error| failed(&dir, error))?;
+    let path = dir.join(format!("{}.{extension}", kind.stem()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| failed(&path, error))?;
+    if let Err(error) = file.write_all(&bytes) {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(failed(&path, error));
+    }
+    Ok(())
+}
+
 fn write_tag_artwork(source: &Path, path: &Path) -> Result<(), ImportError> {
     let (bytes, extension, image) =
         crate::prepare::read_artwork(source).map_err(|error| failed(source, error))?;
@@ -542,8 +549,6 @@ fn write_tag_artwork(source: &Path, path: &Path) -> Result<(), ImportError> {
 
 #[cfg(test)]
 mod tests {
-    use super::safe_name;
-
     #[cfg(unix)]
     #[test]
     fn directory_symlinks_cannot_redirect_export() {
@@ -554,20 +559,5 @@ mod tests {
             super::create_export_dirs(root.path(), std::path::Path::new("Artist/Album")).is_err()
         );
         assert!(!outside.path().join("Album").exists());
-    }
-
-    #[test]
-    fn safe_name_keeps_names_portable() {
-        assert_eq!(safe_name("AC/DC", "x"), "AC_DC");
-        assert_eq!(
-            safe_name("What?: \"Live\" <1>|*", "x"),
-            "What__ _Live_ _1___"
-        );
-        assert_eq!(safe_name("  ..  ", "Unknown Album"), "Unknown Album");
-        assert_eq!(safe_name("..hidden.", "x"), "hidden");
-        assert_eq!(safe_name("con", "x"), "_con");
-        assert_eq!(safe_name("Com1.live", "x"), "_Com1.live");
-        assert_eq!(safe_name("Console", "x"), "Console");
-        assert_eq!(safe_name(&"é".repeat(100), "x").len(), 120);
     }
 }

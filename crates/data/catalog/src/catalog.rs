@@ -2131,6 +2131,38 @@ impl Catalog {
         Ok(images)
     }
 
+    /// Named artists with a default photo or a banner, in browsing order.
+    pub async fn artists_with_images(&self) -> Result<Vec<(Artist, ArtistImages)>, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                "SELECT artists.id, artists.name, artists.sort_name, \
+                        artist_images.image_blob_id, artist_images.banner_blob_id \
+                 FROM artist_images JOIN artists ON artists.id = artist_images.artist_id \
+                 WHERE artists.id != ?1 \
+                   AND (artist_images.image_blob_id IS NOT NULL \
+                        OR artist_images.banner_blob_id IS NOT NULL) \
+                 ORDER BY artists.sort_name ASC, artists.id ASC",
+                [crate::grouping::UNKNOWN_ARTIST_ID],
+            )
+            .await?;
+        let mut artists = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let artist = Artist {
+                id: ArtistId(row.get(0)?),
+                name: row.get(1)?,
+                sort_name: row.get(2)?,
+            };
+            let images = ArtistImages {
+                image: option_blob(row.get(3)?)?,
+                banner: option_blob(row.get(4)?)?,
+            };
+            artists.push((artist, images));
+        }
+        Ok(artists)
+    }
+
     /// Named artists that do not yet have a default photo, in browsing order.
     pub async fn artists_missing_image(&self) -> Result<Vec<Artist>, CatalogError> {
         let mut rows = self

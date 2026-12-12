@@ -439,6 +439,13 @@ paths. Locally available tag images are exported as `tag_<playlist stem>.jpg`.
 The playlist stores the description in `#TAPE-DESCRIPTION:` and the sibling
 image filename in `#TAPE-IMAGE:`. Importing the playlist or its folder restores
 this metadata to the tag named in the playlist. A standalone `tag_<name>.jpg` uses the name in the filename.
+Exporting the library or artists also writes each artist's photos that this device
+has into the artist's folder, as stored (not re-encoded): `artist.<ext>` for the default
+photo, `banner.<ext>` for the banner. A taken name is reported in `failed`, not numbered.
+Importing a folder sets them on the artist whose name gives the folder's name
+(`tape_core::import::file_name`), replacing the photo it has; a folder matching no artist,
+or several, is a problem of the import. They count in the import's total, not in
+`tag_images_imported`.
 No file is ever replaced: a name taken gets ` (2)`, ` (3)`... A
 folder inside the app's own files is refused. `ExportReport` counts the
 copies and playlists and names the tracks whose file is not on this device

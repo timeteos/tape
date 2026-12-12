@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use tape_core::import::{ImportError, ImportPlan, Playlist};
+use tape_core::import::{ArtistImage, ArtistImageKind, ImportError, ImportPlan, Playlist};
 use walkdir::WalkDir;
 
 fn is_playlist(path: &Path) -> bool {
@@ -115,6 +115,24 @@ fn remote_or_uri(entry: &Path) -> bool {
     })
 }
 
+/// `artist.<image ext>` or `banner.<image ext>`, as the export writes them
+/// into an artist's folder.
+fn artist_image(path: &Path) -> Option<ArtistImage> {
+    let stem = path.file_stem()?.to_str()?.to_ascii_lowercase();
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let kind = [ArtistImageKind::Image, ArtistImageKind::Banner]
+        .into_iter()
+        .find(|kind| kind.stem() == stem)?;
+    if !["jpg", "jpeg", "png", "webp", "gif"].contains(&extension.as_str()) {
+        return None;
+    }
+    Some(ArtistImage {
+        folder: path.parent()?.file_name()?.to_str()?.to_owned(),
+        kind,
+        path: path.canonicalize().unwrap_or_else(|_| path.to_owned()),
+    })
+}
+
 /// Discover audio, playlists and their referenced audio across one or more
 /// files and folders in a single deduplicated import plan.
 /// A playlist entry is a local file, never another playlist or a URL.
@@ -162,7 +180,9 @@ pub fn scan(roots: &[PathBuf]) -> Result<ImportPlan, ImportError> {
                 continue;
             }
             if !is_playlist(entry.path()) {
-                if let Some(name) = entry
+                if let Some(image) = artist_image(entry.path()) {
+                    plan.artist_images.push(image);
+                } else if let Some(name) = entry
                     .file_name()
                     .to_str()
                     .and_then(|name| name.strip_prefix("tag_"))
@@ -258,6 +278,9 @@ pub fn scan(roots: &[PathBuf]) -> Result<ImportPlan, ImportError> {
         .filter(|(path, _)| !paired_images.contains(path))
         .map(|(path, name)| (name, path))
         .collect();
+    // Roots may overlap.
+    plan.artist_images.sort_by(|a, b| a.path.cmp(&b.path));
+    plan.artist_images.dedup_by(|a, b| a.path == b.path);
     plan.sources = sources.into_values().collect();
     Ok(plan)
 }

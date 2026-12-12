@@ -14,8 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use tape_core::ops::{BlobId, Cover, TagValue};
-use tape_core::{Placement, TagQuery};
+use tape_core::import::{ArtistImage, ArtistImageKind, file_name};
+use tape_core::ops::{ArtistValue, BlobId, Cover, OperationKind, TagValue};
+use tape_core::{ArtistId, ArtistQuery, Placement, TagQuery};
 use tape_storage::{ImportedSource, Status, StoredFile};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
@@ -249,7 +250,8 @@ impl Import {
             plan.sources.len()
                 + plan.unsupported.len()
                 + plan.problems.len()
-                + plan.tag_image_count(),
+                + plan.tag_image_count()
+                + plan.artist_images.len(),
         );
         // Counted, not each listed: the preview told them by format, and
         // the list of problems is kept for the files that failed.
@@ -323,6 +325,8 @@ impl Import {
                         .map(|(name, image)| (name, Vec::new(), None, Some(image))),
                 );
             self.import_tags(service, tags, cancelled).await?;
+            self.import_artist_images(service, plan.artist_images, cancelled)
+                .await?;
         }
         Ok(())
     }
@@ -380,7 +384,7 @@ impl Import {
             // The user's picture, if the import has one for this tag.
             let mut picture = None;
             if let Some(path) = &image {
-                match tag_picture(&state, service, Some(path), cancelled).await {
+                match import_picture(&state, service, Some(path), cancelled).await {
                     Ok(Some(cover)) => picture = Some(cover),
                     Ok(None) => break,
                     Err(error) => {
@@ -404,7 +408,7 @@ impl Import {
                 // A new tag is created with the user's picture, else a generated one.
                 let cover = match picture {
                     Some(cover) => cover,
-                    None => match tag_picture(&state, service, None, cancelled).await? {
+                    None => match import_picture(&state, service, None, cancelled).await? {
                         Some(cover) => cover,
                         None => break,
                     },
@@ -462,6 +466,67 @@ impl Import {
                         .await?;
                 }
             }
+        }
+        self.state.data_changed();
+        Ok(())
+    }
+
+    /// Set the photos found in artist folders on the artist each folder is
+    /// named after (the export's `file_name` of its name), replacing the ones
+    /// it has. A folder matching no artist, or several, is a problem.
+    async fn import_artist_images(
+        &mut self,
+        service: &Arc<ImportService>,
+        images: Vec<ArtistImage>,
+        cancelled: &AtomicBool,
+    ) -> AppResult<()> {
+        if images.is_empty() {
+            return Ok(());
+        }
+        let state = self.state.clone();
+        let catalog = &state.library.catalog;
+        let mut by_folder: HashMap<String, Vec<ArtistId>> = HashMap::new();
+        for artist in catalog.artists(ArtistQuery::new()).await? {
+            by_folder
+                .entry(file_name(&artist.name, "Unknown Artist"))
+                .or_default()
+                .push(artist.id);
+        }
+        for image in images {
+            if cancelled.load(Ordering::Acquire) {
+                break;
+            }
+            let artist = match by_folder.get(&image.folder).map(Vec::as_slice) {
+                Some([artist]) => artist.clone(),
+                found => {
+                    let message = if found.is_some() {
+                        "Several artists have this folder name"
+                    } else {
+                        "No artist has this folder name"
+                    };
+                    self.problem(Some(&image.path), message, false);
+                    self.show(false);
+                    continue;
+                }
+            };
+            let cover = match import_picture(&state, service, Some(&image.path), cancelled).await {
+                Ok(Some(cover)) => cover,
+                Ok(None) => break,
+                Err(error) => {
+                    self.problem(Some(&image.path), &error.to_string(), false);
+                    self.show(false);
+                    continue;
+                }
+            };
+            let value = match image.kind {
+                ArtistImageKind::Image => ArtistValue::Image(Some(cover)),
+                ArtistImageKind::Banner => ArtistValue::Banner(Some(cover)),
+            };
+            catalog
+                .write(vec![OperationKind::SetArtistField { artist, value }])
+                .await?;
+            self.progress.done += 1;
+            self.show(false);
         }
         self.state.data_changed();
         Ok(())
@@ -596,9 +661,9 @@ impl Import {
     }
 }
 
-/// A tag's picture placed in the library: the file at `path`, or a generated
-/// one. `None` when the import was cancelled.
-async fn tag_picture(
+/// A tag's or an artist's picture placed in the library: the file at `path`,
+/// or a generated one. `None` when the import was cancelled.
+async fn import_picture(
     state: &AppState,
     service: &Arc<ImportService>,
     path: Option<&Path>,

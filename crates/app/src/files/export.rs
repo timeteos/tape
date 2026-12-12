@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tape_core::{TagQuery, TrackFilter, TrackId, TrackQuery, TrackSort};
+use tape_core::{ArtistId, TagQuery, TrackFilter, TrackId, TrackQuery, TrackSort};
 
 use crate::commands::ExportScope;
 use crate::files::importer::{
-    ExportLayout, ExportPlaylist, ExportProgress, ExportReport, ExportTags, ExportTrack, Importer,
+    ExportArtist, ExportLayout, ExportPlaylist, ExportProgress, ExportReport, ExportTags,
+    ExportTrack, Importer,
 };
 use crate::state::app::AppState;
 use crate::{AppError, AppResult, TapeApp};
@@ -48,8 +49,11 @@ impl TapeApp {
                     "Choose a folder outside the app's own files".into(),
                 ));
             }
-            let (tracks, playlists, layout) = snapshot_scope(&state, scope, false).await?;
-            run_export(importer, tracks, playlists, layout, folder, progress).await
+            let (tracks, playlists, artists, layout) = snapshot_scope(&state, scope, false).await?;
+            run_export(
+                importer, tracks, playlists, artists, layout, folder, progress,
+            )
+            .await
         })
         .await
     }
@@ -62,7 +66,7 @@ impl TapeApp {
         let importer = self.exporter()?;
         let scratch = self.inner.config.drag_export_scratch();
         self.on_app_runtime(async move {
-            let (tracks, playlists, layout) = snapshot_scope(&state, scope, true).await?;
+            let (tracks, playlists, artists, layout) = snapshot_scope(&state, scope, true).await?;
             let run_id = DRAG_EXPORT_RUN.fetch_add(1, Ordering::Relaxed);
             let keep_prev = run_id.saturating_sub(1);
             let staging = scratch.join(format!("drag-{run_id}"));
@@ -74,8 +78,16 @@ impl TapeApp {
             tokio::fs::create_dir_all(&staging)
                 .await
                 .map_err(|error| AppError::Failed(error.to_string()))?;
-            let report =
-                run_export(importer, tracks, playlists, layout, staging.clone(), |_| {}).await;
+            let report = run_export(
+                importer,
+                tracks,
+                playlists,
+                artists,
+                layout,
+                staging.clone(),
+                |_| {},
+            )
+            .await;
             match &report {
                 Ok(report) if report.items.is_empty() => {
                     let _ = tokio::fs::remove_dir_all(&staging).await;
@@ -128,12 +140,13 @@ async fn run_export(
     importer: Arc<dyn Importer>,
     tracks: Vec<ExportTrack>,
     playlists: Vec<ExportPlaylist>,
+    artists: Vec<ExportArtist>,
     layout: ExportLayout,
     folder: PathBuf,
     progress: impl Fn(ExportProgress) + Send + Sync + 'static,
 ) -> AppResult<ExportReport> {
     tokio::task::spawn_blocking(move || {
-        importer.export(&folder, tracks, playlists, layout, &progress)
+        importer.export(&folder, tracks, playlists, artists, layout, &progress)
     })
     .await
     .map_err(|error| AppError::Failed(error.to_string()))?
@@ -144,7 +157,12 @@ async fn snapshot_scope(
     state: &AppState,
     scope: ExportScope,
     enforce_drag_limits: bool,
-) -> AppResult<(Vec<ExportTrack>, Vec<ExportPlaylist>, ExportLayout)> {
+) -> AppResult<(
+    Vec<ExportTrack>,
+    Vec<ExportPlaylist>,
+    Vec<ExportArtist>,
+    ExportLayout,
+)> {
     let library = &state.library;
     match scope {
         ExportScope::Library => {
@@ -163,7 +181,8 @@ async fn snapshot_scope(
                     tracks: library.catalog.track_ids(query).await?,
                 });
             }
-            Ok((tracks, playlists, ExportLayout::Structured))
+            let artists = locate_artists(state, None).await?;
+            Ok((tracks, playlists, artists, ExportLayout::Structured))
         }
         ExportScope::Tracks(ids) => {
             let mut seen = HashSet::new();
@@ -172,7 +191,7 @@ async fn snapshot_scope(
                 .filter(|id| seen.insert(id.clone()))
                 .collect();
             if ordered.is_empty() {
-                return Ok((Vec::new(), Vec::new(), ExportLayout::Flat));
+                return Ok((Vec::new(), Vec::new(), Vec::new(), ExportLayout::Flat));
             }
             let rows = library
                 .catalog
@@ -185,11 +204,11 @@ async fn snapshot_scope(
                 .filter_map(|id| by_id.remove(&id))
                 .collect();
             let tracks = locate_tracks(state, sorted_rows, enforce_drag_limits).await?;
-            Ok((tracks, Vec::new(), ExportLayout::Flat))
+            Ok((tracks, Vec::new(), Vec::new(), ExportLayout::Flat))
         }
         ExportScope::Albums(ids) => {
             if ids.is_empty() {
-                return Ok((Vec::new(), Vec::new(), ExportLayout::Albums));
+                return Ok((Vec::new(), Vec::new(), Vec::new(), ExportLayout::Albums));
             }
             let query = TrackQuery::new().filter(TrackFilter::Albums(ids)).sort([
                 TrackSort::Album,
@@ -198,12 +217,13 @@ async fn snapshot_scope(
             ]);
             let rows = library.catalog.tracks(query).await?;
             let tracks = locate_tracks(state, rows, enforce_drag_limits).await?;
-            Ok((tracks, Vec::new(), ExportLayout::Albums))
+            Ok((tracks, Vec::new(), Vec::new(), ExportLayout::Albums))
         }
         ExportScope::Artists(ids) => {
             if ids.is_empty() {
-                return Ok((Vec::new(), Vec::new(), ExportLayout::Structured));
+                return Ok((Vec::new(), Vec::new(), Vec::new(), ExportLayout::Structured));
             }
+            let wanted: HashSet<ArtistId> = ids.iter().cloned().collect();
             let query = TrackQuery::new().filter(TrackFilter::Artists(ids)).sort([
                 TrackSort::Artist,
                 TrackSort::Album,
@@ -212,7 +232,8 @@ async fn snapshot_scope(
             ]);
             let rows = library.catalog.tracks(query).await?;
             let tracks = locate_tracks(state, rows, enforce_drag_limits).await?;
-            Ok((tracks, Vec::new(), ExportLayout::Structured))
+            let artists = locate_artists(state, Some(&wanted)).await?;
+            Ok((tracks, Vec::new(), artists, ExportLayout::Structured))
         }
         ExportScope::Tag(tag_id) => {
             let tag = library
@@ -233,9 +254,40 @@ async fn snapshot_scope(
                 name: tag.display_name,
                 tracks: track_ids,
             };
-            Ok((tracks, vec![playlist], ExportLayout::TagFolder))
+            Ok((tracks, vec![playlist], Vec::new(), ExportLayout::TagFolder))
         }
     }
+}
+
+/// The artists with a photo or a banner (only `only`, if given) and the
+/// photos' files on this device.
+async fn locate_artists(
+    state: &AppState,
+    only: Option<&HashSet<ArtistId>>,
+) -> AppResult<Vec<ExportArtist>> {
+    let library = &state.library;
+    let mut artists = Vec::new();
+    for (artist, images) in library.catalog.artists_with_images().await? {
+        if only.is_some_and(|only| !only.contains(&artist.id)) {
+            continue;
+        }
+        let image = match images.image {
+            Some(blob) => library.files.locate(blob).await?,
+            None => None,
+        };
+        let banner = match images.banner {
+            Some(blob) => library.files.locate(blob).await?,
+            None => None,
+        };
+        if image.is_some() || banner.is_some() {
+            artists.push(ExportArtist {
+                name: artist.name,
+                image,
+                banner,
+            });
+        }
+    }
+    Ok(artists)
 }
 
 async fn locate_tracks(

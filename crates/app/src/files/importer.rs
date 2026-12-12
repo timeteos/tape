@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 
 pub use tape_core::import::{
-    ExportLayout, ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags,
-    ExportTrack, ImportError, ImportPlan, Playlist, Prepared, PreparedFile, Source,
+    ExportArtist, ExportLayout, ExportPhase, ExportPlaylist, ExportProgress, ExportReport,
+    ExportTags, ExportTrack, ImportError, ImportPlan, Playlist, Prepared, PreparedFile, Source,
 };
 
 /// Turns a user's file into a normalized copy and the fields of its track.
@@ -29,6 +29,7 @@ pub trait Importer: Send + Sync {
         folder: &Path,
         tracks: Vec<ExportTrack>,
         playlists: Vec<ExportPlaylist>,
+        artists: Vec<ExportArtist>,
         layout: ExportLayout,
         progress: &dyn Fn(ExportProgress),
     ) -> Result<ExportReport, ImportError>;

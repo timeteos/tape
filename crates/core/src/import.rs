@@ -44,7 +44,82 @@ pub struct ImportPlan {
     pub playlists: Vec<Playlist>,
     /// Tag names and paths of standalone tag images.
     pub tag_images: Vec<(String, PathBuf)>,
+    /// `artist.<ext>` and `banner.<ext>` files, by their artist's folder.
+    pub artist_images: Vec<ArtistImage>,
     pub problems: Vec<(PathBuf, String)>,
+}
+
+/// Which photo of an artist an exported file is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtistImageKind {
+    /// `artist.<ext>`: the default photo.
+    Image,
+    /// `banner.<ext>`: the header photo.
+    Banner,
+}
+
+impl ArtistImageKind {
+    /// The file name without its extension.
+    pub fn stem(self) -> &'static str {
+        match self {
+            Self::Image => "artist",
+            Self::Banner => "banner",
+        }
+    }
+}
+
+/// An artist photo found in the folder named after the artist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistImage {
+    /// The name of the folder holding the file: [`file_name`] of the artist's name.
+    pub folder: String,
+    pub kind: ArtistImageKind,
+    pub path: PathBuf,
+}
+
+/// `name` as a file or folder name on any system: no separator, no
+/// character Windows refuses, no leading dot, at most 120 bytes; `fallback`
+/// when nothing is left. The export names folders with it, and the import
+/// finds an artist by it.
+pub fn file_name(name: &str, fallback: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"/\:*?"<>|"#.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut short = String::new();
+    for c in cleaned
+        .trim_matches(|c: char| c == '.' || c.is_whitespace())
+        .chars()
+    {
+        if short.len() + c.len_utf8() > 120 {
+            break;
+        }
+        short.push(c);
+    }
+    let short = short.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    if short.is_empty() {
+        return fallback.to_owned();
+    }
+    let base = short
+        .split('.')
+        .next()
+        .unwrap_or(short)
+        .to_ascii_uppercase();
+    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (base.len() == 4
+            && (base.starts_with("COM") || base.starts_with("LPT"))
+            && base.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        format!("_{short}")
+    } else {
+        short.to_owned()
+    }
 }
 
 impl ImportPlan {
@@ -134,7 +209,8 @@ pub struct ExportTags {
 /// How exported tracks and playlists are organized inside the destination folder.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ExportLayout {
-    /// `<folder>/<Artist>/<Album>/<NN Title>.<ext>`, plus root playlists and tag images.
+    /// `<folder>/<Artist>/<Album>/<NN Title>.<ext>`, plus root playlists and tag images,
+    /// and `artist.<ext>` / `banner.<ext>` photos in each artist's folder.
     #[default]
     Structured,
     /// `<folder>/<NN Title>.<ext>` directly inside the destination folder.
@@ -155,6 +231,8 @@ pub struct ExportReport {
     pub playlists: usize,
     /// Tag artwork files written alongside playlists.
     pub tag_images: usize,
+    /// Artist photos written into artist folders.
+    pub artist_images: usize,
     /// Top-level files or folders created inside the destination folder, paired
     /// with whether each path is a directory.
     pub items: Vec<(PathBuf, bool)>,
@@ -190,6 +268,14 @@ pub struct ExportTrack {
     pub duration_seconds: u32,
 }
 
+/// An artist's name and the local files of its photos.
+#[derive(Debug, Clone)]
+pub struct ExportArtist {
+    pub name: String,
+    pub image: Option<PathBuf>,
+    pub banner: Option<PathBuf>,
+}
+
 /// A tag's display name and ordered track identifiers.
 #[derive(Debug, Clone)]
 pub struct ExportPlaylist {
@@ -197,4 +283,24 @@ pub struct ExportPlaylist {
     pub tracks: Vec<crate::TrackId>,
     pub description: Option<String>,
     pub image: Option<PathBuf>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_name;
+
+    #[test]
+    fn file_name_keeps_names_portable() {
+        assert_eq!(file_name("AC/DC", "x"), "AC_DC");
+        assert_eq!(
+            file_name("What?: \"Live\" <1>|*", "x"),
+            "What__ _Live_ _1___"
+        );
+        assert_eq!(file_name("  ..  ", "Unknown Album"), "Unknown Album");
+        assert_eq!(file_name("..hidden.", "x"), "hidden");
+        assert_eq!(file_name("con", "x"), "_con");
+        assert_eq!(file_name("Com1.live", "x"), "_Com1.live");
+        assert_eq!(file_name("Console", "x"), "Console");
+        assert_eq!(file_name(&"é".repeat(100), "x").len(), 120);
+    }
 }

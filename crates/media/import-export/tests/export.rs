@@ -7,7 +7,9 @@ use lofty::picture::PictureType;
 use lofty::prelude::{Accessor, TagExt, TaggedFileExt};
 use lofty::tag::ItemKey;
 use tape_core::TrackId;
-use tape_core::import::{ExportLayout, ExportPlaylist, ExportTags, ExportTrack, Source};
+use tape_core::import::{
+    ArtistImageKind, ExportArtist, ExportLayout, ExportPlaylist, ExportTags, ExportTrack, Source,
+};
 use tape_import_export::{export, prepare, scan};
 
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 9, 9];
@@ -68,6 +70,7 @@ fn export_copies_each_format_with_the_library_fields_and_cover() {
             dir.path(),
             vec![track(Some(audio.clone()), tags(Some(cover.clone())))],
             vec![],
+            Vec::new(),
             ExportLayout::Structured,
             &|_| {},
         )
@@ -179,6 +182,7 @@ fn export_layout_playlists_missing_audio_and_existing_files() {
         dir.path(),
         vec![item.clone(), missing],
         vec![playlist, empty],
+        Vec::new(),
         ExportLayout::Structured,
         &|_| {},
     )
@@ -200,6 +204,7 @@ fn export_layout_playlists_missing_audio_and_existing_files() {
         dir.path(),
         vec![item],
         vec![],
+        Vec::new(),
         ExportLayout::Structured,
         &|_| {},
     )
@@ -390,6 +395,7 @@ fn embedded_lyrics_round_trip_through_normal_import_and_export() {
                 tags: export_tags,
             }],
             vec![],
+            Vec::new(),
             ExportLayout::Structured,
             &|_| {},
         )
@@ -526,6 +532,7 @@ fn export_layouts_flat_albums_and_tag_folder_produce_expected_items() {
         &flat_out,
         vec![t1.clone(), t2.clone()],
         vec![],
+        Vec::new(),
         ExportLayout::Flat,
         &|_| {},
     )
@@ -552,6 +559,7 @@ fn export_layouts_flat_albums_and_tag_folder_produce_expected_items() {
         &albums_out,
         vec![a1.clone(), a2.clone()],
         vec![],
+        Vec::new(),
         ExportLayout::Albums,
         &|_| {},
     )
@@ -590,6 +598,7 @@ fn export_layouts_flat_albums_and_tag_folder_produce_expected_items() {
         &tag_out,
         vec![t1, t2],
         vec![playlist],
+        Vec::new(),
         ExportLayout::TagFolder,
         &|_| {},
     )
@@ -617,4 +626,55 @@ fn export_layouts_flat_albums_and_tag_folder_produce_expected_items() {
     assert_eq!(scanned.sources.len(), 3);
     assert_eq!(scanned.playlists.len(), 1);
     assert_eq!(scanned.tag_image_count(), 1);
+}
+
+#[test]
+fn artist_photos_are_exported_into_artist_folders_and_scanned_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("photo.png");
+    image::RgbImage::new(4, 4).save(&image).unwrap();
+    let artist = |name: &str| ExportArtist {
+        name: name.into(),
+        image: Some(image.clone()),
+        banner: Some(image.clone()),
+    };
+    let out = dir.path().join("out");
+    fs::create_dir_all(out.join("Taken")).unwrap();
+    fs::write(out.join("Taken/artist.png"), b"the user's own file").unwrap();
+    let report = export(
+        &out,
+        Vec::new(),
+        Vec::new(),
+        vec![artist("AC/DC"), artist("Taken")],
+        ExportLayout::Structured,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(report.artist_images, 3);
+    assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+    assert_eq!(
+        fs::read(out.join("Taken/artist.png")).unwrap(),
+        b"the user's own file"
+    );
+    assert!(out.join("Taken/banner.png").is_file());
+    assert!(out.join("AC_DC/artist.png").is_file());
+    assert!(out.join("AC_DC/banner.png").is_file());
+    assert!(report.items.contains(&(out.join("AC_DC"), true)));
+
+    let plan = scan(std::slice::from_ref(&out)).unwrap();
+    let found: Vec<_> = plan
+        .artist_images
+        .iter()
+        .map(|found| (found.folder.as_str(), found.kind))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("AC_DC", ArtistImageKind::Image),
+            ("AC_DC", ArtistImageKind::Banner),
+            ("Taken", ArtistImageKind::Image),
+            ("Taken", ArtistImageKind::Banner),
+        ]
+    );
+    assert!(plan.tag_images.is_empty() && plan.sources.is_empty());
 }

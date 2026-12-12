@@ -296,7 +296,9 @@ Only catalog metadata and available artwork are written, not internal search
 sort keys. A track's loudness is written as its ReplayGain track gain
 (gain = −18 − loudness, in dB), which an import of the export reads back
 ([0007](0007-playback.md), "Volume normalization"). Missing audio is reported.
-Every tag becomes a relative M3U8 playlist, including empty tags.
+Every tag becomes a relative M3U8 playlist, including empty tags. In the structured layout
+each artist's photos on this device are copied as `<Artist>/artist.<ext>` and
+`<Artist>/banner.<ext>`; an import sets them on the artist its folder name matches.
 
 | Audio | Plain lyrics | Timed lyrics |
 |---|---|---|

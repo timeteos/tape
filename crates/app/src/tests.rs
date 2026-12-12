@@ -883,10 +883,11 @@ impl crate::Importer for TestImporter {
         folder: &Path,
         tracks: Vec<crate::ExportTrack>,
         playlists: Vec<crate::ExportPlaylist>,
+        artists: Vec<crate::ExportArtist>,
         layout: crate::ExportLayout,
         progress: &dyn Fn(crate::ExportProgress),
     ) -> Result<crate::ExportReport, crate::ImportError> {
-        tape_import_export::export(folder, tracks, playlists, layout, progress)
+        tape_import_export::export(folder, tracks, playlists, artists, layout, progress)
     }
 
     fn prepare(
@@ -8285,6 +8286,79 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
     let finished = progress.last().unwrap();
     assert_eq!((finished.processed, finished.total), (3, 3));
     assert_eq!(finished.phase, crate::ExportPhase::Playlists);
+}
+
+#[test]
+fn exported_artist_photos_round_trip_into_the_matching_artist() {
+    use tape_core::{ArtistQuery, TrackQuery};
+    let dir = tempfile::tempdir().unwrap();
+    let source = open_with_storage(&dir.path().join("source"));
+    let source_view = app_with_library(&source);
+    let audio = music(dir.path(), &["sine.flac", "sine.mp3"]);
+    import(&source_view, &audio, |progress| progress.imported == 2);
+    let catalog = library_catalog(&source);
+    let artist = source.inner.runtime.block_on(async {
+        let tracks = catalog.tracks(TrackQuery::new()).await.unwrap();
+        for track in &tracks {
+            catalog
+                .set_track_field(&track.id, crate::TrackValue::Artist("AC/DC".into()))
+                .await
+                .unwrap();
+        }
+        catalog.tracks(TrackQuery::new()).await.unwrap()[0]
+            .artist_id
+            .clone()
+    });
+    for (slot, width) in [
+        (crate::ArtistImageSlot::Default, 7),
+        (crate::ArtistImageSlot::Banner, 9),
+    ] {
+        let photo = dir.path().join(format!("photo{width}.png"));
+        image::RgbImage::new(width, 5).save(&photo).unwrap();
+        source
+            .inner
+            .runtime
+            .block_on(source.set_artist_image(artist.clone(), slot, Some(photo)))
+            .unwrap();
+    }
+    let images_of = |app: &TapeApp, id: tape_core::ArtistId| {
+        app.inner.runtime.block_on(async {
+            let catalog = library_catalog(app);
+            catalog
+                .artist_images_by_ids(std::slice::from_ref(&id))
+                .await
+                .unwrap()
+                .remove(&id)
+                .unwrap()
+        })
+    };
+    let wanted = images_of(&source, artist.clone());
+    assert!(wanted.image.is_some() && wanted.banner.is_some());
+
+    let out = dir.path().join("export");
+    std::fs::create_dir(&out).unwrap();
+    let report = source
+        .inner
+        .runtime
+        .block_on(source.export_library(out.clone(), |_| {}))
+        .unwrap();
+    assert_eq!(report.artist_images, 2);
+    assert!(out.join("AC_DC/artist.png").is_file());
+    assert!(out.join("AC_DC/banner.png").is_file());
+
+    let target = open_with_storage(&dir.path().join("target"));
+    let target_view = app_with_library(&target);
+    import(&target_view, &out, |progress| {
+        progress.imported == 2 && progress.done == progress.total.unwrap() && progress.failed == 0
+    });
+    let target_artist = target.inner.runtime.block_on(async {
+        let artists = library_catalog(&target)
+            .artists(ArtistQuery::new())
+            .await
+            .unwrap();
+        artists.into_iter().find(|a| a.name == "AC/DC").unwrap().id
+    });
+    assert_eq!(images_of(&target, target_artist), wanted);
 }
 
 #[test]
