@@ -21,8 +21,8 @@ pub use metadata::{
     match_release_tracklist, resolve_tracklist_candidates,
 };
 pub use metadata::{
-    ArtistImageDetails, CareReport, CoverDetails, EditResult, Finding, FindingKind, Fix, FixInput,
-    MIN_COVER_SIDE, Track, TrackDetails, TrackEdit, TrackField, TrackValue,
+    ArtistImageDetails, ArtistText, CareReport, CoverDetails, EditResult, Finding, FindingKind,
+    Fix, FixInput, MIN_COVER_SIDE, Track, TrackDetails, TrackEdit, TrackField, TrackValue,
 };
 mod playback;
 mod projection;

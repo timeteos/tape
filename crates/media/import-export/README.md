@@ -30,6 +30,24 @@ desktop only: the desktop app adapts these functions to the app's
   progress; no existing file is replaced. Formats are detected from content,
   including extensionless stored files.
 
+## Artist tags
+
+A track has up to eight artists, each with an optional sort name
+([ADR 0017](../../../docs/decisions/0017-track-artists.md), "Files"). `prepare` reads, in
+order: the values of `ARTISTS` with the sort names of `ARTISTSSORT` at the same positions;
+several `ARTIST` values; one `ARTIST` split at " feat. ", " ft. " and " featuring " (any
+case, nothing else). With one artist, `ARTISTSORT` is its sort name. Names past the eighth
+are logged and dropped. A file with no artist but an album artist has the album artist as
+its artist.
+
+`export` writes `ARTIST` (the joined text; nothing for no artist), `ARTISTS` (one value
+per artist, from two), `ARTISTSORT` (one artist with a sort name) or `ARTISTSSORT` (several
+artists, one with a sort name: one value per artist, a space for one without, because
+lofty drops empty Vorbis values). lofty has no key for `ARTISTSSORT`: it is a Vorbis comment
+(FLAC), a `TXXX` frame with the values NUL-separated (MP3, WAV) and an iTunes freeform atom
+`----:com.apple.iTunes:ARTISTSSORT` (MP4), read and written in the format's own tag.
+Folders are named after the album credit: the album artist, else the first artist.
+
 ## Normalized copies
 
 One module per format in `src/formats/`: FLAC, MP3, MP4 (AAC, ALAC), WAV. What each keeps and drops is in the ADR, section 1.

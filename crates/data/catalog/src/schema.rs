@@ -1,5 +1,6 @@
 //! The library database. See ADR 0001.
 //!
+//! - Every table is `STRICT` (boolean columns are `INTEGER` checked to 0 or 1).
 //! - `operations` is the replicated truth; `library_info` and `schema_meta`
 //!   are written once, when the catalog is created.
 //! - What this device has, a cache of the device storage (ADR 0003, ADR
@@ -25,20 +26,24 @@
 //!   big-endian, so that SQLite's byte comparison orders versions.
 //! - Albums and artists are groupings of tracks: materialized views, which
 //!   the database maintains as tracks change. Nothing writes them.
-//!   `tracks.artist_id` and `tracks.album_id` are plain columns (a view
-//!   cannot be built on generated columns), written with the title, artist,
-//!   album and album artist they derive from.
+//!   `tracks.album_id`, the ids and sort keys of the artist slots
+//!   (`artist_id_n`, `artist_sort_n`) and `tracks.credit_sort` are plain
+//!   columns (a view cannot be built on generated columns), written with the
+//!   artists, album and album artist they derive from. The artist list of a
+//!   track is held in eight slots (ADR 0017); the `artists` and
+//!   `artist_files` views are a UNION of them.
 //! - Full-text search is an index over `search_entries` (one row per track,
 //!   album and artist, see [`crate::search`]).
 //! - Which files this device has is not here: the device storage keeps it
 //!   for all the libraries of the device (ADR 0003).
 
 use std::sync::Arc;
+use tape_core::ops::MAX_TRACK_ARTISTS;
 use turso::Connection;
 
-use crate::CatalogError;
+use crate::{CatalogError, grouping};
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 40;
+pub const CATALOG_SCHEMA_VERSION: i64 = 42;
 
 #[derive(toasty::Model)]
 #[table = "schema_meta"]
@@ -99,8 +104,8 @@ pub(crate) struct Track {
     pub(crate) listens: i64,
     pub(crate) title: String,
     pub(crate) title_v: Vec<u8>,
-    pub(crate) artist: String,
-    pub(crate) artist_v: Vec<u8>,
+    // The artist list, one version for all of it (ADR 0017).
+    pub(crate) artists_v: Vec<u8>,
     pub(crate) album: Option<String>,
     pub(crate) album_v: Vec<u8>,
     pub(crate) album_artist: Option<String>,
@@ -121,24 +126,58 @@ pub(crate) struct Track {
     pub(crate) cover_size: Option<i64>,
     pub(crate) cover_v: Vec<u8>,
     pub(crate) created_at_ms: i64,
-    // Explicit replicated sort names, independent of the displayed credits.
-    pub(crate) artist_sort_name: Option<String>,
-    pub(crate) artist_sort_name_v: Vec<u8>,
+    // The explicit replicated sort name of the album artist.
     pub(crate) album_artist_sort_name: Option<String>,
     pub(crate) album_artist_sort_name_v: Vec<u8>,
-    // Derived Unicode keys: automatic names and the optional album override.
-    // Keep the latter even when the album credit is temporarily absent.
-    pub(crate) artist_auto_sort: String,
+    // Derived Unicode keys: the automatic key of the album artist and its
+    // optional explicit one. Keep the latter even when the album artist is
+    // temporarily absent.
     pub(crate) album_artist_auto_sort: Option<String>,
     pub(crate) album_artist_sort_override: Option<String>,
-    // Effective keys used by browsing and indexes.
-    pub(crate) artist_sort: String,
+    // Effective key of the album artist, and the one track lists sort by: the
+    // album credit's (album artist, else artist 1).
     pub(crate) album_artist_sort: Option<String>,
+    pub(crate) credit_sort: String,
     // Browsing identities, computed by projection with their metadata.
     // Missing names share reserved groups; the metadata above stays unchanged.
-    pub(crate) artist_id: String,
     pub(crate) album_id: String,
     pub(crate) album_artist_id: Option<String>,
+    // The artist list in eight slots, written with `artists_v`. Per slot: the
+    // name, its browsing id (`artist_id_1` is `unknown-artist` for an empty
+    // list), the explicit sort name and the sort key. NULL past the list's
+    // end. An index per `artist_id_n` serves the artist filters.
+    pub(crate) artist_1: Option<String>,
+    pub(crate) artist_id_1: String,
+    pub(crate) artist_sort_name_1: Option<String>,
+    pub(crate) artist_sort_1: String,
+    pub(crate) artist_2: Option<String>,
+    pub(crate) artist_id_2: Option<String>,
+    pub(crate) artist_sort_name_2: Option<String>,
+    pub(crate) artist_sort_2: Option<String>,
+    pub(crate) artist_3: Option<String>,
+    pub(crate) artist_id_3: Option<String>,
+    pub(crate) artist_sort_name_3: Option<String>,
+    pub(crate) artist_sort_3: Option<String>,
+    pub(crate) artist_4: Option<String>,
+    pub(crate) artist_id_4: Option<String>,
+    pub(crate) artist_sort_name_4: Option<String>,
+    pub(crate) artist_sort_4: Option<String>,
+    pub(crate) artist_5: Option<String>,
+    pub(crate) artist_id_5: Option<String>,
+    pub(crate) artist_sort_name_5: Option<String>,
+    pub(crate) artist_sort_5: Option<String>,
+    pub(crate) artist_6: Option<String>,
+    pub(crate) artist_id_6: Option<String>,
+    pub(crate) artist_sort_name_6: Option<String>,
+    pub(crate) artist_sort_6: Option<String>,
+    pub(crate) artist_7: Option<String>,
+    pub(crate) artist_id_7: Option<String>,
+    pub(crate) artist_sort_name_7: Option<String>,
+    pub(crate) artist_sort_7: Option<String>,
+    pub(crate) artist_8: Option<String>,
+    pub(crate) artist_id_8: Option<String>,
+    pub(crate) artist_sort_name_8: Option<String>,
+    pub(crate) artist_sort_8: Option<String>,
 }
 
 /// One row per searchable entity (artist, album, track), indexed by
@@ -291,15 +330,15 @@ pub(crate) async fn attach(connection: Arc<Connection>) -> Result<toasty::Db, Ca
 
 // Recreate these device-local tables if they are missing when a catalog is opened.
 const DOWNLOADING_SQL: &str =
-    "CREATE TABLE IF NOT EXISTS downloading (blob_id TEXT PRIMARY KEY NOT NULL)";
+    "CREATE TABLE IF NOT EXISTS downloading (blob_id TEXT PRIMARY KEY NOT NULL) STRICT";
 const PENDING_DOWNLOADS_SQL: &str =
-    "CREATE TABLE IF NOT EXISTS pending_downloads (blob_id TEXT PRIMARY KEY NOT NULL)";
+    "CREATE TABLE IF NOT EXISTS pending_downloads (blob_id TEXT PRIMARY KEY NOT NULL) STRICT";
 const SEARCH_HISTORY_SQL: &str = "CREATE TABLE IF NOT EXISTS search_history (\
     kind TEXT NOT NULL CHECK (kind IN ('track', 'album', 'artist')), \
     entity_id TEXT NOT NULL, \
     used_at_ms INTEGER NOT NULL, \
     PRIMARY KEY (kind, entity_id)\
-)";
+) STRICT";
 
 const NATIVE_SQL: &str = r#"
 -- A track carries a tag while one addition remains.
@@ -311,17 +350,16 @@ CREATE UNIQUE INDEX idx_devices_local ON devices(local) WHERE local = 1;
 // Browsing indexes built after a bulk fill. The blob index, a model index,
 // stays in place.
 const TRACK_INDEXES_SQL: &str = r#"
-CREATE INDEX idx_tracks_artist ON tracks(artist_id);
 CREATE INDEX idx_tracks_album_artist ON tracks(album_artist_id);
 CREATE INDEX idx_tracks_cover ON tracks(cover_blob_id);
 CREATE INDEX idx_tracks_on_device ON tracks(on_device);
-CREATE INDEX idx_tracks_artist_sort ON tracks(artist_sort, id);
+CREATE INDEX idx_tracks_credit_sort ON tracks(credit_sort, id);
 CREATE INDEX idx_tracks_title ON tracks(title COLLATE NOCASE, id);
 CREATE INDEX idx_tracks_album ON tracks(album_id, disc_number, track_number, title COLLATE NOCASE, id);
 CREATE INDEX idx_tracks_album_cover ON tracks(album_id, disc_number, track_number, id)
     WHERE cover_blob_id IS NOT NULL;
 CREATE INDEX idx_tracks_default_sort ON tracks(
-    artist_sort, album_year, album COLLATE NOCASE, album_id, disc_number, track_number, id
+    credit_sort, album_year, album COLLATE NOCASE, album_id, disc_number, track_number, id
 );
 CREATE INDEX idx_tracks_listens ON tracks(listens, id);
 CREATE INDEX idx_tracks_unmeasured ON tracks(id)
@@ -329,18 +367,19 @@ CREATE INDEX idx_tracks_unmeasured ON tracks(id)
 
 "#;
 
-// Year: the earliest of its tracks. Its cover is that of its first track
-// (disc, then number) that has one: looked up for the albums a read returns
-// (`Catalog::album_covers`), not here.
+// The album credit is the album artist, else artist 1. Year: the earliest of
+// its tracks. Its cover is that of its first track (disc, then number) that
+// has one: looked up for the albums a read returns (`Catalog::album_covers`),
+// not here.
 const ALBUMS_SQL: &str = r#"
 CREATE MATERIALIZED VIEW albums AS
 SELECT album_id AS id,
        COALESCE(MIN(CASE WHEN trim(album, ' ' || char(9) || char(10) || char(13)) = '' THEN NULL ELSE album END), 'Unknown album') AS title,
-       COALESCE(album_artist_id, artist_id) AS artist_id,
-       MIN(CASE WHEN COALESCE(album_artist_id, artist_id) = 'unknown-artist' THEN 'Unknown artist' ELSE COALESCE(album_artist, artist) END) AS artist,
+       COALESCE(album_artist_id, artist_id_1) AS artist_id,
+       MIN(CASE WHEN COALESCE(album_artist_id, artist_id_1) = 'unknown-artist' THEN 'Unknown artist' ELSE COALESCE(album_artist, artist_1) END) AS artist,
        COALESCE(MIN(CASE WHEN album_artist IS NOT NULL THEN album_artist_sort_override
-                         WHEN artist_sort_name IS NOT NULL THEN artist_sort END),
-                MIN(COALESCE(album_artist_sort, artist_sort))) AS artist_sort,
+                         WHEN artist_sort_name_1 IS NOT NULL THEN artist_sort_1 END),
+                MIN(credit_sort)) AS artist_sort,
        MIN(year) AS year,
        MIN(created_at_ms) AS created_at_ms,
        COUNT(*) AS tracks,
@@ -349,29 +388,88 @@ SELECT album_id AS id,
        SUM(size) AS bytes,
        SUM(CASE WHEN on_device = 1 THEN size ELSE 0 END) AS local_bytes
 FROM tracks
-GROUP BY album_id, COALESCE(album_artist_id, artist_id);
+GROUP BY album_id, COALESCE(album_artist_id, artist_id_1);
 "#;
 
-// Everyone named as a track's artist or album artist.
-const ARTISTS_SQL: &str = r#"
-CREATE MATERIALIZED VIEW artists AS
+/// One `SELECT` per slot of the artist list, each over the rows where that
+/// slot is filled (slot 1 always is: the unknown artist of an empty list).
+fn per_slot(select: impl Fn(usize) -> String, join: &str) -> String {
+    (1..=MAX_TRACK_ARTISTS)
+        .map(|n| {
+            let id = grouping::slot("artist_id", n);
+            format!("{} FROM tracks WHERE {id} IS NOT NULL", select(n))
+        })
+        .collect::<Vec<_>>()
+        .join(join)
+}
+
+// Everyone named in a track's artist list or as album artist: a UNION of the
+// eight slots and the album artist. An explicit sort name wins over an
+// automatic key.
+fn artists_sql() -> String {
+    let slots = per_slot(
+        |n| {
+            let id = grouping::slot("artist_id", n);
+            let name = grouping::slot("artist", n);
+            let sort = grouping::slot("artist_sort", n);
+            let explicit = grouping::slot("artist_sort_name", n);
+            format!(
+                "SELECT {id} AS id, CASE WHEN {id} = 'unknown-artist' THEN 'Unknown artist' ELSE {name} END AS name, \
+                 {sort} AS sort_name, CASE WHEN {explicit} IS NOT NULL THEN {sort} END AS explicit_sort"
+            )
+        },
+        "\nUNION\n",
+    );
+    format!(
+        "CREATE MATERIALIZED VIEW artists AS
 SELECT id, name, COALESCE(MIN(explicit_sort), MIN(sort_name)) AS sort_name FROM (
-SELECT artist_id AS id, CASE WHEN artist_id = 'unknown-artist' THEN 'Unknown artist' ELSE artist END AS name, artist_sort AS sort_name, CASE WHEN artist_sort_name IS NOT NULL THEN artist_sort END AS explicit_sort FROM tracks
+{slots}
 UNION
-SELECT album_artist_id, CASE WHEN album_artist_id = 'unknown-artist' THEN 'Unknown artist' ELSE album_artist END, album_artist_sort, album_artist_sort_override FROM tracks
+SELECT album_artist_id, album_artist, album_artist_sort, album_artist_sort_override FROM tracks
 WHERE album_artist_id IS NOT NULL
-) GROUP BY id, name;
-"#;
+) GROUP BY id, name;"
+    )
+}
 
-const ARTIST_FILES_SQL: &str = r#"
-CREATE MATERIALIZED VIEW artist_files AS
-SELECT artist_id AS id, COUNT(*) AS tracks,
+// Per artist, the tracks that name it in any slot: a track with two artists
+// counts for both. One row per (artist, track): a list holds no name twice.
+fn artist_files_sql() -> String {
+    let slots = per_slot(
+        |n| {
+            let id = grouping::slot("artist_id", n);
+            format!("SELECT {id} AS id, on_device, size")
+        },
+        "\nUNION ALL\n",
+    );
+    format!(
+        "CREATE MATERIALIZED VIEW artist_files AS
+SELECT id, COUNT(*) AS tracks,
        SUM(on_device) AS local_tracks,
        SUM(size) AS bytes,
        SUM(CASE WHEN on_device = 1 THEN size ELSE 0 END) AS local_bytes
-FROM tracks
-GROUP BY artist_id;
-"#;
+FROM (
+{slots}
+) GROUP BY id;"
+    )
+}
+
+/// One index per `artist_id_n`: what the artist filters search.
+fn artist_indexes_sql() -> String {
+    (1..=MAX_TRACK_ARTISTS)
+        .map(|n| {
+            format!(
+                "CREATE INDEX {} ON tracks({});",
+                artist_index_name(n),
+                grouping::slot("artist_id", n)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn artist_index_name(n: usize) -> String {
+    format!("idx_tracks_artist_id_{n}")
+}
 
 const SEARCH_INDEX_NAME: &str = "search_entries_fts";
 
@@ -405,7 +503,6 @@ pub const PROJECTION_TABLES: &[&str] = &[
 fn table_check(table: &str) -> Option<&'static str> {
     match table {
         "library_info" | "discovery_secret" => Some("id = 1"),
-        "tracks" => Some("on_device IN (0, 1)"),
         "play_intents" => Some("kind IN ('album', 'artist', 'tag')"),
         "search_entries" => Some("kind IN ('track', 'album', 'artist')"),
         // `tape_core::ops::MAX_TAG_NAME_CHARS`; SQLite's `length` counts
@@ -454,16 +551,19 @@ pub(crate) async fn begin_bulk(connection: &Connection) -> Result<(), CatalogErr
     connection
         .execute(&format!("DROP INDEX {SEARCH_INDEX_NAME}"), ())
         .await?;
+    let artist_indexes: String = (1..=MAX_TRACK_ARTISTS)
+        .map(|n| format!("DROP INDEX {};", artist_index_name(n)))
+        .collect();
+    connection.execute_batch(&artist_indexes).await?;
     connection
         .execute_batch(
             "DROP VIEW albums;
          DROP VIEW artists;
          DROP VIEW artist_files;
-         DROP INDEX idx_tracks_artist;
          DROP INDEX idx_tracks_album_artist;
          DROP INDEX idx_tracks_cover;
          DROP INDEX idx_tracks_on_device;
-         DROP INDEX idx_tracks_artist_sort;
+         DROP INDEX idx_tracks_credit_sort;
          DROP INDEX idx_tracks_title;
          DROP INDEX idx_tracks_album;
          DROP INDEX idx_tracks_album_cover;
@@ -486,13 +586,14 @@ pub(crate) async fn is_bulk(connection: &Connection) -> Result<bool, CatalogErro
 
 pub(crate) async fn create_track_indexes(connection: &Connection) -> Result<(), CatalogError> {
     connection.execute_batch(TRACK_INDEXES_SQL).await?;
+    connection.execute_batch(&artist_indexes_sql()).await?;
     Ok(())
 }
 
 pub(crate) async fn create_views(connection: &Connection) -> Result<(), CatalogError> {
     connection.execute_batch(ALBUMS_SQL).await?;
-    connection.execute_batch(ARTISTS_SQL).await?;
-    connection.execute_batch(ARTIST_FILES_SQL).await?;
+    connection.execute_batch(&artists_sql()).await?;
+    connection.execute_batch(&artist_files_sql()).await?;
     Ok(())
 }
 

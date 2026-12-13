@@ -36,20 +36,43 @@ impl TapeRoot {
             return div().into_any_element();
         };
 
-        // The artist and the album lead to their pages.
-        let artist = self
-            .current_track_artist()
-            .map(|name| (name, player.artist_id.clone().map(Page::Artist)));
+        // Each artist and the album lead to their pages; the artists are
+        // joined as `TrackArtists::display` does: ", ", the last two with " & ".
+        let artists = &player.artists;
         let album = self
             .current_track_album()
             .map(|title| (title, player.album_id.clone().map(Page::Album)));
-        let separator = artist.is_some() && album.is_some();
+        let separator = !artists.is_empty() && album.is_some();
         let artist_album = h_flex()
             .flex_1()
             .min_w_0()
             .text_size(rems(13. / 16.))
             .text_color(t.text_muted)
-            .children(artist.map(|(name, page)| player_link("player-artist", name, page, cx)))
+            .children(artists.iter().enumerate().flat_map(|(index, artist)| {
+                let join = match index {
+                    0 => None,
+                    _ if index + 1 == artists.len() => Some(" & "),
+                    _ => Some(", "),
+                };
+                [
+                    join.map(|join| {
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(join)
+                            .into_any_element()
+                    }),
+                    Some(player_link(
+                        ("player-artist", index),
+                        artist.name.clone().into(),
+                        Some(Page::Artist(artist.id.clone())),
+                        cx,
+                    )),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+            }))
             .when(separator, |this| {
                 this.child(div().flex_none().whitespace_nowrap().child("\u{a0}—\u{a0}"))
             })
@@ -328,7 +351,7 @@ impl TapeRoot {
 
 /// The artist or the album of the playing track: a click opens its page.
 fn player_link(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     text: SharedString,
     page: Option<Page>,
     cx: &mut Context<TapeRoot>,

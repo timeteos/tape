@@ -12,6 +12,7 @@
 //! crate root are what views and the UI use as opaque keys; `From` /
 //! `TryFrom` convert between the two (a track is `"<device hex>-<sequence>"`).
 
+mod artists;
 mod author;
 mod causal;
 mod clock;
@@ -21,6 +22,9 @@ pub mod position;
 pub use position::{MAX_POSITION_BYTES, Position, PositionError};
 pub mod wire;
 
+pub use artists::{
+    InvalidTrackArtists, MAX_TRACK_ARTISTS, TrackArtist, TrackArtists, UNKNOWN_ARTIST,
+};
 pub use author::{Author, MAX_CLOCK_LEAD_MS, WriteError, is_from_the_future};
 pub use causal::{Bases, Ordered, Readiness, causal_order, readiness};
 pub use clock::{Clock, Timestamp, Version};

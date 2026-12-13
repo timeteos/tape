@@ -1,15 +1,19 @@
 //! The editor's logic, without GPUI: what each field holds now, what its
 //! text means (Keep, Set or Clear) and the edits a save writes.
 
-use tape_app::{TrackDetails, TrackEdit, TrackField, TrackValue};
-use tape_core::ops::MAX_TEXT_BYTES;
+use std::collections::HashSet;
 
-/// The text fields, in the form's Tab order.
-pub(crate) const TEXT_FIELDS: [TrackField; 9] = [
+use tape_app::{TrackDetails, TrackEdit, TrackField, TrackValue};
+use tape_core::ops::{
+    InvalidTrackArtists, MAX_TEXT_BYTES, MAX_TRACK_ARTISTS, TrackArtist, TrackArtists,
+};
+
+/// The text fields, in the form's Tab order. The artists are text only when
+/// renaming an artist; otherwise they have rows.
+pub(crate) const TEXT_FIELDS: [TrackField; 8] = [
     TrackField::Title,
-    TrackField::Artist,
+    TrackField::Artists,
     TrackField::AlbumArtist,
-    TrackField::ArtistSortName,
     TrackField::AlbumArtistSortName,
     TrackField::Album,
     TrackField::TrackNumber,
@@ -20,10 +24,9 @@ pub(crate) const TEXT_FIELDS: [TrackField; 9] = [
 pub(crate) fn label(field: TrackField) -> &'static str {
     match field {
         TrackField::Title => "Title",
-        TrackField::Artist => "Artist",
+        TrackField::Artists => "Artists",
         TrackField::Album => "Album",
         TrackField::AlbumArtist => "Album artist",
-        TrackField::ArtistSortName => "Artist sort name",
         TrackField::AlbumArtistSortName => "Album artist sort name",
         TrackField::TrackNumber => "Track",
         TrackField::DiscNumber => "Disc",
@@ -33,13 +36,13 @@ pub(crate) fn label(field: TrackField) -> &'static str {
     }
 }
 
-/// The empty value of an optional field; `None` for required fields (title, artist).
+/// The empty value of an optional field; `None` for the required title.
 pub(crate) fn empty_value(field: TrackField) -> Option<TrackValue> {
     match field {
-        TrackField::Title | TrackField::Artist => None,
+        TrackField::Title => None,
+        TrackField::Artists => Some(TrackValue::Artists(TrackArtists::default())),
         TrackField::Album => Some(TrackValue::Album(None)),
         TrackField::AlbumArtist => Some(TrackValue::AlbumArtist(None)),
-        TrackField::ArtistSortName => Some(TrackValue::ArtistSortName(None)),
         TrackField::AlbumArtistSortName => Some(TrackValue::AlbumArtistSortName(None)),
         TrackField::TrackNumber => Some(TrackValue::TrackNumber(None)),
         TrackField::DiscNumber => Some(TrackValue::DiscNumber(None)),
@@ -52,10 +55,19 @@ pub(crate) fn empty_value(field: TrackField) -> Option<TrackValue> {
 /// A value as the form shows it; empty fields and covers show nothing.
 pub(crate) fn display(value: &TrackValue) -> Option<String> {
     match value {
-        TrackValue::Title(text) | TrackValue::Artist(text) => Some(text.clone()),
+        TrackValue::Title(text) => Some(text.clone()),
+        TrackValue::Artists(artists) => (!artists.is_empty()).then(|| {
+            artists
+                .iter()
+                .map(|artist| match &artist.sort_name {
+                    Some(sort_name) => format!("{} | {sort_name}", artist.name),
+                    None => artist.name.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        }),
         TrackValue::Album(text)
         | TrackValue::AlbumArtist(text)
-        | TrackValue::ArtistSortName(text)
         | TrackValue::AlbumArtistSortName(text) => text.clone(),
         TrackValue::TrackNumber(number)
         | TrackValue::DiscNumber(number)
@@ -206,25 +218,133 @@ pub(crate) fn parse(field: TrackField, text: &str) -> Result<TrackValue, &'stati
     }
     if text.is_empty() {
         return match field {
-            TrackField::Title | TrackField::Artist => Err("Required"),
+            TrackField::Title => Err("Required"),
             TrackField::Cover | TrackField::Loudness => Err("Not a text field"),
             _ => Ok(empty_value(field).expect("optional field has empty value")),
         };
     }
     match field {
         TrackField::Title => Ok(TrackValue::Title(text.to_owned())),
-        TrackField::Artist => Ok(TrackValue::Artist(text.to_owned())),
         TrackField::Album => Ok(TrackValue::Album(Some(text.to_owned()))),
         TrackField::AlbumArtist => Ok(TrackValue::AlbumArtist(Some(text.to_owned()))),
-        TrackField::ArtistSortName => Ok(TrackValue::ArtistSortName(Some(text.to_owned()))),
         TrackField::AlbumArtistSortName => {
             Ok(TrackValue::AlbumArtistSortName(Some(text.to_owned())))
         }
         TrackField::TrackNumber => number().map(|n| TrackValue::TrackNumber(Some(n))),
         TrackField::DiscNumber => number().map(|n| TrackValue::DiscNumber(Some(n))),
         TrackField::Year => number().map(|n| TrackValue::Year(Some(n))),
-        TrackField::Cover | TrackField::Loudness => Err("Not a text field"),
+        // The artists have their own rows.
+        TrackField::Artists | TrackField::Cover | TrackField::Loudness => Err("Not a text field"),
     }
+}
+
+/// What the text typed in the form of an artist means when renaming the
+/// artist `name`: a plain name, not a list of artists.
+pub(crate) fn rename_change(name: &str, text: &str) -> Result<Change, &'static str> {
+    let text = text.trim();
+    if text.is_empty() {
+        Err("Required")
+    } else if text.len() > MAX_TEXT_BYTES {
+        Err("Too long")
+    } else if text == name {
+        Ok(Change::Keep)
+    } else {
+        Ok(Change::Set(TrackValue::Artists(TrackArtists::one(text))))
+    }
+}
+
+/// What the artists field is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArtistsMode {
+    /// Tracks with different lists, left as they are.
+    Keep,
+    /// The rows are the whole list of every track.
+    Set,
+    /// The first row is an artist added to the list of each track.
+    Add,
+}
+
+/// The tracks' lists, counted without repeats.
+pub(crate) fn different_lists<'a>(lists: impl IntoIterator<Item = &'a TrackArtists>) -> usize {
+    lists.into_iter().collect::<HashSet<_>>().len()
+}
+
+/// The list the rows (name, sort name) make: rows without a name are left
+/// out, texts are trimmed, an empty sort name is none (ADR 0017).
+pub(crate) fn artists_from_rows(rows: &[(&str, &str)]) -> Result<TrackArtists, &'static str> {
+    let artists = rows
+        .iter()
+        .filter(|(name, _)| !name.trim().is_empty())
+        .map(|(name, sort_name)| TrackArtist {
+            name: name.trim().to_owned(),
+            sort_name: Some(sort_name.trim().to_owned()).filter(|sort| !sort.is_empty()),
+        })
+        .collect();
+    TrackArtists::new(artists).map_err(artists_error)
+}
+
+fn artists_error(error: InvalidTrackArtists) -> &'static str {
+    match error {
+        InvalidTrackArtists::TooMany(_) => "At most 8 artists",
+        InvalidTrackArtists::DuplicateName(_) => "An artist is listed twice",
+        InvalidTrackArtists::TooLarge(_) => "Too long",
+        InvalidTrackArtists::BlankName | InvalidTrackArtists::BlankSortName => "A name is empty",
+    }
+}
+
+/// The list each track has once saved, in the order of `before`, its
+/// current lists.
+pub(crate) fn artists_after(
+    mode: ArtistsMode,
+    rows: &[(&str, &str)],
+    before: &[&TrackArtists],
+) -> Result<Vec<TrackArtists>, String> {
+    let keep = || before.iter().map(|list| (*list).clone()).collect();
+    match mode {
+        ArtistsMode::Keep => Ok(keep()),
+        ArtistsMode::Set => Ok(vec![artists_from_rows(rows)?; before.len()]),
+        ArtistsMode::Add => {
+            let added = artists_from_rows(&rows[..rows.len().min(1)])?;
+            let Some(artist) = added.first() else {
+                return Ok(keep());
+            };
+            let mut full = 0;
+            let mut after = Vec::with_capacity(before.len());
+            for list in before {
+                if list.contains(&artist.name) {
+                    after.push((*list).clone());
+                } else if list.len() >= MAX_TRACK_ARTISTS {
+                    full += 1;
+                    after.push((*list).clone());
+                } else {
+                    let mut all = list.as_slice().to_vec();
+                    all.push(artist.clone());
+                    after.push(TrackArtists::new(all).map_err(artists_error)?);
+                }
+            }
+            match full {
+                0 => Ok(after),
+                1 => Err("1 track already has 8 artists".to_owned()),
+                n => Err(format!("{n} tracks already have 8 artists")),
+            }
+        }
+    }
+}
+
+/// The edits that give each track its list in `after` (see
+/// [`artists_after`]), those whose list differs.
+pub(crate) fn artists_edits(details: &[TrackDetails], after: Vec<TrackArtists>) -> Vec<TrackEdit> {
+    details
+        .iter()
+        .zip(after)
+        .filter(|(details, after)| details.track.artists != *after)
+        .map(|(details, after)| TrackEdit {
+            track: details.track.id.clone(),
+            field: TrackField::Artists,
+            before: TrackValue::Artists(details.track.artists.clone()),
+            after: TrackValue::Artists(after),
+        })
+        .collect()
 }
 
 /// What the text typed in a field means.
@@ -252,6 +372,11 @@ pub(crate) fn change(
         } else {
             Err("Required")
         };
+    }
+    // An untouched field keeps its loaded value: it is never parsed again, as
+    // an artist named "A|B" would be rewritten.
+    if !mixed && current.first().and_then(|(value, _)| value.as_deref()) == Some(text.trim()) {
+        return Ok(Change::Keep);
     }
     let value = parse(field, text)?;
     let shown = display(&value);

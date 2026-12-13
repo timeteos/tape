@@ -50,13 +50,17 @@ pub(super) fn check(albums: &BTreeMap<&str, Vec<&Track>>, findings: &mut Vec<Fin
                         .iter()
                         .map(|t| edit(t, field, t.field(field)))
                         .collect(),
+                    artist_texts: Vec::new(),
                 }),
             });
             findings.push(Finding {
                 key: format!("missing:{id}:{name}"),
                 kind,
                 tracks: missing.iter().map(|t| t.id.clone()).collect(),
-                subject: first.album.clone().unwrap_or_else(|| first.artist.clone()),
+                subject: first
+                    .album
+                    .clone()
+                    .unwrap_or_else(|| first.artists.display()),
                 reason: format!("{} track(s) without {}", missing.len(), name.to_lowercase()),
                 fix,
                 exact: false,

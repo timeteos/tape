@@ -133,13 +133,6 @@ impl TapeRoot {
             .map(|player| SharedString::from(player.title.clone()))
     }
 
-    pub(crate) fn current_track_artist(&self) -> Option<SharedString> {
-        self.player_view
-            .as_ref()
-            .filter(|player| !player.artist.is_empty())
-            .map(|player| SharedString::from(player.artist.clone()))
-    }
-
     pub(crate) fn current_track_album(&self) -> Option<SharedString> {
         self.player_view
             .as_ref()

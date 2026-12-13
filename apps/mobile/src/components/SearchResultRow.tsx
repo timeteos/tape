@@ -25,7 +25,7 @@ export function resultPick(item: SearchResultDto): PickItem {
         subtitle: [item.artist, item.album].filter(Boolean).join(" · "),
         artwork: item.artwork,
         albumId: item.albumId,
-        artistId: item.artistId,
+        artistIds: item.artists.map((artist) => artist.id),
       };
   }
 }

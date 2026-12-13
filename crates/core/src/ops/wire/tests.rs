@@ -24,6 +24,34 @@ fn tracks(count: usize) -> Vec<TrackId> {
         .collect()
 }
 
+/// `count` distinct artists, the first with a sort name.
+fn artist_list(count: usize) -> TrackArtists {
+    TrackArtists::new(
+        (0..count)
+            .map(|i| TrackArtist {
+                name: format!("Artist {i}"),
+                sort_name: (i == 0).then(|| "Artist, Zero".to_owned()),
+            })
+            .collect(),
+    )
+    .unwrap()
+}
+
+/// The largest valid list: eight artists, names and sort names filling
+/// `2 * MAX_TEXT_BYTES` together.
+fn max_artists() -> TrackArtists {
+    let each = MAX_TEXT_BYTES / 8;
+    TrackArtists::new(
+        (0..8)
+            .map(|i| TrackArtist {
+                name: format!("{i}{}", "a".repeat(each - 1)),
+                sort_name: Some("s".repeat(each)),
+            })
+            .collect(),
+    )
+    .unwrap()
+}
+
 fn every_kind() -> Vec<OperationKind> {
     let cover = Cover {
         blob: BlobId([9; 32]),
@@ -79,10 +107,16 @@ fn every_kind() -> Vec<OperationKind> {
             size: 12_345_678,
             duration_seconds: 215,
             title: "Song".into(),
-            artist: "Band".into(),
+            artists: TrackArtists::new(vec![
+                TrackArtist {
+                    name: "Band".into(),
+                    sort_name: Some("Bowie, David".into()),
+                },
+                TrackArtist::new("Guest"),
+            ])
+            .unwrap(),
             album: Some("Album".into()),
             album_artist: None,
-            artist_sort_name: Some("Bowie, David".into()),
             album_artist_sort_name: Some("Bowie, David".into()),
             track_number: Some(3),
             disc_number: None,
@@ -106,10 +140,9 @@ fn every_kind() -> Vec<OperationKind> {
             size: 12_345_678,
             duration_seconds: 215,
             title: "Song".into(),
-            artist: "Band".into(),
+            artists: TrackArtists::default(),
             album: None,
             album_artist: None,
-            artist_sort_name: None,
             album_artist_sort_name: None,
             track_number: None,
             disc_number: None,
@@ -125,7 +158,15 @@ fn every_kind() -> Vec<OperationKind> {
         },
         OperationKind::SetTrackField {
             track: TRACK,
-            value: TrackValue::Artist("Better artist".into()),
+            value: TrackValue::Artists(TrackArtists::one("Better artist")),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Artists(TrackArtists::default()),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Artists(artist_list(8)),
         },
         OperationKind::SetTrackField {
             track: TRACK,
@@ -177,14 +218,6 @@ fn every_kind() -> Vec<OperationKind> {
         OperationKind::SetTrackField {
             track: TRACK,
             value: TrackValue::Cover(None),
-        },
-        OperationKind::SetTrackField {
-            track: TRACK,
-            value: TrackValue::ArtistSortName(Some("Bowie, David".into())),
-        },
-        OperationKind::SetTrackField {
-            track: TRACK,
-            value: TrackValue::ArtistSortName(None),
         },
         OperationKind::SetTrackField {
             track: TRACK,
@@ -797,10 +830,9 @@ fn worst_case(code: u8) -> OperationKind {
             size: u64::MAX,
             duration_seconds: u32::MAX,
             title: text(MAX_TEXT_BYTES),
-            artist: text(MAX_TEXT_BYTES),
+            artists: max_artists(),
             album: Some(text(MAX_TEXT_BYTES)),
             album_artist: Some(text(MAX_TEXT_BYTES)),
-            artist_sort_name: Some(text(MAX_TEXT_BYTES)),
             album_artist_sort_name: Some(text(MAX_TEXT_BYTES)),
             track_number: Some(u32::MAX),
             disc_number: Some(u32::MAX),
@@ -819,8 +851,8 @@ fn worst_case(code: u8) -> OperationKind {
         }),
         2 => OperationKind::SetTrackField {
             track: TRACK,
-            // Optional text has the 1-byte presence tag, 1 byte larger than Title.
-            value: TrackValue::Album(Some(text(MAX_TEXT_BYTES))),
+            // The artist list is the largest value of a track field.
+            value: TrackValue::Artists(max_artists()),
         },
         3 => OperationKind::DeleteTrack {
             tracks: tracks(MAX_TRACKS_PER_OPERATION),
@@ -941,21 +973,21 @@ fn every_kind_reaches_its_max_payload_bytes() {
 }
 
 #[test]
-fn loudness_is_track_field_10_with_an_optional_i16() {
+fn loudness_is_track_field_9_with_an_optional_i16() {
     let set = encode(&op(OperationKind::SetTrackField {
         track: TRACK,
         value: TrackValue::Loudness(Some(Loudness::from_hundredths(-1234))),
     }))
     .unwrap();
     // The field byte, presence byte 1, then -1234 little-endian.
-    assert_eq!(set[HEADER_SIZE + 12..], [10, 1, 0x2e, 0xfb]);
+    assert_eq!(set[HEADER_SIZE + 12..], [9, 1, 0x2e, 0xfb]);
     let clear = encode(&op(OperationKind::SetTrackField {
         track: TRACK,
         value: TrackValue::Loudness(None),
     }))
     .unwrap();
     // The field byte, presence byte 0.
-    assert_eq!(clear[HEADER_SIZE + 12..], [10, 0]);
+    assert_eq!(clear[HEADER_SIZE + 12..], [9, 0]);
 }
 
 #[test]
@@ -1211,10 +1243,9 @@ fn record_play_validation_and_max_op_size_invariants() {
         size: u64::MAX,
         duration_seconds: u32::MAX,
         title: max_text.clone(),
-        artist: max_text.clone(),
+        artists: max_artists(),
         album: Some(max_text.clone()),
         album_artist: Some(max_text.clone()),
-        artist_sort_name: Some(max_text.clone()),
         album_artist_sort_name: Some(max_text.clone()),
         track_number: Some(u32::MAX),
         disc_number: Some(u32::MAX),
@@ -1290,7 +1321,6 @@ fn blank_optional_text_is_rejected_in_registration_and_edits() {
         for value in [
             TrackValue::Album(Some(blank.into())),
             TrackValue::AlbumArtist(Some(blank.into())),
-            TrackValue::ArtistSortName(Some(blank.into())),
             TrackValue::AlbumArtistSortName(Some(blank.into())),
         ] {
             assert_eq!(
@@ -1310,7 +1340,7 @@ fn blank_optional_text_is_rejected_in_registration_and_edits() {
             .validate(),
             Err(InvalidOperation::EmptyRequiredText)
         );
-        for slot in 0..4 {
+        for slot in 0..3 {
             let mut kind = every_kind()
                 .into_iter()
                 .find(|kind| matches!(kind, OperationKind::RegisterTrack(_)))
@@ -1319,7 +1349,6 @@ fn blank_optional_text_is_rejected_in_registration_and_edits() {
                 match slot {
                     0 => track.album = Some(blank.into()),
                     1 => track.album_artist = Some(blank.into()),
-                    2 => track.artist_sort_name = Some(blank.into()),
                     _ => track.album_artist_sort_name = Some(blank.into()),
                 }
             }
@@ -1412,4 +1441,70 @@ fn decoding_rejects_malformed_timed_lyrics() {
     ] {
         assert_eq!(decode_timed_lyrics(bytes), Err(error));
     }
+}
+
+#[test]
+fn artist_lists_round_trip_and_bad_lists_are_rejected() {
+    for count in [0, 1, 8] {
+        let operation = op(OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Artists(artist_list(count)),
+        });
+        assert!(operation.validate().is_ok());
+        assert_eq!(decode(&encode(&operation).unwrap()).unwrap(), operation);
+    }
+
+    // The list sits after the header (21), track id (12) and field tag (1).
+    let payload = |entries: &[(&str, Option<&str>)]| {
+        let mut encoder = Encoder::default();
+        encoder.op_id(OpId::new(LAPTOP, 42));
+        encoder.u64(1_730_000_000_000);
+        encoder.u8(kind::SET_TRACK_FIELD);
+        encoder.op_id(TRACK.0);
+        encoder.u8(field_tag(TrackField::Artists));
+        encoder.u8(entries.len() as u8);
+        for (name, sort) in entries {
+            encoder.text(name).unwrap();
+            encoder.option_text(*sort).unwrap();
+        }
+        encoder.finish()
+    };
+    assert!(decode(&payload(&[("A", Some("a")), ("B", None)])).is_ok());
+    let nine: Vec<(&str, Option<&str>)> = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+        .into_iter()
+        .map(|name| (name, None))
+        .collect();
+    assert_eq!(
+        decode(&payload(&nine)),
+        Err(DecodeError::InvalidArtists(InvalidTrackArtists::TooMany(9)))
+    );
+    assert!(matches!(
+        decode(&payload(&[("A", None), ("A", None)])),
+        Err(DecodeError::InvalidArtists(
+            InvalidTrackArtists::DuplicateName(_)
+        ))
+    ));
+    assert_eq!(
+        decode(&payload(&[(" ", None)])),
+        Err(DecodeError::InvalidArtists(InvalidTrackArtists::BlankName))
+    );
+    assert_eq!(
+        decode(&payload(&[("A", Some(""))])),
+        Err(DecodeError::InvalidArtists(
+            InvalidTrackArtists::BlankSortName
+        ))
+    );
+
+    // One text over its limit is the operation's, not the list's, error.
+    let long = TrackArtists::one("a".repeat(MAX_TEXT_BYTES + 1));
+    assert_eq!(
+        op(OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::Artists(long),
+        })
+        .validate(),
+        Err(crate::ops::InvalidOperation::TextTooLong(
+            MAX_TEXT_BYTES + 1
+        ))
+    );
 }

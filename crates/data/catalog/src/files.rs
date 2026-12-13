@@ -20,12 +20,84 @@ use crate::types::{
 };
 use crate::util::{invalid_id, option_blob};
 
-const DL_FROM: &str = "FROM downloading CROSS JOIN tracks ON tracks.blob_id = downloading.blob_id";
-const PENDING_FROM: &str =
-    "FROM pending_downloads CROSS JOIN tracks ON tracks.blob_id = pending_downloads.blob_id
-     WHERE NOT EXISTS (SELECT 1 FROM downloading WHERE downloading.blob_id = pending_downloads.blob_id)";
+/// The tracks being downloaded, joined to `tracks` (a table, or a derived
+/// table aliased `tracks`).
+fn dl_from(tracks: &str) -> String {
+    format!("FROM downloading CROSS JOIN {tracks} ON tracks.blob_id = downloading.blob_id")
+}
+
+/// The same, for the downloads queued and not started.
+fn pending_from(tracks: &str) -> String {
+    format!(
+        "FROM pending_downloads CROSS JOIN {tracks} ON tracks.blob_id = pending_downloads.blob_id
+         WHERE NOT EXISTS (SELECT 1 FROM downloading WHERE downloading.blob_id = pending_downloads.blob_id)"
+    )
+}
+
+/// `?1, …, ?n`: numbered, as the same values are read in each subquery.
+fn numbered_placeholders(n: usize) -> String {
+    (1..=n)
+        .map(|n| format!("?{n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The query of [`Catalog::materialized_files_by`]: the downloads are only
+/// counted while there are some.
+fn files_sql(
+    view: &str,
+    track_key: &str,
+    placeholders: &str,
+    tracks: &str,
+    active_transfers: bool,
+) -> String {
+    if active_transfers {
+        format!(
+            "SELECT files.id, files.tracks, files.local_tracks, d.n, p.n, files.bytes, files.local_bytes
+             FROM {view} AS files
+             LEFT JOIN (
+                SELECT tracks.{track_key} AS id, COUNT(*) AS n {}
+                GROUP BY tracks.{track_key}
+             ) AS d ON d.id = files.id
+             LEFT JOIN (
+                SELECT tracks.{track_key} AS id, COUNT(*) AS n {}
+                GROUP BY tracks.{track_key}
+             ) AS p ON p.id = files.id
+             WHERE files.id IN ({placeholders})",
+            dl_from(tracks),
+            pending_from(tracks),
+        )
+    } else {
+        format!(
+            "SELECT id, tracks, local_tracks, 0, 0, bytes, local_bytes
+             FROM {view}
+             WHERE id IN ({placeholders})"
+        )
+    }
+}
 
 impl Catalog {
+    /// The query plan of [`Catalog::artist_files`] for one artist while
+    /// downloads are active (the performance test checks it reads no table).
+    #[doc(hidden)]
+    pub async fn artist_files_plan_for_tests(
+        &self,
+        artist: &ArtistId,
+    ) -> Result<Vec<String>, CatalogError> {
+        let tracks = crate::grouping::artist_tracks("tracks", Some("?1"));
+        let sql = files_sql("artist_files", "artist_key", "?1", &tracks, true);
+        let mut rows = self
+            .inner
+            .readers
+            .query(&format!("EXPLAIN QUERY PLAN {sql}"), [artist.0.clone()])
+            .await?;
+        let mut plan = Vec::new();
+        while let Some(row) = rows.next().await? {
+            plan.push(row.get::<String>(row.column_count() - 1)?);
+        }
+        Ok(plan)
+    }
+
     /// The audio files of the tracks matching `filter` (`All`: the library).
     pub async fn collection_files(
         &self,
@@ -33,8 +105,10 @@ impl Catalog {
     ) -> Result<CollectionFiles, CatalogError> {
         if *filter == TrackFilter::All {
             let sql = format!(
-                "SELECT SUM(tracks), SUM(local_tracks), (SELECT COUNT(*) {DL_FROM}), (SELECT COUNT(*) {PENDING_FROM}),
+                "SELECT SUM(tracks), SUM(local_tracks), (SELECT COUNT(*) {}), (SELECT COUNT(*) {}),
                         SUM(bytes), SUM(local_bytes) FROM albums",
+                dl_from("tracks"),
+                pending_from("tracks"),
             );
             let mut rows = self.inner.readers.query(&sql, ()).await?;
             return match rows.next().await? {
@@ -84,7 +158,7 @@ impl Catalog {
     ) -> Result<HashMap<AlbumId, CollectionFiles>, CatalogError> {
         let ids = albums.iter().map(|album| album.0.clone()).collect();
         let files = self
-            .materialized_files_by("albums", "album_id", ids)
+            .materialized_files_by("albums", "album_id", ids, |_| "tracks".to_owned())
             .await?;
         Ok(files.into_iter().map(|(id, f)| (AlbumId(id), f)).collect())
     }
@@ -96,7 +170,9 @@ impl Catalog {
     ) -> Result<HashMap<ArtistId, CollectionFiles>, CatalogError> {
         let ids = artists.iter().map(|artist| artist.0.clone()).collect();
         let files = self
-            .materialized_files_by("artist_files", "artist_id", ids)
+            .materialized_files_by("artist_files", "artist_key", ids, |ids| {
+                crate::grouping::artist_tracks("tracks", Some(ids))
+            })
             .await?;
         Ok(files.into_iter().map(|(id, f)| (ArtistId(id), f)).collect())
     }
@@ -117,11 +193,16 @@ impl Catalog {
         Ok(active != 0)
     }
 
+    /// The files of the collections `ids` of a materialized `view`, with what
+    /// is being downloaded counted over `tracks(ids)` (a table, or a derived
+    /// table aliased `tracks`, of the rows of the collections whose values
+    /// are the placeholders `ids`) grouped by its column `track_key`.
     async fn materialized_files_by(
         &self,
         view: &str,
         track_key: &str,
         mut ids: Vec<String>,
+        tracks: impl Fn(&str) -> String,
     ) -> Result<HashMap<String, CollectionFiles>, CatalogError> {
         ids.sort_unstable();
         ids.dedup();
@@ -131,28 +212,9 @@ impl Catalog {
         let active_transfers = self.has_active_transfers().await?;
         let mut found = HashMap::new();
         for chunk in ids.chunks(400) {
-            let placeholders = vec!["?"; chunk.len()].join(", ");
-            let sql = if active_transfers {
-                format!(
-                    "SELECT files.id, files.tracks, files.local_tracks, d.n, p.n, files.bytes, files.local_bytes
-                     FROM {view} AS files
-                     LEFT JOIN (
-                        SELECT tracks.{track_key} AS id, COUNT(*) AS n {DL_FROM}
-                        GROUP BY tracks.{track_key}
-                     ) AS d ON d.id = files.id
-                     LEFT JOIN (
-                        SELECT tracks.{track_key} AS id, COUNT(*) AS n {PENDING_FROM}
-                        GROUP BY tracks.{track_key}
-                     ) AS p ON p.id = files.id
-                     WHERE files.id IN ({placeholders})"
-                )
-            } else {
-                format!(
-                    "SELECT id, tracks, local_tracks, 0, 0, bytes, local_bytes
-                     FROM {view}
-                     WHERE id IN ({placeholders})"
-                )
-            };
+            let placeholders = numbered_placeholders(chunk.len());
+            let tracks = tracks(&placeholders);
+            let sql = files_sql(view, track_key, &placeholders, &tracks, active_transfers);
             let mut rows = self
                 .inner
                 .readers
@@ -205,10 +267,15 @@ impl Catalog {
         kind: CollectionKind,
     ) -> Result<Vec<StoredCollection>, CatalogError> {
         let album_name = crate::grouping::album_label("MIN(tracks.album)");
-        let artist_name = crate::grouping::artist_label("MIN(tracks.artist)");
+        let artist_name = crate::grouping::artist_label("MIN(tracks.artist_name)");
+        let artist_tracks = crate::grouping::artist_tracks("tracks", None);
         let (key, name, from) = match kind {
             CollectionKind::Album => ("tracks.album_id", album_name.as_str(), "tracks"),
-            CollectionKind::Artist => ("tracks.artist_id", artist_name.as_str(), "tracks"),
+            CollectionKind::Artist => (
+                "tracks.artist_key",
+                artist_name.as_str(),
+                artist_tracks.as_str(),
+            ),
             CollectionKind::Tag => (
                 "track_tags.tag_id",
                 "MIN(tags.display_name)",

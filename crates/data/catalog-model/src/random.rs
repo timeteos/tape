@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use tape_core::lyrics::{LyricCue, LyricTimeUnit, TimedLyrics};
 use tape_core::ops::{
-    ArtistValue, BlobId, Cover, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret, NewTrack,
-    Operation, OperationKind, PlaySource, Readiness, TagValue, Timestamp, TrackId, TrackValue,
-    readiness,
+    ArtistValue, BlobId, Cover, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret,
+    MAX_TRACK_ARTISTS, NewTrack, Operation, OperationKind, PlaySource, Readiness, TagValue,
+    Timestamp, TrackArtist, TrackArtists, TrackId, TrackValue, readiness,
 };
 
 use tape_core::Loudness;
@@ -154,13 +154,14 @@ impl Sim {
         let kind = match rng.below(100) {
             0..=11 => {
                 let mut kind = new_track(rng.below(BLOBS) as u8);
-                if let OperationKind::RegisterTrack(track) = &mut kind
-                    && rng.chance(0.5)
-                {
-                    track.cover = Some(tape_core::ops::Cover {
-                        blob: BlobId([100 + rng.below(3) as u8; 32]),
-                        size: 500,
-                    });
+                if let OperationKind::RegisterTrack(track) = &mut kind {
+                    track.artists = random_artists(rng);
+                    if rng.chance(0.5) {
+                        track.cover = Some(tape_core::ops::Cover {
+                            blob: BlobId([100 + rng.below(3) as u8; 32]),
+                            size: 500,
+                        });
+                    }
                 }
                 kind
             }
@@ -173,13 +174,12 @@ impl Sim {
             },
             20..=31 => {
                 let track = *rng.pick(&tracks)?;
-                let value = match rng.below(7) {
+                let value = match rng.below(8) {
                     0 => TrackValue::Title(format!("Title {}", rng.below(4))),
-                    1 => TrackValue::Artist(format!("Artist {}", rng.below(3))),
+                    1 | 4 => TrackValue::Artists(random_artists(rng)),
                     2 => TrackValue::Album(Some(format!("Album {}", rng.below(3)))),
                     3 => TrackValue::AlbumArtist(Some(format!("Artist {}", rng.below(3)))),
-                    5 => TrackValue::ArtistSortName(Some(format!("Sort {}", rng.below(3)))),
-                    6 => TrackValue::AlbumArtistSortName(Some(format!("Sort {}", rng.below(3)))),
+                    5 => TrackValue::AlbumArtistSortName(Some(format!("Sort {}", rng.below(3)))),
                     _ => TrackValue::Year(Some(1990 + rng.below(5) as u32)),
                 };
                 OperationKind::SetTrackField { track, value }
@@ -189,7 +189,7 @@ impl Sim {
                 let value = match rng.below(8) {
                     0 => TrackValue::Album(None),
                     1 => TrackValue::AlbumArtist(None),
-                    2 => TrackValue::ArtistSortName(None),
+                    2 => TrackValue::Artists(TrackArtists::default()),
                     3 => TrackValue::AlbumArtistSortName(None),
                     4 => TrackValue::TrackNumber(None),
                     5 => TrackValue::DiscNumber(None),
@@ -434,6 +434,32 @@ pub fn replay(rng: &mut Rng, operations: &[Operation]) -> Library {
     library
 }
 
+/// Distinct names the artists of tracks are drawn from, so that tracks share
+/// artists. The first ones are also the album artists the actions draw.
+const ARTIST_NAMES: usize = 10;
+
+/// 0 to 8 distinct artists, a quarter of them with a sort name.
+fn random_artists(rng: &mut Rng) -> TrackArtists {
+    let count = match rng.below(10) {
+        0 => 0,
+        1..=4 => 1,
+        5..=6 => 2,
+        7 => 3,
+        _ => rng.below(MAX_TRACK_ARTISTS + 1),
+    };
+    let mut artists: Vec<TrackArtist> = Vec::new();
+    while artists.len() < count {
+        let name = format!("Artist {}", rng.below(ARTIST_NAMES));
+        if artists.iter().all(|artist| artist.name != name) {
+            artists.push(TrackArtist {
+                name,
+                sort_name: rng.chance(0.25).then(|| format!("Sort {}", rng.below(3))),
+            });
+        }
+    }
+    TrackArtists::new(artists).expect("distinct names within the limits")
+}
+
 /// A track import whose file is one of a few, so that the same file gets
 /// imported several times.
 pub fn new_track(blob: u8) -> OperationKind {
@@ -442,10 +468,9 @@ pub fn new_track(blob: u8) -> OperationKind {
         size: 1000 + u64::from(blob),
         duration_seconds: 180,
         title: "Song".into(),
-        artist: "Band".into(),
+        artists: TrackArtists::one("Band"),
         album: Some("Album".into()),
         album_artist: None,
-        artist_sort_name: None,
         album_artist_sort_name: None,
         track_number: None,
         disc_number: None,

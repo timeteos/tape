@@ -1,6 +1,6 @@
 mod common;
 use tape_catalog::StatsBucket;
-use tape_core::ops::{self, DeviceId, NewTrack};
+use tape_core::ops::{self, DeviceId, NewTrack, TrackArtists};
 use turso::params;
 
 #[tokio::test]
@@ -14,10 +14,9 @@ async fn tops_group_current_metadata_and_keep_five_by_listens() {
                 size: 10,
                 duration_seconds: 180,
                 title: format!("Song {i}"),
-                artist: format!("Artist {group}"),
+                artists: TrackArtists::one(format!("Artist {group}")),
                 album: Some(format!("Album {group}")),
                 album_artist: None,
-                artist_sort_name: None,
                 album_artist_sort_name: None,
                 track_number: None,
                 disc_number: None,
@@ -40,10 +39,9 @@ async fn tops_group_current_metadata_and_keep_five_by_listens() {
             size: 10,
             duration_seconds: 180,
             title: "Unplayed".into(),
-            artist: "Other".into(),
+            artists: TrackArtists::one("Other"),
             album: None,
             album_artist: None,
-            artist_sort_name: None,
             album_artist_sort_name: None,
             track_number: None,
             disc_number: None,
@@ -94,10 +92,9 @@ async fn local_boundaries_tops_devices_and_deletion() {
             size: 10,
             duration_seconds: 200,
             title: "Song".into(),
-            artist: "Artist".into(),
+            artists: TrackArtists::one("Artist"),
             album: Some("Album".into()),
             album_artist: Some("Credit".into()),
-            artist_sort_name: None,
             album_artist_sort_name: None,
             track_number: None,
             disc_number: None,

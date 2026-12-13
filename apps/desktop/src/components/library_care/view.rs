@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{App, ClickEvent, Context, div, list, px};
-use tape_app::{Finding, FindingKind, Fix, TrackDetails, TrackEdit, TrackField};
+use gpui::{App, ClickEvent, Context, Hsla, div, list, px, rems};
+use tape_app::{Finding, FindingKind, Fix, TrackDetails, TrackEdit, TrackField, TrackValue};
 
 use super::compare::shown;
 use super::{CareScreen, Filter, FindingScreen, LibraryCare, cover_targets, fix_edits};
@@ -38,6 +38,8 @@ fn finding_icon(kind: FindingKind) -> Icon {
         }
         FindingKind::TitleFields
         | FindingKind::TitleNoise
+        | FindingKind::TitleGuests
+        | FindingKind::SplitArtists
         | FindingKind::SimilarNames
         | FindingKind::ArtistSort
         | FindingKind::SplitAlbum => Icon::CircleAlert,
@@ -47,21 +49,82 @@ fn finding_icon(kind: FindingKind) -> Icon {
 }
 
 /// The distinct (field, before, after) of a fix in first-appearance order,
-/// with the number of tracks each covers. Writes that change nothing are left out.
-fn preview_rows(fix: &Fix) -> Vec<(TrackField, String, String, usize)> {
-    let mut rows: Vec<(TrackField, String, String, usize)> = Vec::new();
+/// with the number of tracks each covers and the first change's values (the
+/// artist chips read their names). Writes that change nothing are left out.
+fn preview_rows(fix: &Fix) -> Vec<PreviewRow<'_>> {
+    let mut rows: Vec<PreviewRow> = Vec::new();
     for change in fix.changes.iter().filter(|c| c.before != c.after) {
         let before = shown(&change.before);
         let after = shown(&change.after);
         match rows
             .iter_mut()
-            .find(|(f, b, a, _)| *f == change.field && *b == before && *a == after)
+            .find(|(f, b, a, ..)| *f == change.field && *b == before && *a == after)
         {
             Some(row) => row.3 += 1,
-            None => rows.push((change.field, before, after, 1)),
+            None => rows.push((
+                change.field,
+                before,
+                after,
+                1,
+                (&change.before, &change.after),
+            )),
         }
     }
     rows
+}
+
+/// (field, before, after, tracks, (before, after) values) of `preview_rows`.
+type PreviewRow<'a> = (
+    TrackField,
+    String,
+    String,
+    usize,
+    (&'a TrackValue, &'a TrackValue),
+);
+
+/// The height of a preview line, in rems: a chip's, so that text lines and chip
+/// lines share one baseline.
+const PREVIEW_LINE: f32 = 1.375;
+
+/// A tag's left padding. Plain values are inset as much, so that every
+/// value's text starts in one column.
+const VALUE_INSET: f32 = 6.;
+
+/// A card's padding, and the size of its icon.
+const CARD_PADDING: f32 = 10.;
+const ICON_SIZE: f32 = 14.;
+
+/// An artist list as a wrapping row of flat tags. Names missing from `other`
+/// (the list on the other side) stand out: struck through before, accent
+/// after.
+fn artist_chips(names: &[&str], other: &[&str], after: bool) -> gpui::AnyElement {
+    let t = theme();
+    if names.is_empty() {
+        return div()
+            .pl(px(VALUE_INSET))
+            .text_color(t.text_muted)
+            .child("—")
+            .into_any_element();
+    }
+    h_flex()
+        .flex_wrap()
+        .gap(px(4.))
+        .children(names.iter().map(|name| {
+            let changed = !other.contains(name);
+            let added = changed && after;
+            div()
+                .h(rems(PREVIEW_LINE))
+                .flex()
+                .items_center()
+                .px(px(VALUE_INSET))
+                .rounded_sm()
+                .when(!changed, |this| this.bg(t.bg_muted))
+                .when(added, |this| this.bg(Hsla::from(t.accent).opacity(0.22)))
+                .text_color(if added { t.text_primary } else { t.text_muted })
+                .when(changed && !after, |this| this.line_through())
+                .child(name.to_string())
+        }))
+        .into_any_element()
 }
 
 /// The card's button: the fix's action, completed for a typed value with the
@@ -317,51 +380,64 @@ impl TapeRoot {
         } else {
             total.min(PREVIEW_ROWS)
         };
+        // The same gap as between wrapped chip lines.
         let preview_rows = v_flex()
-            .gap(px(2.))
-            .children(
-                preview
-                    .into_iter()
-                    .take(visible)
-                    .map(|(field, before, after, count)| {
-                        h_flex()
-                            .gap_2()
-                            .text_xs()
-                            .child(
+            .gap(px(4.))
+            .children(preview.into_iter().take(visible).map(
+                |(field, before, after, count, values)| {
+                    let chips = match values {
+                        (TrackValue::Artists(before), TrackValue::Artists(after)) => {
+                            let before: Vec<&str> = before.names().collect();
+                            let after: Vec<&str> = after.names().collect();
+                            Some((
+                                artist_chips(&before, &after, false),
+                                artist_chips(&after, &before, true),
+                            ))
+                        }
+                        _ => None,
+                    };
+                    let side = || div().flex_1().min_w_0();
+                    let (before_side, after_side) = match chips {
+                        Some((before, after)) => (side().child(before), side().child(after)),
+                        None => (
+                            side()
+                                .pl(px(VALUE_INSET))
+                                .truncate()
+                                .text_color(t.text_muted)
+                                .when(before != "—", |this| this.line_through())
+                                .child(before),
+                            side()
+                                .pl(px(VALUE_INSET))
+                                .truncate()
+                                .text_color(t.text_primary)
+                                .child(after),
+                        ),
+                    };
+                    h_flex()
+                        .items_start()
+                        .gap_2()
+                        .text_xs()
+                        .line_height(rems(PREVIEW_LINE))
+                        .child(
+                            div()
+                                .w(px(84.))
+                                .flex_none()
+                                .text_color(t.text_muted)
+                                .child(label(field)),
+                        )
+                        .child(before_side)
+                        .child(div().flex_none().text_color(t.text_faint).child("→"))
+                        .child(after_side)
+                        .when(count > 1, |this| {
+                            this.child(
                                 div()
-                                    .w(px(84.))
                                     .flex_none()
                                     .text_color(t.text_muted)
-                                    .child(label(field)),
+                                    .child(format!("· {}", tracks_text(count))),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(t.text_muted)
-                                    .when(before != "—", |this| this.line_through())
-                                    .child(before),
-                            )
-                            .child(div().flex_none().text_color(t.text_faint).child("→"))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(t.text_primary)
-                                    .child(after),
-                            )
-                            .when(count > 1, |this| {
-                                this.child(
-                                    div()
-                                        .flex_none()
-                                        .text_color(t.text_muted)
-                                        .child(format!("· {}", tracks_text(count))),
-                                )
-                            })
-                    }),
-            )
+                        })
+                },
+            ))
             .when(total > PREVIEW_ROWS, |this| {
                 let key = key.clone();
                 this.child(link_button(
@@ -401,7 +477,7 @@ impl TapeRoot {
         };
         let dismiss = {
             let key = key.clone();
-            secondary_button(
+            link_button(
                 ("care-dismiss", index),
                 "Not a problem",
                 (!busy).then(|| -> OnClick {
@@ -459,9 +535,15 @@ impl TapeRoot {
                 .child(div().flex_1().min_w_0().child(entity))
             })
             .when(field.is_none(), |this| this.child(div().flex_1()))
-            .children(look_up)
-            .child(dismiss)
-            .children(primary);
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .items_center()
+                    .children(look_up)
+                    .child(dismiss)
+                    .children(primary),
+            );
 
         // Under the field: why the button is off, or what to know and the
         // other values to fill it with.
@@ -511,6 +593,8 @@ impl TapeRoot {
             _ => finding.reason.clone(),
         };
 
+        // The body lines up with the subject, past the icon.
+        let body_inset = CARD_PADDING + ICON_SIZE + 12.;
         div()
             .id(("care-card", index))
             .w_full()
@@ -526,25 +610,24 @@ impl TapeRoot {
                 ))
             })
             .child(
-                h_flex()
-                    .items_start()
-                    .gap_3()
-                    .p(px(10.))
+                v_flex()
                     .rounded_sm()
                     .border_1()
                     .border_color(t.border)
                     .child(
-                        div()
-                            .pt(px(2.))
-                            .child(icon(finding_icon(finding.kind), 14., t.icon)),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_2()
+                        h_flex()
+                            .items_start()
+                            .gap_3()
+                            .p(px(CARD_PADDING))
+                            .child(div().pt(px(2.)).child(icon(
+                                finding_icon(finding.kind),
+                                ICON_SIZE,
+                                t.icon,
+                            )))
                             .child(
                                 v_flex()
+                                    .flex_1()
+                                    .min_w_0()
                                     .child(
                                         h_flex()
                                             .gap_2()
@@ -570,10 +653,26 @@ impl TapeRoot {
                                             .text_color(t.text_muted)
                                             .child(selectable_text(("care-reason", index), reason)),
                                     ),
-                            )
+                            ),
+                    )
+                    .when(total > 0, |this| {
+                        this.child(
+                            div()
+                                .px(px(CARD_PADDING))
+                                .pb(px(CARD_PADDING))
+                                .pl(px(body_inset))
+                                .child(preview_rows),
+                        )
+                    })
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .border_t_1()
+                            .border_color(t.divider)
+                            .p(px(CARD_PADDING))
+                            .pl(px(body_inset))
                             .child(actions)
                             .children(note)
-                            .child(preview_rows)
                             .children(card.and_then(|card| card.message.clone()).map(|message| {
                                 div().text_xs().text_color(t.text_error).child(message)
                             })),

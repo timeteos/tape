@@ -28,10 +28,7 @@ pub(super) fn check(tracks: &[&Track]) -> Option<Finding> {
     let role = |p: usize| {
         let credit = tracks.iter().zip(column(p)).all(|(t, segment)| {
             let key = name_key(segment);
-            [Some(&t.artist), t.album_artist.as_ref(), t.album.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|name| name_key(name) == key)
+            super::credits(t).any(|name| name_key(name) == key)
         });
         if credit {
             Role::Credit
@@ -139,7 +136,10 @@ pub(super) fn check(tracks: &[&Track]) -> Option<Finding> {
         key: format!("title-fields:{}", first.album_id.0),
         kind: FindingKind::TitleFields,
         tracks: tracks.iter().map(|t| t.id.clone()).collect(),
-        subject: first.album.clone().unwrap_or_else(|| first.artist.clone()),
+        subject: first
+            .album
+            .clone()
+            .unwrap_or_else(|| first.artists.display()),
         reason: format!("{} titles also hold {}", tracks.len(), holds.join(", ")),
         fix: Some(Fix {
             action: format!("Fill fields for {}", tracks_text(tracks.len())),

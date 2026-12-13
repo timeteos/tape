@@ -60,7 +60,7 @@ pub struct PeerAddress {
     pub address: String,
 }
 
-const VERSION: i64 = 8;
+const VERSION: i64 = 9;
 
 pub(crate) async fn open(path: &Path) -> Result<(toasty::Db, turso::Connection), StorageError> {
     let path = path

@@ -191,10 +191,9 @@ pub struct AudioProperties {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportTags {
     pub title: String,
-    pub artist: String,
+    pub artists: crate::ops::TrackArtists,
     pub album: Option<String>,
     pub album_artist: Option<String>,
-    pub artist_sort_name: Option<String>,
     pub album_artist_sort_name: Option<String>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,

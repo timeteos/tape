@@ -84,7 +84,7 @@ export default function Transport({
                   artist: player.artist,
                   album: player.album ?? "",
                   albumId: player.albumId,
-                  artistId: player.artistId,
+                  artists: player.artists,
                   artwork: player.artwork,
                 },
                 event,

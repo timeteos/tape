@@ -2,7 +2,7 @@
 
 use tape_catalog_model::Replica;
 use tape_core::ops::{
-    BlobId, DeviceId, NewTrack, Operation, OperationKind, TagId, Timestamp, TrackId,
+    BlobId, DeviceId, NewTrack, Operation, OperationKind, TagId, Timestamp, TrackArtists, TrackId,
 };
 
 pub const LAPTOP: DeviceId = DeviceId(0x1a);
@@ -15,10 +15,9 @@ pub fn new_track(title: &str, blob: u8) -> OperationKind {
         size: 1000 + u64::from(blob),
         duration_seconds: 180,
         title: title.into(),
-        artist: "Band".into(),
+        artists: TrackArtists::one("Band"),
         album: Some("Album".into()),
         album_artist: None,
-        artist_sort_name: None,
         album_artist_sort_name: None,
         track_number: None,
         disc_number: None,

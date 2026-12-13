@@ -8,6 +8,7 @@ fn track(file: TrackFile, holders: &[(&str, &str)]) -> TrackRowViewModel {
         title: String::new(),
         artist: String::new(),
         artist_id: None,
+        artists: Vec::new(),
         album: None,
         album_id: None,
         track_number: None,

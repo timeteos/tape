@@ -82,10 +82,18 @@ fn artist_tracks(artist: usize, random: &mut Lcg) -> Vec<NewTrack> {
                 size: 4_000_000,
                 duration_seconds: 120 + (random.next() % 300) as u32,
                 title: phrase(random, 4),
-                artist: name.clone(),
+                artists: ops::TrackArtists::new(
+                    std::iter::once(name.clone())
+                        // A third of the tracks feature a second artist of
+                        // the neighbouring artists, one in five a third.
+                        .chain((number % 3 == 0).then(|| format!("Guest {}", artist % 500)))
+                        .chain((number % 5 == 0).then(|| format!("Other {}", artist % 70)))
+                        .map(ops::TrackArtist::new)
+                        .collect(),
+                )
+                .unwrap(),
                 album: Some(format!("{title} {album}")),
                 album_artist: None,
-                artist_sort_name: None,
                 album_artist_sort_name: None,
                 track_number: Some(number as u32 + 1),
                 disc_number: Some(1),
@@ -220,6 +228,43 @@ async fn measure(size: usize) {
         catalog.count_tracks(TrackFilter::All).await.unwrap()
     })
     .await;
+
+    // An artist filter searches the slot indexes, one per slot, not the table.
+    let guest = TrackFilter::artist("artist:Guest 7");
+    timed("tracks of one artist (3rd slot too)", async {
+        catalog
+            .tracks(TrackQuery::new().filter(guest.clone()))
+            .await
+            .unwrap()
+    })
+    .await;
+    timed("count_tracks of one artist", async {
+        catalog.count_tracks(guest.clone()).await.unwrap()
+    })
+    .await;
+    let plan = catalog.track_plan_for_tests(guest).await.unwrap();
+    println!("    plan of an artist filter: {plan:#?}");
+    assert!(
+        plan.iter().any(|step| step.contains("MULTI-INDEX OR"))
+            && (1..=8).all(|n| plan
+                .iter()
+                .any(|step| step.contains(&format!("idx_tracks_artist_id_{n}")))),
+        "an artist filter must search the eight slot indexes: {plan:?}"
+    );
+    // The files of one artist, while downloads are active, read its tracks
+    // by the slot indexes and never scan `tracks`.
+    let plan = catalog
+        .artist_files_plan_for_tests(&tape_core::ArtistId("artist:Guest 7".into()))
+        .await
+        .unwrap();
+    println!("    plan of the files of one artist: {plan:#?}");
+    assert!(
+        (1..=8).all(|n| plan
+            .iter()
+            .any(|step| step.contains(&format!("idx_tracks_artist_id_{n}"))))
+            && !plan.iter().any(|step| step.contains("SCAN tracks")),
+        "the files of one artist must not scan tracks: {plan:?}"
+    );
     timed("files(all)", async {
         catalog.files(TrackFilter::All).await.unwrap()
     })

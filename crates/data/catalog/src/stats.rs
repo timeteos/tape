@@ -92,19 +92,25 @@ impl Catalog {
             params![from_ms, to_ms, utc_offset_seconds],
         )
         .await?;
+        // A listen counts for each artist of the track.
         stats.artists = entries(
             &reader,
-            r#"SELECT t.artist, '', COUNT(*)
-               FROM plays p JOIN tracks t ON t.id = p.track_id
-               WHERE p.at_ms >= ?1 AND p.at_ms < ?2
-               GROUP BY t.artist_id
-               ORDER BY 3 DESC, 1 LIMIT 5"#,
+            &format!(
+                r#"SELECT {}, '', COUNT(*)
+                   FROM plays p JOIN {} ON t.track_id = p.track_id
+                   WHERE p.at_ms >= ?1 AND p.at_ms < ?2
+                   GROUP BY t.artist_key
+                   ORDER BY 3 DESC, 1 LIMIT 5"#,
+                crate::grouping::artist_label("MIN(t.artist_name)"),
+                crate::grouping::artist_tracks("t", None),
+            ),
             params![from_ms, to_ms],
         )
         .await?;
         stats.albums = entries(
             &reader,
-            r#"SELECT COALESCE(t.album, 'Unknown album'), COALESCE(t.album_artist, t.artist),
+            r#"SELECT COALESCE(t.album, 'Unknown album'),
+                      COALESCE(t.album_artist, t.artist_1, 'Unknown artist'),
                       COUNT(*)
                FROM plays p JOIN tracks t ON t.id = p.track_id
                WHERE p.at_ms >= ?1 AND p.at_ms < ?2
@@ -113,16 +119,27 @@ impl Catalog {
             params![from_ms, to_ms],
         )
         .await?;
-        stats.top_tracks = entries(
-            &reader,
-            r#"SELECT t.title, t.artist, COUNT(*)
-               FROM plays p JOIN tracks t ON t.id = p.track_id
-               WHERE p.at_ms >= ?1 AND p.at_ms < ?2
-               GROUP BY t.id
-               ORDER BY 3 DESC, 1 LIMIT 5"#,
-            params![from_ms, to_ms],
-        )
-        .await?;
+        let mut rows = reader
+            .query(
+                &format!(
+                    r#"SELECT t.title, COUNT(*), {}
+                       FROM plays p JOIN tracks t ON t.id = p.track_id
+                       WHERE p.at_ms >= ?1 AND p.at_ms < ?2
+                       GROUP BY t.id
+                       ORDER BY 2 DESC, 1 LIMIT 5"#,
+                    crate::util::track_artist_columns("t")
+                ),
+                params![from_ms, to_ms],
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            stats.top_tracks.push(StatsEntry {
+                name: row.get(0)?,
+                detail: crate::util::read_track_artists(&row, 2)?.display(),
+                value: row.get(1)?,
+            });
+        }
+        drop(rows);
         stats.devices = entries(
             &reader,
             r#"SELECT COALESCE(d.name, 'Unknown device'), '', SUM(p.seconds)

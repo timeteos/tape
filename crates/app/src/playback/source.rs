@@ -59,7 +59,7 @@ impl LibraryTracks {
             track,
             path,
             title: row.title,
-            artist: row.artist,
+            artist: row.artists.display(),
             album: row.album,
             cover,
             duration_ms: Some(duration_ms(row.duration_seconds)),

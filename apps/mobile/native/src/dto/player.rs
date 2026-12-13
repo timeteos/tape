@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use tape_app::{PlaybackState, PlayerVersion, PlayerViewModel, SYSTEM_ARTWORK_EDGE};
 
-use crate::dto::ArtworkDto;
+use crate::dto::{ArtistLinkDto, ArtworkDto};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,8 +18,8 @@ pub struct PlayerDto {
     pub track_id: Option<String>,
     pub title: String,
     pub artist: String,
-    /// The artist's page.
-    pub artist_id: Option<String>,
+    /// The pages of its artists, in order.
+    pub artists: Vec<ArtistLinkDto>,
     pub album: Option<String>,
     /// The album's page.
     pub album_id: Option<String>,
@@ -78,7 +78,7 @@ impl From<PlayerViewModel> for PlayerDto {
             track_id: value.track_id.map(|id| id.0),
             title: value.title,
             artist: value.artist,
-            artist_id: value.artist_id.map(|id| id.0),
+            artists: value.artists.into_iter().map(Into::into).collect(),
             album: value.album,
             album_id: value.album_id.map(|id| id.0),
             status: value.state.into(),

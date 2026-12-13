@@ -71,8 +71,11 @@ fn fix_edits(fix: &Fix, text: &str) -> Result<Vec<TrackEdit>, &'static str> {
             return Err("");
         }
         let fixed = edits.len();
-        for edit in &input.edits {
-            let value = parse(edit.field, text)?;
+        for (index, edit) in input.edits.iter().enumerate() {
+            let value = match input.artists_value(index, text) {
+                Some(value) => value,
+                None => parse(edit.field, text)?,
+            };
             if edit.before != value {
                 edits.push(TrackEdit {
                     after: value,
@@ -124,8 +127,14 @@ impl Filter {
     fn matches(self, kind: FindingKind) -> bool {
         match self {
             Filter::All => true,
-            Filter::Titles => matches!(kind, FindingKind::TitleFields | FindingKind::TitleNoise),
-            Filter::Names => matches!(kind, FindingKind::SimilarNames | FindingKind::ArtistSort),
+            Filter::Titles => matches!(
+                kind,
+                FindingKind::TitleFields | FindingKind::TitleNoise | FindingKind::TitleGuests
+            ),
+            Filter::Names => matches!(
+                kind,
+                FindingKind::SimilarNames | FindingKind::ArtistSort | FindingKind::SplitArtists
+            ),
             Filter::Missing => matches!(
                 kind,
                 FindingKind::MissingInfo
@@ -380,8 +389,7 @@ impl TapeRoot {
                             search = Some((
                                 CoverSearch::new(
                                     search_id,
-                                    (first.track.album_artist.clone())
-                                        .unwrap_or_else(|| first.track.artist.clone()),
+                                    first.track.album_credit().to_owned(),
                                     Some(first.track.album.clone().unwrap_or_default()),
                                     details.len(),
                                     details.iter().find_map(|d| d.artwork.clone()),

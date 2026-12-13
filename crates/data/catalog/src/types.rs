@@ -1,7 +1,25 @@
 use std::path::PathBuf;
 
-use tape_core::ops::{DeviceId, DeviceKey, DevicePlatform};
-use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
+use tape_core::ops::{DeviceId, DeviceKey, DevicePlatform, TrackArtists, UNKNOWN_ARTIST};
+use tape_core::{AlbumId, ArtistId, ArtistLink, BlobId, TagId, TrackId};
+
+/// The pages of the artists of a track, in order; the unknown artist's for an
+/// empty list.
+pub fn artist_links(artists: &TrackArtists) -> Vec<ArtistLink> {
+    if artists.is_empty() {
+        return vec![ArtistLink {
+            id: ArtistId(crate::grouping::UNKNOWN_ARTIST_ID.to_owned()),
+            name: UNKNOWN_ARTIST.to_owned(),
+        }];
+    }
+    artists
+        .names()
+        .map(|name| ArtistLink {
+            id: ArtistId(crate::grouping::artist_id(name)),
+            name: name.to_owned(),
+        })
+        .collect()
+}
 
 /// What a new catalog is created with ([`crate::Catalog::create`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,13 +89,12 @@ pub struct Track {
     pub size_bytes: u64,
     pub duration_seconds: u32,
     pub title: String,
-    pub artist_id: ArtistId,
-    pub artist: String,
+    /// Its artists, with their explicit sort names (ADR 0017).
+    pub artists: TrackArtists,
     /// The stored browsing group, including an unknown album when metadata is missing.
     pub album_id: AlbumId,
     pub album: Option<String>,
     pub album_artist: Option<String>,
-    pub artist_sort_name: Option<String>,
     pub album_artist_sort_name: Option<String>,
     pub lyrics: Option<String>,
     pub timed_lyrics: Option<tape_core::lyrics::TimedLyrics>,
@@ -98,8 +115,8 @@ pub struct Track {
 pub struct FoundTrack {
     pub id: TrackId,
     pub title: String,
-    pub artist: String,
-    pub artist_id: ArtistId,
+    /// Shown as [`TrackArtists::display`].
+    pub artists: TrackArtists,
     pub album_id: AlbumId,
     pub album: Option<String>,
     pub duration_seconds: u32,
@@ -149,8 +166,12 @@ pub struct CatalogTrackRow {
     pub blob_id: Option<BlobId>,
     pub blob_size_bytes: Option<u64>,
     pub title: String,
+    /// The album credit's id: the album artist, else the first artist.
     pub artist_id: Option<ArtistId>,
+    /// The album credit: the album artist, else the first artist.
     pub artist_name: String,
+    /// The pages of all its artists.
+    pub artists: Vec<ArtistLink>,
     pub album_id: AlbumId,
     pub album_title: String,
     pub artwork_blob_id: Option<BlobId>,
@@ -221,7 +242,7 @@ pub struct RemovalCounts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CollectionKind {
     Album,
-    /// By track artist, as `TrackFilter::Artists`.
+    /// By artist named on a track, as `TrackFilter::Artists`.
     Artist,
     Tag,
 }
@@ -285,14 +306,30 @@ pub struct EditResult {
     pub conflicts: Vec<(TrackId, tape_core::ops::TrackField)>,
 }
 impl Track {
+    /// The name its album is grouped under: the album artist, else the first
+    /// artist; empty for neither.
+    pub fn album_credit(&self) -> &str {
+        self.album_artist
+            .as_deref()
+            .or_else(|| self.artists.first().map(|artist| artist.name.as_str()))
+            .unwrap_or_default()
+    }
+
+    /// The browsing ids of its artists; the unknown artist's for an empty list.
+    pub fn artist_ids(&self) -> Vec<ArtistId> {
+        artist_links(&self.artists)
+            .into_iter()
+            .map(|link| link.id)
+            .collect()
+    }
+
     pub fn field(&self, field: tape_core::ops::TrackField) -> tape_core::ops::TrackValue {
         use tape_core::ops::{Cover, TrackField as F, TrackValue as V};
         match field {
             F::Title => V::Title(self.title.clone()),
-            F::Artist => V::Artist(self.artist.clone()),
+            F::Artists => V::Artists(self.artists.clone()),
             F::Album => V::Album(self.album.clone()),
             F::AlbumArtist => V::AlbumArtist(self.album_artist.clone()),
-            F::ArtistSortName => V::ArtistSortName(self.artist_sort_name.clone()),
             F::AlbumArtistSortName => V::AlbumArtistSortName(self.album_artist_sort_name.clone()),
             F::TrackNumber => V::TrackNumber(self.track_number),
             F::DiscNumber => V::DiscNumber(self.disc_number),

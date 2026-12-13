@@ -7,6 +7,7 @@ use lofty::config::WriteOptions;
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::prelude::{Accessor, TagExt};
 use lofty::tag::{Tag, TagType};
+use tape_core::TrackArtists;
 use tape_core::import::{ImportError, Source};
 use tape_import_export::{measure, prepare, scan};
 
@@ -120,7 +121,7 @@ fn prepare_writes_the_copy_and_the_embedded_cover_named_by_their_hash() {
     assert_eq!(prepared.track.blob, prepared.audio.blob);
     assert_eq!(prepared.track.size, prepared.audio.size);
     assert_eq!(prepared.track.title, "Hyper-Ballad");
-    assert_eq!(prepared.track.artist, "Björk");
+    assert_eq!(prepared.track.artists, TrackArtists::one("Björk"));
     assert_eq!(prepared.track.album.as_deref(), Some("Post"));
     assert_eq!(prepared.track.track_number, Some(2));
     assert_eq!(prepared.track.year, Some(1995));
@@ -146,7 +147,7 @@ fn prepare_names_an_untagged_file_after_it_and_takes_its_folder_cover() {
     let prepared = prepare(&source, scratch.path()).unwrap();
 
     assert_eq!(prepared.track.title, "Some Song");
-    assert_eq!(prepared.track.artist, "Unknown Artist");
+    assert!(prepared.track.artists.is_empty());
     assert_eq!(prepared.track.duration_seconds, 1);
     assert_eq!(prepared.audio.extension, "mp3");
     let cover = prepared.cover.unwrap();

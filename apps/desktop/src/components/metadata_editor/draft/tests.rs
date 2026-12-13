@@ -1,8 +1,9 @@
 use tape_app::{TrackField, TrackValue};
+use tape_core::ops::{TrackArtist, TrackArtists};
 
 use super::{
-    Change, CoverKind, change, cover_assignments, discs, initial_text, is_edited, only_missing,
-    parse,
+    ArtistsMode, Change, CoverKind, artists_after, artists_from_rows, change, cover_assignments,
+    different_lists, discs, initial_text, is_edited, only_missing, parse,
 };
 
 fn one(value: &str) -> Vec<(Option<String>, usize)> {
@@ -230,26 +231,114 @@ fn discs_need_at_least_two_and_come_in_order() {
 
 #[test]
 fn sort_names_support_mixed_values_setting_and_return_to_automatic() {
-    for (field, value) in [
-        (
-            TrackField::ArtistSortName,
-            TrackValue::ArtistSortName(Some("Bowie, David".into())),
-        ),
-        (
-            TrackField::AlbumArtistSortName,
-            TrackValue::AlbumArtistSortName(Some("Bowie, David".into())),
-        ),
-    ] {
-        let mixed = vec![(Some("Bowie, David".into()), 2), (None, 1)];
-        assert_eq!(change(field, &mixed, "", false), Ok(Change::Keep));
-        assert_eq!(change(field, &mixed, "", true), Ok(Change::Clear));
-        assert_eq!(
-            change(field, &mixed, " Bowie, David ", false),
-            Ok(Change::Set(value))
-        );
-        assert_eq!(
-            change(field, &one("Bowie, David"), "", false),
-            Ok(Change::Clear)
-        );
-    }
+    let field = TrackField::AlbumArtistSortName;
+    let value = TrackValue::AlbumArtistSortName(Some("Bowie, David".into()));
+    let mixed = vec![(Some("Bowie, David".into()), 2), (None, 1)];
+    assert_eq!(change(field, &mixed, "", false), Ok(Change::Keep));
+    assert_eq!(change(field, &mixed, "", true), Ok(Change::Clear));
+    assert_eq!(
+        change(field, &mixed, " Bowie, David ", false),
+        Ok(Change::Set(value))
+    );
+    assert_eq!(
+        change(field, &one("Bowie, David"), "", false),
+        Ok(Change::Clear)
+    );
+}
+
+fn list(names: &[&str]) -> TrackArtists {
+    TrackArtists::new(names.iter().map(|name| TrackArtist::new(*name)).collect()).unwrap()
+}
+
+#[test]
+fn rows_make_a_list_without_blank_rows_and_with_trimmed_texts() {
+    let rows = [
+        (" Burial ", ""),
+        ("", "Ignored, Sort name"),
+        ("Four Tet", " Tet, Four "),
+        ("  ", ""),
+    ];
+    let artists = artists_from_rows(&rows).unwrap();
+    assert_eq!(artists.display(), "Burial & Four Tet");
+    assert_eq!(artists.as_slice()[0].sort_name, None);
+    assert_eq!(
+        artists.as_slice()[1].sort_name.as_deref(),
+        Some("Tet, Four")
+    );
+    // No row is the unknown artist.
+    assert!(artists_from_rows(&[("", "")]).unwrap().is_empty());
+    assert_eq!(
+        artists_from_rows(&[("A", ""), ("B", ""), ("A", "")]),
+        Err("An artist is listed twice")
+    );
+    let nine = ["1", "2", "3", "4", "5", "6", "7", "8", "9"].map(|name| (name, ""));
+    assert_eq!(artists_from_rows(&nine), Err("At most 8 artists"));
+}
+
+#[test]
+fn the_rows_of_a_loaded_list_change_nothing() {
+    let a = list(&["Burial", "Four Tet"]);
+    let rows = [("Burial", ""), ("Four Tet", "")];
+    let after = artists_after(ArtistsMode::Set, &rows, &[&a, &a]).unwrap();
+    assert_eq!(after, [a.clone(), a.clone()]);
+    // Another order is another list.
+    let rows = [("Four Tet", ""), ("Burial", "")];
+    assert_ne!(artists_after(ArtistsMode::Set, &rows, &[&a]).unwrap()[0], a);
+    // Mixed lists are kept as they are, whatever the rows say.
+    let b = list(&["Disiz"]);
+    let after = artists_after(ArtistsMode::Keep, &rows, &[&a, &b]).unwrap();
+    assert_eq!(after, [a, b]);
+}
+
+#[test]
+fn setting_for_all_gives_every_track_the_list() {
+    let (a, b) = (list(&["Burial"]), list(&["Disiz", "Theodora"]));
+    let rows = [("Disiz", "")];
+    let after = artists_after(ArtistsMode::Set, &rows, &[&a, &b]).unwrap();
+    assert_eq!(after, [list(&["Disiz"]), list(&["Disiz"])]);
+    // Emptied: the unknown artist.
+    let after = artists_after(ArtistsMode::Set, &[("", "")], &[&a]).unwrap();
+    assert!(after[0].is_empty());
+}
+
+#[test]
+fn adding_an_artist_appends_to_each_list_and_skips_those_that_have_it() {
+    let (a, b) = (list(&["Burial"]), list(&["Disiz", "Four Tet"]));
+    let rows = [("Four Tet", " Tet, Four ")];
+    let after = artists_after(ArtistsMode::Add, &rows, &[&a, &b]).unwrap();
+    assert_eq!(after[0].display(), "Burial & Four Tet");
+    assert_eq!(
+        after[0].as_slice()[1].sort_name.as_deref(),
+        Some("Tet, Four")
+    );
+    // Already there: left as it is, sort name included.
+    assert_eq!(after[1], b);
+    // A blank row adds nothing.
+    let after = artists_after(ArtistsMode::Add, &[("", "x")], &[&a, &b]).unwrap();
+    assert_eq!(after, [a, b]);
+}
+
+#[test]
+fn adding_an_artist_to_full_lists_is_an_error() {
+    let full = list(&["1", "2", "3", "4", "5", "6", "7", "8"]);
+    let (one, other) = (list(&["Burial"]), list(&["9"]));
+    let rows = [("9", "")];
+    assert_eq!(
+        artists_after(ArtistsMode::Add, &rows, &[&full, &one, &other]),
+        Err("1 track already has 8 artists".to_owned())
+    );
+    assert_eq!(
+        artists_after(ArtistsMode::Add, &rows, &[&full, &full]),
+        Err("2 tracks already have 8 artists".to_owned())
+    );
+    // A track that has the name is not full of others.
+    let with = list(&["1", "2", "3", "4", "5", "6", "7", "9"]);
+    assert!(artists_after(ArtistsMode::Add, &rows, &[&with, &one]).is_ok());
+}
+
+#[test]
+fn different_lists_are_counted_once_each() {
+    let (a, b) = (list(&["A"]), list(&["B"]));
+    assert_eq!(different_lists([&a, &b, &a]), 2);
+    assert_eq!(different_lists([&a, &a]), 1);
 }

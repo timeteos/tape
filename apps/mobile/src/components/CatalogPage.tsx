@@ -169,7 +169,7 @@ export default function CatalogPage({
   const scope = { kind: route.kind, id: route.id } as const;
   // What the Add music sheet marks of the whole page.
   const pagePick: PickItem = route.kind === "album"
-    ? { kind: "album", id: route.id, title, subtitle: lead ?? "", artwork, artistId: artistId ?? null }
+    ? { kind: "album", id: route.id, title, subtitle: lead ?? "", artwork, artistIds: artistId == null ? [] : [artistId] }
     : {
         kind: "artist",
         id: route.id,

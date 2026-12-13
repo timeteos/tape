@@ -39,11 +39,7 @@ impl TapeRoot {
             .as_deref()
             .and_then(|loaded| {
                 let first = loaded.first()?;
-                let artist = first
-                    .track
-                    .album_artist
-                    .as_deref()
-                    .unwrap_or(&first.track.artist);
+                let artist = first.track.album_credit();
                 Some((
                     first.track.album.clone()?,
                     format!("{artist} · {}", tracks_text(loaded.len())),

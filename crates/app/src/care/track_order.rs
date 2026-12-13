@@ -390,7 +390,7 @@ fn pair_score(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tape_core::{AlbumId, ArtistId, BlobId};
+    use tape_core::{AlbumId, BlobId};
 
     fn local_track(id: &str, title: &str, duration_seconds: u32) -> Track {
         Track {
@@ -399,12 +399,10 @@ mod tests {
             size_bytes: 0,
             duration_seconds,
             title: title.into(),
-            artist_id: ArtistId("artist-1".into()),
-            artist: "Massive Attack".into(),
+            artists: tape_core::TrackArtists::one("Massive Attack"),
             album_id: AlbumId("album-1".into()),
             album: Some("Mezzanine".into()),
             album_artist: None,
-            artist_sort_name: None,
             album_artist_sort_name: None,
             track_number: None,
             disc_number: None,

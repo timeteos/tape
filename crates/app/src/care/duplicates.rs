@@ -12,7 +12,7 @@ pub(super) fn check(tracks: &[Track], findings: &mut Vec<Finding>) {
         let album = t.album.as_deref().map(name_key).unwrap_or_default();
         blobs.entry((t.blob_id, album.clone())).or_default().push(t);
         likely
-            .entry((fold(&t.artist), fold(&t.title), album))
+            .entry((fold(&t.artists.display()), fold(&t.title), album))
             .or_default()
             .push(t);
     }
@@ -22,7 +22,7 @@ pub(super) fn check(tracks: &[Track], findings: &mut Vec<Finding>) {
                 key: format!("exact:{blob}:{album}"),
                 kind: FindingKind::Duplicates,
                 tracks: ts.iter().map(|t| t.id.clone()).collect(),
-                subject: format!("{} · {}", ts[0].title, ts[0].artist),
+                subject: format!("{} · {}", ts[0].title, ts[0].artists),
                 reason: "Same normalized audio file, possibly with different metadata".into(),
                 fix: None,
                 exact: true,
@@ -51,7 +51,7 @@ pub(super) fn check(tracks: &[Track], findings: &mut Vec<Finding>) {
                     key: format!("duplicates:{}", group[0].id.0),
                     kind: FindingKind::Duplicates,
                     tracks: group.iter().map(|t| t.id.clone()).collect(),
-                    subject: format!("{} · {}", group[0].title, group[0].artist),
+                    subject: format!("{} · {}", group[0].title, group[0].artists),
                     reason: "Same album, similar title, artist and duration; compare versions \
                              before deciding"
                         .into(),

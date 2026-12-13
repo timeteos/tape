@@ -517,15 +517,17 @@ export default function NowPlaying({
               {/* Cut where it is too long; a tap makes it go by. */}
               <MarqueeText text={player.title} lineHeight={TITLE_LINE} style={styles.title} />
               <Text numberOfLines={1} style={styles.byline}>
-                <PageLink
-                  text={player.artist}
-                  label="Go to artist"
-                  onPress={
-                    player.artistId != null
-                      ? () => onOpenPage({ kind: "artist", id: player.artistId! }, player.artist)
-                      : null
-                  }
-                />
+                {/* One link per artist, joined as the core writes them: ", " and " & " before the last. */}
+                {player.artists.map((artist, index) => (
+                  <React.Fragment key={artist.id}>
+                    {index === 0 ? "" : index === player.artists.length - 1 ? " & " : ", "}
+                    <PageLink
+                      text={artist.name}
+                      label="Go to artist"
+                      onPress={() => onOpenPage({ kind: "artist", id: artist.id }, artist.name)}
+                    />
+                  </React.Fragment>
+                ))}
                 {player.album ? (
                   <>
                     <Text style={styles.separator}>{"\u00a0—\u00a0"}</Text>

@@ -12,10 +12,7 @@ pub(super) fn check(tracks: &[Track], findings: &mut Vec<Finding>) {
     }
     for (name, ts) in album_names {
         // Spellings of one credit are the similar-names check's.
-        let credits: BTreeSet<_> = ts
-            .iter()
-            .map(|t| name_key(t.album_artist.as_deref().unwrap_or(&t.artist)))
-            .collect();
+        let credits: BTreeSet<_> = ts.iter().map(|t| name_key(t.album_credit())).collect();
         // A compilation without an album artist is split into one album per
         // artist; its tracks still fill distinct positions of one year. Two
         // albums that only share a name ("Greatest Hits") both have a track 1,
@@ -50,6 +47,7 @@ pub(super) fn check(tracks: &[Track], findings: &mut Vec<Finding>) {
                                 edit(t, F::AlbumArtist, after)
                             })
                             .collect(),
+                        artist_texts: Vec::new(),
                     }),
                 }),
                 exact: false,
