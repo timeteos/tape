@@ -14,7 +14,7 @@ RUN apt-get download librust-wayland-protocols-wlr-dev \
 FROM ubuntu:26.10
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    dbus-daemon fonts-dejavu-core grim libasound2t64 libfontconfig1 \
+    dbus-daemon fonts-dejavu-core fonts-wqy-microhei grim libasound2t64 libfontconfig1 \
     libvulkan1 mesa-vulkan-drivers sway wtype wlrctl iproute2 xdg-desktop-portal xdg-desktop-portal-gtk tesseract-ocr \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /etc/xdg/xdg-desktop-portal \
