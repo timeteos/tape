@@ -11,6 +11,8 @@ to check it against its blob id.
     `Timestamp`, `Version`;
   - `Position`: ordered byte keys for tracks in a tag;
   - `Operation` and its kinds;
+  - `TrackArtists`: the artists of a track, up to eight, one replicated field
+    ([ADR 0017](../../docs/decisions/0017-track-artists.md));
   - `Author`, the writing side: sequences, hybrid timestamps, `Observed`;
   - `readiness`, `Bases`, `causal_order`, the receiving side;
   - `wire`, the binary encoding.

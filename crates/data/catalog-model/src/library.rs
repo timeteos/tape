@@ -5,7 +5,7 @@ use tape_core::Loudness;
 use tape_core::ops::{
     ArtistValue, Bases, BlobId, Clock, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret,
     InvalidOperation, OpId, Operation, OperationKind, PlaySource, Position, Readiness, TagId,
-    TagValue, TrackId, TrackValue, Version, readiness,
+    TagValue, TrackArtists, TrackId, TrackValue, Version, readiness,
 };
 
 use crate::snapshot::{self, Snapshot};
@@ -37,10 +37,9 @@ pub(crate) struct TrackState {
     pub(crate) duration_seconds: u32,
     pub(crate) listen_count: u64,
     pub(crate) title: Lww<String>,
-    pub(crate) artist: Lww<String>,
+    pub(crate) artists: Lww<TrackArtists>,
     pub(crate) album: Lww<Option<String>>,
     pub(crate) album_artist: Lww<Option<String>>,
-    pub(crate) artist_sort_name: Lww<Option<String>>,
     pub(crate) album_artist_sort_name: Lww<Option<String>>,
     pub(crate) lyrics: Option<String>,
     pub(crate) timed_lyrics: Option<tape_core::lyrics::TimedLyrics>,
@@ -323,10 +322,9 @@ impl Library {
                     duration_seconds: new.duration_seconds,
                     listen_count: 0,
                     title: Lww::new(new.title.clone(), version),
-                    artist: Lww::new(new.artist.clone(), version),
+                    artists: Lww::new(new.artists.clone(), version),
                     album: Lww::new(new.album.clone(), version),
                     album_artist: Lww::new(new.album_artist.clone(), version),
-                    artist_sort_name: Lww::new(new.artist_sort_name.clone(), version),
                     album_artist_sort_name: Lww::new(new.album_artist_sort_name.clone(), version),
                     lyrics: new.lyrics.clone(),
                     timed_lyrics: new.timed_lyrics.clone(),
@@ -494,10 +492,9 @@ impl Library {
 fn set_field(track: &mut TrackState, value: &TrackValue, version: Version) {
     match value {
         TrackValue::Title(text) => track.title.set(text.clone(), version),
-        TrackValue::Artist(text) => track.artist.set(text.clone(), version),
+        TrackValue::Artists(artists) => track.artists.set(artists.clone(), version),
         TrackValue::Album(text) => track.album.set(text.clone(), version),
         TrackValue::AlbumArtist(text) => track.album_artist.set(text.clone(), version),
-        TrackValue::ArtistSortName(text) => track.artist_sort_name.set(text.clone(), version),
         TrackValue::AlbumArtistSortName(text) => {
             track.album_artist_sort_name.set(text.clone(), version)
         }

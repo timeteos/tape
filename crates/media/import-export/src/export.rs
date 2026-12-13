@@ -11,8 +11,11 @@ use lofty::TextEncoding;
 use lofty::config::WriteOptions;
 use lofty::file::FileType;
 use lofty::id3::v2::{
-    BinaryFrame, Frame, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame, TimestampFormat,
+    BinaryFrame, ExtendedTextFrame, Frame, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame,
+    TimestampFormat,
 };
+use lofty::mp4::{Atom, AtomData, Ilst};
+use lofty::ogg::tag::VorbisComments;
 use lofty::picture::{Picture, PictureType};
 use lofty::prelude::{Accessor, TagExt};
 use lofty::probe::Probe;
@@ -23,6 +26,8 @@ use tape_core::import::{
     ExportReport, ExportTags, ExportTrack, ImportError, file_name as safe_name,
 };
 use tape_core::lyrics::LyricTimeUnit;
+
+use crate::tags::{ARTISTS_SORT, mp4_artists_sort};
 
 /// Copies `audio` to `dir/stem.ext` (the extension told by its content),
 /// or `dir/stem (2).ext`, `(3)`... when that name is taken, and writes
@@ -87,15 +92,37 @@ fn numbered_stem(stem: &str, number: usize) -> String {
 fn write_tags(path: &Path, file_type: FileType, fields: &ExportTags) -> Result<(), ImportError> {
     let mut tag = Tag::new(file_type.primary_tag_type());
     tag.set_title(fields.title.clone());
-    tag.set_artist(fields.artist.clone());
+    let artists = &fields.artists;
+    if !artists.is_empty() {
+        tag.set_artist(artists.display());
+    }
+    // Always one value per artist: a single artist named "A feat. B" would
+    // be split again by the import of `ARTIST` alone.
+    for name in artists.names() {
+        tag.push(TagItem::new(
+            ItemKey::TrackArtists,
+            ItemValue::Text(name.to_owned()),
+        ));
+    }
+    if let [only] = artists.as_slice()
+        && let Some(name) = &only.sort_name
+    {
+        tag.insert_text(ItemKey::TrackArtistSortOrder, name.clone());
+    }
+    // One value per artist, a space for those without a sort name: lofty
+    // drops empty Vorbis values, which would shift the others.
+    let mut artists_sort = Vec::new();
+    if artists.iter().any(|artist| artist.sort_name.is_some()) {
+        artists_sort = artists
+            .iter()
+            .map(|artist| artist.sort_name.clone().unwrap_or_else(|| " ".to_owned()))
+            .collect();
+    }
     if let Some(album) = &fields.album {
         tag.set_album(album.clone());
     }
     if let Some(album_artist) = &fields.album_artist {
         tag.insert_text(ItemKey::AlbumArtist, album_artist.clone());
-    }
-    if let Some(name) = &fields.artist_sort_name {
-        tag.insert_text(ItemKey::TrackArtistSortOrder, name.clone());
     }
     if let Some(name) = &fields.album_artist_sort_name {
         tag.insert_text(ItemKey::AlbumArtistSortOrder, name.clone());
@@ -138,6 +165,7 @@ fn write_tags(path: &Path, file_type: FileType, fields: &ExportTags) -> Result<(
         }
     }
     let options = WriteOptions::default();
+    let mut sylt = None;
     if let Some(lyrics) = &fields.timed_lyrics {
         let timestamp_format = match (file_type, lyrics.unit) {
             (FileType::Mpeg, LyricTimeUnit::MpegFrames) => Some(TimestampFormat::MPEG),
@@ -162,18 +190,46 @@ fn write_tags(path: &Path, file_type: FileType, fields: &ExportTags) -> Result<(
             let bytes = frame
                 .as_bytes(options)
                 .map_err(|error| failed(path, error))?;
-            let mut tag = Id3v2Tag::from(tag);
-            tag.insert(Frame::Binary(BinaryFrame::new(
+            sylt = Some(Frame::Binary(BinaryFrame::new(
                 frame.id().into_owned(),
                 bytes,
             )));
-            return tag
-                .save_to_path(path, options)
-                .map_err(|error| failed(path, error));
         }
     }
-    tag.save_to_path(path, options)
-        .map_err(|error| failed(path, error))
+    // lofty has no key for ARTISTSSORT: it goes into the format's own tag.
+    let saved = match tag.tag_type() {
+        TagType::Id3v2 => {
+            let mut tag = Id3v2Tag::from(tag);
+            if !artists_sort.is_empty() {
+                tag.insert(Frame::UserText(ExtendedTextFrame::new(
+                    TextEncoding::UTF8,
+                    ARTISTS_SORT,
+                    artists_sort.join("\0"),
+                )));
+            }
+            if let Some(sylt) = sylt {
+                tag.insert(sylt);
+            }
+            tag.save_to_path(path, options)
+        }
+        TagType::VorbisComments => {
+            let mut tag = VorbisComments::from(tag);
+            for sort in artists_sort {
+                tag.push(ARTISTS_SORT.to_owned(), sort);
+            }
+            tag.save_to_path(path, options)
+        }
+        TagType::Mp4Ilst => {
+            let mut tag = Ilst::from(tag);
+            let data = artists_sort.into_iter().map(AtomData::UTF8).collect();
+            if let Some(atom) = Atom::from_collection(mp4_artists_sort(), data) {
+                tag.insert(atom);
+            }
+            tag.save_to_path(path, options)
+        }
+        _ => tag.save_to_path(path, options),
+    };
+    saved.map_err(|error| failed(path, error))
 }
 
 fn failed(path: &Path, error: impl std::fmt::Display) -> ImportError {
@@ -242,7 +298,7 @@ pub fn export(
     for track in tracks {
         let tags = track.tags;
         if let Some(audio) = track.audio {
-            let artist = tags.album_artist.as_deref().unwrap_or(&tags.artist);
+            let artist = album_credit(&tags);
             let relative = match layout {
                 ExportLayout::Structured => Path::new(&safe_name(artist, "Unknown Artist")).join(
                     safe_name(tags.album.as_deref().unwrap_or(""), "Unknown Album"),
@@ -351,12 +407,7 @@ fn album_folder_names(tracks: &[ExportTrack]) -> HashMap<(String, String), Strin
     let mut by_album: HashMap<String, HashSet<String>> = HashMap::new();
     let mut keys: Vec<(String, String)> = Vec::new();
     for track in tracks {
-        let artist = track
-            .tags
-            .album_artist
-            .as_deref()
-            .unwrap_or(&track.tags.artist)
-            .to_owned();
+        let artist = album_credit(&track.tags).to_owned();
         let album = track.tags.album.clone().unwrap_or_default();
         let folder = safe_name(&album, "Unknown Album");
         by_album.entry(folder).or_default().insert(artist.clone());
@@ -424,8 +475,17 @@ fn file_stem(track: &ExportTags) -> String {
     }
 }
 
+/// The name an album is filed under: its album artist, else the track's
+/// first artist.
+fn album_credit(tags: &ExportTags) -> &str {
+    tags.album_artist
+        .as_deref()
+        .or_else(|| tags.artists.first().map(|artist| artist.name.as_str()))
+        .unwrap_or("Unknown Artist")
+}
+
 fn label(track: &ExportTags) -> String {
-    format!("{} – {}", track.artist, track.title)
+    format!("{} – {}", track.artists, track.title)
 }
 
 fn one_line(text: &str) -> String {

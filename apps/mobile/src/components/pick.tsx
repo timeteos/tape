@@ -23,9 +23,9 @@ export type PickItem = {
   title: string;
   subtitle: string;
   artwork: ArtworkDto | null;
-  /** The album and the artist it is part of: marking one of them marks it too. */
+  /** The album and the artists it is part of: marking one of them marks it too. */
   albumId?: string | null;
-  artistId?: string | null;
+  artistIds?: readonly string[];
 };
 
 /** The marks, by `pickKey`. */
@@ -39,7 +39,7 @@ export type PickState = "off" | "on" | "within";
 export function pickState(picks: Picks, item: PickItem): PickState {
   if (picks.has(pickKey(item.kind, item.id))) return "on";
   if (item.albumId != null && picks.has(pickKey("album", item.albumId))) return "within";
-  if (item.artistId != null && picks.has(pickKey("artist", item.artistId))) return "within";
+  if (item.artistIds?.some((id) => picks.has(pickKey("artist", id)))) return "within";
   return "off";
 }
 

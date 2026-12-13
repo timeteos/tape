@@ -7,8 +7,8 @@ pub use tape_catalog::{
 };
 pub use tape_core::lyrics::{LyricCue, LyricTimeUnit, TimedLyrics};
 use tape_core::{
-    AlbumId, AlbumSort, AlbumSortOrder, ArtistId, BlobId, LibraryId, SortOrder, TagId, TrackId,
-    TrackSort, TrackSortOrder,
+    AlbumId, AlbumSort, AlbumSortOrder, ArtistId, ArtistLink, BlobId, LibraryId, SortOrder, TagId,
+    TrackId, TrackSort, TrackSortOrder,
 };
 /// The position in the playing track, so frontends do not depend on
 /// tape-player for it.
@@ -150,9 +150,10 @@ pub struct PlayerViewModel {
     pub version: crate::PlayerVersion,
     pub track_id: Option<TrackId>,
     pub title: String,
+    /// Its artists, as [`tape_core::TrackArtists::display`] writes them.
     pub artist: String,
-    /// The artist's page.
-    pub artist_id: Option<ArtistId>,
+    /// The pages of its artists, in order.
+    pub artists: Vec<ArtistLink>,
     pub album: Option<String>,
     /// The album's page.
     pub album_id: Option<AlbumId>,
@@ -390,9 +391,13 @@ pub struct TracksViewModel {
 pub struct TrackRowViewModel {
     pub id: TrackId,
     pub title: String,
+    /// In a track list, the album credit (the album artist, else the first
+    /// artist); in the queue, all the artists as one text.
     pub artist: String,
-    /// The artist's page; `None` for a track without an artist.
+    /// The credit's page; `None` for a track the catalog no longer has.
     pub artist_id: Option<ArtistId>,
+    /// The pages of all the track's artists, in order.
+    pub artists: Vec<ArtistLink>,
     pub album: Option<String>,
     /// The album's page; `None` for a track the catalog no longer has.
     pub album_id: Option<AlbumId>,
@@ -613,8 +618,10 @@ pub struct SearchAlbumViewModel {
 pub struct SearchTrackViewModel {
     pub id: TrackId,
     pub title: String,
+    /// Its artists, as [`tape_core::TrackArtists::display`] writes them.
     pub artist: String,
-    pub artist_id: ArtistId,
+    /// The pages of its artists, in order.
+    pub artists: Vec<ArtistLink>,
     pub album_id: AlbumId,
     pub album: Option<String>,
     pub duration_seconds: u32,

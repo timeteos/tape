@@ -10,12 +10,10 @@ fn track(id: u64, title: &str, artist: &str, duration: u32, blob: u8) -> Track {
         size_bytes: 100,
         duration_seconds: duration,
         title: title.into(),
-        artist_id: tape_core::ArtistId(artist.into()),
-        artist: artist.into(),
+        artists: tape_core::TrackArtists::one(artist),
         album_id: tape_core::AlbumId(format!("{artist}\0album")),
         album: None,
         album_artist: None,
-        artist_sort_name: None,
         album_artist_sort_name: None,
         track_number: None,
         disc_number: None,
@@ -202,10 +200,9 @@ fn sort_names_span_albums_and_only_fill_missing_credit_fields() {
     assert_eq!(finding.tracks.len(), 2);
     assert_eq!(edits.len(), 2);
     assert_eq!(edits[0].track, first.id);
-    assert_eq!(
-        edits[0].after,
-        V::ArtistSortName(Some("Simone, Nina".into()))
-    );
+    let mut sorted = first.artists.clone();
+    sorted.set_sort_name("Nina Simone", Some("Simone, Nina".into()));
+    assert_eq!(edits[0].after, V::Artists(sorted));
     assert_eq!(edits[1].track, second.id);
     assert_eq!(
         edits[1].after,
@@ -297,40 +294,17 @@ fn a_time_at_the_start_of_a_title_is_not_a_track_number() {
 }
 
 #[test]
-fn album_credit_can_be_removed_from_different_title_positions() {
-    let mut first = track(1, "Sunrise – Seasons – Live", "Band", 180, 1);
-    let mut second = track(2, "Seasons / Sunset", "Band", 180, 2);
-    first.album = Some("Seasons".into());
-    second.album = first.album.clone();
-
-    let report = scan(&[first, second]);
-    let titles: Vec<_> = report
-        .findings
-        .iter()
-        .flat_map(|f| f.fix.iter().flat_map(|fix| &fix.changes))
-        .filter_map(|edit| match &edit.after {
-            V::Title(title) => Some(title.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(titles, ["Sunrise – Live", "Sunset"]);
-}
-
-#[test]
-fn a_number_that_belongs_to_the_album_credit_is_not_a_track_position() {
-    let mut first = track(1, "4 Seasons - Winter", "Band", 180, 1);
-    let mut second = track(2, "4 Seasons - Spring", "Band", 180, 2);
-    first.album = Some("4 Seasons".into());
-    second.album = first.album.clone();
-    let report = scan(&[first, second]);
-    let edits: Vec<_> = report
-        .findings
-        .iter()
-        .flat_map(|f| f.fix.iter().flat_map(|fix| &fix.changes))
-        .collect();
-    assert_eq!(edits.len(), 2);
-    assert_eq!(edits[0].after, V::Title("Winter".into()));
-    assert_eq!(edits[1].after, V::Title("Spring".into()));
+fn album_names_stay_in_titles_even_when_shared_or_delimited() {
+    for (album, titles) in [
+        ("Seasons", ["Sunrise – Seasons – Live", "Seasons / Sunset"]),
+        ("4 Seasons", ["4 Seasons - Winter", "4 Seasons - Spring"]),
+    ] {
+        let tracks = [
+            on_album(track(1, titles[0], "Band", 180, 1), album),
+            on_album(track(2, titles[1], "Band", 180, 2), album),
+        ];
+        assert!(!scan(&tracks).findings.iter().any(is_title));
+    }
 }
 
 #[test]
@@ -594,11 +568,23 @@ fn similar_names_rank_spellings_by_tracks_and_set_inverted_sort_names() {
         input.hint.as_deref(),
         Some("“Brassens, Georges” is kept as the sort name.")
     );
-    assert_eq!(fix.changes.len(), 1);
-    assert_eq!(fix.changes[0].track, tracks[1].id);
+    // The renamed track keeps the old spelling as its artist's sort name.
+    let edit = input
+        .edits
+        .iter()
+        .find(|e| e.track == tracks[1].id)
+        .unwrap();
+    let mut renamed = tape_core::TrackArtists::one("Georges Brassens");
+    renamed.set_sort_name("Georges Brassens", Some("Brassens, Georges".into()));
+    assert_eq!(edit.after, V::Artists(renamed.clone()));
+    // Typing another name writes it with the same sort name.
     assert_eq!(
-        fix.changes[0].after,
-        V::ArtistSortName(Some("Brassens, Georges".into()))
+        input.artists_value(1, "Brassens"),
+        Some(V::Artists({
+            let mut typed = tape_core::TrackArtists::one("Brassens");
+            typed.set_sort_name("Brassens", Some("Brassens, Georges".into()));
+            typed
+        }))
     );
     let mut many = vec![
         track(3, "C", "Flunk", 180, 3),
@@ -727,7 +713,7 @@ fn numbers_joined_to_words_and_works_and_guests_stay_in_titles() {
 }
 
 #[test]
-fn the_album_name_at_the_start_of_every_title_is_removed() {
+fn the_album_name_at_the_start_of_every_title_is_preserved() {
     let album = "String Quartet No.3 \"Mishima\"";
     let titles = [
         "String Quartet No.3 \"Mishima\" I. 1957 - Award Montage",
@@ -739,23 +725,209 @@ fn the_album_name_at_the_start_of_every_title_is_removed() {
         .enumerate()
         .map(|(i, title)| on_album(track(i as u64, title, "Philip Glass", 180, i as u8), album))
         .collect();
-    let findings = of_kind(&tracks, FindingKind::TitleNoise);
-    assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].reason, "3 titles hold the album name");
-    let titles: Vec<_> = fix_of(&findings[0])
-        .changes
-        .iter()
-        .filter_map(|edit| match &edit.after {
-            V::Title(title) => Some(title.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        titles,
-        [
-            "I. 1957 - Award Montage",
-            "V. Blood Oath",
-            "VI. Mishima/Closing"
-        ]
+    assert!(!scan(&tracks).findings.iter().any(is_title));
+}
+
+use tape_core::{TrackArtist, TrackArtists};
+
+fn with_artists(mut t: Track, artists: &[&str]) -> Track {
+    t.artists = TrackArtists::new(artists.iter().map(|n| TrackArtist::new(*n)).collect()).unwrap();
+    t
+}
+
+fn names(value: &V) -> Vec<String> {
+    let V::Artists(artists) = value else {
+        panic!("not artists")
+    };
+    artists.names().map(str::to_owned).collect()
+}
+
+#[test]
+fn a_joined_artist_is_split_once_a_part_exists_on_its_own() {
+    let mut joined = with_artists(
+        track(1, "A", "x", 180, 1),
+        &["Mc Solaar", "Disiz & Theodora", "Z"],
     );
+    joined.artists = {
+        let mut list: Vec<_> = joined.artists.iter().cloned().collect();
+        list[0].sort_name = Some("Solaar, Mc".into());
+        list[1].sort_name = Some("joined".into());
+        TrackArtists::new(list).unwrap()
+    };
+    let other = with_artists(
+        track(2, "B", "x", 180, 2),
+        &["Disiz & Theodora", "Theodora"],
+    );
+    let alone = track(3, "C", "Disiz", 180, 3);
+    let tracks = [joined, other, alone];
+    let findings = of_kind(&tracks, FindingKind::SplitArtists);
+    assert_eq!(findings.len(), 1);
+    let fix = fix_of(&findings[0]);
+    assert_eq!(findings[0].subject, "Disiz & Theodora");
+    assert_eq!(findings[0].reason, "One artist name that holds 2 artists");
+    assert_eq!(fix.action, "Split into 2 artists for 2 tracks");
+    assert_eq!(
+        names(&fix.changes[0].after),
+        ["Mc Solaar", "Disiz", "Theodora", "Z"]
+    );
+    let V::Artists(first) = &fix.changes[0].after else {
+        panic!()
+    };
+    assert_eq!(first.as_slice()[0].sort_name.as_deref(), Some("Solaar, Mc"));
+    assert!(first.as_slice()[1].sort_name.is_none());
+    // "Theodora" is already in the second track's list.
+    assert_eq!(names(&fix.changes[1].after), ["Disiz", "Theodora"]);
+}
+
+#[test]
+fn real_names_and_album_artists_are_not_split() {
+    let tracks = [
+        track(1, "A", "Simon & Garfunkel", 180, 1),
+        track(2, "B", "Earth, Wind & Fire", 180, 2),
+    ];
+    assert!(of_kind(&tracks, FindingKind::SplitArtists).is_empty());
+    // A part that is only an album artist counts as existing; album artists stay whole.
+    let mut a = track(3, "C", "Disiz", 180, 3);
+    a.album_artist = Some("Disiz & Theodora".into());
+    let b = track(4, "D", "Theodora", 180, 4);
+    assert!(of_kind(&[a.clone(), b], FindingKind::SplitArtists).is_empty());
+    let mut c = track(5, "E", "Someone", 180, 5);
+    c.album_artist = Some("Theodora".into());
+    let d = track(6, "F", "Theodora & Disiz", 180, 6);
+    let findings = of_kind(&[c, d], FindingKind::SplitArtists);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].tracks.len(), 1);
+}
+
+#[test]
+fn splitting_uses_every_separator_and_skips_tracks_where_the_result_would_overflow() {
+    let joined = "Disiz x Theodora FEAT. Mia ft. Ned";
+    let list = [joined, "A", "B", "C", "D", "E"];
+    let tracks = [
+        with_artists(track(1, "A", "x", 180, 1), &list),
+        track(2, "B", "Mia", 180, 2),
+        with_artists(track(3, "C", "x", 180, 3), &list[..5]),
+    ];
+    let findings = of_kind(&tracks, FindingKind::SplitArtists);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].tracks, [tracks[2].id.clone()]);
+    assert_eq!(findings[0].reason, "One artist name that holds 4 artists");
+    assert_eq!(
+        names(&fix_of(&findings[0]).changes[0].after),
+        ["Disiz", "Theodora", "Mia", "Ned", "A", "B", "C", "D"]
+    );
+}
+
+#[test]
+fn guest_credits_move_from_titles_to_artists() {
+    let titles = [
+        "One (feat. Mia)",
+        "Two [Ft Mia & Ned]",
+        "Three (featuring Mia)",
+        "Four feat. Mia",
+        "Five (with Mia)",
+        "Six (Live)",
+        "Seven (feat. )",
+        "Eight with Mia",
+    ];
+    let tracks: Vec<_> = titles
+        .iter()
+        .enumerate()
+        .map(|(n, title)| on_album(track(n as u64, title, "Band", 180, n as u8), "Album"))
+        .collect();
+    let findings = of_kind(&tracks, FindingKind::TitleGuests);
+    assert_eq!(findings.len(), 1);
+    let finding = &findings[0];
+    assert_eq!(finding.tracks.len(), 5);
+    let fix = fix_of(finding);
+    assert_eq!(fix.action, "Move guests to artists for 5 tracks");
+    assert_eq!(
+        finding.reason,
+        "5 titles credit a guest: \"One (feat. Mia)\" …"
+    );
+    let after: Vec<_> = fix.changes.iter().map(|e| e.after.clone()).collect();
+    assert_eq!(after[0], V::Title("One".into()));
+    assert_eq!(names(&after[1]), ["Band", "Mia"]);
+    assert_eq!(after[2], V::Title("Two".into()));
+    assert_eq!(names(&after[3]), ["Band", "Mia", "Ned"]);
+    assert_eq!(after[4], V::Title("Three".into()));
+    assert_eq!(after[6], V::Title("Four".into()));
+    assert_eq!(after[8], V::Title("Five".into()));
+}
+
+#[test]
+fn several_guests_are_split_unless_the_whole_text_is_an_artist() {
+    let tracks = [
+        on_album(track(1, "One feat. Mia, Ned & Bo", "Band", 180, 1), "Album"),
+        on_album(track(2, "Two (feat. Ana & Bo)", "Band", 180, 2), "Album"),
+        track(3, "y", "Ana & Bo", 180, 3),
+    ];
+    let findings = of_kind(&tracks, FindingKind::TitleGuests);
+    let changes = &fix_of(&findings[0]).changes;
+    assert_eq!(names(&changes[1].after), ["Band", "Mia", "Ned", "Bo"]);
+    assert_eq!(names(&changes[3].after), ["Band", "Ana & Bo"]);
+}
+
+#[test]
+fn a_guest_that_does_not_fit_is_left_in_the_title() {
+    let full = ["A", "B", "C", "D", "E", "F", "G", "H"];
+    let tracks = [
+        on_album(
+            with_artists(track(1, "One (feat. Mia)", "x", 180, 1), &full),
+            "Album",
+        ),
+        on_album(
+            with_artists(track(2, "Two (feat. H)", "x", 180, 2), &full),
+            "Album",
+        ),
+    ];
+    let findings = of_kind(&tracks, FindingKind::TitleGuests);
+    // The second guest is already listed: only its title is cleaned.
+    assert_eq!(findings[0].tracks, [tracks[1].id.clone()]);
+    let changes = &fix_of(&findings[0]).changes;
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].after, V::Title("Two".into()));
+    assert_eq!(changes[1].before, V::Artists(tracks[1].artists.clone()));
+    assert_eq!(changes[1].after, changes[1].before);
+    assert!(of_kind(&tracks[..1], FindingKind::TitleGuests).is_empty());
+}
+
+#[test]
+fn title_cleanup_only_blocks_guests_on_the_same_track() {
+    let tracks = [
+        on_album(
+            track(4, "Woman (feat. Lana Del Rey)", "Cat Power", 180, 4),
+            "Wanderer",
+        ),
+        on_album(
+            track(11, "Wanderer / Exit", "Cat Power", 180, 11),
+            "Wanderer",
+        ),
+        on_album(
+            track(12, "12 - Song (feat. Mia)", "Cat Power", 180, 12),
+            "Wanderer",
+        ),
+    ];
+    let noise = of_kind(&tracks, FindingKind::TitleNoise);
+    assert_eq!(noise[0].tracks, [tracks[2].id.clone()]);
+    let guests = of_kind(&tracks, FindingKind::TitleGuests);
+    assert_eq!(guests[0].tracks, [tracks[0].id.clone()]);
+    let changes = &fix_of(&guests[0]).changes;
+    assert_eq!(changes[0].after, V::Title("Woman".into()));
+    assert_eq!(names(&changes[1].after), ["Cat Power", "Lana Del Rey"]);
+}
+
+#[test]
+fn guest_credits_wait_for_title_fields_and_title_noise() {
+    let tracks: Vec<_> = [
+        "Animal (feat. Mia) (Main Version)",
+        "Pain (Main Version)",
+        "Late (Main Version)",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(n, title)| on_album(track(n as u64, title, "Band", 180, n as u8), "One-X"))
+    .collect();
+    assert_eq!(of_kind(&tracks, FindingKind::TitleNoise).len(), 1);
+    assert!(of_kind(&tracks, FindingKind::TitleGuests).is_empty());
 }

@@ -31,7 +31,10 @@ fn the_answer_keeps_its_query_ids_and_order() {
                 id: "1:1".into(),
                 title: "Army of Me".into(),
                 artist: "Björk".into(),
-                artist_id: "artist:Björk".into(),
+                artists: vec![tape_core::ArtistLink {
+                    id: "artist:Björk".into(),
+                    name: "Björk".into(),
+                }],
                 album_id: "Björk\0Post".into(),
                 album: Some("Post".into()),
                 duration_seconds: 234,
@@ -42,7 +45,10 @@ fn the_answer_keeps_its_query_ids_and_order() {
                 id: "1:2".into(),
                 title: "Single".into(),
                 artist: "Björk".into(),
-                artist_id: "artist:Björk".into(),
+                artists: vec![tape_core::ArtistLink {
+                    id: "artist:Björk".into(),
+                    name: "Björk".into(),
+                }],
                 album_id: "unknown-album:single".into(),
                 album: None,
                 duration_seconds: 0,
@@ -73,7 +79,8 @@ fn the_answer_keeps_its_query_ids_and_order() {
     assert_eq!(json["results"][2]["local"], true);
     assert_eq!(json["results"][3]["kind"], "track");
     assert_eq!(json["results"][3]["albumId"], "unknown-album:single");
-    assert_eq!(json["results"][3]["artistId"], "artist:Björk");
+    assert_eq!(json["results"][3]["artists"][0]["id"], "artist:Björk");
+    assert_eq!(json["results"][3]["artists"][0]["name"], "Björk");
     assert!(json["results"][3]["album"].is_null());
     assert_eq!(json["results"][3]["durationSeconds"], 0);
     assert_eq!(json["history"][0]["kind"], "artist");

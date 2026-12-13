@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use lofty::picture::PictureType;
 use lofty::prelude::{Accessor, TagExt, TaggedFileExt};
 use lofty::tag::ItemKey;
-use tape_core::TrackId;
 use tape_core::import::{
     ArtistImageKind, ExportArtist, ExportLayout, ExportPlaylist, ExportTags, ExportTrack, Source,
 };
+use tape_core::{TrackArtist, TrackArtists, TrackId};
 use tape_import_export::{export, prepare, scan};
 
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 9, 9];
@@ -37,10 +37,13 @@ fn stored(name: &str, scratch: &Path) -> PathBuf {
 fn tags(cover: Option<PathBuf>) -> ExportTags {
     ExportTags {
         title: "Edited Title".into(),
-        artist: "Edited Artist".into(),
+        artists: TrackArtists::new(vec![TrackArtist {
+            name: "Edited Artist".into(),
+            sort_name: Some("Artist, Edited".into()),
+        }])
+        .unwrap(),
         album: Some("Edited Album".into()),
         album_artist: Some("Various".into()),
-        artist_sort_name: Some("Artist, Edited".into()),
         album_artist_sort_name: Some("Artist, Edited".into()),
         track_number: Some(7),
         disc_number: Some(2),
@@ -124,10 +127,7 @@ fn export_copies_each_format_with_the_library_fields_and_cover() {
             dir.path(),
         )
         .unwrap();
-        assert_eq!(
-            imported.track.artist_sort_name.as_deref(),
-            Some("Artist, Edited")
-        );
+        assert_eq!(imported.track.artists, tags(None).artists, "{fixture}");
         assert_eq!(
             imported.track.album_artist_sort_name.as_deref(),
             Some("Artist, Edited")
@@ -140,6 +140,101 @@ fn export_copies_each_format_with_the_library_fields_and_cover() {
         );
         fs::remove_file(path).unwrap();
     }
+}
+
+#[test]
+fn artists_survive_an_export_and_an_import_in_every_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let artist = |name: &str, sort: Option<&str>| TrackArtist {
+        name: name.into(),
+        sort_name: sort.map(Into::into),
+    };
+    let lists = [
+        TrackArtists::default(),
+        TrackArtists::new(vec![artist("Disiz", Some("Disiz, The"))]).unwrap(),
+        // Not split again at "feat.".
+        TrackArtists::new(vec![artist("A feat. B", Some("A, B"))]).unwrap(),
+        TrackArtists::new(vec![
+            artist("Burial", None),
+            artist("Four Tet", Some("Tet, Four")),
+            artist("Thom Yorke", None),
+        ])
+        .unwrap(),
+    ];
+    for fixture in ["sine.flac", "sine.mp3", "sine.m4a", "sine.wav"] {
+        for artists in &lists {
+            let audio = stored(fixture, dir.path());
+            let mut fields = tags(None);
+            fields.artists = artists.clone();
+            fields.album_artist = None;
+            let out = tempfile::tempdir().unwrap();
+            let report = export(
+                out.path(),
+                vec![track(Some(audio), fields)],
+                vec![],
+                Vec::new(),
+                ExportLayout::Flat,
+                &|_| {},
+            )
+            .unwrap();
+            assert_eq!(report.exported, 1, "{:?}", report.failed);
+            let path = fs::read_dir(out.path())
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            let metadata = fs::metadata(&path).unwrap();
+            let imported = prepare(
+                &Source {
+                    path,
+                    size: metadata.len(),
+                    modified: metadata.modified().unwrap(),
+                    folder_cover: None,
+                },
+                dir.path(),
+            )
+            .unwrap();
+            assert_eq!(imported.track.artists, *artists, "{fixture} {artists:?}");
+        }
+    }
+}
+
+#[test]
+fn a_track_with_several_artists_is_filed_under_its_first_artist() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = stored("sine.flac", dir.path());
+    let mut fields = tags(None);
+    fields.album_artist = None;
+    fields.artists = TrackArtists::new(vec![
+        TrackArtist::new("Burial"),
+        TrackArtist::new("Four Tet"),
+    ])
+    .unwrap();
+    let out = tempfile::tempdir().unwrap();
+    export(
+        out.path(),
+        vec![track(Some(audio), fields)],
+        vec![],
+        Vec::new(),
+        ExportLayout::Structured,
+        &|_| {},
+    )
+    .unwrap();
+    assert!(
+        out.path()
+            .join("Burial/Edited Album/2-07 Edited Title.flac")
+            .is_file()
+    );
+    let tags = lofty::read_from_path(
+        out.path()
+            .join("Burial/Edited Album/2-07 Edited Title.flac"),
+    )
+    .unwrap();
+    assert_eq!(
+        tags.primary_tag().unwrap().artist().as_deref(),
+        Some("Burial & Four Tet")
+    );
 }
 
 fn track(audio: Option<PathBuf>, tags: ExportTags) -> ExportTrack {
@@ -156,7 +251,7 @@ fn export_layout_playlists_missing_audio_and_existing_files() {
     let dir = tempfile::tempdir().unwrap();
     let audio = stored("sine.flac", dir.path());
     let mut fields = tags(None);
-    fields.artist = "#AC/DC".into();
+    fields.artists = TrackArtists::one("#AC/DC");
     fields.album_artist = None;
     fields.album = None;
     let album = dir.path().join("#AC_DC/Unknown Album");

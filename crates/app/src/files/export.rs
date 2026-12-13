@@ -328,10 +328,9 @@ async fn locate_tracks(
             duration_seconds: track.duration_seconds,
             tags: ExportTags {
                 title: track.title,
-                artist: track.artist,
+                artists: track.artists,
                 album: track.album,
                 album_artist: track.album_artist,
-                artist_sort_name: track.artist_sort_name,
                 album_artist_sort_name: track.album_artist_sort_name,
                 lyrics: track.lyrics,
                 timed_lyrics: track.timed_lyrics,

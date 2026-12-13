@@ -292,6 +292,8 @@ importer service. The app snapshots current metadata and tag order and locates
 local files. The platform importer receives the whole export snapshot; it owns
 `Artist/Album/tracks`, safe filenames, numbered collisions, audio tagging and
 M3U8 writing, and reports progress after each copied, skipped or failed track.
+`Artist` is the album credit: the album artist, else the first artist. The artist tags
+read and written are in [0017](0017-track-artists.md), "Files".
 Only catalog metadata and available artwork are written, not internal search
 sort keys. A track's loudness is written as its ReplayGain track gain
 (gain = −18 − loudness, in dB), which an import of the export reads back

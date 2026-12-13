@@ -520,10 +520,7 @@ pub(crate) async fn load_rail_ticks(
         }
         (Shown::Albums { sort }, CatalogViewModel::Albums(_)) => {
             let filter = track_filter(None, listing.local_only);
-            library
-                .catalog
-                .album_rail(&filter, sort, sampling)
-                .await?
+            library.catalog.album_rail(&filter, sort, sampling).await?
         }
         (Shown::Artists, CatalogViewModel::Artists(_)) => {
             let filter = track_filter(None, listing.local_only);
@@ -1176,6 +1173,7 @@ fn track_row_view(
         title: track.title,
         artist: track.artist_name,
         artist_id: track.artist_id,
+        artists: track.artists,
         album: Some(track.album_title),
         album_id: Some(track.album_id),
         track_number: track.track_number,

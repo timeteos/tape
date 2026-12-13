@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 pub use tape_catalog::{EditResult, Track, TrackEdit};
 use tape_core::TrackId;
-use tape_core::ops::BlobId;
+use tape_core::ops::{BlobId, TrackArtists};
 pub use tape_core::ops::{TrackField, TrackValue};
 
 #[derive(Debug, Clone)]
@@ -55,8 +55,10 @@ pub enum FindingKind {
     LowResCover,
     TitleFields,
     TitleNoise,
+    TitleGuests,
     SimilarNames,
     ArtistSort,
+    SplitArtists,
     SplitAlbum,
     Duplicates,
 }
@@ -72,7 +74,7 @@ pub struct Fix {
     pub input: Option<FixInput>,
 }
 /// A value typed on a card, written to `edits`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FixInput {
     /// "Sort name", "Artist name", "Album name", "Year", "Album artist".
     pub label: String,
@@ -86,6 +88,55 @@ pub struct FixInput {
     /// field. Generated with `after` set to the suggestion, or `None` when
     /// `value` is empty.
     pub edits: Vec<TrackEdit>,
+    /// For each of `edits` that rewrites `Artists`, what the typed text is in
+    /// it; `None`, or missing, for the others.
+    pub artist_texts: Vec<Option<ArtistText>>,
+}
+
+/// What a text typed on a card is in an edit of a track's artists.
+#[derive(Debug, Clone)]
+pub enum ArtistText {
+    /// The new name of the entries called these; where an entry has no sort
+    /// name, the `Some` kept as its sort name.
+    Names(Vec<(String, Option<String>)>),
+    /// The sort name of the entry with this name.
+    SortName(String),
+}
+
+impl FixInput {
+    /// The value the typed `text` gives the edit `index` of `edits`, when
+    /// that edit rewrites artists; `None` when `text` is the value of the
+    /// edit's field, for the caller to parse.
+    pub fn artists_value(&self, index: usize, text: &str) -> Option<TrackValue> {
+        let text = text.trim();
+        let kind = self.artist_texts.get(index)?.as_ref()?;
+        let TrackValue::Artists(before) = &self.edits.get(index)?.before else {
+            return None;
+        };
+        Some(TrackValue::Artists(kind.apply(before, text)))
+    }
+}
+
+impl ArtistText {
+    /// `artists` with the text typed as this says.
+    pub(crate) fn apply(&self, artists: &TrackArtists, text: &str) -> TrackArtists {
+        let mut artists = artists.clone();
+        match self {
+            ArtistText::Names(from) => {
+                for (name, sort_name) in from {
+                    artists.rename(name, text);
+                    let unsorted = artists
+                        .iter()
+                        .any(|artist| artist.name == text && artist.sort_name.is_none());
+                    if unsorted && sort_name.is_some() {
+                        artists.set_sort_name(text, sort_name.clone());
+                    }
+                }
+            }
+            ArtistText::SortName(name) => artists.set_sort_name(name, Some(text.to_owned())),
+        }
+        artists
+    }
 }
 #[derive(Debug, Clone)]
 pub struct Finding {
@@ -215,16 +266,18 @@ impl TapeApp {
     pub async fn artist_credit_details(&self, name: String) -> AppResult<Vec<TrackDetails>> {
         let state = self.app_state()?;
         self.on_app_runtime(async move {
+            let artist = tape_core::ArtistId(format!("artist:{name}"));
+            let filter = tape_core::TrackFilter::Or(vec![
+                tape_core::TrackFilter::artist(artist.clone()),
+                tape_core::TrackFilter::AlbumArtists(vec![artist]),
+            ]);
             let tracks = state
                 .library
                 .catalog
-                .tracks(tape_core::TrackQuery::new())
+                .tracks(tape_core::TrackQuery::new().filter(filter))
                 .await?;
             let details: Vec<_> = tracks
                 .into_iter()
-                .filter(|track| {
-                    track.artist == name || track.album_artist.as_deref() == Some(&name)
-                })
                 .map(TrackDetails::metadata_only)
                 .collect();
             if details.is_empty() {
@@ -280,16 +333,14 @@ impl TapeApp {
         })
         .await
     }
-    pub async fn rename_artist(
-        &self,
-        name: String,
-        edits: Vec<TrackEdit>,
-    ) -> AppResult<EditResult> {
+    /// Renames the artist `from` to `to` everywhere: in every track's artists
+    /// and album artist (ADR 0017). Returns the number of tracks changed.
+    pub async fn rename_artist(&self, from: String, to: String) -> AppResult<usize> {
         let state = self.app_state()?;
         self.on_app_runtime(async move {
-            let result = state.library.catalog.rename_artist(name, edits).await?;
+            let changed = state.library.catalog.rename_artist(&from, &to).await?;
             state.data_changed();
-            Ok(result)
+            Ok(changed)
         })
         .await
     }

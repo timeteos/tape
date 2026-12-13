@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tape_core::BlobId;
-use tape_core::ops::ParseIdError;
+use tape_core::ops::{MAX_TRACK_ARTISTS, ParseIdError, TrackArtist, TrackArtists};
 
 use crate::CatalogError;
 
@@ -66,4 +66,38 @@ pub(crate) fn create_parent_dir(path: &Path) -> Result<(), CatalogError> {
         })?;
     }
     Ok(())
+}
+
+/// `artist_1, artist_sort_name_1, ..., artist_8, artist_sort_name_8` of the
+/// table `table`: the columns [`read_track_artists`] reads.
+pub(crate) fn track_artist_columns(table: &str) -> String {
+    (1..=MAX_TRACK_ARTISTS)
+        .map(|n| {
+            format!(
+                "{table}.{}, {table}.{}",
+                crate::grouping::slot("artist", n),
+                crate::grouping::slot("artist_sort_name", n)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The artist list of a row that selects [`track_artist_columns`] from
+/// column `first`.
+pub(crate) fn read_track_artists(
+    row: &turso::Row,
+    first: usize,
+) -> Result<TrackArtists, CatalogError> {
+    let mut artists = Vec::new();
+    for slot in 0..MAX_TRACK_ARTISTS {
+        if let Some(name) = row.get::<Option<String>>(first + 2 * slot)? {
+            artists.push(TrackArtist {
+                name,
+                sort_name: row.get(first + 2 * slot + 1)?,
+            });
+        }
+    }
+    TrackArtists::new(artists)
+        .map_err(|error| CatalogError::Corrupt(format!("artists of a track: {error}")))
 }

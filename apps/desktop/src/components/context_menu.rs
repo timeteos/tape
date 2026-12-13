@@ -285,24 +285,24 @@ fn track_entries(
         if has_queue {
             entries.push(queue("Add to queue", false));
         }
-        let navigation = [
-            (
-                "Go to album",
-                menu.album_id.clone().map(Page::Album),
-                &menu.album_name,
-            ),
-            (
-                "Go to artist",
-                menu.artist_id.clone().map(Page::Artist),
-                &menu.artist_name,
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(label, page, title)| {
-            let page = page.filter(|page| Some(page) != menu.row_page.as_ref())?;
-            let action = MenuAction::OpenDetail(page, title.clone());
-            Some(Entry::item(label, true, action))
-        });
+        let album = menu.album_id.clone().map(Page::Album);
+        let navigation = [("Go to album".to_owned(), album, menu.album_name.clone())]
+            .into_iter()
+            .chain(menu.artists.iter().map(|artist| {
+                (
+                    format!("Go to {}", artist.name),
+                    Some(Page::Artist(artist.id.clone())),
+                    artist.name.clone(),
+                )
+            }))
+            .filter_map(|(label, page, title)| {
+                let page = page.filter(|page| Some(page) != menu.row_page.as_ref())?;
+                Some(Entry::item(
+                    label,
+                    true,
+                    MenuAction::OpenDetail(page, title),
+                ))
+            });
         entries.push(Entry::Separator);
         let before_navigation = entries.len();
         entries.extend(navigation);
@@ -518,8 +518,7 @@ impl TapeRoot {
             row_page: None,
             album_id: track.album_id.clone(),
             album_name: track.album.clone().unwrap_or_default(),
-            artist_id: track.artist_id.clone(),
-            artist_name: track.artist.clone(),
+            artists: track.artists.clone(),
             track_title: track.title.clone(),
             tracks: Vec::new(),
             playable: matches!(track.file, FileStatus::Local(_)),

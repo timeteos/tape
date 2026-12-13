@@ -23,5 +23,5 @@ pub use types::{
     ArtistImages, CatalogConfig, CatalogTrackRow, CollectionFiles, CollectionKind, Device,
     DownloadChanges, EditResult, FileRole, FoundAlbum, FoundArtist, FoundTrack, LibraryInfo,
     ListingTotals, NeededFile, RemovalCounts, SearchItem, SearchResult, SortValue,
-    StoredCollection, Tag, Track, TrackEdit,
+    StoredCollection, Tag, Track, TrackEdit, artist_links,
 };

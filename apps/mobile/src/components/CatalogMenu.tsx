@@ -27,6 +27,7 @@ import { listText, plural } from "@/src/tape/format";
 import { confirmDeleteTag, MAX_TAG_NAME_CHARS, normalizeTagName, useTagText } from "@/src/tape/tags";
 import type {
   AppDto,
+  ArtistLinkDto,
   ArtworkDto,
   DownloadPlanDto,
   RemovalPlanDto,
@@ -50,7 +51,8 @@ export type MenuSubject =
       /** Empty when the row does not say (a search result). */
       album: string;
       albumId: string | null;
-      artistId: string | null;
+      /** The pages of its artists, one "Go to" each. */
+      artists: ArtistLinkDto[];
       artwork: ArtworkDto | null;
     }
   | { kind: "album"; id: string; title: string; artist: string; artwork: ArtworkDto | null }
@@ -80,7 +82,7 @@ export function trackSubject(track: TrackRowDto | SearchTrackDto): MenuSubject {
     artist: track.artist,
     album: "album" in track ? (track.album ?? "") : "",
     albumId: track.albumId,
-    artistId: track.artistId,
+    artists: track.artists,
     artwork: track.artwork,
   };
 }
@@ -297,8 +299,9 @@ function Actions({
   const ofTracks = subject.kind === "track" || subject.kind === "album";
   const albumId = subject.kind === "track" && !(page?.kind === "album" && page.id === subject.albumId)
     ? subject.albumId : null;
-  const artistId = subject.kind === "track" && !(page?.kind === "artist" && page.id === subject.artistId)
-    ? subject.artistId : null;
+  const artists = subject.kind === "track"
+    ? subject.artists.filter((artist) => !(page?.kind === "artist" && page.id === artist.id))
+    : [];
   const queueKind = subject.kind === "artist" ? null : subject.kind;
   const queue = (next: boolean) => () => {
     if (queueKind == null) return;
@@ -340,15 +343,15 @@ function Actions({
           ) : null}
         </>
       ) : null}
-      {albumId != null || artistId != null ? <Separator /> : null}
+      {albumId != null || artists.length > 0 ? <Separator /> : null}
       {subject.kind === "track" && albumId != null ? (
         <Item icon={<SharedIcon name="library" size={18} />} text="Go to album"
           onPress={() => choose(() => onOpen({ kind: "album", id: albumId }, subject.album, subject.id))} />
       ) : null}
-      {subject.kind === "track" && artistId != null ? (
-        <Item icon={<SharedIcon name="person" size={18} />} text="Go to artist"
-          onPress={() => choose(() => onOpen({ kind: "artist", id: artistId }, subject.artist))} />
-      ) : null}
+      {artists.map((artist) => (
+        <Item key={artist.id} icon={<SharedIcon name="person" size={18} />} text={`Go to ${artist.name}`}
+          onPress={() => choose(() => onOpen({ kind: "artist", id: artist.id }, artist.name))} />
+      ))}
       {ofTracks ? (
         <>
           <Separator />

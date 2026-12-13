@@ -444,7 +444,7 @@ struct CachedTrack {
     track_id: TrackId,
     title: String,
     artist: String,
-    artist_id: tape_core::ArtistId,
+    artists: Vec<tape_core::ArtistLink>,
     album: Option<String>,
     album_id: tape_core::AlbumId,
     duration_ms: Option<u64>,
@@ -590,7 +590,7 @@ async fn player_view_model(
         track_id: Some(known.track_id.clone()),
         title: known.title.clone(),
         artist: known.artist.clone(),
-        artist_id: Some(known.artist_id.clone()),
+        artists: known.artists.clone(),
         album: known.album.clone(),
         album_id: Some(known.album_id.clone()),
         state: playback_state(snapshot.status),
@@ -633,8 +633,8 @@ async fn current_track(
         id: current,
         track_id,
         title: track.title,
-        artist: track.artist,
-        artist_id: track.artist_id,
+        artist: track.artists.display(),
+        artists: tape_catalog::artist_links(&track.artists),
         album: track.album,
         album_id: track.album_id,
         duration_ms: Some(duration_ms(track.duration_seconds)),
@@ -743,6 +743,7 @@ async fn track_rows_for_queue(
                     title: "Unavailable track".into(),
                     artist: String::new(),
                     artist_id: None,
+                    artists: Vec::new(),
                     album: None,
                     album_id: None,
                     track_number: None,
@@ -758,6 +759,7 @@ async fn track_rows_for_queue(
             };
             let cover = track.cover_art.as_ref();
             let artwork = artwork.get(cover, &local);
+            let artists = tape_catalog::artist_links(&track.artists);
             // The tape holds tracks that were here: no pending or failure to show.
             let file = local.file_status(
                 Some(&track.blob_id),
@@ -766,8 +768,9 @@ async fn track_rows_for_queue(
             TrackRowViewModel {
                 id: track.id.clone(),
                 title: track.title.clone(),
-                artist: track.artist.clone(),
-                artist_id: Some(track.artist_id.clone()),
+                artist: track.artists.display(),
+                artist_id: artists.first().map(|artist| artist.id.clone()),
+                artists,
                 album: track.album.clone(),
                 album_id: Some(track.album_id.clone()),
                 track_number: track.track_number,

@@ -5,7 +5,7 @@ use tape_app::{
     LibraryInfoViewModel, ListingRail, Repeat, RequestType, SortValue, StatusViewModel,
     TrackRowViewModel, TracklistVersion, TracklistViewModel,
 };
-use tape_core::{AlbumSort, TrackSort};
+use tape_core::{AlbumSort, ArtistLink, TrackSort};
 
 use crate::MobileBridgeResult;
 use crate::dto::{ArtworkDto, HomeDto};
@@ -170,6 +170,23 @@ pub enum TrackSortAttributeDto {
     Listens,
 }
 
+/// An artist's page: where a track's artist leads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistLinkDto {
+    pub id: String,
+    pub name: String,
+}
+
+impl From<ArtistLink> for ArtistLinkDto {
+    fn from(value: ArtistLink) -> Self {
+        Self {
+            id: value.id.0,
+            name: value.name,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackRowDto {
@@ -178,10 +195,12 @@ pub struct TrackRowDto {
     pub track_number: Option<u32>,
     pub title: String,
     pub album: String,
+    /// In a list, the album credit; in the queue, all the artists.
     pub artist: String,
-    /// The pages "Go to album" and "Go to artist" open; `None` when it has none.
+    /// The pages "Go to album" and "Go to <artist>" open; `None` for the album
+    /// when it has none.
     pub album_id: Option<String>,
-    pub artist_id: Option<String>,
+    pub artists: Vec<ArtistLinkDto>,
     pub artwork: Option<ArtworkDto>,
     pub duration_label: String,
     /// The audio file: the downloads' `running` is keyed by it.
@@ -879,7 +898,7 @@ impl From<TrackRowViewModel> for TrackRowDto {
             album: value.album.unwrap_or_default(),
             artist: value.artist,
             album_id: value.album_id.map(|id| id.0),
-            artist_id: value.artist_id.map(|id| id.0),
+            artists: value.artists.into_iter().map(Into::into).collect(),
             artwork: value.artwork.as_ref().map(ArtworkDto::from),
             duration_label: duration_label(value.duration_ms),
             blob: value.blob.map(|blob| blob.to_text()),

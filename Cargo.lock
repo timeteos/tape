@@ -7483,6 +7483,7 @@ dependencies = [
  "ebur128",
  "image",
  "lofty",
+ "log",
  "symphonia",
  "tape-core",
  "tempfile",

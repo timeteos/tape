@@ -46,7 +46,7 @@ album) and pushes findings; `care::scan` only builds the grouping and calls them
   checked. The cover search then replaces the small cover.
 - Title fields: titles of one album that all join the same fields with " - "
   (`01 - U2 - Song`, `Artist - CD01 - Album - 02 - Song`). A position is a credit
-  (it equals the artist, album artist or album by spelling key), a disc, a track
+  (it matches a track artist or the album artist by spelling key), a disc, a track
   number, or text. One text position is the title; two are the album and the title
   when no track has an album, the one with fewer distinct values being the album.
   A pattern needs at least one credit, disc or number, so classical titles such as
@@ -57,13 +57,12 @@ album) and pushes findings; `care::scan` only builds the grouping and calls them
   "(Main Version)" included, but never leaving only a version label or removing a
   guest credit such as "(feat. X)"), a credit, or a track number in a title. Phrases
   are cut at brackets and at dashes, bars and slashes, not at a colon: "Star Wars:
-  Main Title" and "Symphony No. 5: I. Allegro" name a work. The exception is the
-  album's own name at the start of every title, after which a space is enough
-  (`String Quartet No.3 "Mishima" I. 1957` on that album: the work repeated on each
-  movement). A number joined to a word ("8-Bit", "3-D") is a position only when
-  zero-padded or equal to the track's. One finding per album holds one fix for all
-  its tracks. An album with title fields gets no title noise finding: both rewrite
-  titles, and two fixes editing one title would conflict.
+  Main Title" and "Symphony No. 5: I. Allegro" name a work. An album name can
+  be part of a title ("Wanderer / Exit" on "Wanderer"), even when repeated across
+  the album. It is neither a credit nor a shared phrase to remove. A number joined
+  to a word ("8-Bit", "3-D") is a position only when zero-padded or equal to the
+  track's. One finding groups the affected tracks on each album. Title fields
+  take precedence because they rewrite every title on the album.
 - Similar names: artist and album-artist spellings that share a key, and album
   spellings that share a key under one artist (`care::text::name_key`: "Last, First"
   swapped, case, accents, "&"/"and", a leading "The" and punctuation ignored). Each
@@ -72,6 +71,20 @@ album) and pushes findings; `care::scan` only builds the grouping and calls them
   choice is a non-inverted spelling first, then the most tracks, then alphabetical;
   an inverted "Last, First" spelling replaced by a "First Last" name becomes the
   missing sort name.
+- Split artists: a track's artist written as several ("Disiz & Theodora"), cut at
+  " & ", ", ", " x ", " / ", " and ", " with ", " vs. ", " feat. ", " ft. " and
+  " featuring ". Proposed only when a part already is an artist or album artist of
+  the library, so "Simon & Garfunkel" stays whole. One finding per name; the fix
+  replaces the entry, at its place, by its parts in the track's list
+  ([0017](0017-track-artists.md)), without the entry's sort name. Tracks where
+  the full split would not fit are skipped. Album artists are never split.
+- Title guests: "Song (feat. X)", "[ft. X]", "(with X)" or a trailing " feat. X" move
+  to the track's artists; the guest text is cut at the separators of split
+  artists ("X, Y & Z" gives three), unless the whole text already is an artist.
+  A track whose list has no room for the guest is left alone. One finding per
+  album groups tracks whose titles have no other proposed edit. The fix checks
+  the artist list even when the guest is already credited, so a change since
+  the scan makes the suggestion stale.
 - Artist sort names (below), an album name split across album credits (credits
   that differ by spelling key, numbered tracks at distinct positions and at most one
   year, so two artists' "Greatest Hits" are not flagged), and duplicate candidates within one album (by spelling key), since the
@@ -208,7 +221,9 @@ artist without touching existing photos or view photos.
 Track and album editors expose optional artist and album-artist sort names,
 including mixed values and batch changes. Clearing them restores automatic sorting.
 Import reads the corresponding audio tags; export writes the explicit values.
-Each is an independent replicated field. Name changes preserve explicit sort names.
+A track's sort names belong to its artist entries, replaced together with the list
+([0017](0017-track-artists.md)); the album artist's is a field of its own. Renaming an
+artist preserves explicit sort names. Care sets the sort name of one entry and rewrites the list.
 Absent tags use the displayed name with the existing leading-article rule.
 Library care suggests a last-name-first sort key for two-part credits with
 missing sort tags when the first word matches a Bloom filter generated from

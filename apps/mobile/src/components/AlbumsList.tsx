@@ -30,7 +30,7 @@ export function albumPick(album: AlbumRowDto, artistId: string | null = null): P
     title: album.albumTitle,
     subtitle: album.artistName,
     artwork: album.artwork,
-    artistId,
+    artistIds: artistId == null ? [] : [artistId],
   };
 }
 

@@ -1,6 +1,7 @@
 //! Toasty on Tape's pinned Turso engine. The upstream driver targets Turso 0.8.
 //! Models use SQLite's integer, text and blob storage classes. Native SQL can
 //! use the same database for Turso-specific views, indexes and bulk operations.
+//! Tables are `STRICT`; `bool` columns are declared `INTEGER` with a 0/1 CHECK.
 
 use async_trait::async_trait;
 use std::{borrow::Cow, sync::Arc};
@@ -40,19 +41,31 @@ pub async fn create_tables(
     let sql = Serializer::sqlite(schema);
     for table in &schema.tables {
         let mut create = Statement::create_table(table, &CAPABILITY);
-        if let [key] = table.primary_key.columns.as_slice()
-            && let Statement::CreateTable(ref mut create) = create
-            && let Some(column) = create.columns.get_mut(key.index)
-            && column.ty == Type::Integer(8)
-        {
-            column.ty = Type::Integer(4);
+        // STRICT tables have no BOOLEAN: store 0 or 1 in an INTEGER.
+        let mut checks = Vec::new();
+        if let Statement::CreateTable(ref mut create) = create {
+            if let [key] = table.primary_key.columns.as_slice()
+                && let Some(column) = create.columns.get_mut(key.index)
+                && column.ty == Type::Integer(8)
+            {
+                column.ty = Type::Integer(4);
+            }
+            for column in &mut create.columns {
+                if column.ty == Type::Boolean {
+                    column.ty = Type::Integer(4);
+                    checks.push(format!("\"{}\" IN (0, 1)", column.name));
+                }
+            }
         }
         let mut ddl = sql.serialize(&create);
         // Toasty's table model currently has no SQL CHECK constraints.
-        if let Some(predicate) = check(&table.name) {
-            let end = ddl.rfind(')').expect("CREATE TABLE column list");
+        checks.extend(check(&table.name).map(str::to_owned));
+        let end = ddl.rfind(')').expect("CREATE TABLE column list");
+        for predicate in checks {
             ddl.insert_str(end, &format!(", CHECK ({predicate})"));
         }
+        let end = ddl.rfind(')').expect("CREATE TABLE column list") + 1;
+        ddl.insert_str(end, " STRICT");
         conn.execute(&ddl, ()).await?;
         for index in table.indices.iter().filter(|index| !index.primary_key) {
             conn.execute(&sql.serialize(&Statement::create_index(index)), ())

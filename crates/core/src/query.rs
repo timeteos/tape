@@ -15,8 +15,10 @@ pub enum TrackFilter {
     HasNoTags,
     /// Tracks of these albums (`album_id IN (...)`).
     Albums(Vec<AlbumId>),
-    /// Tracks of these artists (`artist_id IN (...)`).
+    /// Tracks naming one of these artists in any of their slots (ADR 0017).
     Artists(Vec<ArtistId>),
+    /// Tracks whose album artist is one of these (`album_artist_id IN (...)`).
+    AlbumArtists(Vec<ArtistId>),
     /// Tracks whose audio file is on this device (`tracks.on_device`).
     Local,
     And(Vec<TrackFilter>),

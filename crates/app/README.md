@@ -429,8 +429,9 @@ enter app mode; a catalog command only needs `AppState`.
 
 `src/files/export.rs`: `TapeApp::export_library(folder, progress)` copies each track
 this device has into `folder` at `Artist/Album/NN Title.ext` (the album
-artist, else the artist; `Unknown Artist`, `Unknown Album` when there is
-none; `D-NN` past disc 1), names made safe for any file system. The
+artist, else the first artist; `Unknown Artist`, `Unknown Album` when there is
+none; `D-NN` past disc 1). The snapshot carries each track's `TrackArtists`; the
+tags written are in the import-export README, names made safe for any file system. The
 app snapshots metadata and resolves local files; the platform
 importer's batch `export` owns the file layout and copies the stored audio as it is and writes the
 library's current fields and available cover into the copy. Each tag
@@ -577,14 +578,27 @@ set one, including a phone, which has no importer.
 `TapeApp::track_details` reads all editable fields and local artwork for the desktop
 editor. `album_track_order_details` loads an album's tracks for the track-order screen.
 `edit_tracks` applies an optimistic, atomic patch through the catalog; any
-conflict rejects the entire patch. `prepare_cover` validates and places artwork
+conflict rejects the entire patch. A track's artists are one field, `TrackField::Artists`,
+whose value is the whole `TrackArtists` list ([ADR 0017](../../docs/decisions/0017-track-artists.md)).
+`rename_artist(from, to)` renames an artist in every track list and album artist at once
+(`Catalog::rename_artist`), with no patch to check. `prepare_cover` validates and places artwork
 before a patch refers to its blob. These methods run on the application runtime.
 `scan_library` performs local read-only checks, one module of `care` each; findings
 carry reasons and an optional `Fix`: optimistic patches (title fields and cleanup,
-similar spellings, artist sort names) and, where the user can correct the value, a
-`FixInput` (sort name, spelling, album, year, album artist). `artist_credit_details`
-loads both track and album credits for library-wide renames. Duplicate
+similar spellings, artist sort names, joined artists split into several, title guests moved
+to the artists) and, where the user can correct the value, a
+`FixInput` (sort name, spelling, album, year, album artist). A name checked is any
+artist of a track or its album artist; the similar-names and sort-name fixes rewrite
+the track's whole artist list, which `FixInput::artists_value` builds from the typed
+text (`ArtistText`). Duplicates compare the artists as the text `TrackArtists::display`
+gives. `artist_credit_details` loads the tracks that name an artist in any slot and the
+tracks with it as album artist, for the artist editor. Duplicate
 detection never removes anything.
+
+A track shown alone (player, tracklist, search hit) carries its artists as one text
+(`TrackArtists::display`) and as `Vec<ArtistLink>`, one page per artist; a row of a track
+list shows the album credit (the album artist, else the first artist) and also carries the
+`ArtistLink`s of the track.
 
 The desktop enables the `online-lookup` feature for `search_cover_previews`,
 `download_cover`, `search_album_years`, and `search_album_tracklists` (with local

@@ -188,7 +188,7 @@ fn duplicate_table(details: &[TrackDetails]) -> gpui::AnyElement {
                 .collect(),
         ))
         .child(text_row(TrackField::Title))
-        .child(text_row(TrackField::Artist))
+        .child(text_row(TrackField::Artists))
         .child(text_row(TrackField::Album))
         .child(text_row(TrackField::AlbumArtist))
         .child(text_row(TrackField::TrackNumber))

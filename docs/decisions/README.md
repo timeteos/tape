@@ -10,7 +10,7 @@ yet says so in its status.
 
 | # | Title | Status |
 |---|-------|--------|
-| [0001](0001-operation-log-and-replication.md) | Operation log and replication | Accepted, implemented (`tape.replication/18`), including tag order; rebuild on schema change and snapshot start not implemented |
+| [0001](0001-operation-log-and-replication.md) | Operation log and replication | Accepted, implemented (`tape.replication/19`), including tag order; rebuild on schema change and snapshot start not implemented |
 | [0002](0002-crate-layout.md) | Crate layout and dependency rules | Accepted; Android and iOS bindings implemented; layout not fully implemented (`data/libraries` does not exist yet; some platform code still in the mobile bridge) |
 | [0003](0003-device-storage.md) | One storage per device, shared by all its libraries | Accepted; the `storage` table is implemented, the `libraries` table is still in the config store; the storage is one concrete type, not a trait |
 | [0004](0004-network-and-pairing.md) | Network and pairing | Accepted; transport, pairing and both mobile downloaders implemented; peer address exchange and interface choice pending; real-iPhone validation and multicast entitlement question open |
@@ -26,6 +26,7 @@ yet says so in its status.
 | [0014](0014-toasty-orm.md) | Toasty for database schemas and typed queries | Accepted, implemented |
 | [0015](0015-state-versioned-commands.md) | State-versioned commands | Accepted, implemented |
 | [0016](0016-navigation.md) | Navigation: page stacks in the core, for both apps | Accepted, implemented; phone checked on Android, desktop not checked visually |
+| [0017](0017-track-artists.md) | The artists of a track: up to eight, stored in slots | Accepted; implemented |
 
 ## Template
 

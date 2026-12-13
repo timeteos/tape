@@ -26,7 +26,10 @@ pub(super) fn check(
                 key: format!("low-res-cover:{id}:{blob}"),
                 kind: FindingKind::LowResCover,
                 tracks: tracks.iter().map(|t| t.id.clone()).collect(),
-                subject: first.album.clone().unwrap_or_else(|| first.artist.clone()),
+                subject: first
+                    .album
+                    .clone()
+                    .unwrap_or_else(|| first.artists.display()),
                 reason: format!(
                     "Low-resolution cover: {width} × {height} px · {}",
                     tracks_text(tracks.len())

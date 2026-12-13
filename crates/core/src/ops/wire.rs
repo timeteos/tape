@@ -14,14 +14,17 @@
 //!          strictly increasing order
 //! entries  u16 count (1 to MAX_TAG_ADDS_PER_OPERATION), then (track id, position)
 //!          pairs with track ids in strictly increasing order
+//! artists  u8 count (0 to MAX_TRACK_ARTISTS), then per artist its name (text)
+//!          and its optional sort name (option of text); see ADR 0017
 //! ```
 //!
 //! [`Encoder`] and [`Decoder`] are public so that protocol crates can frame
 //! their messages the same way.
 
-use super::{ArtistValue, DevicePlatform, Position, TagValue};
+use super::{ArtistValue, DevicePlatform, Position, TagValue, TrackArtist, TrackArtists};
 use std::fmt;
 
+use super::artists::{InvalidTrackArtists, MAX_TRACK_ARTISTS};
 use super::clock::{Clock, Timestamp};
 use super::ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
 use super::operation::{
@@ -116,6 +119,8 @@ pub enum DecodeError {
     },
     InvalidText,
     InvalidTimedLyrics,
+    /// An artist list that breaks the rules of [`TrackArtists`].
+    InvalidArtists(InvalidTrackArtists),
     TrailingBytes(usize),
     /// A clock whose devices are not strictly increasing or that has a zero
     /// sequence: a value `encode` never produces.
@@ -140,6 +145,7 @@ impl fmt::Display for DecodeError {
             Self::Truncated => f.write_str("input ends in the middle of a value"),
             Self::UnknownTag { what, tag } => write!(f, "unknown {what} {tag}"),
             Self::InvalidTimedLyrics => f.write_str("invalid timed lyrics"),
+            Self::InvalidArtists(error) => error.fmt(f),
             Self::InvalidText => f.write_str("text is not valid UTF-8"),
             Self::TrailingBytes(count) => write!(f, "{count} unexpected bytes after the value"),
             Self::NonCanonicalClock => {
@@ -250,6 +256,9 @@ pub const fn max_payload_bytes(code: u8) -> usize {
     const LYRICS: usize = 1 + text(MAX_LYRICS_BYTES);
     const TIMED_LYRICS: usize = 1 + 4 + MAX_LYRICS_BYTES;
     const OPTION_TEXT: usize = 1 + text(MAX_TEXT_BYTES);
+    // The count, then per artist a text and an option tag, plus the length
+    // prefix of a sort name: the names and sort names share 2 * MAX_TEXT_BYTES.
+    const ARTISTS: usize = 1 + MAX_TRACK_ARTISTS * (2 + 1 + 2) + 2 * MAX_TEXT_BYTES;
     const OPTION_U32: usize = 1 + 4;
     const OPTION_COVER: usize = 1 + COVER;
     const OPTION_LOUDNESS: usize = 1 + 2;
@@ -259,17 +268,18 @@ pub const fn max_payload_bytes(code: u8) -> usize {
             BLOB + 8
                 + 4
                 + 3 * OPTION_U32
-                + 2 * text(MAX_TEXT_BYTES)
-                + 4 * OPTION_TEXT
+                + text(MAX_TEXT_BYTES)
+                + 3 * OPTION_TEXT
+                + ARTISTS
                 + OPTION_COVER
                 + LYRICS
                 + TIMED_LYRICS
                 + OPTION_LOUDNESS
         }
-        // The field tag, then the largest value: an optional text (album,
-        // album artist, sort names), a required text, an optional number,
-        // an optional cover or an optional loudness.
-        kind::SET_TRACK_FIELD => OP_ID + 1 + larger(OPTION_TEXT, OPTION_COVER),
+        // The field tag, then the largest value: the artist list, an optional
+        // text (album, album artist, album artist sort name), a required
+        // text, an optional number, an optional cover or an optional loudness.
+        kind::SET_TRACK_FIELD => OP_ID + 1 + larger(ARTISTS, larger(OPTION_TEXT, OPTION_COVER)),
         kind::DELETE_TRACK => 2 + MAX_TRACKS_PER_OPERATION * OP_ID,
         kind::RECORD_PLAY => OP_ID + 4,
         // The source tag, then an album or artist browsing id (a tag source is
@@ -332,16 +342,15 @@ pub const OBSERVED_KIND: u8 = kind::OBSERVED;
 fn field_tag(field: TrackField) -> u8 {
     match field {
         TrackField::Title => 0,
-        TrackField::Artist => 1,
+        TrackField::Artists => 1,
         TrackField::Album => 2,
         TrackField::AlbumArtist => 3,
         TrackField::TrackNumber => 4,
         TrackField::DiscNumber => 5,
         TrackField::Year => 6,
         TrackField::Cover => 7,
-        TrackField::ArtistSortName => 8,
-        TrackField::AlbumArtistSortName => 9,
-        TrackField::Loudness => 10,
+        TrackField::AlbumArtistSortName => 8,
+        TrackField::Loudness => 9,
     }
 }
 
@@ -461,6 +470,19 @@ impl Encoder {
         }
     }
 
+    fn artists(&mut self, artists: &TrackArtists) -> Result<(), EncodeError> {
+        let len = u8::try_from(artists.len()).map_err(|_| EncodeError::ListTooLong {
+            what: "artists",
+            len: artists.len(),
+        })?;
+        self.u8(len);
+        for artist in artists {
+            self.text(&artist.name)?;
+            self.option_text(artist.sort_name.as_deref())?;
+        }
+        Ok(())
+    }
+
     fn tracks(&mut self, tracks: &[TrackId]) -> Result<(), EncodeError> {
         let len = u16::try_from(tracks.len()).map_err(|_| EncodeError::ListTooLong {
             what: "tracks",
@@ -505,10 +527,9 @@ impl Encoder {
                 self.option_u32(track.disc_number);
                 self.option_u32(track.year);
                 self.text(&track.title)?;
-                self.text(&track.artist)?;
+                self.artists(&track.artists)?;
                 self.option_text(track.album.as_deref())?;
                 self.option_text(track.album_artist.as_deref())?;
-                self.option_text(track.artist_sort_name.as_deref())?;
                 self.option_text(track.album_artist_sort_name.as_deref())?;
                 self.option_cover(track.cover);
                 self.option_text(track.lyrics.as_deref())?;
@@ -525,10 +546,10 @@ impl Encoder {
                 self.op_id(track.0);
                 self.u8(field_tag(value.field()));
                 match value {
-                    TrackValue::Title(text) | TrackValue::Artist(text) => self.text(text)?,
+                    TrackValue::Title(text) => self.text(text)?,
+                    TrackValue::Artists(artists) => self.artists(artists)?,
                     TrackValue::Album(text)
                     | TrackValue::AlbumArtist(text)
-                    | TrackValue::ArtistSortName(text)
                     | TrackValue::AlbumArtistSortName(text) => self.option_text(text.as_deref())?,
                     TrackValue::TrackNumber(number)
                     | TrackValue::DiscNumber(number)
@@ -768,6 +789,24 @@ impl<'a> Decoder<'a> {
         }
     }
 
+    /// An artist list: the count is checked before anything is read.
+    fn artists(&mut self) -> Result<TrackArtists, DecodeError> {
+        let len = usize::from(self.u8()?);
+        if len > MAX_TRACK_ARTISTS {
+            return Err(DecodeError::InvalidArtists(InvalidTrackArtists::TooMany(
+                len,
+            )));
+        }
+        let mut artists = Vec::with_capacity(len);
+        for _ in 0..len {
+            artists.push(TrackArtist {
+                name: self.text()?,
+                sort_name: self.option(Self::text)?,
+            });
+        }
+        TrackArtists::new(artists).map_err(DecodeError::InvalidArtists)
+    }
+
     fn blob(&mut self) -> Result<BlobId, DecodeError> {
         Ok(BlobId(self.take()?))
     }
@@ -902,10 +941,9 @@ impl<'a> Decoder<'a> {
                     size,
                     duration_seconds,
                     title: self.text()?,
-                    artist: self.text()?,
+                    artists: self.artists()?,
                     album: self.option(Self::text)?,
                     album_artist: self.option(Self::text)?,
-                    artist_sort_name: self.option(Self::text)?,
                     album_artist_sort_name: self.option(Self::text)?,
                     track_number,
                     disc_number,
@@ -920,12 +958,9 @@ impl<'a> Decoder<'a> {
                 let track = self.track()?;
                 let value = match field_from_tag(self.u8()?)? {
                     TrackField::Title => TrackValue::Title(self.text()?),
-                    TrackField::Artist => TrackValue::Artist(self.text()?),
+                    TrackField::Artists => TrackValue::Artists(self.artists()?),
                     TrackField::Album => TrackValue::Album(self.option(Self::text)?),
                     TrackField::AlbumArtist => TrackValue::AlbumArtist(self.option(Self::text)?),
-                    TrackField::ArtistSortName => {
-                        TrackValue::ArtistSortName(self.option(Self::text)?)
-                    }
                     TrackField::AlbumArtistSortName => {
                         TrackValue::AlbumArtistSortName(self.option(Self::text)?)
                     }

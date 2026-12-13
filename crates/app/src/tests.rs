@@ -3837,10 +3837,9 @@ fn plain_track(blob: u8) -> tape_core::ops::NewTrack {
         size: 10,
         duration_seconds: 180,
         title: format!("Track {blob}"),
-        artist: "Artist".to_owned(),
+        artists: tape_core::TrackArtists::one("Artist"),
         album: None,
         album_artist: None,
-        artist_sort_name: None,
         album_artist_sort_name: None,
         track_number: None,
         disc_number: None,
@@ -4209,7 +4208,7 @@ fn app_with_two_local_tracks() -> (TempDir, TapeApp, AppCommandView) {
     let track = |blob: u8, title: &str, artist: &str, album: Option<&str>| {
         let mut track = plain_track(blob);
         track.title = title.to_owned();
-        track.artist = artist.to_owned();
+        track.artists = tape_core::TrackArtists::one(artist);
         track.album = album.map(str::to_owned);
         // An album is by its album artist: Disc is one album for Blue and Green.
         track.album_artist = album.map(|_| "Artist".to_owned());
@@ -4359,7 +4358,7 @@ fn the_search_palette_records_and_clears_recent_search_history() {
         panic!("expected track result");
     };
     let track_id = track.id.clone();
-    let artist_id = track.artist_id.clone();
+    let artist_id = track.artists[0].id.clone();
     let album_id = track.album_id.clone();
 
     dispatch(
@@ -4523,7 +4522,7 @@ fn an_artist_page_sorts_albums_by_album_year() {
     let view = app_with_library(&app);
     let track = |blob: u8, album: &str, album_artist: &str, year: Option<u32>, number: u32| {
         let mut track = plain_track(blob);
-        track.artist = "Artist".to_owned();
+        track.artists = tape_core::TrackArtists::one("Artist");
         track.album_artist = Some(album_artist.to_owned());
         track.album = Some(album.to_owned());
         track.year = year;
@@ -4550,8 +4549,8 @@ fn an_artist_page_sorts_albums_by_album_year() {
         .runtime
         .block_on(library.catalog.tracks(tape_core::TrackQuery::new()))
         .unwrap()[0]
-        .artist_id
-        .clone();
+        .artist_ids()
+        .remove(0);
     let page = open_artist(&view, &artist_id);
     let ordered: Vec<_> = page
         .albums
@@ -8130,8 +8129,8 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
                 crate::TrackValue::Title("Song/One".into()),
             ),
             edit(
-                crate::TrackField::Artist,
-                crate::TrackValue::Artist("#AC/DC".into()),
+                crate::TrackField::Artists,
+                crate::TrackValue::Artists(tape_core::TrackArtists::one("#AC/DC")),
             ),
             edit(
                 crate::TrackField::Album,
@@ -8232,7 +8231,7 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
     );
     assert_eq!(
         report.missing,
-        vec![format!("{} – {}", lost.artist, lost.title)]
+        vec![format!("{} – {}", lost.artists, lost.title)]
     );
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert_eq!(
@@ -8244,7 +8243,9 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
     let tag = lofty::prelude::TaggedFileExt::primary_tag(&tagged).unwrap();
     assert_eq!(tag.get_string(lofty::tag::ItemKey::Lyrics), Some(lyrics));
     assert_eq!(std::fs::read(original).unwrap(), original_bytes);
-    let kept_dir = out.join(format!("{}/Unknown Album", kept.artist));
+    // Without an artist, the folder of the unknown artist.
+    assert!(kept.artists.is_empty());
+    let kept_dir = out.join("Unknown Artist/Unknown Album");
     let kept_file = std::fs::read_dir(&kept_dir)
         .unwrap()
         .next()
@@ -8260,8 +8261,7 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
         lines,
         vec![
             format!(
-                "./{}/Unknown Album/{}",
-                kept.artist,
+                "./Unknown Artist/Unknown Album/{}",
                 kept_file.to_string_lossy()
             ),
             "./#AC_DC/Live/03 Song_One (2).flac".to_owned(),
@@ -8272,7 +8272,7 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
     let failed_out = dir.path().join("failed-export");
     std::fs::create_dir(&failed_out).unwrap();
     std::fs::write(failed_out.join("#AC_DC"), b"occupied").unwrap();
-    std::fs::write(failed_out.join(&kept.artist), b"occupied").unwrap();
+    std::fs::write(failed_out.join("Unknown Artist"), b"occupied").unwrap();
     let progress = Arc::new(std::sync::Mutex::new(Vec::new()));
     let observed = Arc::clone(&progress);
     let report = rt
@@ -8301,13 +8301,16 @@ fn exported_artist_photos_round_trip_into_the_matching_artist() {
         let tracks = catalog.tracks(TrackQuery::new()).await.unwrap();
         for track in &tracks {
             catalog
-                .set_track_field(&track.id, crate::TrackValue::Artist("AC/DC".into()))
+                .set_track_field(
+                    &track.id,
+                    crate::TrackValue::Artists(tape_core::TrackArtists::one("AC/DC")),
+                )
                 .await
                 .unwrap();
         }
         catalog.tracks(TrackQuery::new()).await.unwrap()[0]
-            .artist_id
-            .clone()
+            .artist_ids()
+            .remove(0)
     });
     for (slot, width) in [
         (crate::ArtistImageSlot::Default, 7),
@@ -8385,7 +8388,10 @@ fn exported_playlists_round_trip_tag_images_order_empty_tags_and_cached_sources(
         ids.reverse();
         for track in &tracks {
             catalog
-                .set_track_field(&track.id, crate::TrackValue::Artist("#Artiste été".into()))
+                .set_track_field(
+                    &track.id,
+                    crate::TrackValue::Artists(tape_core::TrackArtists::one("#Artiste été")),
+                )
                 .await
                 .unwrap();
         }
@@ -8586,7 +8592,10 @@ fn scoped_and_drag_export_handle_tracks_albums_tags_and_multi_path_import() {
                 .await
                 .unwrap();
             catalog
-                .set_track_field(&track.id, crate::TrackValue::Artist("Sol".into()))
+                .set_track_field(
+                    &track.id,
+                    crate::TrackValue::Artists(tape_core::TrackArtists::one("Sol")),
+                )
                 .await
                 .unwrap();
         }

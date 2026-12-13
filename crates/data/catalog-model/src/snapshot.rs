@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tape_core::ops::{
-    BlobId, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret, OpId, TagId, TrackId,
+    BlobId, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret, OpId, TagId, TrackArtists,
+    TrackId,
 };
 
 use tape_core::Loudness;
@@ -45,10 +46,9 @@ pub struct TrackView {
     pub duration_seconds: u32,
     pub listen_count: u64,
     pub title: String,
-    pub artist: String,
+    pub artists: TrackArtists,
     pub album: Option<String>,
     pub album_artist: Option<String>,
-    pub artist_sort_name: Option<String>,
     pub album_artist_sort_name: Option<String>,
     pub lyrics: Option<String>,
     pub timed_lyrics: Option<tape_core::lyrics::TimedLyrics>,
@@ -72,7 +72,7 @@ pub struct TagView {
 }
 
 /// Albums are not replicated: they group tracks by album title and album
-/// artist (the track artist when there is none).
+/// artist (the track's first artist when there is none).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AlbumView {
     pub artist: String,
@@ -98,10 +98,9 @@ pub(crate) fn build(library: &Library) -> Snapshot {
                 duration_seconds: track.duration_seconds,
                 listen_count: track.listen_count,
                 title: track.title.value.clone(),
-                artist: track.artist.value.clone(),
+                artists: track.artists.value.clone(),
                 album: track.album.value.clone(),
                 album_artist: track.album_artist.value.clone(),
-                artist_sort_name: track.artist_sort_name.value.clone(),
                 album_artist_sort_name: track.album_artist_sort_name.value.clone(),
                 lyrics: track.lyrics.clone(),
                 timed_lyrics: track.timed_lyrics.clone(),
@@ -153,11 +152,11 @@ pub(crate) fn build(library: &Library) -> Snapshot {
     let mut albums: BTreeMap<AlbumKey, (Option<u32>, usize)> = BTreeMap::new();
     let mut artists = BTreeSet::new();
     for track in tracks.values() {
-        artists.insert(if blank_name(&track.artist) {
-            "Unknown artist".into()
-        } else {
-            track.artist.clone()
-        });
+        // Everyone named in the list; the unknown artist for an empty one.
+        if track.artists.is_empty() {
+            artists.insert("Unknown artist".to_owned());
+        }
+        artists.extend(track.artists.names().map(str::to_owned));
         if let Some(album_artist) = &track.album_artist {
             artists.insert(if blank_name(album_artist) {
                 "Unknown artist".into()
@@ -166,15 +165,12 @@ pub(crate) fn build(library: &Library) -> Snapshot {
             });
         }
         let title = track.album.clone().filter(|title| !blank_name(title));
+        // The album credit: the album artist, else the first artist.
         let artist = track
             .album_artist
             .clone()
-            .unwrap_or_else(|| track.artist.clone());
-        let artist = if blank_name(&artist) {
-            None
-        } else {
-            Some(artist)
-        };
+            .or_else(|| track.artists.first().map(|artist| artist.name.clone()))
+            .filter(|artist| !blank_name(artist));
         let entry = albums.entry((artist, title)).or_insert((None, 0));
         entry.0 = match (entry.0, track.year) {
             (Some(a), Some(b)) => Some(a.min(b)),

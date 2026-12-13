@@ -7,7 +7,7 @@ pub mod ops;
 pub mod query;
 
 pub use album::{Album, AlbumGroup, AlbumSort, AlbumSortOrder};
-pub use artist::{Artist, ArtistSort};
+pub use artist::{Artist, ArtistLink, ArtistSort};
 pub use loudness::Loudness;
 pub use query::{
     AlbumGroupQuery, AlbumQuery, ArtistQuery, Placement, SortOrder, TagQuery, TrackFilter,
@@ -52,4 +52,4 @@ string_id!(ArtistId);
 string_id!(TagId);
 string_id!(LibraryId);
 
-pub use ops::BlobId;
+pub use ops::{BlobId, TrackArtist, TrackArtists};

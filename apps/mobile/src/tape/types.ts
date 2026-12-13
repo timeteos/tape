@@ -68,13 +68,19 @@ export type ListeningStatsDto = {
 
 export type PlaybackStatusDto = "stopped" | "playing" | "paused";
 
+/** An artist's page: where a track's artist leads. */
+export type ArtistLinkDto = {
+  id: string;
+  name: string;
+};
+
 export type PlayerDto = {
   version: PlayerVersion;
   trackId: string | null;
   title: string;
   artist: string;
-  /** The artist's page. */
-  artistId: string | null;
+  /** The pages of its artists, in order. */
+  artists: ArtistLinkDto[];
   album: string | null;
   /** The album's page. */
   albumId: string | null;
@@ -110,10 +116,12 @@ export type TrackRowDto = {
   trackNumber: number | null;
   title: string;
   album: string;
+  /** In a list, the album credit; in the queue, all the artists. */
   artist: string;
-  /** The pages "Go to album" and "Go to artist" open; `null` when it has none. */
+  /** The page "Go to album" opens; `null` when it has none. */
   albumId: string | null;
-  artistId: string | null;
+  /** The pages "Go to <artist>" open. */
+  artists: ArtistLinkDto[];
   artwork: ArtworkDto | null;
   durationLabel: string;
   /** The audio file: `DownloadsDto.running` is keyed by it. */
@@ -477,7 +485,7 @@ export type SearchTrackDto = {
   id: string;
   title: string;
   artist: string;
-  artistId: string;
+  artists: ArtistLinkDto[];
   albumId: string;
   album: string | null;
   durationSeconds: number;

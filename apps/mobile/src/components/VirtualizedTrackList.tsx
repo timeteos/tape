@@ -222,7 +222,7 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
     prev.track.artist === next.track.artist &&
     prev.track.album === next.track.album &&
     prev.track.albumId === next.track.albumId &&
-    prev.track.artistId === next.track.artistId &&
+    prev.track.artists.map((artist) => artist.id).join() === next.track.artists.map((artist) => artist.id).join() &&
     sameArtwork(prev.track.artwork, next.track.artwork) &&
     prev.track.durationLabel === next.track.durationLabel &&
     prev.track.blob === next.track.blob &&
@@ -241,7 +241,7 @@ export function trackPick(track: TrackRowDto): PickItem {
     subtitle: [track.artist, track.album].filter(Boolean).join(" · "),
     artwork: track.artwork,
     albumId: track.albumId,
-    artistId: track.artistId,
+    artistIds: track.artists.map((artist) => artist.id),
   };
 }
 

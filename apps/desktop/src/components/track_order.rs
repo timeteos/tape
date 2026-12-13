@@ -437,11 +437,7 @@ impl TapeRoot {
                                 .album
                                 .clone()
                                 .filter(|name| !name.trim().is_empty())?;
-                            let artist = first
-                                .track
-                                .album_artist
-                                .clone()
-                                .unwrap_or_else(|| first.track.artist.clone());
+                            let artist = first.track.album_credit().to_owned();
                             if artist.trim().is_empty() {
                                 return None;
                             }

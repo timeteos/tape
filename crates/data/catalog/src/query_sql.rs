@@ -17,14 +17,16 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
     let mut sql = format!(
         r#"
         SELECT tracks.id, tracks.blob_id, tracks.size, tracks.duration_seconds, tracks.title,
-               tracks.artist_id, tracks.artist, tracks.album_id, tracks.album, tracks.album_artist,
+               tracks.album_id, tracks.album, tracks.album_artist,
                tracks.track_number, tracks.disc_number, tracks.year,
                tracks.cover_blob_id, tracks.cover_size,
                tracks.listens,
-               tracks.artist_sort_name, tracks.album_artist_sort_name,
-               tracks.lyrics, tracks.timed_lyrics, tracks.loudness
+               tracks.album_artist_sort_name,
+               tracks.lyrics, tracks.timed_lyrics, tracks.loudness,
+               {artists}
         FROM {from}
         "#,
+        artists = crate::util::track_artist_columns("tracks"),
     );
     sql.push_str(&format!(" ORDER BY {}", track_order_fields(&query.sort)));
     append_pagination(&mut sql, &mut builder.params, query.limit, query.offset);
@@ -61,7 +63,7 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
             tracks.blob_id,
             tracks.size,
             tracks.title,
-            tracks.artist_id,
+            {credit_id},
             {artist_label},
             tracks.album_id,
             {album_label},
@@ -71,10 +73,13 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
             tracks.track_number,
             tracks.disc_number,
             {year_column},
-            tracks.listens
+            tracks.listens,
+            {artists}
         FROM {from}
         "#,
-        artist_label = crate::grouping::artist_label("tracks.artist"),
+        artists = crate::util::track_artist_columns("tracks"),
+        credit_id = crate::grouping::CREDIT_ID,
+        artist_label = crate::grouping::artist_label(crate::grouping::CREDIT),
         album_label = crate::grouping::album_label("tracks.album"),
         year_column = match TrackSort::year_column(&query.sort) {
             TrackSort::AlbumYear => "tracks.album_year",
@@ -272,7 +277,7 @@ pub fn track_rail_query(
 ) -> Result<(SqlQuery, TickNumber), CatalogError> {
     let mut builder = SqlBuilder::new();
     let from = tracks_from(filter, sort, &mut builder)?;
-    let artist_label = crate::grouping::artist_label("tracks.artist");
+    let artist_label = crate::grouping::artist_label(crate::grouping::CREDIT);
     let album_label = crate::grouping::album_label("tracks.album");
     let (value, number): (&str, TickNumber) =
         match sort.first().map_or(TrackSort::Title, |order| order.sort) {
@@ -418,7 +423,8 @@ pub fn matching_artists_condition(filter: &TrackFilter) -> Result<Option<SqlQuer
         .map(|condition| SqlQuery {
             sql: format!(
                 "EXISTS (SELECT 1 FROM tracks WHERE \
-            (tracks.artist_id = artists.id OR tracks.album_artist_id = artists.id) AND ({condition}))",
+            ({names_it} OR tracks.album_artist_id = artists.id) AND ({condition}))",
+                names_it = crate::grouping::names_artist_eq("tracks", "artists.id"),
             ),
             params: builder.params,
         }))
@@ -480,8 +486,20 @@ impl SqlBuilder {
                 if ids.is_empty() {
                     return Ok(Some("0 = 1".to_owned()));
                 }
+                // One `artist_id_n IN (…)` per slot (not `? IN (artist_id_1,
+                // …)`, which scans the table): see `grouping::names_artist`.
+                Ok(Some(crate::grouping::names_artist(track_alias, || {
+                    self.push_texts(ids.iter().map(|id| id.0.clone()))
+                })))
+            }
+            TrackFilter::AlbumArtists(ids) => {
+                if ids.is_empty() {
+                    return Ok(Some("0 = 1".to_owned()));
+                }
                 let placeholders = self.push_texts(ids.iter().map(|id| id.0.clone()));
-                Ok(Some(format!("{track_alias}.artist_id IN ({placeholders})")))
+                Ok(Some(format!(
+                    "{track_alias}.album_artist_id IN ({placeholders})"
+                )))
             }
             TrackFilter::Local => Ok(Some(format!("{track_alias}.on_device = 1"))),
             TrackFilter::And(filters) => self.boolean_filters(filters, "AND", track_alias),
@@ -548,7 +566,7 @@ fn track_order_fields(sort: &[TrackSortOrder]) -> String {
             }
             TrackSort::Year => fields.push(format!("tracks.year {direction}")),
             TrackSort::AlbumYear => fields.push(format!("tracks.album_year {direction}")),
-            TrackSort::Artist => fields.push(format!("tracks.artist_sort {direction}")),
+            TrackSort::Artist => fields.push(format!("tracks.credit_sort {direction}")),
             TrackSort::Duration => fields.push(format!("tracks.duration_seconds {direction}")),
             TrackSort::Listens => fields.push(format!("tracks.listens {direction}")),
             TrackSort::TrackNumber => {

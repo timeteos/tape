@@ -19,7 +19,7 @@ use tape_app::{
 
 use crate::components::metadata_editor::EditorOrigin;
 use crate::components::side_panel::SidePanel;
-use tape_core::{AlbumId, ArtistId, TrackId};
+use tape_core::{AlbumId, ArtistLink, TrackId};
 
 use crate::components::rail::Rails;
 use crate::components::scrollbar::ScrollbarState;
@@ -229,8 +229,8 @@ pub(crate) struct TrackContextMenuContext {
     pub(crate) album_id: Option<AlbumId>,
     /// The names the pages opened from the menu are given until they load.
     pub(crate) album_name: String,
-    pub(crate) artist_id: Option<ArtistId>,
-    pub(crate) artist_name: String,
+    /// The track's artists, one "Go to" entry each.
+    pub(crate) artists: Vec<ArtistLink>,
     pub(crate) track_title: String,
     /// What downloading and removing act on: the selection, if the row is
     /// in it, else the track.

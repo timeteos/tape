@@ -45,6 +45,7 @@ blobs, each once with its size, a download would fetch (`audio_to_download`).
 ## Tables
 
 [src/schema.rs](src/schema.rs) declares the Toasty table models and the Turso views and indexes.
+Every table is `STRICT`: Turso refuses a value of the wrong type, and `bool` columns are `INTEGER` with a 0/1 check.
 
 | Table | Role |
 |-------|------|
@@ -60,7 +61,7 @@ blobs, each once with its size, a download would fetch (`audio_to_download`).
 | `remote_storage` | per (blob, device), a device that reported having the audio file (`AcquiredFiles`); rows of removed devices stay, readers ignore them |
 | `downloading` | the blobs this device is downloading: a cache of the device storage, not the log's; filled by the app when the library opens, kept while it is open, left alone by a rebuild (ADR 0005) |
 | `search_history` | the last clicked search items on this device (`kind`, `entity_id`, `used_at_ms`), not in the log and left alone by a rebuild |
-| `albums`, `artists` | materialized views over `tracks`, kept by the database as tracks change; `tracks.album_id` and `tracks.artist_id` are plain columns, computed by SQL with the names they derive from. An album's cover is not in the view: it is looked up for the albums a read returns |
+| `albums`, `artists` | materialized views over `tracks`, kept by the database as tracks change; `tracks.album_id` and the per-slot `artist_id_n` are plain columns, computed by SQL with the names they derive from. An album's cover is not in the view: it is looked up for the albums a read returns |
 | `search_entries`, `search_entries_fts` | one row per searchable artist, album and track holding its folded, padded names in `search_text`, indexed by a single trigram full-text index (`src/search.rs`) |
 
 ## Engine
@@ -80,10 +81,15 @@ Every write keeps the index up to date, which costs a few milliseconds per track
 drops it during the replay and builds it once.
 
 Browsing identities are plain indexed columns written atomically with metadata
-by `projection`: `artist_id`, `album_id` (always present) and the optional
-`album_artist_id` for an explicit album credit. Named albums use
-`COALESCE(album_artist, artist) || char(0) || album`, named artists
-`'artist:' || artist`. Missing names share reserved `unknown-artist`,
+by `projection`: `album_id` (always present), the optional `album_artist_id` for an
+explicit album credit and one `artist_id_n` per artist slot. A track lists up to
+eight artists (ADR 0017), stored in slots 1 to 8: `artist_n`, `artist_id_n`,
+`artist_sort_name_n` and `artist_sort_n`, NULL past the list's end. Named albums use
+`COALESCE(album_artist, artist_1) || char(0) || album`, named artists
+`'artist:' || name`. An empty list gives slot 1 the reserved `unknown-artist`
+identity. `credit_sort` is the album artist's sort key, else the first artist's.
+Artist filters are written `artist_id_1 IN (...) OR ... OR artist_id_8 IN (...)`,
+one indexed branch per slot. Missing names share reserved `unknown-artist`,
 `unknown-album:` and `unknown-artist-album:` identities (`src/grouping.rs`).
 Blank means space, tab, LF or CR only. Literal names such as `Unknown artist`
 remain distinct. Raw metadata is never replaced with these labels.
@@ -109,10 +115,11 @@ display labels; the raw track metadata stays unchanged.
 used by replication), then writes only changed fields in one transaction. Any
 conflict rejects the complete patch. It uses existing replicated field operations;
 no projection rule changes are involved.
-Optional `artist_sort_name` and `album_artist_sort_name` are replicated editable fields,
-read from and written to audio sort tags. Explicit names sort trimmed and lower-case,
+Sort names live in the artist list (one optional sort name per artist);
+`album_artist_sort_name` is its own replicated field. Both are read from and written to
+audio sort tags. Explicit names sort trimmed and lower-case,
 without removing articles. Clearing an override restores the automatic name-based
-key (lower-case without one leading article). Renaming an artist preserves its override.
+key (lower-case without one leading article). `rename_artist(from, to)` rewrites every list naming the artist, keeping each sort name.
 The derived keys drive track, album and artist browsing. Schema changes require
 recreating development libraries.
 `add_tag_to_tracks` appends newly tagged tracks under the author lock.

@@ -1,3 +1,4 @@
+use super::artists::{InvalidTrackArtists, TrackArtists};
 use super::{Position, PositionError};
 use std::fmt;
 
@@ -106,12 +107,14 @@ impl Operation {
                 {
                     return Err(InvalidOperation::ImplausibleLoudness(loudness.hundredths()));
                 }
+                track
+                    .artists
+                    .validate()
+                    .map_err(InvalidOperation::Artists)?;
                 if track.title.is_empty()
-                    || track.artist.is_empty()
                     || [
                         track.album.as_deref(),
                         track.album_artist.as_deref(),
-                        track.artist_sort_name.as_deref(),
                         track.album_artist_sort_name.as_deref(),
                     ]
                     .into_iter()
@@ -122,12 +125,14 @@ impl Operation {
                 }
             }
             OperationKind::SetTrackField { value, .. } => match value {
-                TrackValue::Title(text) | TrackValue::Artist(text) if text.is_empty() => {
+                TrackValue::Title(text) if text.is_empty() => {
                     return Err(InvalidOperation::EmptyRequiredText);
+                }
+                TrackValue::Artists(artists) => {
+                    artists.validate().map_err(InvalidOperation::Artists)?
                 }
                 TrackValue::Album(Some(text))
                 | TrackValue::AlbumArtist(Some(text))
-                | TrackValue::ArtistSortName(Some(text))
                 | TrackValue::AlbumArtistSortName(Some(text))
                     if text.trim().is_empty() =>
                 {
@@ -234,24 +239,26 @@ impl Operation {
         let texts: Vec<&str> = match &self.kind {
             OperationKind::RegisterTrack(track) => [
                 Some(track.title.as_str()),
-                Some(track.artist.as_str()),
                 track.album.as_deref(),
                 track.album_artist.as_deref(),
-                track.artist_sort_name.as_deref(),
                 track.album_artist_sort_name.as_deref(),
             ]
             .into_iter()
             .flatten()
+            .chain(artist_texts(&track.artists))
             .collect(),
             OperationKind::SetTrackField {
-                value: TrackValue::Title(text) | TrackValue::Artist(text),
+                value: TrackValue::Title(text),
                 ..
             } => vec![text.as_str()],
+            OperationKind::SetTrackField {
+                value: TrackValue::Artists(artists),
+                ..
+            } => artist_texts(artists).collect(),
             OperationKind::SetTrackField {
                 value:
                     TrackValue::Album(Some(text))
                     | TrackValue::AlbumArtist(Some(text))
-                    | TrackValue::ArtistSortName(Some(text))
                     | TrackValue::AlbumArtistSortName(Some(text)),
                 ..
             } => vec![text.as_str()],
@@ -266,6 +273,13 @@ impl Operation {
         };
         texts.into_iter()
     }
+}
+
+fn artist_texts(artists: &TrackArtists) -> impl Iterator<Item = &str> {
+    artists
+        .iter()
+        .flat_map(|artist| [Some(artist.name.as_str()), artist.sort_name.as_deref()])
+        .flatten()
 }
 
 /// Longest ordinary text field an operation can carry, in UTF-8 bytes
@@ -457,10 +471,10 @@ pub struct NewTrack {
     pub size: u64,
     pub duration_seconds: u32,
     pub title: String,
-    pub artist: String,
+    /// The track's artists (ADR 0017); empty is the unknown artist.
+    pub artists: TrackArtists,
     pub album: Option<String>,
     pub album_artist: Option<String>,
-    pub artist_sort_name: Option<String>,
     pub album_artist_sort_name: Option<String>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
@@ -477,10 +491,10 @@ pub struct NewTrack {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TrackField {
     Title,
-    Artist,
+    /// The whole artist list, names and sort names, one version (ADR 0017).
+    Artists,
     Album,
     AlbumArtist,
-    ArtistSortName,
     AlbumArtistSortName,
     TrackNumber,
     DiscNumber,
@@ -493,30 +507,28 @@ pub enum TrackField {
 }
 
 impl TrackField {
-    pub const ALL: [TrackField; 11] = [
+    pub const ALL: [TrackField; 10] = [
         TrackField::Title,
-        TrackField::Artist,
+        TrackField::Artists,
         TrackField::Album,
         TrackField::AlbumArtist,
         TrackField::TrackNumber,
         TrackField::DiscNumber,
         TrackField::Year,
         TrackField::Cover,
-        TrackField::ArtistSortName,
         TrackField::AlbumArtistSortName,
         TrackField::Loudness,
     ];
 }
 
 /// A new value for one editable field. Optional fields carry `Option` so
-/// setting and emptying are the same operation; title and artist are required.
+/// setting and emptying are the same operation; the title is required.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackValue {
     Title(String),
-    Artist(String),
+    Artists(TrackArtists),
     Album(Option<String>),
     AlbumArtist(Option<String>),
-    ArtistSortName(Option<String>),
     AlbumArtistSortName(Option<String>),
     TrackNumber(Option<u32>),
     DiscNumber(Option<u32>),
@@ -529,10 +541,9 @@ impl TrackValue {
     pub fn field(&self) -> TrackField {
         match self {
             TrackValue::Title(_) => TrackField::Title,
-            TrackValue::Artist(_) => TrackField::Artist,
+            TrackValue::Artists(_) => TrackField::Artists,
             TrackValue::Album(_) => TrackField::Album,
             TrackValue::AlbumArtist(_) => TrackField::AlbumArtist,
-            TrackValue::ArtistSortName(_) => TrackField::ArtistSortName,
             TrackValue::AlbumArtistSortName(_) => TrackField::AlbumArtistSortName,
             TrackValue::TrackNumber(_) => TrackField::TrackNumber,
             TrackValue::DiscNumber(_) => TrackField::DiscNumber,
@@ -560,6 +571,7 @@ impl OperationKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InvalidOperation {
     Position(PositionError),
+    Artists(InvalidTrackArtists),
     ZeroSequence,
     /// An `Observed` clock with an entry for its own author.
     ObservedOwnOperations,
@@ -592,6 +604,7 @@ impl fmt::Display for InvalidOperation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Position(error) => error.fmt(f),
+            Self::Artists(error) => error.fmt(f),
             Self::ZeroSequence => f.write_str("sequence numbers start at 1"),
             Self::ObservedOwnOperations => {
                 f.write_str("an Observed clock cannot list its author's own operations")

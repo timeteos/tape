@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use tape_app::{SearchPaletteViewModel, SearchResultViewModel};
 
-use crate::dto::ArtworkDto;
+use crate::dto::{ArtistLinkDto, ArtworkDto};
 
 /// The search palette's last answer, as the desktop gets it: `query` is the
 /// text it answers, so a screen ignores it while another text is typed.
@@ -45,7 +45,7 @@ pub struct SearchTrackDto {
     pub id: String,
     pub title: String,
     pub artist: String,
-    pub artist_id: String,
+    pub artists: Vec<ArtistLinkDto>,
     pub album_id: String,
     pub album: Option<String>,
     pub duration_seconds: u32,
@@ -73,7 +73,7 @@ fn result_dto(hit: SearchResultViewModel) -> SearchResultDto {
             id: track.id.0,
             title: track.title,
             artist: track.artist,
-            artist_id: track.artist_id.0,
+            artists: track.artists.into_iter().map(Into::into).collect(),
             album_id: track.album_id.0,
             album: track.album,
             duration_seconds: track.duration_seconds,

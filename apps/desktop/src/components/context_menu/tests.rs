@@ -1,7 +1,7 @@
 use super::*;
 use gpui::point;
 use tape_app::CollectionFiles;
-use tape_core::{AlbumId, ArtistId};
+use tape_core::{AlbumId, ArtistId, ArtistLink};
 
 /// The entries as text: `-` a separator, `~` a disabled item.
 fn lines(entries: &[Entry]) -> Vec<String> {
@@ -27,8 +27,7 @@ fn track_menu(ids: &[&str], playable: bool) -> TrackContextMenuContext {
         row_page: None,
         album_id: None,
         album_name: "Blue".to_owned(),
-        artist_id: None,
-        artist_name: "Joni".to_owned(),
+        artists: Vec::new(),
         track_title: "Sing".to_owned(),
         tracks,
         playable,
@@ -339,19 +338,15 @@ fn track_navigation_skips_the_rows_current_detail() {
     let album = Page::Album(AlbumId::from("album"));
     let artist = Page::Artist(ArtistId::from("artist"));
     menu.album_id = Some(AlbumId::from("album"));
-    menu.artist_id = Some(ArtistId::from("artist"));
+    menu.artists = vec![ArtistLink {
+        id: ArtistId::from("artist"),
+        name: "Joni".to_owned(),
+    }];
 
     let entries = track_entries(&menu, true, false, true);
     assert_eq!(
         lines(&entries)[..6],
-        [
-            "Play next",
-            "-",
-            "Go to album",
-            "Go to artist",
-            "-",
-            "Tags…"
-        ]
+        ["Play next", "-", "Go to album", "Go to Joni", "-", "Tags…"]
     );
     for page in [album.clone(), artist.clone()] {
         menu.row_page = Some(page.clone());
@@ -366,7 +361,7 @@ fn track_navigation_skips_the_rows_current_detail() {
         );
         assert_eq!(
             entries.contains(&Entry::item(
-                "Go to artist",
+                "Go to Joni",
                 true,
                 MenuAction::OpenDetail(artist.clone(), "Joni".to_owned())
             )),

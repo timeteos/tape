@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tape_core::ops::{
-    self, ArtistValue, Author, Clock, Cover, DeviceId, DeviceKey, DiscoverySecret, NewTrack,
-    Operation, OperationKind, PlaySource, Readiness, TagValue, Timestamp, TrackField, TrackValue,
-    readiness,
+    self, ArtistValue, Author, Clock, Cover, DeviceId, DeviceKey, DiscoverySecret,
+    MAX_TRACK_ARTISTS, NewTrack, Operation, OperationKind, PlaySource, Readiness, TagValue,
+    Timestamp, TrackField, TrackValue, readiness,
 };
 use tape_core::{
     Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, AlbumSortOrder, Artist, ArtistId,
@@ -22,8 +22,9 @@ use crate::types::{
 };
 use crate::util::{
     append_limit_offset, create_parent_dir, i64_to_u32, invalid_id, now_ms, option_blob, option_id,
+    read_track_artists,
 };
-use crate::{CatalogError, files, log, projection, query_sql, schema, search};
+use crate::{CatalogError, files, grouping, log, projection, query_sql, schema, search};
 
 /// A search keeps hits scoring at least this share of the best hit.
 const SEARCH_SCORE_CUT: f64 = 0.5;
@@ -254,6 +255,29 @@ impl Catalog {
         &self.inner.connection
     }
 
+    /// The query plan, one line per step, of the query that lists the tracks
+    /// matching `filter` (the performance test checks it uses the indexes).
+    #[doc(hidden)]
+    pub async fn track_plan_for_tests(
+        &self,
+        filter: TrackFilter,
+    ) -> Result<Vec<String>, CatalogError> {
+        let query = query_sql::tracks_query(TrackQuery::new().filter(filter))?;
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                &format!("EXPLAIN QUERY PLAN {}", query.sql),
+                params_from_iter(query.params),
+            )
+            .await?;
+        let mut plan = Vec::new();
+        while let Some(row) = rows.next().await? {
+            plan.push(row.get::<String>(row.column_count() - 1)?);
+        }
+        Ok(plan)
+    }
+
     /// Each commit of operations to this catalog, from now on.
     pub fn subscribe_commits(&self) -> broadcast::Receiver<CatalogCommit> {
         self.inner.events.subscribe()
@@ -353,23 +377,7 @@ impl Catalog {
     /// A conflict rejects the entire patch; callers keep their draft and reload.
     pub async fn edit_tracks(
         &self,
-        edits: Vec<crate::TrackEdit>,
-    ) -> Result<crate::EditResult, CatalogError> {
-        self.edit_track_patch(edits, None).await
-    }
-
-    pub async fn rename_artist(
-        &self,
-        old_name: String,
-        edits: Vec<crate::TrackEdit>,
-    ) -> Result<crate::EditResult, CatalogError> {
-        self.edit_track_patch(edits, Some(old_name)).await
-    }
-
-    async fn edit_track_patch(
-        &self,
         mut edits: Vec<crate::TrackEdit>,
-        artist_name: Option<String>,
     ) -> Result<crate::EditResult, CatalogError> {
         let mut seen = HashSet::new();
         for edit in &mut edits {
@@ -391,10 +399,8 @@ impl Catalog {
                 ));
             }
             match &edit.after {
-                TrackValue::Title(s) | TrackValue::Artist(s) if s.trim().is_empty() => {
-                    return Err(CatalogError::InvalidInput(
-                        "Title and artist are required".into(),
-                    ));
+                TrackValue::Title(s) if s.trim().is_empty() => {
+                    return Err(CatalogError::InvalidInput("Title is required".into()));
                 }
                 TrackValue::TrackNumber(Some(0))
                 | TrackValue::DiscNumber(Some(0))
@@ -429,20 +435,6 @@ impl Catalog {
         if !result.conflicts.is_empty() {
             return Ok(result);
         }
-        let renamed_artist = artist_name.as_ref().and_then(|old_name| {
-            edits
-                .iter()
-                .find_map(|edit| match (&edit.before, &edit.after) {
-                    (
-                        TrackValue::Artist(before) | TrackValue::AlbumArtist(Some(before)),
-                        TrackValue::Artist(after) | TrackValue::AlbumArtist(Some(after)),
-                    ) if before == old_name && after != before => Some((
-                        ArtistId(format!("artist:{before}")),
-                        ArtistId(format!("artist:{after}")),
-                    )),
-                    _ => None,
-                })
-        });
         let mut kinds = Vec::new();
         for edit in edits {
             if edit.before == edit.after {
@@ -456,10 +448,73 @@ impl Catalog {
         }
         result.written = kinds.len();
         if !kinds.is_empty() {
-            self.write_with_artist_rename(&mut author, Timestamp(now_ms()), kinds, renamed_artist)
+            self.write_with_artist_rename(&mut author, Timestamp(now_ms()), kinds, None)
                 .await?;
         }
         Ok(result)
+    }
+
+    /// Renames the artist `from` to `to`: in the artist list of every track
+    /// that names it (the entry keeps its sort name; a track that already
+    /// names `to` just loses `from`) and as the album artist of every track
+    /// that has it, one `SetTrackField` per changed field and track (ADR
+    /// 0017). Photos of `from` move to `to` unless it has some. Returns the
+    /// number of tracks changed.
+    pub async fn rename_artist(&self, from: &str, to: &str) -> Result<usize, CatalogError> {
+        if to.trim().is_empty() {
+            return Err(CatalogError::InvalidInput("An artist needs a name".into()));
+        }
+        if from == to {
+            return Ok(0);
+        }
+        let source = ArtistId(grouping::artist_id(from));
+        let mut author = self.lock_author().await;
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                &format!(
+                    "SELECT id, album_artist, {} FROM tracks WHERE {} OR album_artist_id = ?1",
+                    crate::util::track_artist_columns("tracks"),
+                    grouping::names_artist_eq("tracks", "?1"),
+                ),
+                [source.0.as_str()],
+            )
+            .await?;
+        let mut kinds = Vec::new();
+        let mut tracks = 0;
+        while let Some(row) = rows.next().await? {
+            let track = track_op_id(&TrackId(row.get(0)?))?;
+            let mut artists = read_track_artists(&row, 2)?;
+            let mut changed = false;
+            if artists.rename(from, to) {
+                kinds.push(OperationKind::SetTrackField {
+                    track,
+                    value: TrackValue::Artists(artists),
+                });
+                changed = true;
+            }
+            if row.get::<Option<String>>(1)?.as_deref() == Some(from) {
+                kinds.push(OperationKind::SetTrackField {
+                    track,
+                    value: TrackValue::AlbumArtist(Some(to.to_owned())),
+                });
+                changed = true;
+            }
+            tracks += usize::from(changed);
+        }
+        drop(rows);
+        if !kinds.is_empty() {
+            let destination = ArtistId(grouping::artist_id(to));
+            self.write_with_artist_rename(
+                &mut author,
+                Timestamp(now_ms()),
+                kinds,
+                Some((source, destination)),
+            )
+            .await?;
+        }
+        Ok(tracks)
     }
 
     /// [`Catalog::write`] at a given wall-clock time (tests).
@@ -1233,30 +1288,28 @@ impl Catalog {
                 size_bytes: row.get::<i64>(2)? as u64,
                 duration_seconds: i64_to_u32(row.get(3)?, "duration")?,
                 title: row.get(4)?,
-                artist_id: ArtistId(row.get(5)?),
-                artist: row.get(6)?,
-                album_id: AlbumId(row.get(7)?),
-                album: row.get(8)?,
-                album_artist: row.get(9)?,
-                artist_sort_name: row.get(16)?,
-                album_artist_sort_name: row.get(17)?,
-                lyrics: row.get(18)?,
+                album_id: AlbumId(row.get(5)?),
+                album: row.get(6)?,
+                album_artist: row.get(7)?,
+                album_artist_sort_name: row.get(14)?,
+                lyrics: row.get(15)?,
                 timed_lyrics: row
-                    .get::<Option<Vec<u8>>>(19)?
+                    .get::<Option<Vec<u8>>>(16)?
                     .as_deref()
                     .map(ops::wire::decode_timed_lyrics)
                     .transpose()
                     .map_err(|error| CatalogError::Corrupt(format!("timed lyrics: {error}")))?,
-                track_number: row.get::<Option<i64>>(10)?.map(|value| value as u32),
-                disc_number: row.get::<Option<i64>>(11)?.map(|value| value as u32),
-                year: row.get::<Option<i64>>(12)?.map(|value| value as u32),
-                cover_art: option_blob(row.get(13)?)?,
-                cover_art_size_bytes: row.get::<Option<i64>>(14)?.map(|value| value as u64),
-                listen_count: row.get::<i64>(15)? as u64,
+                track_number: row.get::<Option<i64>>(8)?.map(|value| value as u32),
+                disc_number: row.get::<Option<i64>>(9)?.map(|value| value as u32),
+                year: row.get::<Option<i64>>(10)?.map(|value| value as u32),
+                cover_art: option_blob(row.get(11)?)?,
+                cover_art_size_bytes: row.get::<Option<i64>>(12)?.map(|value| value as u64),
+                listen_count: row.get::<i64>(13)? as u64,
                 loudness: row
-                    .get::<Option<i64>>(20)?
+                    .get::<Option<i64>>(17)?
                     .and_then(|hundredths| i16::try_from(hundredths).ok())
                     .map(Loudness::from_hundredths),
+                artists: read_track_artists(&row, 18)?,
             });
         }
         Ok(tracks)
@@ -1484,6 +1537,7 @@ impl Catalog {
                 title: row.get(3)?,
                 artist_id: option_id(row.get::<Option<String>>(4)?),
                 artist_name: row.get(5)?,
+                artists: crate::types::artist_links(&read_track_artists(&row, 15)?),
                 album_id: AlbumId(row.get(6)?),
                 album_title: row.get(7)?,
                 artwork_blob_id: option_blob(row.get(8)?)?,
@@ -1708,29 +1762,28 @@ impl Catalog {
             }
         }
 
-        let artist_label = crate::grouping::artist_label("artist");
         let blank_album = crate::grouping::blank_name("album");
         let track_prefix = format!(
-            "SELECT id, title, {artist_label}, artist_id, album_id, \
+            "SELECT id, title, album_id, \
                     CASE WHEN album IS NOT NULL AND NOT ({blank_album}) THEN album END, \
-                    duration_seconds, cover_blob_id, blob_id \
-             FROM tracks WHERE id IN"
+                    duration_seconds, cover_blob_id, blob_id, {} \
+             FROM tracks WHERE id IN",
+            crate::util::track_artist_columns("tracks")
         );
         let mut tracks = self
             .rows_by_id(&track_prefix, &track_ids, |row| {
                 let id = TrackId(row.get(0)?);
-                let blob: String = row.get(8)?;
+                let blob: String = row.get(6)?;
                 Ok((
                     id.clone(),
                     FoundTrack {
                         id,
                         title: row.get(1)?,
-                        artist: row.get(2)?,
-                        artist_id: ArtistId(row.get(3)?),
-                        album_id: AlbumId(row.get(4)?),
-                        album: row.get(5)?,
-                        duration_seconds: i64_to_u32(row.get(6)?, "duration_seconds")?,
-                        cover_art: option_blob(row.get(7)?)?,
+                        artists: read_track_artists(row, 7)?,
+                        album_id: AlbumId(row.get(2)?),
+                        album: row.get(3)?,
+                        duration_seconds: i64_to_u32(row.get(4)?, "duration_seconds")?,
+                        cover_art: option_blob(row.get(5)?)?,
                         blob_id: BlobId::parse_text(&blob).map_err(invalid_id)?,
                     },
                 ))
@@ -2194,18 +2247,24 @@ impl Catalog {
         ids: &[ArtistId],
     ) -> Result<HashMap<ArtistId, BlobId>, CatalogError> {
         let mut covers = HashMap::new();
+        // Each slot and the album artist, one index search each.
+        let credits = (1..=MAX_TRACK_ARTISTS)
+            .map(|n| format!("{} = wanted.artist", grouping::slot("artist_id", n)))
+            .chain(["album_artist_id = wanted.artist".to_owned()])
+            .map(|condition| {
+                format!(
+                    "SELECT cover_blob_id, year, album_id, disc_number, track_number, id
+                     FROM tracks WHERE {condition} AND cover_blob_id IS NOT NULL"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" UNION ALL ");
         for chunk in ids.chunks(400) {
             let placeholders = vec!["(?)"; chunk.len()].join(", ");
             let sql = format!(
                 "WITH wanted(artist) AS (VALUES {placeholders})
                  SELECT artist, (
-                    SELECT cover_blob_id FROM (
-                        SELECT cover_blob_id, year, album_id, disc_number, track_number, id
-                        FROM tracks WHERE artist_id = wanted.artist AND cover_blob_id IS NOT NULL
-                        UNION ALL
-                        SELECT cover_blob_id, year, album_id, disc_number, track_number, id
-                        FROM tracks WHERE album_artist_id = wanted.artist AND cover_blob_id IS NOT NULL
-                    )
+                    SELECT cover_blob_id FROM ({credits})
                     ORDER BY year DESC, album_id, disc_number, track_number, id LIMIT 1
                  ) FROM wanted"
             );
@@ -2237,14 +2296,16 @@ impl Catalog {
             .inner
             .readers
             .query(
-                r#"SELECT kind, id, last_played_ms FROM play_intents
+                &format!(
+                    r#"SELECT kind, id, last_played_ms FROM play_intents
                    WHERE CASE kind
                        WHEN 'album' THEN EXISTS (SELECT 1 FROM tracks WHERE tracks.album_id = play_intents.id)
-                       WHEN 'artist' THEN EXISTS (SELECT 1 FROM tracks WHERE tracks.artist_id = play_intents.id)
-                           OR EXISTS (SELECT 1 FROM tracks WHERE tracks.album_artist_id = play_intents.id)
+                       WHEN 'artist' THEN EXISTS (SELECT 1 FROM tracks WHERE {} OR tracks.album_artist_id = play_intents.id)
                        ELSE EXISTS (SELECT 1 FROM tags WHERE tags.id = play_intents.id)
                    END
                    ORDER BY last_played_ms DESC, kind, id LIMIT ?"#,
+                    grouping::names_artist_eq("tracks", "play_intents.id")
+                ),
                 [i64::from(limit)],
             )
             .await?;
@@ -2780,7 +2841,6 @@ fn normalize_track_value(value: TrackValue) -> TrackValue {
     match value {
         TrackValue::Album(text) => TrackValue::Album(clean(text)),
         TrackValue::AlbumArtist(text) => TrackValue::AlbumArtist(clean(text)),
-        TrackValue::ArtistSortName(text) => TrackValue::ArtistSortName(clean(text)),
         TrackValue::AlbumArtistSortName(text) => TrackValue::AlbumArtistSortName(clean(text)),
         other => other,
     }
@@ -2792,7 +2852,10 @@ async fn artist_has_credits(
 ) -> Result<bool, CatalogError> {
     let mut rows = connection
         .query(
-            "SELECT 1 FROM tracks WHERE artist_id = ?1 OR album_artist_id = ?1 LIMIT 1",
+            &format!(
+                "SELECT 1 FROM tracks WHERE {} OR album_artist_id = ?1 LIMIT 1",
+                grouping::names_artist_eq("tracks", "?1")
+            ),
             [artist.0.as_str()],
         )
         .await?;

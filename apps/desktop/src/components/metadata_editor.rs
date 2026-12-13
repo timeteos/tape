@@ -21,12 +21,14 @@ use crate::components::cover_search::{CoverSearch, SearchOwner};
 use crate::components::text_input::{Edited, TextInput};
 use crate::root::{Overlay, TapeRoot};
 
+mod artists;
 pub(crate) mod draft;
 mod view;
 
+use artists::ArtistsDraft;
 use draft::{
     Change, CoverKind, TEXT_FIELDS, change, cover_assignments, discs, distinct, field_edits,
-    initial_text, is_edited, only_missing,
+    initial_text, is_edited, only_missing, rename_change,
 };
 
 /// How long a first Escape with changes waits for the second.
@@ -40,6 +42,8 @@ pub(crate) struct MetadataEditor {
     /// `None` while the tracks are read.
     loaded: Option<Vec<TrackDetails>>,
     fields: Vec<FieldInput>,
+    /// The artists of the tracks, in rows (not when renaming an artist).
+    artists: ArtistsDraft,
     /// The album-wide cover.
     cover: CoverDraft,
     /// An album of several discs: the cover of each, which overrides the
@@ -184,9 +188,16 @@ enum Phase {
 /// The form's state, read from the inputs.
 struct Evaluation {
     changes: Vec<(TrackField, Result<Change, &'static str>)>,
+    /// Renaming an artist: its new name, written by the app everywhere the
+    /// artist is named (not by `edits`).
+    rename: Option<String>,
     /// What saving writes, without the cover when it is an image (placed
     /// at save).
     edits: Vec<TrackEdit>,
+    /// Whether saving changes the artists of a track.
+    artists_changed: bool,
+    /// Why the artists cannot be saved.
+    artists_error: Option<String>,
     valid: bool,
 }
 
@@ -207,47 +218,39 @@ impl MetadataEditor {
     fn evaluate(&self, cx: &App) -> Evaluation {
         let mut changes = Vec::new();
         let mut edits = Vec::new();
+        let mut rename = None;
         let mut valid = true;
+        let mut artists_changed = false;
+        let mut artists_error = None;
         let loaded = self.loaded.as_deref().unwrap_or_default();
+        if self.has_artist_rows() {
+            match self.artists.edits(loaded, cx) {
+                Ok(artist_edits) => {
+                    artists_changed = !artist_edits.is_empty();
+                    edits.extend(artist_edits);
+                }
+                Err(error) => {
+                    valid = false;
+                    artists_error = Some(error);
+                }
+            }
+        }
         for field in &self.fields {
             if field.field == TrackField::Title && matches!(self.origin, EditorOrigin::Album) {
                 continue;
             }
-            let result = change(
-                field.field,
-                &field.current,
-                field.input.read(cx).text(),
-                field.cleared,
-            );
+            let text = field.input.read(cx).text();
+            let result = match &self.origin {
+                EditorOrigin::Artist { name, .. } => rename_change(name, text),
+                _ => change(field.field, &field.current, text, field.cleared),
+            };
             match &result {
-                Ok(Change::Set(TrackValue::Artist(new)))
-                    if let EditorOrigin::Artist { name, .. } = &self.origin =>
+                Ok(Change::Set(TrackValue::Artists(new)))
+                    if matches!(self.origin, EditorOrigin::Artist { .. }) =>
                 {
-                    for details in loaded {
-                        let track = &details.track;
-                        for (field, before, after) in [
-                            (
-                                TrackField::Artist,
-                                Some(track.artist.as_str()),
-                                TrackValue::Artist(new.clone()),
-                            ),
-                            (
-                                TrackField::AlbumArtist,
-                                track.album_artist.as_deref(),
-                                TrackValue::AlbumArtist(Some(new.clone())),
-                            ),
-                        ] {
-                            if before == Some(name.as_str()) {
-                                edits.push(TrackEdit {
-                                    track: track.id.clone(),
-                                    field,
-                                    before: track.field(field),
-                                    after,
-                                });
-                            }
-                        }
-                    }
+                    rename = new.first().map(|artist| artist.name.clone());
                 }
+                Ok(_) if matches!(self.origin, EditorOrigin::Artist { .. }) => {}
                 Ok(change) if matches!(self.origin, EditorOrigin::CareYear(_)) => {
                     edits.extend(field_edits(
                         loaded.iter().filter(|details| details.track.year.is_none()),
@@ -278,13 +281,17 @@ impl MetadataEditor {
         }
         Evaluation {
             changes,
+            rename,
             edits,
+            artists_changed,
+            artists_error,
             valid,
         }
     }
 
     fn has_changes(&self, cx: &App) -> bool {
-        self.has_cover_change() || !self.evaluate(cx).edits.is_empty()
+        let evaluation = self.evaluate(cx);
+        self.has_cover_change() || !evaluation.edits.is_empty() || evaluation.rename.is_some()
     }
 
     fn has_cover_change(&self) -> bool {
@@ -346,6 +353,14 @@ impl MetadataEditor {
     }
 
     fn set_read_only(&self, read_only: bool, cx: &mut App) {
+        for input in self
+            .artists
+            .rows
+            .iter()
+            .flat_map(|row| [&row.name, &row.sort_name])
+        {
+            input.update(cx, |input, cx| input.set_read_only(read_only, cx));
+        }
         for field in &self.fields {
             field.input.update(cx, |input, cx| {
                 input.set_read_only(
@@ -361,7 +376,18 @@ impl MetadataEditor {
     /// Fills the form from freshly read tracks. `keep_typed`, after a
     /// conflict: the fields the user edited keep their text, unless in
     /// `conflicts`; every other field shows the new values.
-    fn fill(&mut self, details: Vec<TrackDetails>, keep_typed: bool, cx: &mut App) {
+    fn fill(&mut self, details: Vec<TrackDetails>, keep_typed: bool, cx: &mut Context<TapeRoot>) {
+        if self.has_artist_rows() {
+            let conflicting = self
+                .conflicts
+                .iter()
+                .any(|(_, f)| *f == TrackField::Artists);
+            let loaded = self.loaded.as_deref().unwrap_or_default();
+            // Edited: it changes a track, or is not valid yet.
+            let edited = !matches!(self.artists.edits(loaded, cx), Ok(edits) if edits.is_empty());
+            let keep = keep_typed && !conflicting && edited;
+            self.artists.load(&details, keep, cx);
+        }
         for field in &mut self.fields {
             let conflicting = self.conflicts.iter().any(|(_, f)| *f == field.field);
             let keep = keep_typed
@@ -381,12 +407,7 @@ impl MetadataEditor {
             }
             field.cleared = false;
             let (text, mut placeholder) = initial_text(&field.current, details.len());
-            if placeholder.is_empty()
-                && matches!(
-                    field.field,
-                    TrackField::ArtistSortName | TrackField::AlbumArtistSortName
-                )
-            {
+            if placeholder.is_empty() && field.field == TrackField::AlbumArtistSortName {
                 placeholder = "Automatic when empty".into();
             }
             field.input.update(cx, |input, cx| {
@@ -435,11 +456,16 @@ impl TapeRoot {
         let mut subscriptions = Vec::new();
         let fields: Vec<FieldInput> = TEXT_FIELDS
             .iter()
-            .filter(|&&field| {
-                (!artist_rename || field == TrackField::Artist)
-                    && (!lookup_year || field == TrackField::Year)
-            })
             .enumerate()
+            .filter(|&(_, &field)| {
+                if artist_rename {
+                    field == TrackField::Artists
+                } else if lookup_year {
+                    field == TrackField::Year
+                } else {
+                    field != TrackField::Artists
+                }
+            })
             .map(|(index, &field)| {
                 let input = cx.new(|cx| {
                     let mut input = TextInput::new("", cx).with_tab_index(index as isize + 1);
@@ -465,7 +491,7 @@ impl TapeRoot {
             .collect();
         // One track: its title first; many: the album, shared by most edits.
         let first = if artist_rename {
-            TrackField::Artist
+            TrackField::Artists
         } else if lookup_year {
             TrackField::Year
         } else if tracks.len() == 1 && !matches!(origin, EditorOrigin::Album) {
@@ -494,6 +520,7 @@ impl TapeRoot {
             origin: origin.clone(),
             loaded: None,
             fields,
+            artists: ArtistsDraft::new(),
             cover: CoverDraft::Keep,
             disc_covers: Vec::new(),
             artist_images,
@@ -540,11 +567,7 @@ impl TapeRoot {
                                 }
                                 let album =
                                     first.album.clone().filter(|name| !name.trim().is_empty())?;
-                                let artist = first
-                                    .album_artist
-                                    .clone()
-                                    .unwrap_or_else(|| first.artist.clone());
-                                Some((artist, album))
+                                Some((first.album_credit().to_owned(), album))
                             })
                             .flatten();
                         editor.fill(details, false, cx);
@@ -590,11 +613,7 @@ impl TapeRoot {
         let Some(editor) = self.editor_mut() else {
             return;
         };
-        if editor
-            .fields
-            .iter()
-            .any(|f| f.input.read(cx).is_composing())
-        {
+        if editor.is_composing(cx) {
             return;
         }
         if editor.is_finishing_save() {
@@ -646,11 +665,7 @@ impl TapeRoot {
         if editor.is_busy() || editor.covers.is_some() || editor.loaded.is_none() {
             return;
         }
-        if editor
-            .fields
-            .iter()
-            .any(|f| f.input.read(cx).is_composing())
-        {
+        if editor.is_composing(cx) {
             return;
         }
         let evaluation = editor.evaluate(cx);
@@ -674,11 +689,10 @@ impl TapeRoot {
             .as_ref()
             .map(|images| {
                 // If this save renames the artist, apply photo updates to the new artist id.
-                let target_artist = match (&editor.origin, evaluation.change(TrackField::Artist)) {
-                    (
-                        EditorOrigin::Artist { name, .. },
-                        Some(Ok(Change::Set(TrackValue::Artist(new)))),
-                    ) if new != name => ArtistId(format!("artist:{new}")),
+                let target_artist = match (&editor.origin, &evaluation.rename) {
+                    (EditorOrigin::Artist { name, .. }, Some(new)) if new != name => {
+                        ArtistId(format!("artist:{new}"))
+                    }
                     _ => images.artist.clone(),
                 };
                 let mut changes = Vec::new();
@@ -695,7 +709,10 @@ impl TapeRoot {
             })
             .unwrap_or_default();
         if !evaluation.valid
-            || (evaluation.edits.is_empty() && images.is_empty() && artist_image_changes.is_empty())
+            || (evaluation.edits.is_empty()
+                && evaluation.rename.is_none()
+                && images.is_empty()
+                && artist_image_changes.is_empty())
         {
             return;
         }
@@ -706,6 +723,7 @@ impl TapeRoot {
         let (id, tracks) = (editor.id, editor.tracks.clone());
         let origin = editor.origin.clone();
         let mut edits = evaluation.edits;
+        let rename = evaluation.rename;
         let app = self.app_shell.clone();
         let session = app.session();
         cx.spawn_in(window, async move |this, cx| {
@@ -735,10 +753,13 @@ impl TapeRoot {
             if app.session() != session {
                 return;
             }
-            let outcome = if edits.is_empty() {
+            let outcome = if let (EditorOrigin::Artist { name, .. }, Some(new)) = (&origin, rename)
+            {
+                app.rename_artist(name.clone(), new)
+                    .await
+                    .map(|_| EditResult::default())
+            } else if edits.is_empty() {
                 Ok(EditResult::default())
-            } else if let EditorOrigin::Artist { name, .. } = &origin {
-                app.rename_artist(name.clone(), edits).await
             } else {
                 app.edit_tracks(edits).await
             };
@@ -888,7 +909,12 @@ impl TapeRoot {
         let album = self.editor_text(TrackField::Album, cx).unwrap_or_default();
         let artist = self
             .editor_text(TrackField::AlbumArtist, cx)
-            .or_else(|| self.editor_text(TrackField::Artist, cx))
+            .or_else(|| {
+                // The first of the artists typed.
+                let row = self.editor()?.artists.rows.first()?;
+                let name = row.name.read(cx).text().trim();
+                (!name.is_empty()).then(|| name.to_owned())
+            })
             .unwrap_or_else(|| match self.editor().map(|e| &e.origin) {
                 Some(EditorOrigin::Artist { name, .. }) => name.clone(),
                 Some(EditorOrigin::ArtistTracks { artist }) => artist

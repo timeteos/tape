@@ -1,32 +1,23 @@
 //! Album patterns, track-number affixes and credits inside titles, as one
 //! finding per album.
-use super::text::{fold, is_version_label, number_affix, remove_matching_phrase};
+use super::text::{fold, number_affix, remove_matching_phrase};
 use super::{F, Finding, FindingKind, Fix, Track, TrackEdit, V};
 
 pub(super) fn check(tracks: &[&Track]) -> Option<Finding> {
-    let album = album_prefix(tracks);
-    // Both would rewrite the start of every title.
-    let shared = album.is_none().then(|| shared_phrase(tracks)).flatten();
+    let shared = shared_phrase(tracks);
     let mut changes = Vec::new();
     let mut reasons: Vec<&str> = Vec::new();
-    let mut affected = 0;
+    let mut affected = Vec::new();
     for track in tracks {
         let mut note = |reason| {
             if !reasons.contains(&reason) {
                 reasons.push(reason);
             }
         };
-        let start = match album.and_then(|album| without_prefix(&track.title, album)) {
-            Some(rest) => {
-                note("the album name");
-                rest
-            }
-            None => track.title.clone(),
-        };
-        let mut parsed = number_affix(&start, track.track_number);
+        let mut parsed = number_affix(&track.title, track.track_number);
         let mut title = parsed
             .as_ref()
-            .map_or_else(|| start.clone(), |(title, _)| title.clone());
+            .map_or_else(|| track.title.clone(), |(title, _)| title.clone());
         if let Some(phrase) = &shared {
             if let Some(cleaned) = remove_matching_phrase(&title, phrase) {
                 title = cleaned;
@@ -40,14 +31,7 @@ pub(super) fn check(tracks: &[&Track]) -> Option<Finding> {
         }
         let mut number = parsed.map(|(_, position)| position);
         let before_credits = title.clone();
-        for credit in [
-            Some(track.artist.as_str()),
-            track.album_artist.as_deref(),
-            track.album.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for credit in super::credits(track) {
             if let Some(cleaned) = remove_matching_phrase(&title, &fold(credit)) {
                 title = cleaned;
             }
@@ -67,7 +51,7 @@ pub(super) fn check(tracks: &[&Track]) -> Option<Finding> {
         if title == track.title {
             continue;
         }
-        affected += 1;
+        affected.push(track.id.clone());
         changes.push(TrackEdit {
             track: track.id.clone(),
             field: F::Title,
@@ -86,48 +70,24 @@ pub(super) fn check(tracks: &[&Track]) -> Option<Finding> {
     if changes.is_empty() {
         return None;
     }
+    let count = affected.len();
     let first = tracks[0];
     Some(Finding {
         key: format!("title-noise:{}", first.album_id.0),
         kind: FindingKind::TitleNoise,
-        tracks: tracks.iter().map(|t| t.id.clone()).collect(),
-        subject: first.album.clone().unwrap_or_else(|| first.artist.clone()),
-        reason: format!("{affected} titles hold {}", reasons.join(", ")),
+        tracks: affected,
+        subject: first
+            .album
+            .clone()
+            .unwrap_or_else(|| first.artists.display()),
+        reason: format!("{count} titles hold {}", reasons.join(", ")),
         fix: Some(Fix {
-            action: format!("Clean {affected} titles"),
+            action: format!("Clean {count} titles"),
             changes,
             input: None,
         }),
         exact: false,
     })
-}
-
-/// The album's name when every title of the album starts with it
-/// (`String Quartet No.3 "Mishima" I. 1957`): the work, repeated per movement.
-fn album_prefix<'a>(tracks: &[&'a Track]) -> Option<&'a str> {
-    let album = tracks.first()?.album.as_deref()?;
-    (tracks.len() >= 2
-        && tracks
-            .iter()
-            .all(|t| without_prefix(&t.title, album).is_some()))
-    .then_some(album)
-}
-
-/// `title` without `name` at its start, ignoring case, when a word, not a
-/// version label ("Song (Live)"), remains after a space or a separator.
-fn without_prefix(title: &str, name: &str) -> Option<String> {
-    let head = title.get(..name.len())?;
-    if head.to_lowercase() != name.to_lowercase() {
-        return None;
-    }
-    let rest = &title[name.len()..];
-    if rest.starts_with(char::is_alphanumeric) {
-        return None;
-    }
-    let rest = rest.trim_start_matches(|c: char| {
-        c.is_whitespace() || matches!(c, '-' | '–' | '—' | ':' | '|' | '_' | '/' | '•' | ',')
-    });
-    (rest.chars().any(char::is_alphanumeric) && !is_version_label(rest)).then(|| rest.to_owned())
 }
 
 fn word_spans(title: &str) -> Vec<(usize, usize)> {
@@ -147,24 +107,17 @@ fn word_spans(title: &str) -> Vec<(usize, usize)> {
 }
 
 fn shared_phrase(tracks: &[&Track]) -> Option<String> {
-    if tracks.len() < 2 || tracks[0].album.is_none() {
+    if tracks.len() < 2 {
         return None;
     }
+    let album = fold(tracks[0].album.as_deref()?);
     let titles: Vec<_> = tracks.iter().map(|track| fold(&track.title)).collect();
     let shortest = titles.iter().min_by_key(|title| title.len())?;
     if titles.iter().all(|title| title == shortest) {
         return None;
     }
     // Prefer a known credit to a coincidental common phrase.
-    for credit in [
-        tracks[0].album.as_deref(),
-        tracks[0].album_artist.as_deref(),
-        Some(tracks[0].artist.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-    .map(fold)
-    {
+    for credit in super::credits(tracks[0]).map(fold) {
         if !credit.is_empty()
             && tracks
                 .iter()
@@ -194,6 +147,7 @@ fn shared_phrase(tracks: &[&Track]) -> Option<String> {
                 Some("feat" | "feat." | "ft" | "ft." | "featuring" | "with")
             );
             if !feature
+                && candidate != album
                 && candidate.chars().any(char::is_alphabetic)
                 && tracks
                     .iter()

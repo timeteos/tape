@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/18`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/19`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -265,10 +265,10 @@ there are no file paths (section 1).
 tracks          id, blob_id, size, duration_seconds,  set once, by the import
                 lyrics, timed_lyrics,                 nullable TEXT and BLOB
                 title,         title_v,               one version per
-                artist,        artist_v,              editable field
+                artists (8 slots), artists_v,         editable field; the list of
+                                                      ADR 0017, not a column
                 album,         album_v,
                 album_artist,  album_artist_v,
-                artist_sort_name, artist_sort_name_v,
                 album_artist_sort_name, album_artist_sort_name_v,
                 track_number,  track_number_v,
                 disc_number,   disc_number_v,
@@ -300,11 +300,12 @@ Views over `tracks`, never written (`albums` and `artists` are materialized,
 see [ADR 0009](0009-database-engine-and-search.md)):
 
 ```text
-albums          grouped by (album, album artist, or the track artist when
-                there is none); year = the earliest year among its tracks;
-                its cover is that of its first track (disc, then number)
-                with one, looked up when read
-artists         everyone named as a track's artist or album artist
+albums          grouped by (album, album artist, or the track's first artist
+                when there is none); year = the earliest year among its
+                tracks; its cover is that of its first track (disc, then
+                number) with one, looked up when read
+artists         everyone named in a track's artist list or as album artist
+                (ADR 0017)
 track_tags      the (track, tag) pairs with at least one row in
                 track_tag_associations
 ```
@@ -363,8 +364,9 @@ can conflict.
 #### `RegisterTrack`: a track was imported
 
 Emitted once per imported audio file. Fields: blob id and size, duration,
-title, artist, album, album artist, optional artist and album-artist sort names,
-track and disc number, year, optional cover (`blob` and `size`), optional
+title, the artist list ([0017](0017-track-artists.md): up to eight artists, each
+with an optional sort name), album, album artist, optional album-artist sort
+name, track and disc number, year, optional cover (`blob` and `size`), optional
 plain multiline lyrics, an independent optional timed lyric cue stream, and
 an optional loudness (what the file's ReplayGain track gain tag says,
 [0007](0007-playback.md), "Volume normalization"). Both lyric fields are set at
@@ -386,11 +388,12 @@ original cue order and text.
 #### `SetTrackField`: a field of a track changed
 
 Fields: track id, which field (`u8`), and the new value: a required `String`
-for title and artist; `Option<String>` for album, album artist and the two sort
-names; `Option<u32>` for track number, disc number and year; `Option<(blob,
+for the title; the artist list ([0017](0017-track-artists.md)), replaced as a
+whole under one version `artists_v`; `Option<String>` for album, album artist
+and the album-artist sort name; `Option<u32>` for track number, disc number and year; `Option<(blob,
 size)>` for the cover art; `Option<i16>` (hundredths of LUFS) for the loudness.
 One operation per field, since each field has its own version. Writing `None`
-empties the field; title and artist have no empty form. Optional text values
+empties the field; the title has no empty form. Optional text values
 have one representation of empty: `Some(text)` with empty or whitespace-only
 text is invalid (writers emit `None`).
 
@@ -398,7 +401,7 @@ text is invalid (writers emit `None`).
   (`NULL` for `None`). The loudness's version is empty until the first
   measure: lower than any other, it needs no other guard. The cover is stored
   in two columns (`cover_blob_id`, `cover_size`) under one version, `cover_v`.
-- The loudness (field 10) is the app's, never a user's: the integrated loudness
+- The loudness (field 9) is the app's, never a user's: the integrated loudness
   in hundredths of LUFS, an `i16`, written from the tags at import or by the
   desktop's measuring ([0007](0007-playback.md), "Volume normalization").
   `Loudness(None)` means "measured, and there is none" (silence, audio that
@@ -1095,10 +1098,12 @@ The validity checks, which depend on no other operation:
   at most `MAX_BROWSING_ID_BYTES` (4,224 bytes);
 - each lyric field holds at most 8 KiB (UTF-8 for plain text and encoded bytes
   for timed lyrics), has no NUL in its text and is absent or nonempty;
-- titles and artists (`RegisterTrack`, `SetTrackField`), tag names (`RegisterTag`,
+- titles (`RegisterTrack`, `SetTrackField`), tag names (`RegisterTag`,
   `SetTagField`) and device names are not empty; optional text fields (`album`,
   `album_artist`, sort names, tag `description`) reject `Some(text)` when empty
-  or whitespace-only (empty is `None`);
+  or whitespace-only (empty is `None`); an artist list follows the rules of
+  [0017](0017-track-artists.md) (at most 8 artists, non-blank names, no name
+  twice, names and sort names within `2 × MAX_TEXT_BYTES` together);
 - every id list (`AcquiredFiles`, `ReleasedFiles`, `DeleteTrack`,
   `RemoveTagFromTrack`, `AddTagToTrack`) is non-empty, strictly increasing by
   id, and within its cap (900 blobs, 900 tracks, 29 tag entries);
@@ -1116,7 +1121,7 @@ failure: the whole request is answered with `BadRequest`.
 
 #### Messages
 
-Protocol identifier: **`tape.replication/18`**. The version changes with any
+Protocol identifier: **`tape.replication/19`**. The version changes with any
 incompatible change to the messages; a device that does not serve this
 identifier answers `NoHandler` (section 7).
 
@@ -1175,8 +1180,8 @@ the kind's fields:
 | Kind | Byte | Fields |
 |------|------|--------|
 | `Observed` | 0 | `clock` |
-| `RegisterTrack` | 1 | `blob`, `size: u64`, `duration_seconds: u32`, `track_number: option<u32>`, `disc_number: option<u32>`, `year: option<u32>`, `title: text`, `artist: text`, `album: option<text>`, `album_artist: option<text>`, `artist_sort_name: option<text>`, `album_artist_sort_name: option<text>`, `cover: option<(blob, u64)>`, `lyrics: option<text>`, `timed_lyrics: option<bytes>`, `loudness: option<i16>` (hundredths of LUFS) |
-| `SetTrackField` | 2 | `track: op_id`, `field: u8`, then the value: `text` for fields 0 and 1, `option<text>` for 2, 3, 8 and 9, `option<u32>` for 4 to 6, `option<(blob, u64)>` for 7, `option<i16>` for 10 |
+| `RegisterTrack` | 1 | `blob`, `size: u64`, `duration_seconds: u32`, `track_number: option<u32>`, `disc_number: option<u32>`, `year: option<u32>`, `title: text`, `artists: list`, `album: option<text>`, `album_artist: option<text>`, `album_artist_sort_name: option<text>`, `cover: option<(blob, u64)>`, `lyrics: option<text>`, `timed_lyrics: option<bytes>`, `loudness: option<i16>` (hundredths of LUFS) |
+| `SetTrackField` | 2 | `track: op_id`, `field: u8`, then the value: `text` for field 0, the artist `list` for 1, `option<text>` for 2, 3 and 8, `option<u32>` for 4 to 6, `option<(blob, u64)>` for 7, `option<i16>` (hundredths of LUFS) for 9 |
 | `DeleteTrack` | 3 | `count: u16`, `tracks: op_id[]` (1 to 900, strictly increasing) |
 | `RecordPlay` | 4 | `track: op_id`, `seconds: u32` |
 | `RecordPlayIntent` | 5 | `source: u8`, then `id: text` for sources 0 and 1, `tag: op_id` for 2 |
@@ -1194,9 +1199,11 @@ the kind's fields:
 | `AcquiredFiles` | 17 | `count: u16`, `blobs` (1 to 900, strictly increasing byte order) |
 | `ReleasedFiles` | 18 | `count: u16`, `blobs` (same rules) |
 
-Track fields: 0 title, 1 artist, 2 album, 3 album artist, 4 track number,
-5 disc number, 6 year, 7 cover, 8 artist sort name, 9 album-artist sort name,
-10 loudness. Artist fields: 0 image, 1 banner. Tag fields: 0 name,
+An artist list is a `u8` count (0 to 8), then per artist its `text` name and
+its `option<text>` sort name.
+
+Track fields: 0 title, 1 artists, 2 album, 3 album artist, 4 track number,
+5 disc number, 6 year, 7 cover, 8 album-artist sort name, 9 loudness. Artist fields: 0 image, 1 banner. Tag fields: 0 name,
 1 description, 2 image. Play intent sources: 0 album, 1 artist, 2 tag. A
 track or a tag is the `op_id` of the
 operation that created it. An unknown tag, kind, field or source byte is

@@ -18,6 +18,7 @@ use crate::root::TapeRoot;
 use crate::theme::theme;
 use crate::{FocusNextField, FocusPreviousField};
 
+mod artists;
 mod covers;
 
 impl TapeRoot {
@@ -46,11 +47,7 @@ impl TapeRoot {
                     tracks_text(loaded.len())
                 ),
                 [first, ..] if matches!(editor.origin, EditorOrigin::CareYear(_)) => {
-                    let artist = first
-                        .track
-                        .album_artist
-                        .as_deref()
-                        .unwrap_or(&first.track.artist);
+                    let artist = first.track.album_credit();
                     match &first.track.album {
                         Some(album) => {
                             format!("{album} · {artist} · {}", tracks_text(loaded.len()))
@@ -58,7 +55,7 @@ impl TapeRoot {
                         None => format!("{artist} · {}", tracks_text(loaded.len())),
                     }
                 }
-                [one] => format!("{} · {}", one.track.title, one.track.artist),
+                [one] => format!("{} · {}", one.track.title, one.track.artists),
                 many => match distinct(many, TrackField::Album).as_slice() {
                     [(Some(album), _)] => format!("{album} · {}", tracks_text(many.len())),
                     _ => tracks_text(many.len()),
@@ -205,7 +202,7 @@ impl TapeRoot {
         if matches!(editor.origin, EditorOrigin::Artist { .. }) {
             return v_flex()
                 .gap_4()
-                .child(field(TrackField::Artist, cx))
+                .child(field(TrackField::Artists, cx))
                 .children(
                     editor
                         .artist_images
@@ -230,12 +227,9 @@ impl TapeRoot {
             .when(!matches!(editor.origin, EditorOrigin::Album), |this| {
                 this.child(field(TrackField::Title, cx))
             })
+            .child(self.render_artists(editor, evaluation, cx))
             .child(row(vec![
-                field(TrackField::Artist, cx),
                 field(TrackField::AlbumArtist, cx),
-            ]))
-            .child(row(vec![
-                field(TrackField::ArtistSortName, cx),
                 field(TrackField::AlbumArtistSortName, cx),
             ]))
             .child(field(TrackField::Album, cx))
@@ -376,7 +370,13 @@ impl TapeRoot {
             .id(("editor-field-label", field as usize))
             .flex_wrap()
             .gap_1()
-            .child(field_label(label(field)));
+            .child(field_label(
+                if matches!(editor.origin, EditorOrigin::Artist { .. }) {
+                    "Artist name"
+                } else {
+                    label(field)
+                },
+            ));
         if mixed {
             let lines: Vec<SharedString> = input
                 .current
@@ -465,7 +465,9 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let has_changes = !evaluation.edits.is_empty() || editor.has_cover_change();
+        let has_changes = !evaluation.edits.is_empty()
+            || evaluation.rename.is_some()
+            || editor.has_cover_change();
         let can_save = editor.phase == Phase::Editing || matches!(editor.phase, Phase::Failed(_));
         let can_save = can_save && evaluation.valid && has_changes;
 

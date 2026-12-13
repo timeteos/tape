@@ -41,6 +41,51 @@ pub(super) fn name_key(name: &str) -> String {
     words.concat()
 }
 
+/// What joins artist names in one credit: "Disiz & Theodora", "A feat. B".
+pub(super) const NAME_SEPARATORS: [&str; 12] = [
+    " & ",
+    ", ",
+    " x ",
+    " / ",
+    " and ",
+    " with ",
+    " vs. ",
+    " vs ",
+    " feat. ",
+    " feat ",
+    " ft. ",
+    " featuring ",
+];
+
+/// `text` cut at each of `separators` (ASCII, any case), the parts trimmed,
+/// without blanks or repeats.
+pub(super) fn split_names<'a>(text: &'a str, separators: &[&str]) -> Vec<&'a str> {
+    let lower = text.to_ascii_lowercase();
+    let mut parts: Vec<&str> = Vec::new();
+    let (mut start, mut at) = (0, 0);
+    while at < lower.len() {
+        match separators
+            .iter()
+            .find(|sep| lower.as_bytes()[at..].starts_with(sep.as_bytes()))
+        {
+            Some(sep) => {
+                parts.push(&text[start..at]);
+                at += sep.len();
+                start = at;
+            }
+            None => at += 1,
+        }
+    }
+    parts.push(&text[start..]);
+    let mut names: Vec<&str> = Vec::new();
+    for part in parts.into_iter().map(str::trim) {
+        if !part.is_empty() && !names.contains(&part) {
+            names.push(part);
+        }
+    }
+    names
+}
+
 pub(super) fn remove_matching_phrase(title: &str, phrase: &str) -> Option<String> {
     if phrase.is_empty() {
         return None;
