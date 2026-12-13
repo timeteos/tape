@@ -11,6 +11,14 @@ I’m building Tape for a simpler purpose than a mass-market streaming service. 
 - choose which tracks to download on each device
 - keep the interface fast, simple and clean
 
+## Try it
+
+- **Linux (x86_64, Wayland)**:
+  ```sh
+  curl -fsSL https://gitlab.com/timete_OS/tape/-/raw/main/website/install.sh | sh
+  ```
+- **iOS**: [TestFlight beta](https://testflight.apple.com/join/x7BkBg4X)
+
 ## The story
 
 I started listening to music on an old iPod of my dad’s. A first-generation iPod shuffle with 512 MB of storage, enough for about 300 songs back then. To choose what went on it, I had to sync it from the family iMac. I had my own playlist that I kept updating as I explored the computer’s main music library.

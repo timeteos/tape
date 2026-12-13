@@ -10,19 +10,72 @@ pub(crate) struct UiAssets {
 
 impl UiAssets {
     pub(crate) fn new() -> Self {
-        let bundled = std::env::current_exe()
-            .ok()
-            .and_then(|exe| {
-                exe.parent()?
-                    .parent()
-                    .map(|contents| contents.join("Resources/assets"))
-            })
-            .filter(|assets| assets.is_dir());
         Self {
-            base: bundled
-                .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets")),
+            base: resolve_assets_dir(),
         }
     }
+}
+
+fn resolve_assets_dir() -> PathBuf {
+    let prefix = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent()?.parent().map(PathBuf::from));
+    let dev_assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+
+    #[cfg(target_os = "macos")]
+    if let Some(assets) = prefix
+        .as_ref()
+        .map(|p| p.join("Resources/assets"))
+        .filter(|p| p.is_dir())
+    {
+        return assets;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        // Prefer an explicit XDG_DATA_HOME when it has installed assets so a
+        // custom XDG_DATA_HOME isn't shadowed by a stale ~/.local/share install.
+        if let Some(assets) = explicit_xdg_data_home()
+            .map(|data| data.join("tape/assets"))
+            .filter(|p| p.is_dir())
+        {
+            return assets;
+        }
+
+        if let Some(assets) = prefix
+            .as_ref()
+            .map(|p| p.join("share/tape/assets"))
+            .filter(|p| p.is_dir())
+        {
+            return assets;
+        }
+
+        if !dev_assets.is_dir()
+            && let Some(assets) = xdg_data_home()
+                .map(|data| data.join("tape/assets"))
+                .filter(|p| p.is_dir())
+        {
+            return assets;
+        }
+    }
+
+    dev_assets
+}
+
+/// Returns `$XDG_DATA_HOME` only when it is set to an absolute path, as
+/// required by the XDG Base Directory Specification.
+#[cfg(not(target_os = "macos"))]
+fn explicit_xdg_data_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// XDG data directory: `$XDG_DATA_HOME` (if absolute), otherwise `$HOME/.local/share`.
+#[cfg(not(target_os = "macos"))]
+pub fn xdg_data_home() -> Option<PathBuf> {
+    explicit_xdg_data_home()
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
 }
 
 impl AssetSource for UiAssets {

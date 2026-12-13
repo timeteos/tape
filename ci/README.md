@@ -1,11 +1,15 @@
 # Development builds
 
-Every push to `main`, merges included, starts the [GitLab pipeline](https://gitlab.com/timete_OS/track/-/pipelines?ref=main).
+Every push to `main`, merges included, starts the [GitLab pipeline](https://gitlab.com/timete_OS/tape/-/pipelines?ref=main).
 Pushes to `develop` and other branches run no pipeline.
-Open a successful job and download its artifacts. GitLab keeps the archives
-for 14 days, subject to the project's retention settings. Each binary job
-includes a SHA-256 manifest. These builds are for testing and may require a
-fresh library. Use the same commit on devices you intend to pair.
+Once the build and E2E jobs pass on `main`, the `release` job signs `SHA512SUMS`
+with ML-DSA-87 (`TAPE_RELEASE_SIGNING_KEY_B64`, CNSA 2.0 / FIPS 204) and an
+RSA-8192 fallback (`TAPE_RELEASE_SIGNING_RSA_KEY_B64`, PSS + SHA-512, for
+OpenSSL < 3.5), uploads the binaries to the GitLab Generic Package Registry,
+and publishes a [GitLab Release](https://gitlab.com/timete_OS/tape/-/releases)
+with permanent `permalink/latest/downloads/<file>` links. Job artifacts also stay
+available for 14 days. These builds are for testing and may require a fresh
+library. Use the same commit on devices you intend to pair.
 
 | Job | Output | Run locally from the repository root |
 | --- | --- | --- |
@@ -14,13 +18,16 @@ fresh library. Use the same commit on devices you intend to pair.
 | macOS | Ad hoc signed app in a DMG for the runner's architecture | `bash apps/desktop/scripts/bundle-macos.sh --dmg` |
 | Website | Static files in `public/` | Open [website/index.html](../website/index.html) |
 | E2E | Offline desktop E2E tests and recording replays | `BIN=target/debug/tape ./ci/e2e.sh` |
+| Release | Signed `SHA512SUMS.sig` (ML-DSA-87) + `SHA512SUMS.rsa.sig` (RSA-8192 fallback), Generic Package Registry upload, and GitLab Release | Runs automatically on `main` |
 
 ## Linux
 
 Install the [native build dependencies](../README.md#building-tape) to build locally.
 Unpack the archive and run `./tape/bin/tape` in a Wayland session. Keep
-`Resources/assets` next to `bin`. Run `sha256sum -c SHA256SUMS` from the
-downloaded artifact's `dist` directory to check the archive.
+`share/tape/assets` next to `bin`. Run `openssl pkeyutl -verify -pubin -inkey ci/release-signing.pub -rawin -in SHA512SUMS -sigfile SHA512SUMS.sig`
+(or on OpenSSL < 3.5: `openssl dgst -sha512 -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:digest -verify ci/release-signing-rsa.pub -signature SHA512SUMS.rsa.sig SHA512SUMS`)
+and `sha512sum -c --ignore-missing SHA512SUMS` to verify a downloaded release,
+or install directly with [website/install.sh](../website/install.sh).
 
 ## Android
 

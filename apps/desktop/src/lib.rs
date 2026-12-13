@@ -76,6 +76,8 @@ actions!(
 #[cfg(feature = "frame-overlay")]
 actions!(tape_ui, [ToggleFrameOverlay, ResetFrameOverlayStats]);
 
+#[cfg(not(target_os = "macos"))]
+pub use crate::assets::xdg_data_home;
 pub const DESKTOP_APP_ID: &str = "com.timo_obrecht.tape";
 
 /// Runs the window. `speakers` must live as long as the app does.
@@ -167,7 +169,7 @@ pub fn run(
                     window_decorations: Some(WindowDecorations::Client),
                     window_background: WindowBackgroundAppearance::Transparent,
                     // Wayland compositors take the window's icon from the
-                    // `<app_id>.desktop` file (scripts/install-linux.sh).
+                    // `<app_id>.desktop` file (scripts/install-linux.sh, website/install.sh).
                     app_id: Some(DESKTOP_APP_ID.into()),
                     ..Default::default()
                 },

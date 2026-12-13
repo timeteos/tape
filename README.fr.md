@@ -11,6 +11,14 @@ Le problème à résoudre n’est pas celui du streaming grand public. Mon objec
 - choisir quels morceaux télécharger sur chaque appareil
 - garder une interface rapide, simple et propre
 
+## Essayer
+
+- **Linux (x86_64, Wayland)** :
+  ```sh
+  curl -fsSL https://gitlab.com/timete_OS/tape/-/raw/main/website/install.sh | sh
+  ```
+- **iOS** : [Bêta TestFlight](https://testflight.apple.com/join/x7BkBg4X)
+
 ## Histoire
 
 J’ai commencé à écouter de la musique sur un vieil iPod de mon père. Un iPod shuffle de première génération, 512 Mo de capacité, soit environ 300 morceaux de l’époque. Pour choisir mes morceaux, je devais les synchroniser depuis l’iMac familial. J’avais ma propre playlist, que je mettais à jour au fur et à mesure de mes explorations de la bibliothèque centrale de l’ordinateur.

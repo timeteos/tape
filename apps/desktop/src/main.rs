@@ -158,24 +158,13 @@ fn default_device_db_path() -> PathBuf {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn xdg_data_home() -> Option<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| home().map(|home| home.join(".local").join("share")))
-}
-
-#[cfg(not(target_os = "macos"))]
 fn data_home() -> Option<PathBuf> {
-    xdg_data_home()
+    tape_ui::xdg_data_home()
 }
 
 #[cfg(target_os = "macos")]
 fn data_home() -> Option<PathBuf> {
-    Some(home()?.join("Library").join("Application Support"))
-}
-
-fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
 }
 
 fn notification_app_id() -> &'static str {

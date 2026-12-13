@@ -102,7 +102,7 @@ const ADAPTIVE = "-25 -25 150 150";
 
 const images = "apps/mobile/assets/images";
 const FILES = [
-  // Linux: installed as the hicolor scalable icon by apps/desktop/scripts/install-linux.sh.
+  // Linux: installed as the hicolor scalable icon by apps/desktop/scripts/install-linux.sh and website/install.sh.
   { path: "assets/brand/tape.svg", svg: tile("light", 6) },
   // macOS: the tile on Apple's grid (824 of 1024 px); apps/desktop/scripts/bundle-macos.sh
   // makes the app's .icns from it.

@@ -55,7 +55,7 @@ def start_devices(
             "--mount",
             f"type=bind,src={binary},dst=/opt/tape/bin/tape,readonly",
             "--mount",
-            f"type=bind,src={ROOT / 'assets'},dst=/opt/tape/Resources/assets,readonly",
+            f"type=bind,src={ROOT / 'assets'},dst=/opt/tape/share/tape/assets,readonly",
             "--mount",
             f"type=bind,src={fixtures},dst=/testdata,readonly",
             "tape-ui-e2e",
