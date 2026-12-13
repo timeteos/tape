@@ -84,11 +84,11 @@ See also the instructions for [mobile apps](apps/mobile/README.md), [desktop UI 
 - [ ] Agent-driven tests
 - [x] Artist images
 - [x] Volume normalization (done per album, which isn’t ideal)
-- [x] Lyrics support
+- [x] (Minimal) Lyrics support
 - [x] Accurate sync indicators (pairing, syncing, last synced, failed)
 - [x] Drag and drop files for both import and export
 - [ ] Distribution (installation and updates)
-- [ ] Telemetry and bug reports
+- [ ] Basic telemetry and bug reports
 - [ ] Replace the automatic “The” sorting hack with a Library care rule that suggests a real sort name (e.g. `Cure, The` for The Cure), exported like any other metadata
 
 ### After release

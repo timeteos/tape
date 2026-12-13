@@ -1,6 +1,7 @@
 # Development builds
 
-Every push to `develop` starts the [GitLab pipeline](https://gitlab.com/timete_OS/track/-/pipelines?ref=develop).
+Every push to `main`, merges included, starts the [GitLab pipeline](https://gitlab.com/timete_OS/track/-/pipelines?ref=main).
+Pushes to `develop` and other branches run no pipeline.
 Open a successful job and download its artifacts. GitLab keeps the archives
 for 14 days, subject to the project's retention settings. Each binary job
 includes a SHA-256 manifest. These builds are for testing and may require a
@@ -40,6 +41,6 @@ is omitted. The DMG has no Developer ID signature or Apple notarization.
 
 The website needs no build tools. Keep the image path relative to the HTML
 so the site also works under a GitLab Pages project subdirectory.
-On each push to `develop`, the `website` job automatically publishes to GitLab
+On each push to `main`, the `website` job automatically publishes to GitLab
 Pages as soon as the site is built, independently of the app builds.
 The project's Pages access setting controls who can see it.

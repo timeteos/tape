@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use tape_catalog::{CatalogTrackRow, RailSample, RailSampling};
 use tape_core::{
-    AlbumGroup, AlbumGroupQuery, AlbumId, ArtistId, ArtistQuery, ArtistSort, BlobId, TagId,
-    TrackFilter, TrackId, TrackQuery, TrackSort, TrackSortOrder,
+    AlbumGroup, AlbumGroupQuery, AlbumId, ArtistId, ArtistLink, ArtistQuery, ArtistSort, BlobId,
+    TagId, TrackFilter, TrackId, TrackQuery, TrackSort, TrackSortOrder, join_artist_names,
 };
 
 use crate::files::downloads::DownloadMarks;
@@ -1288,10 +1288,13 @@ fn track_row_view(
     let file = local.file_status(track.blob_id.as_ref(), marks);
     let cover = track.artwork_blob_id.as_ref();
     let artwork = artwork.get(cover, local);
+    let (artist, artist_line) =
+        credit_lines(track.artist_name, track.artist_id.as_ref(), &track.artists);
     TrackRowViewModel {
         id: track.track_id,
         title: track.title,
-        artist: track.artist_name,
+        artist,
+        artist_line,
         artist_id: track.artist_id,
         artists: track.artists,
         album: Some(track.album_title),
@@ -1305,6 +1308,32 @@ fn track_row_view(
         blob: track.blob_id,
         file,
         reported_on,
+    }
+}
+
+/// A row's `artist` and `artist_line` (see [`TrackRowViewModel`]) from its
+/// album credit and its artists.
+fn credit_lines(
+    credit: String,
+    credit_id: Option<&ArtistId>,
+    artists: &[ArtistLink],
+) -> (String, String) {
+    let others: Vec<&str> = artists
+        .iter()
+        .filter(|artist| Some(&artist.id) != credit_id)
+        .map(|artist| artist.name.as_str())
+        .collect();
+    if credit_id.is_none() || others.is_empty() {
+        return (credit, String::new());
+    }
+    let names: Vec<&str> = artists.iter().map(|artist| artist.name.as_str()).collect();
+    let all = join_artist_names(&names);
+    if others.len() < artists.len() {
+        // The credit first: the line starts with the name lists sort by.
+        let credit_first: Vec<&str> = std::iter::once(credit.as_str()).chain(others).collect();
+        (join_artist_names(&credit_first), all)
+    } else {
+        (format!("{credit} · {all}"), all)
     }
 }
 
@@ -1330,6 +1359,28 @@ fn catalog_view_summary(view: &CatalogViewModel) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credit_lines_start_with_the_credit_and_join_as_the_player() {
+        let link = |name: &str| ArtistLink {
+            id: ArtistId(name.to_lowercase()),
+            name: name.to_owned(),
+        };
+        let lines = |credit: &str, artists: &[&str]| {
+            let artists: Vec<_> = artists.iter().map(|name| link(name)).collect();
+            credit_lines(credit.to_owned(), Some(&link(credit).id), &artists)
+        };
+        assert_eq!(lines("A", &["A"]), ("A".into(), String::new()));
+        assert_eq!(lines("A", &["A", "B"]), ("A & B".into(), "A & B".into()));
+        assert_eq!(
+            lines("A", &["B", "A", "C"]),
+            ("A, B & C".into(), "B, A & C".into())
+        );
+        assert_eq!(
+            lines("Various Artists", &["B", "C"]),
+            ("Various Artists · B & C".into(), "B & C".into())
+        );
+    }
 
     #[test]
     fn a_view_reads_at_most_max_track_rows() {

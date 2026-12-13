@@ -7,6 +7,7 @@ fn track(file: TrackFile, holders: &[(&str, &str)]) -> TrackRowViewModel {
         id: TrackId("t".to_owned()),
         title: String::new(),
         artist: String::new(),
+        artist_line: String::new(),
         artist_id: None,
         artists: Vec::new(),
         album: None,

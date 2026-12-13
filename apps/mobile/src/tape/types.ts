@@ -116,8 +116,10 @@ export type TrackRowDto = {
   trackNumber: number | null;
   title: string;
   album: string;
-  /** In a list, the album credit; in the queue, all the artists. */
+  /** In a list, the album credit and the track's other artists; in the queue, all the artists. */
   artist: string;
+  /** On album and artist pages, the track's artists ("B, A & C"), or "" when the album credit is the only one. */
+  artistLine: string;
   /** The page "Go to album" opens; `null` when it has none. */
   albumId: string | null;
   /** The pages "Go to <artist>" open. */

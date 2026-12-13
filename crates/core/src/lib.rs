@@ -52,4 +52,4 @@ string_id!(ArtistId);
 string_id!(TagId);
 string_id!(LibraryId);
 
-pub use ops::{BlobId, TrackArtist, TrackArtists};
+pub use ops::{BlobId, TrackArtist, TrackArtists, join_artist_names};

@@ -24,6 +24,7 @@ pub mod wire;
 
 pub use artists::{
     InvalidTrackArtists, MAX_TRACK_ARTISTS, TrackArtist, TrackArtists, UNKNOWN_ARTIST,
+    join_artist_names,
 };
 pub use author::{Author, MAX_CLOCK_LEAD_MS, WriteError, is_from_the_future};
 pub use causal::{Bases, Ordered, Readiness, causal_order, readiness};

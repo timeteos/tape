@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{Context, Div, Pixels, Stateful, Task, div, px, rems};
+use gpui::{Context, Div, Pixels, Stateful, Task, div, px, relative, rems};
 use tape_app::{
     AppCommand, CatalogCommand, CatalogVersion, CatalogViewModel, ExportScope, MAX_ROWS, Page,
     PlaybackCommand, QueueSource, TrackRowViewModel, TracksViewModel,
@@ -208,12 +208,30 @@ impl TapeRoot {
                 None => self.file_status_icon((ids[1], index), track, cx),
             })
             .child(leading)
+            // The track's artists, when not the album credit alone, follow
+            // the title; a long title keeps most of the line.
             .child(
-                div()
+                h_flex()
                     .flex_grow(1.)
-                    .truncate()
-                    .text_left()
-                    .child(track.title.clone()),
+                    .min_w_0()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(relative(0.75))
+                            .truncate()
+                            .child(track.title.clone()),
+                    )
+                    .when(!track.artist_line.is_empty(), |line| {
+                        line.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .text_color(t.text_muted)
+                                .child(track.artist_line.clone()),
+                        )
+                    }),
             )
             .child(self.track_tags_button((ids[2], index), track, cx))
             .child(

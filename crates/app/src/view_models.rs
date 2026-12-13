@@ -392,8 +392,14 @@ pub struct TrackRowViewModel {
     pub id: TrackId,
     pub title: String,
     /// In a track list, the album credit (the album artist, else the first
-    /// artist); in the queue, all the artists as one text.
+    /// artist), then the track's other artists: "A", "A, B & C", or
+    /// "Various Artists · B" when the credit is not one of them. It starts
+    /// with the name lists sort by. In the queue, all the artists.
     pub artist: String,
+    /// The track's artists as album and artist pages show them, joined as
+    /// in the player ("B, A & C"); "" when the album credit is the only one.
+    /// Empty in the queue.
+    pub artist_line: String,
     /// The credit's page; `None` for a track the catalog no longer has.
     pub artist_id: Option<ArtistId>,
     /// The pages of all the track's artists, in order.

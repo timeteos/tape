@@ -195,8 +195,12 @@ pub struct TrackRowDto {
     pub track_number: Option<u32>,
     pub title: String,
     pub album: String,
-    /// In a list, the album credit; in the queue, all the artists.
+    /// In a list, the album credit and the track's other artists; in the
+    /// queue, all the artists.
     pub artist: String,
+    /// On album and artist pages, the track's artists ("B, A & C"), or ""
+    /// when the album credit is the only one.
+    pub artist_line: String,
     /// The pages "Go to album" and "Go to <artist>" open; `None` for the album
     /// when it has none.
     pub album_id: Option<String>,
@@ -897,6 +901,7 @@ impl From<TrackRowViewModel> for TrackRowDto {
             title: value.title,
             album: value.album.unwrap_or_default(),
             artist: value.artist,
+            artist_line: value.artist_line,
             album_id: value.album_id.map(|id| id.0),
             artists: value.artists.into_iter().map(Into::into).collect(),
             artwork: value.artwork.as_ref().map(ArtworkDto::from),

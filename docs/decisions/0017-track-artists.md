@@ -87,9 +87,13 @@ flowchart LR
 
 ### Where artists are shown
 
-- Track lists show and sort by the album credit (album artist, else the first
-  artist), the name the album is grouped under. A compilation's rows all show
-  its album artist.
+- Track lists sort by the album credit (album artist, else the first artist),
+  the name the album is grouped under, and show it first, followed by the
+  track's other artists joined as in the player: "A", "A, B & C" when the
+  credit is among the track's artists, "Various Artists · B" when it is not.
+  The text then starts with the name the list is sorted by.
+- Album and artist pages show the track's artists as the player does ("B, A &
+  C"), and nothing when the credit is the only artist.
 - The player and the search results for tracks show the joined text.
 - An artist's page lists the tracks that name it in any slot, grouped by album:
   the albums it appears on.

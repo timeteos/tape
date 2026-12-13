@@ -152,19 +152,20 @@ impl<'a> IntoIterator for &'a TrackArtists {
 
 impl fmt::Display for TrackArtists {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Some(last) = self.0.last() else {
+        if self.0.is_empty() {
             return f.write_str(UNKNOWN_ARTIST);
-        };
-        for (index, artist) in self.0[..self.0.len() - 1].iter().enumerate() {
-            if index > 0 {
-                f.write_str(", ")?;
-            }
-            f.write_str(&artist.name)?;
         }
-        if self.0.len() > 1 {
-            f.write_str(" & ")?;
-        }
-        f.write_str(&last.name)
+        let names: Vec<&str> = self.0.iter().map(|artist| artist.name.as_str()).collect();
+        f.write_str(&join_artist_names(&names))
+    }
+}
+
+/// Artist names as a credit reads them: "A", "A & B", "A, B & C".
+pub fn join_artist_names(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [name] => (*name).to_owned(),
+        [first @ .., last] => format!("{} & {last}", first.join(", ")),
     }
 }
 

@@ -287,10 +287,10 @@ export default function CatalogPage({
               <TrackRow
                 track={item.track}
                 railSide={app?.railSide ?? "right"}
-                // An album's tracks go by their number, and name their artist
-                // only where it is not the album's.
+                // An album's tracks go by their number, and name their
+                // artists only when they are not the album's alone.
                 number={route.kind === "album" ? item.track.trackNumber : undefined}
-                showArtist={route.kind !== "album" || item.track.artist !== lead}
+                artistLine={route.kind === "album" ? item.track.artistLine : item.track.artist || "Unknown artist"}
                 highlighted={item.track.id === entry.track}
                 current={item.track.id === (player?.trackId ?? null)}
                 playing={player?.status === "playing"}
@@ -343,7 +343,7 @@ const TrackRow = React.memo(function TrackRow({
   track,
   railSide,
   number,
-  showArtist,
+  artistLine,
   highlighted,
   current,
   playing,
@@ -354,7 +354,8 @@ const TrackRow = React.memo(function TrackRow({
   railSide: RailSideDto;
   /** On an album page: its number there (`null` untagged); elsewhere none. */
   number: number | null | undefined;
-  showArtist: boolean;
+  /** The line under the title; none when empty. */
+  artistLine: string;
   highlighted: boolean;
   current: boolean;
   playing: boolean;
@@ -407,8 +408,8 @@ const TrackRow = React.memo(function TrackRow({
         <Text numberOfLines={1} style={[styles.rowTitle, current && styles.currentText, !local && styles.remoteText]}>
           {track.title || "Unknown title"}
         </Text>
-        {showArtist ? (
-          <Text numberOfLines={1} style={styles.rowSubtitle}>{track.artist || "Unknown artist"}</Text>
+        {artistLine !== "" ? (
+          <Text numberOfLines={1} style={styles.rowSubtitle}>{artistLine}</Text>
         ) : null}
       </View>
       <Text style={styles.duration}>{track.durationLabel}</Text>
