@@ -27,7 +27,7 @@ versions.** Prioritize the simplest, most maintainable current design.
 | Why something works the way it does | `docs/decisions/README.md` (index, one ADR per subject) |
 | What one crate does | its `README.md`, then the `//!` docs at the top of its files, where there are some |
 | Crate names and paths | root `Cargo.toml`, `[workspace.dependencies]` |
-| Build and test commands (desktop) | root `README.md`, "Vue d'ensemble" |
+| Build and test commands (desktop) | root `README.md`, "Building Tape" |
 | Mobile build, run and debugging | `apps/mobile/README.md`, `apps/mobile/native/README.md` |
 
 ## What not to read

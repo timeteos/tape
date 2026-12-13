@@ -1,40 +1,40 @@
 # Tape
 
-**Français** · [English](README.en.md)
+**English** · [Français](README.fr.md)
 
-Tape est un lecteur de musique personnel multiplateforme, centré sur une bibliothèque locale que je possède réellement et que je peux synchroniser entre mes appareils.
+Tape is a personal, cross-platform music player built around a local library I actually own and can sync across my devices.
 
-Le problème à résoudre n’est pas celui du streaming grand public. Mon objectif est plus simple et plus précis. Je veux pouvoir
+I’m building Tape for a simpler purpose than a mass-market streaming service. I want to
 
-- importer mes fichiers audio une seule fois
-- retrouver ma bibliothèque sur plusieurs appareils
-- choisir quels morceaux télécharger sur chaque appareil
-- garder une interface rapide, simple et propre
+- import my audio files once
+- access my library on several devices
+- choose which tracks to download on each device
+- keep the interface fast, simple and clean
 
-## Histoire
+## The story
 
-J’ai commencé à écouter de la musique sur un vieil iPod de mon père. Un iPod shuffle de première génération, 512 Mo de capacité, soit environ 300 morceaux de l’époque. Pour choisir mes morceaux, je devais les synchroniser depuis l’iMac familial. J’avais ma propre playlist, que je mettais à jour au fur et à mesure de mes explorations de la bibliothèque centrale de l’ordinateur.
+I started listening to music on an old iPod of my dad’s. A first-generation iPod shuffle with 512 MB of storage, enough for about 300 songs back then. To choose what went on it, I had to sync it from the family iMac. I had my own playlist that I kept updating as I explored the computer’s main music library.
 
-Avec les années, mes appareils ont changé, jusqu’à mon premier téléphone. Un Samsung Galaxy Trend Lite, un CPU monocœur horrible, 512 Mo de RAM, une purge. Pour continuer à synchroniser ma musique, je suis passé à Google Play Music. Le service était génial. On pouvait y envoyer nos propres fichiers audio et Google nous offrait l’hébergement, ce qui nous permettait de les retrouver sur tous nos appareils.
+Over the years, I went through a few devices before I got my first phone. A Samsung Galaxy Trend Lite, a horrible single-core CPU, 512 MB of RAM. Pure misery. To keep my music in sync, I switched to Google Play Music. It was brilliant. You could upload your own audio files and Google would host them for free, so you could get to them on all your devices.
 
-Les années passent. Google Play Music décède. J’ai un iPhone et j’utilise à nouveau iTunes pour synchroniser ma musique. J’utilise Linux sur mon ordinateur, je dois donc encore attendre de retrouver l’iMac familial pour ajouter des morceaux sur mon téléphone. De plus, iTunes est une daube sans nom pour la synchronisation. Tout marche mal et semble mal fichu. On sent bien que la priorité est donnée au service de streaming payant.
+Years go by. Google Play Music dies. I have an iPhone and I’m back to using iTunes to sync my music. I run Linux on my computer, so once again I have to wait until I’m back at the family iMac to add songs to my phone. And iTunes is absolute garbage at syncing. Everything barely works and feels half-baked. You can tell the paid streaming service takes priority.
 
-Les années passent et j’en ai vraiment marre. Marre de devoir subir l’UI moche, illisible et incohérente d’Apple, marre des bugs d’iTunes et marre de devoir utiliser macOS alors que la plateforme devient un cirque permanent conçu pour des gens qui n’aiment pas utiliser un ordinateur.
+Years go by and I’m sick of it. Sick of putting up with Apple’s ugly, illegible, inconsistent UI, sick of iTunes bugs and sick of having to use macOS as the platform turns into a permanent circus designed for people who don’t like using a computer.
 
-Les années passent et la science, le capital-risque et les nerds de Twitter nous donnent des demi-dieux capables de coder inlassablement mieux que je ne le ferai jamais. Pour 42 € par mois (Codex + Claude + Antigravity), je peux construire les logiciels qui me manquent. Que cette technologie soit réelle me remplit de joie et d’émerveillement et me donne envie de fusiller des luddites.
+Years go by and science, venture capital and the nerds on Twitter give us demigods who can tirelessly write better code than I ever will. For €42 a month (Codex + Claude + Antigravity), I can build the software I’ve been missing. The fact that this technology is real fills me with joy and wonder and makes me want to shoot Luddites.
 
-## Produit
+## Product
 
-Tape repose sur quelques principes simples.
+Tape follows a few simple principles.
 
-- La bibliothèque appartient à l’utilisateur.
-- Les métadonnées se synchronisent entre les appareils.
-- Chacun choisit les fichiers audio à télécharger sur chaque appareil.
-- L’organisation de la musique repose uniquement sur des tags.
+- You own your library.
+- Metadata syncs across your devices.
+- You choose which audio files to download on each device.
+- Tags are the only way to organize music.
 
-Il n’y a pas de notion de playlist comme objet métier distinct. Les playlists sont un sous-ensemble des tags.
+Playlists are a subset of tags. They have no separate representation in the data model.
 
-### Exemples de tags
+### Example tags
 
 - `espada`
 - `❤️ ;)`
@@ -43,19 +43,19 @@ Il n’y a pas de notion de playlist comme objet métier distinct. Les playlists
 - `♧ promenade au parc`
 - `🥦brocolis`
 
-**Le problème des tags.** Si chaque tag définit un ordre pour ses morceaux, quel ordre retenir pour l’union ou l’intersection de plusieurs tags ?
+**The trouble with tags.** If each tag defines its own track order, which order should we use for the union or intersection of several tags?
 
 ## Architecture
 
-Chaque appareil exécute un seul binaire qui embarque l’interface, le lecteur audio et le `catalog node`.
+Each device runs a single binary containing the interface, the audio player and the `catalog node`.
 
-Le `catalog node` maintient le catalogue musical local, applique les opérations métier, matérialise l’état courant et le réplique sur le réseau dès qu’une connexion est disponible.
+The `catalog node` maintains the local music catalog, applies operations, materializes the current state and replicates it over the network when a connection is available.
 
-Le projet est organisé en espace de travail Rust. Les [décisions d’architecture](docs/decisions/README.md) détaillent notamment [le journal d’opérations, sa projection SQL et le protocole de réplication](docs/decisions/0001-operation-log-and-replication.md) ainsi que [le découpage en crates](docs/decisions/0002-crate-layout.md).
+The project is a Rust workspace. The [architecture decisions](docs/decisions/README.md) cover the [operation log, its SQL projection and the replication protocol](docs/decisions/0001-operation-log-and-replication.md) and the [crate layout](docs/decisions/0002-crate-layout.md).
 
-### Vue d'ensemble
+### Building Tape
 
-La version de Rust est fixée dans `rust-toolchain.toml`. Rustup l’installe au premier appel à Cargo. Sous Ubuntu, installez les dépendances natives, puis vérifiez le projet et lancez les tests.
+The Rust toolchain is pinned in `rust-toolchain.toml`. Rustup installs it when you run Cargo. On Ubuntu, install the native dependencies, check the workspace and run the tests.
 
 ```sh
 sudo apt-get install build-essential pkg-config libclang-dev libasound2-dev \
@@ -64,59 +64,59 @@ cargo check --workspace --all-targets --locked
 cargo test --workspace --locked
 ```
 
-Sous Linux, Tape nécessite une session Wayland. GPUI et son moteur d’affichage utilisent la même révision de Zed.
+Linux requires a Wayland session. GPUI and its platform backend are pinned to the same Zed revision.
 
-Voir aussi les instructions pour [les applications mobiles](apps/mobile/README.md), [les tests de l’interface](e2e/README.md) et [les builds GitLab](ci/README.md).
+See also the instructions for [mobile apps](apps/mobile/README.md), [desktop UI tests](e2e/README.md) and [GitLab builds](ci/README.md).
 
-## Feuille de route
+## Roadmap
 
-- [x] Lecture de musique
-- [x] Synchronisation entre appareils
-- [x] Téléchargement en arrière-plan sur mobile
-- [x] Statistiques d’écoute
-- [x] Barre de défilement sympa
-- [x] Bon outil d’édition de la bibliothèque
+- [x] Music playback
+- [x] Sync between devices
+- [x] Background downloads on mobile
+- [x] Listening stats
+- [x] Cool scrollbar
+- [x] Good library editing tool
 - [x] AirPlay 1
-- [x] Défilement rapide sur le Galaxy A3 de 2014 (Snapdragon 410 à quatre cœurs, 1,2 GHz, 1,5 Go de RAM)
-- [x] Meilleurs gestes sur mobile (toujours pas géniaux)
-- [ ] Accélérer le passage d’un morceau à l’autre sur l’A3
-- [x] Corriger les informations du parcours de découverte
-- [ ] Tests pilotés par des agents
-- [x] Photos des artistes
-- [x] Normalisation du volume (par album, ce qui n’est pas idéal)
-- [x] Affichage des paroles
-- [x] Indicateurs de synchronisation fiables (appairage, synchronisation en cours, dernière synchronisation, échec)
-- [x] Glisser-déposer des fichiers à l’import et à l’export
-- [ ] Distribution (installation et mises à jour)
-- [ ] Télémétrie et signalement des bugs
-- [ ] Remplacer l’astuce qui ignore automatiquement « The » lors du tri par une règle de Library care qui suggère un vrai nom de tri (par exemple `Cure, The` pour The Cure), exporté comme les autres métadonnées
+- [x] Fast scrolling on the 2014 Galaxy A3 (quad-core Snapdragon 410, 1.2 GHz, 1.5 GB of RAM)
+- [x] Better mobile gestures (still not great)
+- [ ] Make track switching fast on the A3
+- [x] Correct onboarding information
+- [ ] Agent-driven tests
+- [x] Artist images
+- [x] Volume normalization (done per album, which isn’t ideal)
+- [x] Lyrics support
+- [x] Accurate sync indicators (pairing, syncing, last synced, failed)
+- [x] Drag and drop files for both import and export
+- [ ] Distribution (installation and updates)
+- [ ] Telemetry and bug reports
+- [ ] Replace the automatic “The” sorting hack with a Library care rule that suggests a real sort name (e.g. `Cure, The` for The Cure), exported like any other metadata
 
-### Après la sortie
+### After release
 
-- [ ] Télécommande
-- [ ] Enregistrer la position de lecture dans la base locale (utile sur mobile, où le système a parfois la gâchette facile et tue l’appli après une courte pause)
-- [ ] Mettre de l’ordre dans les paramètres
-- [ ] Revoir l’écran d’accueil
-- [ ] Personnalisation du thème
-- [ ] Mini-lecteur
-- [ ] Remplacer la sérialisation JSON entre Rust et JS par un pont JSI
-- [ ] Changer de bibliothèque
-- [ ] AirPlay sur Android (assez compliqué puisqu’il faut que ça tourne en arrière-plan)
-- [ ] Version sans interface pour NAS (si GPUI compile pour le Web, ça devrait être facile)
-- [ ] Import automatique des paroles (ou génération par un tout petit réseau de neurones ?)
-- [ ] Renommer la bibliothèque
-- [ ] Reprendre automatiquement les téléchargements au retour d’un appareil en récupérant sa nouvelle adresse et de nouveaux tickets après un redémarrage
-- [ ] Plein de langues
+- [ ] Remote control
+- [ ] Save playback position in the local database (useful on mobile, where the OS can be a bit quick on the trigger and kill the app after a short pause)
+- [ ] Sort out the mess in Settings
+- [ ] Rework the home screen
+- [ ] Theme customization
+- [ ] Mini-player
+- [ ] Replace JSON serialization between Rust and JS with a JSI bridge
+- [ ] Switch libraries
+- [ ] AirPlay on Android (kind of tricky since it has to run in the background)
+- [ ] Headless version for NAS devices (if GPUI compiles for the web, this should be easy)
+- [ ] Automatic lyrics import (or generation by a tiny neural network?)
+- [ ] Rename the library
+- [ ] Automatically resume downloads when a device comes back by getting its new address and fresh tickets after a restart
+- [ ] Lots of languages
 
-## Ce que je ne ferai jamais
+## Things I’ll never do
 
-- [ ] Prise en charge des cartes SD sur Android
-- [ ] Interface « Liquid Glass »
+- [ ] SD card support on Android
+- [ ] “Liquid Glass” UI
 
-## Ce que j’aimerais faire mais ne ferai probablement jamais
+## Things I’d like to do but probably never will
 
-- [ ] Intégration de Bandcamp
-- [ ] Google Cast ? Ça existe encore ?
-- [ ] Réécriture en Bend
-- [ ] Supprimer GPUI et compiler directement pour Xe, gfx et agx
-- [ ] Envoyer des morceaux à une autre bibliothèque (« Je t’ai fait une playlist, laisse-moi passer chez toi pour me connecter à ton Wi-Fi et te l’envoyer 👉👈 »)
+- [ ] Bandcamp integration
+- [ ] Google Cast? Does it still exist?
+- [ ] Rewrite in Bend
+- [ ] Remove GPUI and compile directly to Xe, gfx and agx
+- [ ] Send tracks to another library (“I made you a playlist. Let me come over so I can connect to your Wi-Fi and send it to you 👉👈”)

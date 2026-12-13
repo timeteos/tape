@@ -15,7 +15,7 @@ fresh library. Use the same commit on devices you intend to pair.
 
 ## Linux
 
-Install the [native build dependencies](../README.en.md#building-tape) to build locally.
+Install the [native build dependencies](../README.md#building-tape) to build locally.
 Unpack the archive and run `./tape/bin/tape` in a Wayland session. Keep
 `Resources/assets` next to `bin`. Run `sha256sum -c SHA256SUMS` from the
 downloaded artifact's `dist` directory to check the archive.
@@ -40,5 +40,6 @@ is omitted. The DMG has no Developer ID signature or Apple notarization.
 
 The website needs no build tools. Keep the image path relative to the HTML
 so the site also works under a GitLab Pages project subdirectory.
-The manual `publish-website` job publishes the website artifact to Pages.
+On each push to `develop`, the `website` job automatically publishes to GitLab
+Pages as soon as the site is built, independently of the app builds.
 The project's Pages access setting controls who can see it.

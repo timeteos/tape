@@ -7,7 +7,7 @@ same flow again without a model. Neither mode reads the app database.
 ## Run locally
 
 Use Linux with a local Docker daemon, uv, FFmpeg and the [desktop build
-dependencies](../README.md#vue-densemble). The image uses Ubuntu 26.10, Sway,
+dependencies](../README.md#building-tape). The image uses Ubuntu 26.10, Sway,
 Pixman and Mesa Lavapipe. The host binary needs compatible libraries and CPU
 architecture. No GPU, display socket or published port is required.
 

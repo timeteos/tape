@@ -5,7 +5,7 @@ workflow:
 default:
   interruptible: true
 
-stages: [build, deploy]
+stages: [build]
 
 .linux-build:
   stage: build
@@ -81,14 +81,5 @@ website:
     name: "tape-website-$CI_COMMIT_SHORT_SHA"
     paths: [public/]
     expire_in: 14 days
-
-publish-website:
-  stage: deploy
-  image: alpine:3.22
-  needs: [website]
-  when: manual
-  allow_failure: true
-  script:
-    - test -s public/index.html
   pages:
     publish: public
