@@ -54,12 +54,14 @@ trap 'exit 143' TERM
 
 [ -s "$artifact_list" ] || { echo "Error: no release artifacts found in dist/" >&2; exit 1; }
 
-# Generate combined SHA-512 manifest (CNSA 2.0).
+# Generate combined SHA-512 manifest (CNSA 2.0) with signed release metadata
+# so clients can verify the tag and commit against rollback attacks.
 (
   cd dist
+  printf '# tape-release: %s %s\n' "$tag" "$CI_COMMIT_SHA" > SHA512SUMS
   while IFS= read -r name; do
     sha512sum "$name"
-  done < "$artifact_list" > SHA512SUMS
+  done < "$artifact_list" >> SHA512SUMS
 )
 
 # Sign SHA512SUMS with the ML-DSA-87 (FIPS 204 / CNSA 2.0) private key and verify with the committed public key.

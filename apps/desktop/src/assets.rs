@@ -65,7 +65,7 @@ fn resolve_assets_dir() -> PathBuf {
 /// Returns `$XDG_DATA_HOME` only when it is set to an absolute path, as
 /// required by the XDG Base Directory Specification.
 #[cfg(not(target_os = "macos"))]
-fn explicit_xdg_data_home() -> Option<PathBuf> {
+pub(crate) fn explicit_xdg_data_home() -> Option<PathBuf> {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -76,6 +76,24 @@ fn explicit_xdg_data_home() -> Option<PathBuf> {
 pub fn xdg_data_home() -> Option<PathBuf> {
     explicit_xdg_data_home()
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+}
+
+/// Target assets directory for installing or updating the binary at `exe_path`,
+/// matching [`resolve_assets_dir`].
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn install_assets_dir(exe_path: &std::path::Path) -> Option<PathBuf> {
+    if let Some(data) = explicit_xdg_data_home() {
+        return Some(data.join("tape/assets"));
+    }
+    if let Some(prefix_assets) = exe_path
+        .parent()
+        .and_then(std::path::Path::parent)
+        .map(|prefix| prefix.join("share/tape/assets"))
+        .filter(|path| path.is_dir())
+    {
+        return Some(prefix_assets);
+    }
+    xdg_data_home().map(|data| data.join("tape/assets"))
 }
 
 impl AssetSource for UiAssets {

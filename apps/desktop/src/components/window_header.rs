@@ -210,7 +210,49 @@ impl TapeRoot {
             .when(downloads && !macos, |d| {
                 d.child(self.render_downloads_button(cx))
             })
+            .children(self.render_update_header_button(cx))
             .into_any_element()
+    }
+
+    fn render_update_header_button(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let crate::updater::UpdateState::ReadyToRestart {
+            release,
+            used_rsa_fallback,
+            ..
+        } = &self.update_state
+        else {
+            return None;
+        };
+
+        let mut lines: Vec<SharedString> = vec!["Click to restart and apply the update".into()];
+        if *used_rsa_fallback {
+            lines.push("Verified with RSA-8192 fallback (OpenSSL < 3.5)".into());
+        }
+        let title: SharedString = format!("Tape {} ready", release.tag).into();
+        let t = theme();
+
+        Some(
+            h_flex()
+                .id("header-restart-update")
+                .flex_none()
+                .h(px(22.))
+                .px(px(8.))
+                .gap(px(5.))
+                .rounded_sm()
+                .cursor_pointer()
+                .text_xs()
+                .text_color(t.accent)
+                .bg(t.ghost_selected)
+                .hover(|style| style.bg(theme().ghost_hover))
+                .tooltip(Tooltip::builder(title, lines))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.restart_for_update(cx);
+                }))
+                .child(icon(Icon::ArrowDown, 12., t.accent))
+                .child("Restart to update")
+                .into_any_element(),
+        )
     }
 }
 

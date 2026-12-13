@@ -24,7 +24,12 @@ gpui.workspace = true
 gpui_platform.workspace = true
 log.workspace = true
 pollster.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 smallvec = "1"
+tempfile.workspace = true
 tape-app = { workspace = true, features = ["online-lookup"] }
 tape-notifications = { workspace = true, features = ["native"] }
 tape-core.workspace = true

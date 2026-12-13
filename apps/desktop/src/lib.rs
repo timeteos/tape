@@ -10,6 +10,10 @@ mod media_controls;
 mod menus;
 pub(crate) mod root;
 mod theme;
+pub mod updater;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use gpui::prelude::*;
 use gpui::{
@@ -81,12 +85,17 @@ pub use crate::assets::xdg_data_home;
 pub const DESKTOP_APP_ID: &str = "com.timo_obrecht.tape";
 
 /// Runs the window. `speakers` must live as long as the app does.
+/// Returns the executable path to relaunch when the user restarts to apply an
+/// installed update.
 pub fn run(
     app_shell: TapeApp,
     files_dir: files_dir::FilesDirConfig,
     outputs: OutputSelection,
     speakers: Option<AirPlaySpeakers>,
-) -> Result<(), UiError> {
+    check_updates: bool,
+) -> Result<Option<PathBuf>, UiError> {
+    let restart_target = Arc::new(Mutex::new(None::<PathBuf>));
+    let restart_slot = restart_target.clone();
     gpui_platform::application()
         .with_assets(UiAssets::new())
         .run(move |cx: &mut App| {
@@ -177,8 +186,17 @@ pub fn run(
                     #[cfg(all(feature = "frame-overlay", debug_assertions))]
                     window.set_debug_frame_overlay_mode(gpui::DebugFrameOverlayMode::Full);
                     app_shell.set_window_active(window.is_window_active());
-                    let view =
-                        cx.new(|cx| TapeRoot::new(app_shell, files_dir, outputs, speakers, cx));
+                    let view = cx.new(|cx| {
+                        TapeRoot::new(
+                            app_shell,
+                            files_dir,
+                            outputs,
+                            speakers,
+                            check_updates,
+                            restart_slot,
+                            cx,
+                        )
+                    });
                     view.focus_handle(cx).focus(window, cx);
                     // Restore focus to the nearest surviving ancestor when
                     // an input or selectable text leaves the element tree.
@@ -204,5 +222,8 @@ pub fn run(
             .expect("failed to open GPUI window");
         });
 
-    Ok(())
+    Ok(restart_target
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take()))
 }

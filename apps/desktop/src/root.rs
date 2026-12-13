@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use gpui::prelude::*;
@@ -193,6 +194,12 @@ pub(crate) struct TapeRoot {
     /// Subscriptions bound to the current core session; replaced (and thereby
     /// cancelled) on every session change.
     session_tasks: Vec<Task<()>>,
+    /// Release update status, checked once at startup and on demand in Settings.
+    pub(crate) update_state: crate::updater::UpdateState,
+    /// Running update check or download/install task.
+    update_task: Option<Task<()>>,
+    /// Filled right before `cx.quit()` when restarting into an updated binary.
+    restart_target: Arc<Mutex<Option<PathBuf>>>,
     /// The cached views of the window's regions; `root/surfaces.rs`.
     pub(crate) surfaces: Surfaces,
     /// Draws every surface again when the root is notified.
@@ -307,6 +314,8 @@ impl TapeRoot {
         files_dir: crate::files_dir::FilesDirConfig,
         outputs: tape_player::desktop::OutputSelection,
         speakers: Option<tape_player::desktop::AirPlaySpeakers>,
+        check_updates: bool,
+        restart_target: Arc<Mutex<Option<PathBuf>>>,
         cx: &mut Context<Self>,
     ) -> Self {
         // Subscribe before reading the initial state so no transition is missed.
@@ -375,6 +384,9 @@ impl TapeRoot {
             rails: Rails::default(),
             tracklist_scrollbar: ScrollbarState::default(),
             session_tasks: Vec::new(),
+            update_state: crate::updater::UpdateState::Idle,
+            update_task: None,
+            restart_target,
             surfaces: Surfaces::new(cx),
             _refresh_surfaces: cx.observe_self(|this, cx| this.surfaces.notify_all(cx)),
         };
@@ -382,8 +394,123 @@ impl TapeRoot {
         this.apply_state_snapshot(&state);
         this.spawn_state_subscriptions(state, cx);
         Self::spawn_session_watch(sessions, cx);
+        if crate::updater::should_check_on_startup(check_updates) {
+            this.check_for_updates(true, cx);
+        }
 
         this
+    }
+
+    pub(crate) fn check_for_updates(&mut self, silent: bool, cx: &mut Context<Self>) {
+        use crate::updater::UpdateState;
+
+        if matches!(
+            self.update_state,
+            UpdateState::Checking | UpdateState::Installing(_) | UpdateState::ReadyToRestart { .. }
+        ) {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        cx.notify();
+
+        let task = cx.spawn(async move |this, cx| {
+            let result = crate::updater::run_on_thread(crate::updater::check_for_update).await;
+            let _ = this.update(cx, |this, cx| {
+                this.update_task = None;
+                match result {
+                    Ok(Some(release)) => {
+                        this.update_state = UpdateState::Available(release);
+                        if silent && crate::updater::can_self_update() {
+                            this.install_available_update(true, cx);
+                            return;
+                        }
+                    }
+                    Ok(None) => {
+                        this.update_state = if silent {
+                            UpdateState::Idle
+                        } else {
+                            UpdateState::UpToDate
+                        };
+                    }
+                    Err(message) => {
+                        if silent {
+                            log::debug!("startup update check failed: {message}");
+                            this.update_state = UpdateState::Idle;
+                        } else {
+                            this.update_state = UpdateState::Failed {
+                                release: None,
+                                message,
+                            };
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.update_task = Some(task);
+    }
+
+    pub(crate) fn install_available_update(&mut self, silent: bool, cx: &mut Context<Self>) {
+        use crate::updater::UpdateState;
+
+        let release = match &self.update_state {
+            UpdateState::Available(release) => release.clone(),
+            UpdateState::Failed {
+                release: Some(release),
+                ..
+            } => release.clone(),
+            _ => return,
+        };
+
+        if !crate::updater::can_self_update() {
+            cx.open_url(&release.release_url);
+            return;
+        }
+
+        self.update_state = UpdateState::Installing(release.clone());
+        cx.notify();
+
+        let release_for_bg = release.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result = crate::updater::run_on_thread(move || {
+                crate::updater::install_update(release_for_bg)
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.update_task = None;
+                match result {
+                    Ok(installed) => {
+                        let used_rsa_fallback = installed.used_rsa_fallback;
+                        this.update_state = UpdateState::ReadyToRestart {
+                            release,
+                            restart_exe: installed.restart_exe,
+                            used_rsa_fallback,
+                        };
+                    }
+                    Err(message) => {
+                        if silent {
+                            log::warn!("background update install failed: {message}");
+                        }
+                        this.update_state = UpdateState::Failed {
+                            release: Some(release),
+                            message,
+                        };
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.update_task = Some(task);
+    }
+
+    pub(crate) fn restart_for_update(&mut self, cx: &mut Context<Self>) {
+        if let crate::updater::UpdateState::ReadyToRestart { restart_exe, .. } = &self.update_state
+        {
+            if let Ok(mut guard) = self.restart_target.lock() {
+                *guard = Some(restart_exe.clone());
+            }
+            cx.quit();
+        }
     }
 }
 

@@ -12,7 +12,7 @@ mod library_storage;
 mod logging;
 
 #[derive(Debug, Parser)]
-#[command(author, version, about = "Tape desktop app")]
+#[command(author, version = tape_ui::updater::cli_version(), about = "Tape desktop app")]
 struct Args {
     #[arg(value_name = "APP", default_value = "tape", hide = true)]
     app: String,
@@ -78,7 +78,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let speakers = AirPlaySpeakers::start(outputs.clone())
         .inspect_err(|error| log::warn!("AirPlay discovery unavailable: {error}"))
         .ok();
-    tape_ui::run(app, files_dir, outputs, speakers)?;
+    if let Some(restart_exe) = tape_ui::run(app, files_dir, outputs, speakers, !args.offline)? {
+        relaunch(&restart_exe)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn relaunch(exe: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::process::CommandExt;
+
+    log::info!("restarting Tape into updated binary {}", exe.display());
+    let error = std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .exec();
+    Err(format!("failed to restart Tape ({}): {error}", exe.display()).into())
+}
+
+#[cfg(not(unix))]
+fn relaunch(exe: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .spawn()?;
     Ok(())
 }
 
