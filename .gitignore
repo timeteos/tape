@@ -1,5 +1,4 @@
 /target
-/testdata/*
 !/testdata/.gitkeep
 
 .tape/
