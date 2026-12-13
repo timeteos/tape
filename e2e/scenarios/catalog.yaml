@@ -1,0 +1,15 @@
+devices: [a]
+max_steps: 40
+goals:
+  - create
+  - device: a
+    fixture: catalog
+    task: Import the catalog folder from Tape fixtures. Verify the completed import counts 80 tracks.
+  - device: a
+    task: >
+      Sort Tracks by title ascending, scroll to the end and check Track 080. Reverse
+      the sort and verify the first row is Track 080 and the list still has 80 tracks.
+  - device: a
+    task: Scroll Albums to Album 075 and open it. Verify only Track 075 appears. Go back and check the same album is still visible.
+  - device: a
+    task: Open Artist 060 from Artists and verify Album 060 contains Track 060. Return to Tracks and check the 80 entries are still available.

@@ -1,0 +1,14 @@
+devices: [a, b]
+max_steps: 40
+goals:
+  - create
+  - import
+  - device: a
+    network: slow
+    task: Generate an invitation from library settings on A. Switch to B, join with the full code in one action and finish onboarding.
+  - verify_b
+  - device: b
+    task: While the connection is slow, create a tag named From B on Hyper-Ballad. Verify it contains just that track.
+  - device: a
+    network: normal
+    task: Close library settings. Wait up to 30 seconds for From B, then verify the tag contains only Hyper-Ballad on A.

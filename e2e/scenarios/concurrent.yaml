@@ -1,0 +1,22 @@
+devices: [a, b]
+max_steps: 35
+goals:
+  - create
+  - import
+  - tag
+  - pair
+  - verify_b
+  - device: b
+    task: Verify Fixture Picks contains just Hyper-Ballad on B.
+  - device: a
+    network: partition
+    task: Add Dive to Fixture Picks and verify both tracks appear there.
+  - device: b
+    task: >
+      Verify Fixture Picks still contains only Hyper-Ballad. Remove Hyper-Ballad from
+      the tag using its tag picker. Verify the tag is empty. Keep the tag and both tracks.
+  - device: a
+    network: normal
+    task: Wait up to 30 seconds for sync. Verify Fixture Picks contains exactly Dive on A.
+  - device: b
+    task: Verify Fixture Picks contains exactly Dive on B and Tracks still contains both original entries.
