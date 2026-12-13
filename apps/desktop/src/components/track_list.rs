@@ -218,10 +218,7 @@ impl TapeRoot {
             .child(self.track_tags_button((ids[2], index), track, cx))
             .child(
                 mono(div())
-                    .w(t.duration_column_width)
                     .flex_none()
-                    .truncate()
-                    .text_left()
                     .text_color(t.text_muted)
                     .child(duration),
             );
