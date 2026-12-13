@@ -3,23 +3,30 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
+    ops::Range,
     rc::Rc,
-    time::Duration,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use gpui::prelude::*;
 use gpui::{
-    AnyTooltip, App, Bounds, DispatchPhase, Entity, EntityId, Hitbox, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Task, Window, px,
+    AnyTooltip, App, Bounds, DispatchPhase, Entity, EntityId, Hitbox, LineLayout, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Resource, Task, Window, px,
 };
-use tape_app::{AppCommand, ExportScope, FileStatus as TrackFile, TagCommand};
-use tape_core::{Placement, TrackId};
+use tape_app::{
+    AppCommand, Artwork, ExportScope, FileStatus as TrackFile, TagCommand, TrackRowViewModel,
+};
+use tape_core::{BlobId, Placement, TrackId};
 
 use super::{RowHit, TrackListFrame};
 use crate::{
     components::{
         drag::{DragPreview, DraggedTracks, TrackDrag},
         file_status::{FileStatus, file_status},
+        progress::COMPLETION_DURATION,
+        ui::CoverResourceCache,
         uniform_list::UniformList,
     },
     root::{TagTarget, TapeRoot},
@@ -56,17 +63,198 @@ struct StatusTooltip {
     _timer: Task<()>,
 }
 
-/// The press and tooltip timer stay alive when the catalog is invalidated.
+pub(super) struct CachedTrackRow {
+    pub(super) col_mask: u8,
+    pub(super) title: String,
+    pub(super) album: Option<String>,
+    pub(super) artist: String,
+    pub(super) year: Option<u32>,
+    pub(super) track_number: Option<u32>,
+    pub(super) listen_count: u64,
+    pub(super) duration_ms: Option<u64>,
+    pub(super) lines: [Option<Arc<LineLayout>>; 7],
+    pub(super) last_used: u64,
+}
+
+impl CachedTrackRow {
+    fn matches(&self, track: &TrackRowViewModel, col_mask: u8) -> bool {
+        self.col_mask == col_mask
+            && self.year == track.year
+            && self.track_number == track.track_number
+            && self.listen_count == track.listen_count
+            && self.duration_ms == track.duration_ms
+            && self.title == track.title
+            && self.artist == track.artist
+            && self.album == track.album
+    }
+}
+
+#[derive(Default)]
+pub(super) struct TrackRowCache {
+    style_key: (u32, u32, u32),
+    frame: u64,
+    rows: HashMap<TrackId, CachedTrackRow>,
+    covers: CoverResourceCache,
+    sans_text: HashMap<String, Arc<LineLayout>>,
+    mono_text: HashMap<String, Arc<LineLayout>>,
+}
+
+impl TrackRowCache {
+    const MAX_CACHED_ROWS: usize = 2048;
+
+    pub(super) fn prepare(&mut self, style_key: (u32, u32, u32)) {
+        self.frame = self.frame.wrapping_add(1);
+        if self.style_key != style_key {
+            self.style_key = style_key;
+            self.rows.clear();
+            self.sans_text.clear();
+            self.mono_text.clear();
+            return;
+        }
+        if self.rows.len() > Self::MAX_CACHED_ROWS {
+            let cutoff = self.frame.saturating_sub(64);
+            self.rows.retain(|_, row| row.last_used >= cutoff);
+            if self.rows.len() > Self::MAX_CACHED_ROWS {
+                let tight = self.frame.saturating_sub(2);
+                self.rows.retain(|_, row| row.last_used >= tight);
+            }
+        }
+        if self.sans_text.len() > 4096 {
+            self.sans_text.clear();
+        }
+        if self.mono_text.len() > 2048 {
+            self.mono_text.clear();
+        }
+    }
+
+    pub(super) fn get(
+        &mut self,
+        track: &TrackRowViewModel,
+        col_mask: u8,
+    ) -> Option<[Option<Arc<LineLayout>>; 7]> {
+        let row = self.rows.get_mut(&track.id)?;
+        if !row.matches(track, col_mask) {
+            return None;
+        }
+        row.last_used = self.frame;
+        Some(row.lines.clone())
+    }
+
+    pub(super) fn resolve_cover(
+        &mut self,
+        artwork: Option<&Artwork>,
+        size: f32,
+        window: &Window,
+    ) -> Option<Resource> {
+        self.covers.resolve_for_window(artwork, size, window)
+    }
+
+    pub(super) fn shape_shared(
+        &mut self,
+        mono: bool,
+        text: &str,
+        style: &gpui::TextStyle,
+        window: &Window,
+    ) -> Arc<LineLayout> {
+        let map = if mono {
+            &mut self.mono_text
+        } else {
+            &mut self.sans_text
+        };
+        if let Some(line) = map.get(text) {
+            return line.clone();
+        }
+        let line = super::shape(text, style, window);
+        map.insert(text.to_owned(), line.clone());
+        line
+    }
+
+    pub(super) fn insert(&mut self, id: TrackId, mut row: CachedTrackRow) {
+        row.last_used = self.frame;
+        self.rows.insert(id, row);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SeenDownload {
+    Downloading(BlobId),
+    Completing { blob: BlobId, started: Instant },
+}
+
+/// The press, tooltip timer, download-completion state, and cross-frame shaped
+/// row cache stay alive while the catalog scrolls.
 #[derive(Default)]
 pub(crate) struct TrackListInput {
     press: RefCell<Option<Press>>,
     tooltip: RefCell<Option<StatusTooltip>>,
+    /// Tracks visible rows currently downloading or playing the completion
+    /// animation. Pruned to the current visible range each frame so scrolling a
+    /// row out of view and back in never restarts a finished animation.
+    seen_downloads: RefCell<HashMap<usize, SeenDownload>>,
+    pub(super) row_cache: RefCell<TrackRowCache>,
 }
 
 impl TrackListInput {
     pub(crate) fn clear(&self) {
         self.press.take();
         self.tooltip.take();
+        self.seen_downloads.borrow_mut().clear();
+    }
+
+    /// Whether row `index` transitioned from downloading to local while visible
+    /// and is still within its completion animation window.
+    pub(super) fn check_completing(
+        &self,
+        index: usize,
+        blob: Option<BlobId>,
+        local: bool,
+        downloading: bool,
+        now: Instant,
+    ) -> bool {
+        if !downloading && self.seen_downloads.borrow().is_empty() {
+            return false;
+        }
+        let mut seen = self.seen_downloads.borrow_mut();
+        let Some(blob) = blob else {
+            seen.remove(&index);
+            return false;
+        };
+        if downloading {
+            seen.insert(index, SeenDownload::Downloading(blob));
+            return false;
+        }
+        if local {
+            match seen.get(&index).copied() {
+                Some(SeenDownload::Downloading(prev_blob)) if prev_blob == blob => {
+                    seen.insert(index, SeenDownload::Completing { blob, started: now });
+                    return true;
+                }
+                Some(SeenDownload::Completing {
+                    blob: prev_blob,
+                    started,
+                }) if prev_blob == blob => {
+                    if now.saturating_duration_since(started) < COMPLETION_DURATION {
+                        return true;
+                    }
+                    seen.remove(&index);
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        seen.remove(&index);
+        false
+    }
+
+    /// Drop download-completion state for rows that are no longer visible on
+    /// screen, matching `RowIndicator`'s keyed-state lifetime.
+    pub(super) fn prune_seen_downloads(&self, visible: Range<usize>) {
+        if self.seen_downloads.borrow().is_empty() {
+            return;
+        }
+        self.seen_downloads
+            .borrow_mut()
+            .retain(|index, _| visible.contains(index));
     }
 
     pub(super) fn prepaint_tooltip(
@@ -349,5 +537,65 @@ impl TrackListFrame {
                 ),
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blob(byte: u8) -> BlobId {
+        BlobId([byte; 32])
+    }
+
+    #[test]
+    fn completion_plays_once_and_expires_after_duration() {
+        let input = TrackListInput::default();
+        let t0 = Instant::now();
+        let b = Some(blob(1));
+
+        assert!(!input.check_completing(5, b, false, true, t0));
+        assert!(input.check_completing(5, b, true, false, t0));
+        assert!(input.check_completing(
+            5,
+            b,
+            true,
+            false,
+            t0 + COMPLETION_DURATION - Duration::from_millis(1)
+        ));
+        assert!(!input.check_completing(5, b, true, false, t0 + COMPLETION_DURATION));
+        // Subsequent frames stay resting.
+        assert!(!input.check_completing(5, b, true, false, t0 + COMPLETION_DURATION * 2));
+    }
+
+    #[test]
+    fn completion_does_not_restart_when_row_leaves_and_reenters_view() {
+        let input = TrackListInput::default();
+        let t0 = Instant::now();
+        let b = Some(blob(2));
+
+        // Download finishes while visible: starts completing.
+        assert!(!input.check_completing(5, b, false, true, t0));
+        assert!(input.check_completing(5, b, true, false, t0));
+
+        // Row scrolls out of view.
+        input.prune_seen_downloads(20..40);
+
+        // Row scrolls back into view: must not restart completion animation.
+        assert!(!input.check_completing(5, b, true, false, t0 + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn download_finished_while_offscreen_does_not_animate_on_reentry() {
+        let input = TrackListInput::default();
+        let t0 = Instant::now();
+        let b = Some(blob(3));
+
+        // Row seen downloading, then scrolled out of view.
+        assert!(!input.check_completing(5, b, false, true, t0));
+        input.prune_seen_downloads(20..40);
+
+        // Reenters view already local: must show resting icon, not animation.
+        assert!(!input.check_completing(5, b, true, false, t0 + Duration::from_millis(50)));
     }
 }

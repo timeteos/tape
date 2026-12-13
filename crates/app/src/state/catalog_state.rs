@@ -65,8 +65,8 @@ pub(crate) struct CatalogState {
     /// Last window remembered when leaving each listing. Restored only when the
     /// view is reopened with the exact same `(shown, local_only)`.
     left: HashMap<RequestType, Listing>,
-    /// Window length last asked for; a listing seen for the first time (or
-    /// after its order or `local_only` changed) starts at `0..window_len`.
+    /// Initial window length for a listing seen for the first time (or after
+    /// its order or `local_only` changed): starts at `0..window_len`.
     window_len: usize,
 }
 
@@ -168,9 +168,12 @@ impl CatalogState {
             if prev_view != RequestType::Home {
                 self.left.insert(prev_view, prev);
             }
-            if let Some(remembered) = self.left.remove(&view)
+            if let Some(mut remembered) = self.left.remove(&view)
                 && remembered.same_spec(&shown, local_only)
             {
+                if remembered.range.start == 0 && remembered.range.len() > self.window_len {
+                    remembered.range = 0..self.window_len;
+                }
                 self.library = remembered;
             }
         } else {
@@ -212,7 +215,6 @@ impl CatalogState {
     /// current listing's window.
     pub(crate) fn set_range(&mut self, version: CatalogVersion, range: Range<usize>) {
         if self.library.shown != Shown::Home && self.version == version {
-            self.window_len = range.len().clamp(1, crate::MAX_ROWS);
             self.library.range = range;
         }
     }

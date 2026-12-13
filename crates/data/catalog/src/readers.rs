@@ -102,6 +102,37 @@ impl Readers {
             _reader: reader,
         })
     }
+
+    /// Run a fixed-shape query using the pooled connection's statement cache.
+    pub(crate) async fn query_cached(
+        &self,
+        sql: impl AsRef<str>,
+        params: impl IntoParams,
+    ) -> Result<ReadRows, CatalogError> {
+        let reader = self.lease().await?;
+        let mut statement = reader.prepare_cached(sql.as_ref()).await?;
+        let rows = statement.query(params).await?;
+        Ok(ReadRows {
+            rows,
+            _reader: reader,
+        })
+    }
+
+    /// Run a query using the statement cache only when `cacheable` is true
+    /// (bounded/fixed SQL shapes), avoiding unbounded cache growth for
+    /// variable-length `IN (...)` lists or arbitrary filter trees.
+    pub(crate) async fn query_maybe_cached(
+        &self,
+        sql: impl AsRef<str>,
+        params: impl IntoParams,
+        cacheable: bool,
+    ) -> Result<ReadRows, CatalogError> {
+        if cacheable {
+            self.query_cached(sql, params).await
+        } else {
+            self.query(sql, params).await
+        }
+    }
 }
 
 /// A pooled connection.

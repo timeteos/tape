@@ -197,39 +197,72 @@ pub(crate) async fn remove_tracks(
 /// The tags, and the files of each and of the library.
 #[cfg(test)]
 pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
-    read_tags_view(library, library.catalog.list_tags().await?).await
+    Ok(read_tags_view(library, library.catalog.list_tags().await?)
+        .await?
+        .0)
 }
 
-async fn read_tags_view(library: &Library, tags: Vec<Tag>) -> AppResult<TagsViewModel> {
-    let tags = tag_views(library, tags).await?;
+type TagSummaries = std::collections::HashMap<TagId, (usize, crate::ListingTotals)>;
+
+async fn read_tags_view(
+    library: &Library,
+    tags: Vec<Tag>,
+) -> AppResult<(TagsViewModel, TagSummaries)> {
+    let (tags, summaries) = tag_views_with_summaries(library, tags).await?;
     let all = tape_core::TrackFilter::All;
     let library_files = library.catalog.collection_files(&all).await?;
-    Ok(TagsViewModel {
-        tags,
-        request: Default::default(),
-        local_only: false,
-        library_files,
-    })
+    Ok((
+        TagsViewModel {
+            tags,
+            request: Default::default(),
+            local_only: false,
+            library_files,
+        },
+        summaries,
+    ))
 }
 
 /// `tags` as view models, in their order, with the files of each.
 pub(crate) async fn tag_views(library: &Library, tags: Vec<Tag>) -> AppResult<Vec<TagViewModel>> {
+    Ok(tag_views_with_summaries(library, tags).await?.0)
+}
+
+async fn tag_views_with_summaries(
+    library: &Library,
+    tags: Vec<Tag>,
+) -> AppResult<(Vec<TagViewModel>, TagSummaries)> {
     let local = library
         .local_files(tags.iter().map(|tag| &tag.image.0))
         .await?;
     let ids: Vec<TagId> = tags.iter().map(|tag| tag.id.clone()).collect();
-    let files = library.catalog.tag_files(&ids).await?;
+    let files = library.catalog.tag_files_with_duration(&ids).await?;
+    let summaries: TagSummaries = files
+        .iter()
+        .map(|(id, (f, duration_seconds))| {
+            (
+                id.clone(),
+                (
+                    f.tracks as usize,
+                    crate::ListingTotals {
+                        duration_seconds: *duration_seconds,
+                        downloaded_bytes: f.local_bytes,
+                    },
+                ),
+            )
+        })
+        .collect();
     let mut artwork = library.artwork_lookup();
-    Ok(tags
+    let views = tags
         .into_iter()
         .map(|tag| TagViewModel {
             description: tag.description,
             artwork: artwork.get(Some(&tag.image.0), &local),
-            files: files.get(&tag.id).copied().unwrap_or_default(),
+            files: files.get(&tag.id).map(|(f, _)| *f).unwrap_or_default(),
             id: tag.id,
             name: tag.display_name,
         })
-        .collect())
+        .collect();
+    Ok((views, summaries))
 }
 
 /// Read the tags again, and those of the track shown, after the library's
@@ -240,8 +273,12 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
         .iter()
         .map(|tag| (tag.id.clone(), tag.image.0))
         .collect();
-    let fresh = read_tags_view(&state.library, tags).await?;
+    let (fresh, summaries) = read_tags_view(&state.library, tags).await?;
     *state.tag_images.lock().unwrap_or_else(|e| e.into_inner()) = images;
+    *state
+        .tag_summaries
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = summaries;
     state.tags.update(|tags| {
         tags.tags = fresh.tags;
         tags.library_files = fresh.library_files;
@@ -284,7 +321,26 @@ pub(crate) async fn refresh_files(state: &AppState) -> AppResult<()> {
         .clone();
     let library = &state.library;
     let local = library.local_files(images.values()).await?;
-    let files = library.catalog.tag_files(&ids).await?;
+    let files = library.catalog.tag_files_with_duration(&ids).await?;
+    let summaries: TagSummaries = files
+        .iter()
+        .map(|(id, (f, duration_seconds))| {
+            (
+                id.clone(),
+                (
+                    f.tracks as usize,
+                    crate::ListingTotals {
+                        duration_seconds: *duration_seconds,
+                        downloaded_bytes: f.local_bytes,
+                    },
+                ),
+            )
+        })
+        .collect();
+    *state
+        .tag_summaries
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = summaries;
     let library_files = library
         .catalog
         .collection_files(&tape_core::TrackFilter::All)
@@ -293,7 +349,7 @@ pub(crate) async fn refresh_files(state: &AppState) -> AppResult<()> {
     state.tags.update(|view| {
         view.library_files = library_files;
         for tag in &mut view.tags {
-            tag.files = files.get(&tag.id).copied().unwrap_or_default();
+            tag.files = files.get(&tag.id).map(|(f, _)| *f).unwrap_or_default();
             let blob = images.get(&tag.id);
             tag.artwork = artwork.get(blob, &local);
         }

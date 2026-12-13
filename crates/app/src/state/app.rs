@@ -82,6 +82,8 @@ pub(crate) struct LibrarySession {
     /// What tells the catalog, tags and search views to be computed again.
     projections: crate::projection::Projections,
     pub(crate) tag_images: Mutex<HashMap<tape_core::TagId, tape_core::BlobId>>,
+    /// Per-tag track count and listing totals computed alongside `tags` refresh.
+    pub(crate) tag_summaries: Mutex<HashMap<tape_core::TagId, (usize, crate::ListingTotals)>>,
     pub(crate) auto_download: crate::files::auto_download::AutomaticDownloads,
     /// True once leaving has forgotten the library: guards persisting
     /// `peer_last_synced` so a late sync task cannot recreate deleted rows.
@@ -162,6 +164,7 @@ impl AppState {
             arrivals: Default::default(),
             projections: Default::default(),
             tag_images: Default::default(),
+            tag_summaries: Default::default(),
             auto_download: Default::default(),
             sync_forgotten: tokio::sync::Mutex::new(false),
         }))

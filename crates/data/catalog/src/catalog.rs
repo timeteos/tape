@@ -1473,7 +1473,7 @@ impl Catalog {
         let mut rows = self
             .inner
             .readers
-            .query(&query.sql, params_from_iter(query.params))
+            .query_maybe_cached(&query.sql, params_from_iter(query.params), query.cacheable)
             .await?;
         let mut tracks = Vec::new();
         while let Some(row) = rows.next().await? {
@@ -1890,7 +1890,7 @@ impl Catalog {
         let mut rows = self
             .inner
             .readers
-            .query(&query.sql, params_from_iter(query.params))
+            .query_maybe_cached(&query.sql, params_from_iter(query.params), query.cacheable)
             .await?;
         let mut samples = Vec::new();
         while let Some(row) = rows.next().await? {
@@ -1916,7 +1916,7 @@ impl Catalog {
         let mut rows = self
             .inner
             .readers
-            .query(&query.sql, params_from_iter(query.params))
+            .query_maybe_cached(&query.sql, params_from_iter(query.params), query.cacheable)
             .await?;
         let Some(row) = rows.next().await? else {
             return Ok(ListingTotals::default());
@@ -1927,12 +1927,51 @@ impl Catalog {
         })
     }
 
+    /// Track count and listing totals in one query.
+    pub async fn track_listing_summary(
+        &self,
+        filter: &TrackFilter,
+    ) -> Result<(usize, ListingTotals), CatalogError> {
+        self.listing_summary(query_sql::track_listing_summary_query(filter)?)
+            .await
+    }
+
+    /// Album count and listing totals in one query.
+    pub async fn album_listing_summary(
+        &self,
+        filter: &TrackFilter,
+    ) -> Result<(usize, ListingTotals), CatalogError> {
+        self.listing_summary(query_sql::album_listing_summary_query(filter)?)
+            .await
+    }
+
+    async fn listing_summary(
+        &self,
+        query: query_sql::SqlQuery,
+    ) -> Result<(usize, ListingTotals), CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query_maybe_cached(&query.sql, params_from_iter(query.params), query.cacheable)
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok((0, ListingTotals::default()));
+        };
+        Ok((
+            row.get::<i64>(0)?.max(0) as usize,
+            ListingTotals {
+                duration_seconds: row.get::<i64>(1)?.max(0) as u64,
+                downloaded_bytes: row.get::<i64>(2)?.max(0) as u64,
+            },
+        ))
+    }
+
     /// Runs a `SELECT COUNT(...)` query.
     async fn count(&self, query: query_sql::SqlQuery) -> Result<usize, CatalogError> {
         let mut rows = self
             .inner
             .readers
-            .query(&query.sql, params_from_iter(query.params))
+            .query_maybe_cached(&query.sql, params_from_iter(query.params), query.cacheable)
             .await?;
         let Some(row) = rows.next().await? else {
             return Ok(0);
@@ -2007,7 +2046,7 @@ impl Catalog {
         let mut rows = self
             .inner
             .readers
-            .query(&sql.sql, params_from_iter(sql.params))
+            .query_maybe_cached(&sql.sql, params_from_iter(sql.params), sql.cacheable)
             .await?;
         let mut groups = Vec::new();
         while let Some(row) = rows.next().await? {
@@ -2015,6 +2054,58 @@ impl Catalog {
         }
         drop(rows);
         self.with_covers(groups).await
+    }
+
+    /// Album groups together with their file counts, reusing the `albums` view
+    /// read when no downloads are active.
+    pub async fn album_groups_with_files(
+        &self,
+        query: AlbumGroupQuery,
+    ) -> Result<Vec<(AlbumGroup, crate::types::CollectionFiles)>, CatalogError> {
+        let sql = query_sql::album_groups_with_files_query(
+            &query.track_filter,
+            &query.sort,
+            query.limit,
+            query.offset,
+        )?;
+        let mut rows = self
+            .inner
+            .readers
+            .query_maybe_cached(&sql.sql, params_from_iter(sql.params), sql.cacheable)
+            .await?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let group = album_group_from_row(&row)?;
+            let files = crate::types::CollectionFiles {
+                tracks: row.get::<Option<i64>>(8)?.unwrap_or(0).max(0) as u32,
+                local: row.get::<Option<i64>>(9)?.unwrap_or(0).max(0) as u32,
+                downloading: 0,
+                pending: 0,
+                bytes: row.get::<Option<i64>>(10)?.unwrap_or(0).max(0) as u64,
+                local_bytes: row.get::<Option<i64>>(11)?.unwrap_or(0).max(0) as u64,
+            };
+            out.push((group, files));
+        }
+        drop(rows);
+        if out.is_empty() {
+            return Ok(out);
+        }
+        let ids: Vec<String> = out.iter().map(|(g, _)| g.album_id.0.clone()).collect();
+        let (mut covers, active_transfers) =
+            tokio::try_join!(self.album_covers(ids), self.has_active_transfers())?;
+        for (group, _) in &mut out {
+            group.cover_art = covers.remove(&group.album_id.0).map(|(blob, _)| blob);
+        }
+        if active_transfers {
+            let album_ids: Vec<AlbumId> = out.iter().map(|(g, _)| g.album_id.clone()).collect();
+            let mut active = self.album_files(&album_ids).await?;
+            for (group, files) in &mut out {
+                if let Some(updated) = active.remove(&group.album_id) {
+                    *files = updated;
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The `limit` albums whose first track was imported last, the newest
@@ -2308,7 +2399,11 @@ impl Catalog {
         let mut rows = self
             .inner
             .readers
-            .query(&sql, params_from_iter(values))
+            .query_maybe_cached(
+                &sql,
+                params_from_iter(values),
+                query_sql::is_cacheable_filter(filter),
+            )
             .await?;
         let mut artists = Vec::new();
         while let Some(row) = rows.next().await? {

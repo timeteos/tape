@@ -280,34 +280,36 @@ impl Rail<'_> {
                         };
                         window.set_cursor_style(gpui::CursorStyle::Arrow, &frame.hitbox);
                         let height = frame.rail_bounds.size.height;
-                        for i in 0..count {
-                            let y = tick_y(i, step, total, height);
-                            let base = if i == frame.current {
-                                CURRENT_TICK_WIDTH
-                            } else {
-                                TICK_WIDTH
-                            };
-                            let growth = frame
-                                .pointer
-                                .map_or(0., |pointer| magnification((y - pointer) / frame.spacing));
-                            let width = base + MAX_GROWTH * growth;
-                            let x = match side {
-                                RailSide::Left => frame.rail_bounds.left() + px(2.),
-                                RailSide::Right => frame.rail_bounds.right() - px(2.) - width,
-                            };
-                            let tick = Bounds::new(
-                                point(x, frame.rail_bounds.top() + y - TICK_HEIGHT / 2.),
-                                size(width, TICK_HEIGHT),
-                            );
-                            window.paint_quad(fill(
-                                tick,
-                                if i == frame.current {
-                                    current_color
+                        window.paint_layer(frame.rail_bounds, |window| {
+                            for i in 0..count {
+                                let y = tick_y(i, step, total, height);
+                                let base = if i == frame.current {
+                                    CURRENT_TICK_WIDTH
                                 } else {
-                                    color
-                                },
-                            ));
-                        }
+                                    TICK_WIDTH
+                                };
+                                let growth = frame.pointer.map_or(0., |pointer| {
+                                    magnification((y - pointer) / frame.spacing)
+                                });
+                                let width = base + MAX_GROWTH * growth;
+                                let x = match side {
+                                    RailSide::Left => frame.rail_bounds.left() + px(2.),
+                                    RailSide::Right => frame.rail_bounds.right() - px(2.) - width,
+                                };
+                                let tick = Bounds::new(
+                                    point(x, frame.rail_bounds.top() + y - TICK_HEIGHT / 2.),
+                                    size(width, TICK_HEIGHT),
+                                );
+                                window.paint_quad(fill(
+                                    tick,
+                                    if i == frame.current {
+                                        current_color
+                                    } else {
+                                        color
+                                    },
+                                ));
+                            }
+                        });
                         listeners(
                             window,
                             &state,

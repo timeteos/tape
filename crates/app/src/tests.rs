@@ -7421,8 +7421,8 @@ fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
     });
     assert_eq!(&*albums(&paged).unwrap().window.rows, &all.rows[2..]);
 
-    // Another sort restarts the rows at the first, of the same number, and
-    // has its own rail and version.
+    // Another sort restarts the rows at the top with the initial window
+    // length, and has its own rail and version.
     let by_title = AlbumSortOrder::new(AlbumSort::Title, true);
     catalog_command(
         &view,
@@ -7440,7 +7440,7 @@ fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
     assert_ne!(sorted.metadata.version, albums_version);
     assert_eq!(
         (sorted.metadata.visible_range, sorted.rows.len()),
-        (0..1, 1)
+        (0..3, 3)
     );
     assert_eq!(
         sorted.metadata.rail.ticks,
@@ -7474,7 +7474,7 @@ fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
     // Returning to albums then back to artists restores each remembered range.
     catalog_command(&view, full_library(GroupBy::Album, false));
     wait_for(catalog.clone(), |shown| {
-        albums(shown).is_some_and(|albums| albums.window.metadata.visible_range == (0..1))
+        albums(shown).is_some_and(|albums| albums.window.metadata.visible_range == (0..3))
     });
     catalog_command(&view, full_library(GroupBy::Artist, false));
     let artists_again = wait_for(catalog, |shown| {

@@ -1,5 +1,7 @@
 //! Album cards and the selectable empty-results message.
 
+use std::rc::Rc;
+
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
 use tape_app::{
@@ -8,7 +10,7 @@ use tape_app::{
 };
 use tape_core::AlbumSort;
 
-use crate::components::album_card::{AlbumCardStyles, grid_album_card, scrub_album_card};
+use crate::components::album_card::{AlbumGridFrame, AlbumGridInput, DirectAlbumGrid};
 use crate::components::downloads::collection_badge;
 use crate::components::drag::{DragPreview, DraggedCollections};
 use crate::components::rail::{HIT_WIDTH, Rail, catalog_gutters};
@@ -17,7 +19,7 @@ use crate::components::sort_header::{sort_header_cell, sort_mark, sort_row};
 use crate::components::ui::{
     CARD_CAPTION_HEIGHT, artwork, card_caption, h_flex, picture_card, v_flex,
 };
-use crate::components::uniform_grid::uniform_grid;
+use crate::components::uniform_grid::UniformGrid;
 use crate::root::{Selection, Surface, TapeRoot};
 use crate::theme::theme;
 
@@ -69,7 +71,11 @@ impl TapeRoot {
         catalog_gutters(div()).child(row).into_any_element()
     }
 
-    pub(crate) fn render_album_grid(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(crate) fn render_album_grid(
+        &self,
+        input: Rc<AlbumGridInput>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let t = theme();
         let Some(album_data) = self.album_data() else {
             return div().into_any_element();
@@ -85,39 +91,26 @@ impl TapeRoot {
                 .into_any_element();
         }
 
-        let albums = album_data.window.clone();
+        let notify_id = self.surfaces.id(Surface::Catalog);
         let entity = cx.entity().clone();
         let window_entity = entity.clone();
-        let panel_page = self.side_panel_page();
-        let selection = self.selection.clone();
-        let styles: std::cell::OnceCell<std::sync::Arc<AlbumCardStyles>> =
-            std::cell::OnceCell::new();
         let scrubbing = self.rails.albums.is_scrubbing();
-        let grid = uniform_grid(
+        let frame = Rc::new(AlbumGridFrame::new(
+            album_data.window.clone(),
+            input,
+            notify_id,
+        ));
+        let cards = DirectAlbumGrid::new(
+            frame.clone(),
+            self.side_panel_page(),
+            self.selection.clone(),
+            scrubbing,
+        );
+        let grid = UniformGrid::direct(
             "album-grid",
             album_data.window.metadata.total_count,
             self.scroll.albums.clone(),
-            move |index, window, _cx| {
-                let t = theme();
-                // A card whose album is not loaded yet is an empty one.
-                let Some(album) = albums.row_at(index) else {
-                    return v_flex()
-                        .id(("album-card", index))
-                        .size_full()
-                        .bg(t.bg_surface)
-                        .rounded_sm()
-                        .into_any_element();
-                };
-                let styles = styles
-                    .get_or_init(|| std::sync::Arc::new(AlbumCardStyles::new(window)))
-                    .clone();
-                if scrubbing {
-                    return scrub_album_card(album, styles);
-                }
-                let page = Page::Album(album.id.clone());
-                let selected = panel_page.as_ref() == Some(&page) || selection.contains(&page);
-                grid_album_card(index, album, selected, &selection, styles, &entity)
-            },
+            cards,
         )
         .on_visible_range(move |visible, _window, cx| {
             window_entity.update(cx, |this, cx| this.request_rows(visible, cx));
@@ -128,6 +121,11 @@ impl TapeRoot {
         .gap(px(CARD_GAP))
         .inset(HIT_WIDTH)
         .py(px(GRID_PADDING_Y));
+        let grid = if scrubbing {
+            grid
+        } else {
+            frame.configure_grid(grid, entity)
+        };
         let rail = Rail {
             side: self.settings.rail_side,
             scroll: &self.scroll.albums,
@@ -198,10 +196,12 @@ pub(crate) fn album_card(
         ))
         .on_mouse_down(gpui::MouseButton::Right, open_menu)
         .on_drag(dragged, |dragged, _, _, cx| {
-            DragPreview::new(&dragged.label, cx)
+            let label = dragged.get().map(|d| d.label.clone()).unwrap_or_default();
+            DragPreview::new(&label, cx)
         })
         .external_drag_payload(move |dragged: &DraggedCollections, _, cx| {
-            let scope = crate::root::Collections::of(&dragged.page).export_scope();
+            let page = dragged.get()?.page.clone();
+            let scope = crate::root::Collections::of(&page).export_scope();
             external_root.update(cx, |root, cx| root.stage_external_drag(scope, cx))
         })
         .on_click(move |_, _, cx| {

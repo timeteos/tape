@@ -141,6 +141,7 @@ impl TapeRoot {
         if event.button != MouseButton::Left {
             return;
         }
+        self.pressed_sidebar_request = None;
 
         // The sidebar keeps the dragged width, bounded, and saves it.
         if self.sidebar_resize.take().is_some() {

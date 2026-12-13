@@ -16,11 +16,9 @@ use crate::components::drag::{DraggedTracks, TrackDrag};
 use crate::components::rail::{HIT_WIDTH, Rail};
 use crate::components::selectable_text::selectable_text;
 use crate::components::sort_header::TrackColumnsForFrame;
-use crate::components::track_row::{
-    ScrubTrackRowElement, TrackListFrame, TrackListInput, TrackRowElement,
-};
+use crate::components::track_row::{DirectTrackRows, TrackListFrame, TrackListInput};
 use crate::components::ui::{anchored_menu, h_flex, icon, mono, v_flex};
-use crate::components::uniform_list::uniform_list;
+use crate::components::uniform_list::UniformList;
 use crate::helpers::format_millis;
 use crate::icons::Icon;
 use crate::root::{Surface, TagPicker, TagTarget, TapeRoot};
@@ -268,8 +266,6 @@ impl TapeRoot {
             input,
             notify_id,
         ));
-        let item_frame = frame.clone();
-        let item_columns = columns.clone();
         let playing = self.now_playing_track();
         let scrubbing = self.rails.tracks.is_scrubbing();
         let providing_devices: Rc<[String]> = if scrubbing {
@@ -282,42 +278,20 @@ impl TapeRoot {
         } else {
             Rc::from([])
         };
-        let list = uniform_list(
+        let rows = DirectTrackRows::new(
+            frame.clone(),
+            columns.clone(),
+            entity,
+            playing,
+            scrubbing,
+            providing_devices,
+        );
+        let list = UniformList::direct(
             "track-scroll",
             row_count,
             row_height,
             self.scroll.tracks.clone(),
-            move |index, width, _window, cx| {
-                if let Some(track) = item_frame.track(index) {
-                    let playing = playing
-                        .as_ref()
-                        .filter(|(id, _)| *id == track.id)
-                        .map(|(_, mark)| *mark);
-                    if scrubbing {
-                        ScrubTrackRowElement::new(
-                            item_frame.clone(),
-                            index,
-                            item_columns.at_width(width),
-                            providing_devices.clone(),
-                            playing,
-                        )
-                        .into_any_element()
-                    } else {
-                        let root = entity.read(cx);
-                        TrackRowElement::new(
-                            item_frame.clone(),
-                            index,
-                            item_columns.at_width(width),
-                            track,
-                            root,
-                            playing,
-                        )
-                        .into_any_element()
-                    }
-                } else {
-                    track_placeholder(index, row_height)
-                }
-            },
+            rows,
         )
         .inset(HIT_WIDTH)
         .on_visible_range(move |visible, _window, cx| {
@@ -631,6 +605,18 @@ fn window_to_request(
     if full && holds(loaded, &needed) {
         return None;
     }
+    // Keep a fast initial top window until scrolling approaches its end, rather
+    // than immediately expanding to MAX_ROWS on open. `needed.end` already
+    // includes `travel + screen`, so one extra `screen` keeps two screens plus
+    // travel ahead of the viewport before expanding.
+    let initial_top_margin = screen;
+    if loaded.start == 0
+        && loaded.end < total
+        && loaded.len() >= screen * 2 + initial_top_margin
+        && needed.end + initial_top_margin <= loaded.end
+    {
+        return None;
+    }
     // The rows of a jump, while the list moves on faster than a full window
     // loads (a drag on the rail): a full window would hold up the next
     // jump's rows, as the app does not stop a window it computes.
@@ -801,17 +787,6 @@ impl TapeRoot {
             time.record(took);
         }
     }
-}
-
-/// A row whose track is not loaded yet.
-fn track_placeholder(index: usize, height: Pixels) -> gpui::AnyElement {
-    div()
-        .id(("track-row", index))
-        .w_full()
-        .h(height)
-        .border_b_1()
-        .border_color(theme().border)
-        .into_any_element()
 }
 
 #[cfg(test)]

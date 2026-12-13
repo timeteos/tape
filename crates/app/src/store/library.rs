@@ -69,6 +69,9 @@ pub(crate) struct ArtworkLookup<'a> {
     /// The thumbnail sizes, smallest first.
     specs: Vec<ArtworkThumbnailSpec>,
     cache: MutexGuard<'a, ThumbnailCache>,
+    /// Per-batch deduplication so tracks sharing an album cover only check
+    /// the filesystem once.
+    resolved: HashMap<BlobId, Option<Artwork>>,
 }
 
 impl ArtworkLookup<'_> {
@@ -83,30 +86,38 @@ impl ArtworkLookup<'_> {
     /// too: a view given a missing file may not retry it once it is back.
     pub(crate) fn get(&mut self, blob: Option<&BlobId>, local: &LocalFiles) -> Option<Artwork> {
         let blob = blob?;
-        let size = local.image(blob)?;
-        let thumbnails = self
-            .cache
-            .paths
-            .entry(*blob)
-            .or_insert_with(|| {
-                self.specs
-                    .iter()
-                    .map(|&spec| {
-                        (
-                            spec.edge_px,
-                            self.storage.artwork_thumbnail_path(blob, spec),
-                        )
-                    })
-                    .filter(|(_, path)| path.exists())
-                    .collect()
+        if let Some(cached) = self.resolved.get(blob) {
+            return cached.clone();
+        }
+        let result = local.image(blob).and_then(|size| {
+            let short_edge = size.width.min(size.height);
+            let thumbnails = self
+                .cache
+                .paths
+                .entry(*blob)
+                .or_insert_with(|| {
+                    self.specs
+                        .iter()
+                        .filter(|spec| spec.edge_px < short_edge)
+                        .map(|&spec| {
+                            (
+                                spec.edge_px,
+                                self.storage.artwork_thumbnail_path(blob, spec),
+                            )
+                        })
+                        .filter(|(_, path)| path.exists())
+                        .collect()
+                })
+                .clone();
+            let original = local.path(Some(blob)).filter(|path| path.exists());
+            (!thumbnails.is_empty() || original.is_some()).then_some(Artwork {
+                thumbnails,
+                original,
+                size,
             })
-            .clone();
-        let original = local.path(Some(blob)).filter(|path| path.exists());
-        (!thumbnails.is_empty() || original.is_some()).then_some(Artwork {
-            thumbnails,
-            original,
-            size,
-        })
+        });
+        self.resolved.insert(*blob, result.clone());
+        result
     }
 }
 
@@ -199,6 +210,7 @@ impl Library {
             storage: &*self.storage,
             specs,
             cache: self.thumbnails.lock().unwrap_or_else(|e| e.into_inner()),
+            resolved: HashMap::new(),
         }
     }
 }

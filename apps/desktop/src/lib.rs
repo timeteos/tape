@@ -172,7 +172,7 @@ pub fn run(
                     ..Default::default()
                 },
                 move |window, cx| {
-                    #[cfg(feature = "frame-overlay")]
+                    #[cfg(all(feature = "frame-overlay", debug_assertions))]
                     window.set_debug_frame_overlay_mode(gpui::DebugFrameOverlayMode::Full);
                     app_shell.set_window_active(window.is_window_active());
                     let view =

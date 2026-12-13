@@ -363,18 +363,19 @@ fn a_range_applies_to_the_active_version_only() {
 }
 
 #[test]
-fn a_new_listing_uses_the_last_window_length_and_returning_restores_its_range() {
-    let mut state = CatalogState::default();
+fn a_new_listing_uses_the_initial_window_length_and_returning_restores_its_range() {
+    let mut state = CatalogState::with_window_len(200);
     let v = state.version;
     state.set_range(v, 400..600);
 
-    // First time on Artists: starts at 0 with the same window length (200).
+    // First time on Artists: starts at 0 with the initial window length (200).
     state.show(Shown::Artists, false);
     assert_eq!(state.library.range, 0..200);
     let v = state.version;
-    state.set_range(v, 50..250);
+    state.set_range(v, 50..1074);
 
-    // First time on a tag: starts at 0 with window length 200.
+    // First time on a tag: still starts at 0 with the initial window length (200),
+    // unaffected by Artists expanding to MAX_ROWS.
     let tag_a = Shown::Tracks {
         selection: Some(TagSelection::new(vec!["tag:a".into()])),
         sort: default_track_sort(),
@@ -395,7 +396,7 @@ fn a_new_listing_uses_the_last_window_length_and_returning_restores_its_range() 
 
     // Returning to Artists and to the tag restores their ranges.
     state.show(Shown::Artists, false);
-    assert_eq!(state.library.range, 50..250);
+    assert_eq!(state.library.range, 50..1074);
 
     state.show(tag_a, false);
     assert_eq!(state.library.range, 80..280);
@@ -403,7 +404,7 @@ fn a_new_listing_uses_the_last_window_length_and_returning_restores_its_range() 
 
 #[test]
 fn local_only_change_starts_at_top_and_drops_stale_ranges() {
-    let mut state = CatalogState::default();
+    let mut state = CatalogState::with_window_len(200);
     let v = state.version;
     state.set_range(v, 400..600);
 
@@ -441,7 +442,7 @@ fn tag_view_identity_uses_the_canonical_set() {
 
 #[test]
 fn a_sort_change_restarts_the_rows_at_the_first_and_drops_stale_ranges() {
-    let mut state = CatalogState::default();
+    let mut state = CatalogState::with_window_len(200);
     state.show(tracks(), false);
     let before = state.version;
     state.set_range(before, 400..600);
@@ -478,11 +479,11 @@ fn desktop_pages_keep_the_listing_and_its_version() {
 
 #[test]
 fn empty_range_does_not_zero_out_window_len_for_new_listings() {
-    let mut state = CatalogState::default();
+    let mut state = CatalogState::with_window_len(200);
     let v = state.version;
     state.set_range(v, 0..0);
     state.show(Shown::Artists, false);
-    assert_eq!(state.library.range, 0..1);
+    assert_eq!(state.library.range, 0..200);
 }
 
 #[test]

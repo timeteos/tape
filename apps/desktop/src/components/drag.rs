@@ -47,15 +47,40 @@ pub(crate) struct TrackDrag {
 }
 
 /// What is carried while album cards or artist rows are dragged: the card
-/// or row's album or artist. The drop takes the selection if it holds it
-/// (a drag leaves the selection as it is), so a render copies no ids.
-#[derive(Clone)]
-pub(crate) struct DraggedCollections {
+/// or row's album or artist. Resolved lazily on drag start when used from a
+/// list/grid, or eagerly for standalone cards (Home).
+#[derive(Default)]
+pub(crate) struct DraggedCollections(std::cell::OnceCell<CollectionDrag>);
+
+pub(crate) struct CollectionDrag {
     pub(crate) page: Page,
     pub(crate) label: SharedString,
 }
 
 impl DraggedCollections {
+    /// `page`'s album or artist, named `title`, or the selection it is in.
+    pub(crate) fn of(selection: &Selection, page: &Page, title: &str) -> Self {
+        let cell = std::cell::OnceCell::new();
+        let _ = cell.set(CollectionDrag::of(selection, page, title));
+        Self(cell)
+    }
+
+    pub(crate) fn start_at(
+        &self,
+        drag: CollectionDrag,
+        offset: Point<Pixels>,
+        cx: &mut App,
+    ) -> Entity<DragPreview> {
+        let drag = self.0.get_or_init(|| drag);
+        DragPreview::at_offset(&drag.label, offset, cx)
+    }
+
+    pub(crate) fn get(&self) -> Option<&CollectionDrag> {
+        self.0.get()
+    }
+}
+
+impl CollectionDrag {
     /// `page`'s album or artist, named `title`, or the selection it is in.
     pub(crate) fn of(selection: &Selection, page: &Page, title: &str) -> Self {
         let count = if selection.contains(page) {
@@ -163,8 +188,10 @@ pub(crate) fn tag_drop_target(
         }))
         .on_drop(
             cx.listener(move |this, dragged: &DraggedCollections, _, _| {
-                let collections = this.selection.collections_with(&dragged.page);
-                this.dispatch(AppCommand::Tags(collections.add_to_tag(tag_id.clone())));
+                if let Some(dragged) = dragged.get() {
+                    let collections = this.selection.collections_with(&dragged.page);
+                    this.dispatch(AppCommand::Tags(collections.add_to_tag(tag_id.clone())));
+                }
             }),
         )
 }

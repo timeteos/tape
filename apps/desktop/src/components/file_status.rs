@@ -36,12 +36,13 @@ pub(crate) enum FileStatus {
     Unavailable { holders: Vec<String> },
 }
 
-/// Static status icon for a track row during rail scrubbing: no tooltip strings,
-/// animated spinners, or running-download scans.
-pub(crate) fn scrub_indicator(
+/// Static status icon for a track row during rail scrubbing: returns a
+/// direct-painted `(Icon, color, size)` when possible, or a fallback element
+/// for in-progress transfers.
+pub(crate) fn scrub_static_icon(
     track: &TrackRowViewModel,
     providing_devices: &[String],
-) -> (AnyElement, f32) {
+) -> Result<(Icon, gpui::Rgba, f32), (AnyElement, f32)> {
     let t = theme();
     let symbol = match &track.file {
         TrackFile::Local(_) => (Icon::Check, t.icon_muted),
@@ -57,12 +58,12 @@ pub(crate) fn scrub_indicator(
             }
         }
         TrackFile::Pending | TrackFile::Downloading => {
-            return (progress_ring(13., None, t.accent).into_any_element(), 13.);
+            return Err((progress_ring(13., None, t.accent).into_any_element(), 13.));
         }
         TrackFile::Failed(_) => (Icon::Warning, t.danger_text),
         TrackFile::Missing => (Icon::CircleAlert, t.warning),
     };
-    (icon(symbol.0, 14., symbol.1), 14.)
+    Ok((symbol.0, symbol.1, 14.))
 }
 
 pub(crate) fn file_status(
@@ -173,38 +174,54 @@ impl FileStatus {
         )(window, cx)
     }
 
-    pub(crate) fn indicator(&self, id: ElementId, hovered: bool) -> (AnyElement, f32) {
+    /// Static SVG icon when this status does not need an animated element.
+    pub(crate) fn static_icon(&self, hovered: bool) -> Option<(Icon, gpui::Rgba, f32)> {
         let t = theme();
-        let symbol = match self {
+        let (glyph, color) = match self {
             Self::Local => (Icon::Check, t.icon_muted),
             Self::Downloadable { .. } => (Icon::TrayDown, t.text_primary),
             Self::Pending | Self::Downloading { .. } if hovered => (Icon::Close, t.text_primary),
-            Self::Downloading {
-                bytes: Some((received, size)),
-            } => {
-                return (
-                    progress_ring(13., Some(fraction(*received, *size)), t.accent)
-                        .into_any_element(),
-                    13.,
-                );
-            }
-            Self::Pending | Self::Downloading { .. } => {
-                return (
-                    spinner((id, "spinner"), 13., t.accent).into_any_element(),
-                    13.,
-                );
-            }
-            Self::Downloaded => {
-                return (
-                    progress_ring(13., Some(1.), t.accent).into_any_element(),
-                    13.,
-                );
-            }
             Self::Failed { .. } => (Icon::Warning, t.danger_text),
             Self::Missing { .. } => (Icon::CircleAlert, t.warning),
             Self::Unavailable { .. } => (Icon::Disconnected, t.icon_disabled),
+            Self::Pending | Self::Downloading { .. } | Self::Downloaded => return None,
         };
-        (icon(symbol.0, 14., symbol.1), 14.)
+        Some((glyph, color, 14.))
+    }
+
+    pub(crate) fn is_downloading_or_done(&self) -> bool {
+        matches!(
+            self,
+            Self::Pending | Self::Downloading { .. } | Self::Downloaded
+        )
+    }
+
+    pub(crate) fn completion_indicator(id: ElementId) -> (AnyElement, f32) {
+        (completion((id, "completion")).into_any_element(), 14.)
+    }
+
+    pub(crate) fn indicator(&self, id: ElementId, hovered: bool) -> (AnyElement, f32) {
+        if let Some((glyph, color, size)) = self.static_icon(hovered) {
+            return (icon(glyph, size, color), size);
+        }
+        let t = theme();
+        match self {
+            Self::Downloading {
+                bytes: Some((received, size)),
+            } => (
+                progress_ring(13., Some(fraction(*received, *size)), t.accent).into_any_element(),
+                13.,
+            ),
+            Self::Pending | Self::Downloading { .. } => (
+                spinner((id, "spinner"), 13., t.accent).into_any_element(),
+                13.,
+            ),
+            Self::Downloaded => (
+                progress_ring(13., Some(1.), t.accent).into_any_element(),
+                13.,
+            ),
+            _ => unreachable!(),
+        }
     }
 
     /// [`Self::indicator`] as the row of `blob`'s track shows it: a download

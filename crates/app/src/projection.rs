@@ -191,7 +191,8 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
             }
         })
     });
-    let result = compute_catalog(state, shown, data, files, files_current).await;
+    let tags_current = tags_shown == Some((data, files));
+    let result = compute_catalog(state, shown, data, files, files_current, tags_current).await;
     if let Some(tags) = tags {
         let tags_result = catalog::join_task(tags).await?;
         if tags_result.is_ok() {
@@ -209,6 +210,7 @@ async fn compute_catalog(
     data: u64,
     files: u64,
     files_current: bool,
+    tags_current: bool,
 ) -> AppResult<()> {
     let projections = state.projections();
     let wanted = state.read_catalog_state(Clone::clone);
@@ -257,7 +259,23 @@ async fn compute_catalog(
                     })
                 })
             });
-        Some(catalog::catalog_view(&state.library, &resolved, &marks, known).await?)
+        let known_summary = if tags_current
+            && !resolved.library.local_only
+            && let Some([tag_id]) = resolved.library.selected_tags()
+        {
+            Some(
+                state
+                    .tag_summaries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(tag_id)
+                    .copied()
+                    .unwrap_or_default(),
+            )
+        } else {
+            None
+        };
+        Some(catalog::catalog_view(&state.library, &resolved, &marks, known, known_summary).await?)
     } else {
         None
     };

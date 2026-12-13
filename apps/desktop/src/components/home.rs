@@ -1,9 +1,18 @@
 //! The home page: what was played, imported and tagged lately. Each section
 //! is a shelf of fixed-size cards that scrolls sideways.
 
+use std::ops::Range;
+use std::rc::Rc;
+
 use chrono::{DateTime, Local};
 use gpui::prelude::*;
-use gpui::{Context, Div, MouseButton, ScrollHandle, div, point, px, rems};
+use gpui::{
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, Div, Element, ElementId,
+    GlobalElementId, Hitbox, InspectorElementId, InteractiveElement, Interactivity, IntoElement,
+    LayoutId, MouseButton, Overflow, Pixels, ScrollHandle, StatefulInteractiveElement, Window, div,
+    point, px, relative, rems, size,
+};
+use smallvec::SmallVec;
 use tape_app::{
     CatalogViewModel, DatedAlbumViewModel, HomeViewModel, Page, PlayedArtistViewModel, PlayedItem,
     PlayedViewModel, TagSelection, TagViewModel,
@@ -12,7 +21,9 @@ use tape_app::{
 use crate::components::album_grid::{CARD_GAP, MIN_CARD_SIZE, album_card};
 use crate::components::drag;
 use crate::components::rail::catalog_gutters;
-use crate::components::ui::{artwork, card_caption, h_flex, icon, mono, picture_card, v_flex};
+use crate::components::ui::{
+    CARD_CAPTION_HEIGHT, artwork, card_caption, h_flex, icon, mono, picture_card, v_flex,
+};
 use crate::helpers::{time_ago, tracks_text};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -25,7 +36,7 @@ const FORGOTTEN_ROWS: usize = 1;
 const TAG_ROWS: usize = 1;
 
 impl TapeRoot {
-    pub(crate) fn render_home(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(crate) fn render_home(&self, _window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let CatalogViewModel::Home(home) = &self.catalog_view else {
             return div().into_any_element();
         };
@@ -83,41 +94,54 @@ impl TapeRoot {
     ) -> Option<gpui::AnyElement> {
         let root = cx.entity().clone();
         let panel_page = self.side_panel_page();
-        let cards = home
-            .played
-            .iter()
-            .enumerate()
-            .map(|(index, played)| {
-                let PlayedViewModel { at_ms, item } = played;
-                let ago = time_ago(*at_ms, now);
-                match item {
-                    PlayedItem::Album(album) => album_card(
-                        ("home-played", index),
-                        album,
-                        Some(ago),
-                        square(MIN_CARD_SIZE),
-                        panel_page == Some(Page::Album(album.id.clone())),
-                        &root,
-                    )
-                    .w(px(MIN_CARD_SIZE))
-                    .into_any_element(),
-                    PlayedItem::Artist(artist) => artist_card(
-                        index,
-                        artist,
-                        ago,
-                        panel_page == Some(Page::Artist(artist.id.clone())),
-                        cx,
-                    ),
-                    PlayedItem::Tag(tag) => tag_card(("home-played", index), tag, Some(ago), cx),
-                }
-            })
-            .collect();
         let shelf = ("home-played-shelf", &self.scroll.home_shelves.played);
-        section("RECENTLY PLAYED", shelf, cards, PLAYED_ROWS)
+        section(
+            "RECENTLY PLAYED",
+            shelf,
+            home.played.len(),
+            PLAYED_ROWS,
+            move |index, _window, cx| {
+                let card_root = root.clone();
+                let panel_page = panel_page.clone();
+                root.update(cx, |this, cx| {
+                    let CatalogViewModel::Home(home) = &this.catalog_view else {
+                        return div().into_any_element();
+                    };
+                    let Some(PlayedViewModel { at_ms, item }) = home.played.get(index).cloned()
+                    else {
+                        return div().into_any_element();
+                    };
+                    let ago = time_ago(at_ms, now);
+                    match &item {
+                        PlayedItem::Album(album) => album_card(
+                            ("home-played", index),
+                            album,
+                            Some(ago),
+                            square(MIN_CARD_SIZE),
+                            panel_page == Some(Page::Album(album.id.clone())),
+                            &card_root,
+                        )
+                        .w(px(MIN_CARD_SIZE))
+                        .into_any_element(),
+                        PlayedItem::Artist(artist) => artist_card(
+                            index,
+                            artist,
+                            ago,
+                            panel_page == Some(Page::Artist(artist.id.clone())),
+                            cx,
+                        ),
+                        PlayedItem::Tag(tag) => {
+                            tag_card(("home-played", index), tag, Some(ago), cx)
+                        }
+                    }
+                })
+            },
+        )
     }
 
     /// A section of album cards, each labelled with how long ago its time was.
     /// `shelf` is the scroller's id, which keeps its offset across renders.
+    #[allow(clippy::too_many_arguments)]
     fn home_albums(
         &self,
         heading: &'static str,
@@ -130,36 +154,64 @@ impl TapeRoot {
     ) -> Option<gpui::AnyElement> {
         let root = cx.entity().clone();
         let panel_page = self.side_panel_page();
-        let cards = albums
-            .iter()
-            .enumerate()
-            .map(|(index, DatedAlbumViewModel { at_ms, album })| {
-                let ago = time_ago(*at_ms, now);
-                album_card(
-                    (id, index),
-                    album,
-                    Some(ago),
-                    square(MIN_CARD_SIZE),
-                    panel_page == Some(Page::Album(album.id.clone())),
-                    &root,
-                )
-                .w(px(MIN_CARD_SIZE))
-                .into_any_element()
-            })
-            .collect();
-        section(heading, shelf, cards, rows)
+        let is_added = id == "home-added";
+        section(
+            heading,
+            shelf,
+            albums.len(),
+            rows,
+            move |index, _window, cx| {
+                let card_root = root.clone();
+                let panel_page = panel_page.clone();
+                root.update(cx, |this, _cx| {
+                    let CatalogViewModel::Home(home) = &this.catalog_view else {
+                        return div().into_any_element();
+                    };
+                    let list = if is_added {
+                        &home.added
+                    } else {
+                        &home.forgotten
+                    };
+                    let Some(DatedAlbumViewModel { at_ms, album }) = list.get(index) else {
+                        return div().into_any_element();
+                    };
+                    let ago = time_ago(*at_ms, now);
+                    album_card(
+                        (id, index),
+                        album,
+                        Some(ago),
+                        square(MIN_CARD_SIZE),
+                        panel_page == Some(Page::Album(album.id.clone())),
+                        &card_root,
+                    )
+                    .w(px(MIN_CARD_SIZE))
+                    .into_any_element()
+                })
+            },
+        )
     }
 
     /// The tags have no date to show, so their cards have no time-ago.
     fn home_tags(&self, home: &HomeViewModel, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let cards = home
-            .tags
-            .iter()
-            .enumerate()
-            .map(|(index, tag)| tag_card(("home-tag", index), tag, None, cx))
-            .collect();
+        let root = cx.entity().clone();
         let shelf = ("home-tags-shelf", &self.scroll.home_shelves.tags);
-        section("RECENTLY UPDATED TAGS", shelf, cards, TAG_ROWS)
+        section(
+            "RECENTLY UPDATED TAGS",
+            shelf,
+            home.tags.len(),
+            TAG_ROWS,
+            move |index, _window, cx| {
+                root.update(cx, |this, cx| {
+                    let CatalogViewModel::Home(home) = &this.catalog_view else {
+                        return div().into_any_element();
+                    };
+                    let Some(tag) = home.tags.get(index).cloned() else {
+                        return div().into_any_element();
+                    };
+                    tag_card(("home-tag", index), &tag, None, cx)
+                })
+            },
+        )
     }
 }
 
@@ -284,28 +336,275 @@ fn artist_card(
 /// A shelf's element id and its scroll.
 type Shelf<'a> = (&'static str, &'a ScrollHandle);
 
+const CARD_HEIGHT: f32 = MIN_CARD_SIZE + CARD_CAPTION_HEIGHT;
+const COL_STRIDE: f32 = MIN_CARD_SIZE + CARD_GAP;
+const ROW_STRIDE: f32 = CARD_HEIGHT + CARD_GAP;
+const SHELF_HALO_PAD: f32 = 4.;
+
+fn shelf_content_width(total_cols: usize) -> f32 {
+    if total_cols == 0 {
+        0.
+    } else {
+        total_cols as f32 * MIN_CARD_SIZE + (total_cols - 1) as f32 * CARD_GAP
+    }
+}
+
+fn shelf_height(rows: usize) -> f32 {
+    let rows = rows.max(1);
+    rows as f32 * CARD_HEIGHT + (rows - 1) as f32 * CARD_GAP
+}
+
+/// Columns visible for a live `viewport_width` and live GPUI `scroll_offset_x`
+/// (`<= 0`), clamped to the scrollable range with one column of overscan on
+/// each side.
+fn visible_shelf_columns(
+    viewport_width: f32,
+    scroll_offset_x: f32,
+    total_cols: usize,
+) -> Range<usize> {
+    if total_cols == 0 || viewport_width <= 0. {
+        return 0..0;
+    }
+    let content_width = shelf_content_width(total_cols);
+    let max_scroll = (content_width - viewport_width).max(0.);
+    let offset_x = (-scroll_offset_x).clamp(0., max_scroll);
+    let start = ((offset_x / COL_STRIDE).floor() as usize)
+        .saturating_sub(1)
+        .min(total_cols);
+    let end = (((offset_x + viewport_width) / COL_STRIDE).ceil() as usize)
+        .saturating_add(1)
+        .min(total_cols);
+    start..end
+}
+
+type ShelfRenderItem = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
+
+/// Horizontally scrolling Home shelf virtualized in `prepaint` against the
+/// live viewport width and clamped scroll offset (and skipped when scrolled
+/// offscreen vertically).
+struct HomeShelf {
+    total_items: usize,
+    rows: usize,
+    interactivity: Interactivity,
+    render_item: ShelfRenderItem,
+}
+
+struct HomeShelfFrameState {
+    items: SmallVec<[AnyElement; 24]>,
+}
+
+impl HomeShelf {
+    fn new(
+        id: impl Into<ElementId>,
+        scroll: &ScrollHandle,
+        total_items: usize,
+        rows: usize,
+        render_item: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        let mut interactivity = Interactivity::new();
+        interactivity.element_id = Some(id.into());
+        interactivity.base_style.overflow.x = Some(Overflow::Scroll);
+
+        let this = Self {
+            total_items,
+            rows: rows.max(1),
+            interactivity,
+            render_item: Rc::new(render_item),
+        };
+        let scroll_for_shift = scroll.clone();
+        this.restrict_scroll_to_axis()
+            .track_scroll(scroll)
+            .on_scroll(move |event, window, cx| {
+                // Shift and the wheel scroll the shelf, as in most apps:
+                // X11 does not turn them into a sideways scroll. Wayland
+                // and Windows do, and GPUI then scrolls the shelf itself.
+                let delta = event.delta.pixel_delta(window.line_height());
+                if !event.modifiers.shift || delta.x != px(0.) || delta.y == px(0.) {
+                    return;
+                }
+                let offset = scroll_for_shift.offset();
+                let x = (offset.x + delta.y).clamp(-scroll_for_shift.max_offset().x, px(0.));
+                scroll_for_shift.set_offset(point(x, offset.y));
+                cx.stop_propagation();
+                window.refresh();
+            })
+    }
+
+    fn shelf_mask(bounds: Bounds<Pixels>, window: &Window) -> ContentMask<Pixels> {
+        let halo = Bounds::new(
+            point(bounds.left(), bounds.top() - px(SHELF_HALO_PAD)),
+            size(
+                bounds.size.width,
+                bounds.size.height + px(SHELF_HALO_PAD * 2.),
+            ),
+        );
+        ContentMask {
+            bounds: halo.intersect(&window.content_mask().bounds),
+        }
+    }
+}
+
+impl IntoElement for HomeShelf {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl InteractiveElement for HomeShelf {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        &mut self.interactivity
+    }
+}
+
+impl StatefulInteractiveElement for HomeShelf {}
+
+impl Element for HomeShelf {
+    type RequestLayoutState = HomeShelfFrameState;
+    type PrepaintState = Option<Hitbox>;
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.interactivity.source_location()
+    }
+
+    fn id(&self) -> Option<ElementId> {
+        self.interactivity.element_id.clone()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let height = px(shelf_height(self.rows));
+        let layout_id = self.interactivity.request_layout(
+            id,
+            inspector_id,
+            window,
+            cx,
+            |mut style, window, cx| {
+                style.size.width = relative(1.).into();
+                style.size.height = height.into();
+                style.flex_shrink = 0.0;
+                window.request_layout(style, [], cx)
+            },
+        );
+        (
+            layout_id,
+            HomeShelfFrameState {
+                items: SmallVec::new(),
+            },
+        )
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        frame_state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        frame_state.items.clear();
+
+        let rows = self.rows;
+        let total_items = self.total_items;
+        let total_cols = total_items.div_ceil(rows);
+        let content_size = size(px(shelf_content_width(total_cols)), px(shelf_height(rows)));
+        let render_item = self.render_item.clone();
+
+        self.interactivity.prepaint(
+            id,
+            inspector_id,
+            bounds,
+            content_size,
+            window,
+            cx,
+            move |_, scroll_offset, hitbox, window, cx| {
+                let mask = Self::shelf_mask(bounds, window);
+                if mask.bounds.is_empty() {
+                    return hitbox;
+                }
+                let visible = visible_shelf_columns(
+                    bounds.size.width.as_f32(),
+                    scroll_offset.x.as_f32(),
+                    total_cols,
+                );
+                if visible.is_empty() {
+                    return hitbox;
+                }
+                let card_space = size(
+                    AvailableSpace::Definite(px(MIN_CARD_SIZE)),
+                    AvailableSpace::Definite(px(CARD_HEIGHT)),
+                );
+                window.with_content_mask(Some(mask), |window| {
+                    for col in visible {
+                        let x = bounds.origin.x + scroll_offset.x + px(COL_STRIDE * col as f32);
+                        for row in 0..rows {
+                            let index = col * rows + row;
+                            if index >= total_items {
+                                break;
+                            }
+                            let origin = point(x, bounds.origin.y + px(ROW_STRIDE * row as f32));
+                            let mut item = (render_item)(index, window, cx);
+                            item.layout_as_root(card_space, window, cx);
+                            item.prepaint_at(origin, window, cx);
+                            frame_state.items.push(item);
+                        }
+                    }
+                });
+                hitbox
+            },
+        )
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        frame_state: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.interactivity.paint(
+            id,
+            inspector_id,
+            bounds,
+            hitbox.as_ref(),
+            window,
+            cx,
+            |_, window, cx| {
+                if frame_state.items.is_empty() {
+                    return;
+                }
+                let mask = Self::shelf_mask(bounds, window);
+                window.with_content_mask(Some(mask), |window| {
+                    for item in &mut frame_state.items {
+                        item.paint(window, cx);
+                    }
+                });
+            },
+        );
+    }
+}
+
 fn section(
     heading: &'static str,
     (shelf_id, scroll): Shelf,
-    cards: Vec<gpui::AnyElement>,
+    total_items: usize,
     rows: usize,
+    make_card: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> Option<gpui::AnyElement> {
-    if cards.is_empty() {
+    if total_items == 0 {
         return None;
     }
     let t = theme();
-    // The columns are the scroller's own children: GPUI measures how far it
-    // scrolls from its children, so a row between them would hide the overflow.
-    let mut columns = Vec::new();
-    let mut cards = cards.into_iter().peekable();
-    while cards.peek().is_some() {
-        columns.push(
-            v_flex()
-                .flex_none()
-                .gap(px(CARD_GAP))
-                .children(cards.by_ref().take(rows)),
-        );
-    }
     Some(
         v_flex()
             .gap(px(12.))
@@ -318,35 +617,46 @@ fn section(
                     .text_color(t.text_faint)
                     .child(heading),
             )
-            .child(
-                // Only sideways: the wheel must still scroll the page.
-                h_flex()
-                    .id(shelf_id)
-                    .w_full()
-                    .items_start()
-                    .gap(px(CARD_GAP))
-                    .overflow_x_scroll()
-                    .restrict_scroll_to_axis()
-                    .track_scroll(scroll)
-                    .on_scroll({
-                        let scroll = scroll.clone();
-                        // Shift and the wheel scroll the shelf, as in most apps:
-                        // X11 does not turn them into a sideways scroll. Wayland
-                        // and Windows do, and GPUI then scrolls the shelf itself.
-                        move |event, window, cx| {
-                            let delta = event.delta.pixel_delta(window.line_height());
-                            if !event.modifiers.shift || delta.x != px(0.) || delta.y == px(0.) {
-                                return;
-                            }
-                            let offset = scroll.offset();
-                            let x = (offset.x + delta.y).clamp(-scroll.max_offset().x, px(0.));
-                            scroll.set_offset(point(x, offset.y));
-                            cx.stop_propagation();
-                            window.refresh();
-                        }
-                    })
-                    .children(columns),
-            )
+            .child(HomeShelf::new(
+                shelf_id,
+                scroll,
+                total_items,
+                rows,
+                make_card,
+            ))
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visible_columns_cover_widened_viewport_immediately() {
+        let total_cols = 12;
+        // Narrow viewport (500px) at offset 0 shows cols 0..4 (with 1 col right overscan).
+        let narrow = visible_shelf_columns(500., 0., total_cols);
+        assert_eq!(narrow.start, 0);
+        assert!(narrow.end >= 3);
+
+        // Widening to 1400px immediately covers all newly visible columns (no blank tail).
+        let wide = visible_shelf_columns(1400., 0., total_cols);
+        assert_eq!(wide.start, 0);
+        assert!(wide.end >= 8);
+    }
+
+    #[test]
+    fn visible_columns_clamp_stale_scroll_offset_after_widening_or_shrink() {
+        // 8 columns => content width = 8 * 180 + 7 * 12 = 1524px.
+        // Scrolled far right (-1200px) when previously narrow; now widened to 1200px
+        // where max scroll is 324px (cols 1..8 visible).
+        let cols = visible_shelf_columns(1200., -1200., 8);
+        assert!(cols.start <= 1);
+        assert_eq!(cols.end, 8);
+
+        // If widened past all content (1600px > 1524px), offset clamps to 0 and all cols show.
+        let all = visible_shelf_columns(1600., -1200., 8);
+        assert_eq!(all, 0..8);
+    }
 }
