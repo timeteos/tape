@@ -1,0 +1,17 @@
+devices: [a, b]
+max_steps: 35
+goals:
+  - create
+  - import
+  - pair
+  - verify_b
+  - device: a
+    network: partition
+    task: Edit Dive's title to Deep Dive. Save and reopen the editor to verify the title.
+  - device: b
+    task: Verify the title still reads Dive. Add Coral as a second artist to Dive and save without changing its title.
+  - device: b
+    network: normal
+    task: Allow up to 30 seconds for sync. Verify Deep Dive credits Pale Blue and Coral exactly once each.
+  - device: a
+    task: Verify Deep Dive has the same two artists on A, with Pale Blue first. Check Tracks still has exactly two entries.

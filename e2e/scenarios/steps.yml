@@ -1,0 +1,39 @@
+create:
+  device: a
+  task: Create a library named Probe Library. Finish setup and verify it opens with no music.
+import:
+  fixture: simple_track
+  device: a
+  task: >
+    Import the simple_track folder from the Tape fixtures bookmark in the folder chooser.
+    Confirm the preview finds two audio files. Finish the import and verify Tracks contains
+    exactly Hyper-Ballad and Dive by Pale Blue.
+tag:
+  device: a
+  task: >
+    Create a tag called Fixture Picks. From Tracks, use the tag button on Hyper-Ballad
+    to add it. Close the picker, open Fixture Picks and verify it contains only Hyper-Ballad.
+tag_dive:
+  device: a
+  task: >
+    From Tracks, use the tag button on Dive to add it to Fixture Picks. Close the picker.
+    Open Fixture Picks and verify both tracks appear once.
+pair:
+  device: a
+  task: >
+    From Probe Library's device settings on A, generate an invitation. Switch to B,
+    join with that invitation (type the complete hyphenated code in one action),
+    and finish onboarding. Verify Probe Library opens on B. Leave A's invitation
+    dialog closed and finish on B.
+verify_b:
+  device: b
+  task: >
+    Open Tracks on B and verify Hyper-Ballad and Dive both appear once. Include remote
+    tracks. If the footer offers Show all library, use it. If it offers Only show local
+    data, leave it alone. Allow up to 30 seconds for sync. Do not download audio.
+credits:
+  fixture: credits
+  device: a
+  task: >
+    Import the credits folder from Tape fixtures. Verify the three tracks on Wanderer
+    include Duet, Woman (feat. Lana Del Rey) and Wanderer / Exit.

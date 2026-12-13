@@ -1,0 +1,15 @@
+devices: [a]
+goals:
+  - create
+  - credits
+  - device: a
+    task: >
+      Scan Library care. Check the title suggestions for Wanderer. Expect moving Lana Del Rey
+      to the artists of Woman. Report a bug if any edit would shorten Wanderer / Exit.
+      Apply only the guest fix.
+  - device: a
+    task: >
+      Verify Woman now credits Cat Power and Lana Del Rey in that order. Check that
+      Wanderer / Exit is unchanged and Duet credits Cat Power and Guest separately.
+  - device: a
+    task: Scan Library care again. Verify there is no further guest fix for Woman or cleanup of Wanderer / Exit.

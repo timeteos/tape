@@ -1,0 +1,19 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      Right-click Dive, edit metadata and add River Guest as a second artist. Save.
+      Reopen metadata and verify Pale Blue comes first and River Guest second.
+  - device: a
+    task: >
+      Navigate to River Guest from the track's context menu. Verify Dive is present.
+      Check Pale Blue also lists Dive. Search for River Guest and verify Dive is a track result.
+  - device: a
+    task: >
+      Rename River Guest to Moon Guest from Artists. Verify the old artist disappears,
+      Moon Guest lists Dive and its metadata still credits Pale Blue first.
+  - device: a
+    task: Remove Moon Guest from Dive. Verify Pale Blue remains credited and Hyper-Ballad has not changed.

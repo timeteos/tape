@@ -1,0 +1,19 @@
+devices: [a, b]
+max_steps: 35
+goals:
+  - create
+  - import
+  - pair
+  - verify_b
+  - device: b
+    task: Download only Dive on B. Enable the local-only filter and check Dive appears without Hyper-Ballad.
+  - device: b
+    network: partition
+    task: Verify Dive stays local while disconnected. Show all library and verify both tracks are listed.
+  - device: b
+    network: normal
+    task: >
+      Remove the local download of Dive from B without deleting it from the library.
+      Verify local-only Tracks is empty and showing all music restores both entries.
+  - device: a
+    task: Verify both tracks remain available locally on A.

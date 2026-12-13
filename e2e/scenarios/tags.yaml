@@ -1,0 +1,12 @@
+devices: [a]
+goals:
+  - create
+  - import
+  - tag
+  - tag_dive
+  - device: a
+    task: In Tracks, untag Dive using the track's tag picker. Verify only Hyper-Ballad remains in Fixture Picks.
+  - device: a
+    task: Right-click Fixture Picks, start deleting the tag and cancel. Verify its one track remains.
+  - device: a
+    task: Delete Fixture Picks and confirm. Verify the tag disappears and both original tracks still appear in Tracks.
