@@ -1,0 +1,13 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      Click Probe Library and open Listening. Select Week and verify there is no listening in
+      this period. Select All time and verify it is empty too.
+  - device: a
+    task: >
+      Close the dialog and reopen Probe Library, then Listening. Verify All time remains
+      selected. Close and verify both tracks are still listed.

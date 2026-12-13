@@ -1,0 +1,11 @@
+devices: [a]
+goals:
+  - create
+  - device: a
+    task: Open Settings using the gear. Under Appearance select Dark and verify the window turns dark.
+  - device: a
+    task: Close Settings. Verify the empty library is still dark and the Import music button is visible.
+  - device: a
+    task: Reopen Settings and choose Light. Verify Light is selected with Settings still open.
+  - device: a
+    task: Close Settings and verify the empty library has a light background.

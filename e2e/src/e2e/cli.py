@@ -2,6 +2,7 @@ import argparse
 import os
 import subprocess
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 import httpx
 import yaml
@@ -10,7 +11,60 @@ from dotenv import load_dotenv
 from .model import DEFAULT_MODEL
 from .replay import Replay
 from .runner import run
-from .scenario import E2E, ROOT, load_scenario
+from .scenario import E2E, ROOT, Scenario, load_scenario
+
+
+def add_inputs(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--binary",
+        type=Path,
+        default=Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug/tape",
+    )
+    parser.add_argument("--fixtures", type=Path)
+
+
+def inputs(parser: argparse.ArgumentParser, args: argparse.Namespace) -> tuple[Path, Path]:
+    if not args.binary.is_file():
+        parser.error("check --binary (see README)")
+    fixtures = args.fixtures
+    if fixtures is None:
+        directory = subprocess.check_output([E2E / "fixtures.sh"], text=True).strip()
+        fixtures = E2E / directory
+    if not fixtures.is_dir():
+        parser.error("check --fixtures (see README)")
+    return args.binary.resolve(), fixtures.resolve()
+
+
+def test() -> None:
+    """This entry point never loads credentials or falls back to live actions."""
+    parser = argparse.ArgumentParser(description="Replay Tape recordings without a model")
+    parser.add_argument("recordings", type=Path, nargs="*")
+    add_inputs(parser)
+    args = parser.parse_args()
+    paths = args.recordings or sorted((E2E / "recordings").glob("*.zip"))
+    if not paths:
+        parser.error("no recordings found, run e2e with a scenario first")
+    binary, fixtures = inputs(parser, args)
+    failures = 0
+    for path in paths:
+        try:
+            with ZipFile(path) as archive:
+                scenario = Scenario.model_validate_json(archive.read("scenario.json"))
+                replay = Replay(path, archive)
+                if run(path, scenario, binary, fixtures, "", "", replay):
+                    continue
+        except (
+            BadZipFile,
+            KeyError,
+            ValueError,
+            RuntimeError,
+            OSError,
+            subprocess.SubprocessError,
+        ) as error:
+            print(f"{path}: {error}", flush=True)
+        failures += 1
+    print(f"{len(paths) - failures}/{len(paths)} recordings passed")
+    raise SystemExit(int(bool(failures)))
 
 
 def main() -> None:
@@ -24,12 +78,7 @@ def main() -> None:
     )
     mode.add_argument("--replay", type=Path, help="replay one trace.jsonl without calling a model")
     mode.add_argument("--check", action="store_true", help="validate YAML only")
-    parser.add_argument(
-        "--binary",
-        type=Path,
-        default=Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug/tape",
-    )
-    parser.add_argument("--fixtures", type=Path, default=ROOT / "testdata")
+    add_inputs(parser)
     args = parser.parse_args()
     if args.replay and len(args.scenarios) != 1:
         parser.error("--replay requires exactly one scenario")
@@ -42,11 +91,10 @@ def main() -> None:
         for path, scenario in scenarios:
             print(f"{path}: {len(scenario.goals)} goals")
         return
-    if not args.fixtures.is_dir() or not args.binary.is_file():
-        parser.error("check --fixtures and --binary (see README)")
+    binary, fixtures = inputs(parser, args)
     for path, scenario in scenarios:
         for goal in scenario.goals:
-            if goal.fixture and not (args.fixtures / goal.fixture).is_dir():
+            if goal.fixture and not (fixtures / goal.fixture).is_dir():
                 parser.error(f"{path} requires {goal.fixture} under --fixtures (run ./fixtures.sh)")
     api_key = ""
     if not replay:
@@ -61,8 +109,8 @@ def main() -> None:
                 if not run(
                     path,
                     scenario,
-                    args.binary.resolve(),
-                    args.fixtures.resolve(),
+                    binary,
+                    fixtures,
                     model,
                     api_key,
                     replay,

@@ -1,0 +1,22 @@
+devices: [a, b]
+max_steps: 40
+goals:
+  - create
+  - import
+  - pair
+  - verify_b
+  - device: b
+    network: partition
+    task: >
+      In Tracks on B (with all library shown), start downloading Hyper-Ballad. Wait up
+      to 40 seconds for the download to fail and verify the Downloads button in the
+      header shows a failure indicator.
+  - device: b
+    network: normal
+    task: >
+      Click the Downloads button in the header on B. Verify the popover reports 1 track
+      failed with Retry and Dismiss actions, then click Retry.
+  - device: b
+    task: >
+      Allow up to 30 seconds for the retried download to finish. Switch to Only show
+      local data on B and verify Hyper-Ballad is now local while Dive remains absent.

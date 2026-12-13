@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/19`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/0`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -1121,7 +1121,7 @@ failure: the whole request is answered with `BadRequest`.
 
 #### Messages
 
-Protocol identifier: **`tape.replication/19`**. The version changes with any
+Protocol identifier: **`tape.replication/0`**. The version changes with any
 incompatible change to the messages; a device that does not serve this
 identifier answers `NoHandler` (section 7).
 

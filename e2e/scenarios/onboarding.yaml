@@ -19,3 +19,11 @@ goals:
     task: >
       Wait up to 30 seconds for Offline Picks, using Sync now if needed. Open the tag on B.
       Verify it contains only Dive and Fixture Picks still has both tracks.
+  - device: b
+    task: From Tracks on B, add Hyper-Ballad to Offline Picks. Verify both tracks appear once in that tag.
+  - device: a
+    task: Open Offline Picks on A. Allow up to 30 seconds for sync and verify both tracks appear once.
+  - device: b
+    task: Remove Dive from Offline Picks on B. Verify only Hyper-Ballad remains in that tag.
+  - device: a
+    task: Allow up to 30 seconds for sync. Verify Offline Picks contains only Hyper-Ballad and Fixture Picks still contains both tracks.

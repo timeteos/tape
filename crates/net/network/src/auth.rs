@@ -7,7 +7,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::identity::{Identity, verify_proof};
 
-pub(crate) const EXPORTER: &[u8] = b"EXPORTER-tape-sync-2";
+pub(crate) const EXPORTER: &[u8] = b"EXPORTER-tape-sync-0";
 
 #[cfg(test)]
 mod tests;

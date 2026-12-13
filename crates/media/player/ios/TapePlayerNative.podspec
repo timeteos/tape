@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name = 'TapePlayerNative'
-  s.version = '0.1.0'
+  s.version = '0.0.0'
   s.summary = 'Tape AVQueuePlayer host and system media controls'
   s.homepage = 'https://example.com'
   s.author = 'timo'

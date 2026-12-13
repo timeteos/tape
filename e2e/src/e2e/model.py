@@ -6,7 +6,7 @@ import httpx
 
 from .scenario import ACTION, Action, Goal, NetworkProfile, TraceEvent
 
-DEFAULT_MODEL = "meta/muse-ember"
+DEFAULT_MODEL = "meta/muse-ember-1.1:free"
 
 
 def decide(

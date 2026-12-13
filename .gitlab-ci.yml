@@ -1,0 +1,94 @@
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
+
+default:
+  interruptible: true
+
+stages: [build, deploy]
+
+.linux-build:
+  stage: build
+  variables:
+    CARGO_BUILD_JOBS: "2"
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_HOME: "$CI_PROJECT_DIR/.cargo-ci"
+  cache:
+    key:
+      files: [Cargo.lock, rust-toolchain.toml]
+      prefix: "$CI_JOB_NAME"
+    paths:
+      - .cargo-ci/registry/index/
+      - .cargo-ci/registry/cache/
+      - .cargo-ci/git/db/
+  before_script:
+    - apt-get update -qq
+    - DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config libclang-dev libssl-dev libzstd-dev $BUILD_PACKAGES
+    - curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+    - export PATH="$CARGO_HOME/bin:$PATH"
+    - cargo --version
+  after_script:
+    - if [ -d dist ]; then cd dist && sha256sum tape-* > SHA256SUMS; fi
+  artifacts:
+    name: "$CI_JOB_NAME-$CI_COMMIT_SHORT_SHA"
+    paths: [dist/]
+    expire_in: 14 days
+
+linux:
+  extends: .linux-build
+  image: ubuntu:24.04
+  variables:
+    BUILD_PACKAGES: libasound2-dev libxkbcommon-dev libfontconfig-dev libwayland-dev cmake
+  script:
+    - ./ci/linux.sh
+
+android:
+  extends: .linux-build
+  image: reactnativecommunity/react-native-android:v22.0
+  variables:
+    BUILD_PACKAGES: openjdk-21-jdk-headless
+  script:
+    - export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+    - export PATH="$JAVA_HOME/bin:$PATH"
+    - sdkmanager "ndk;27.1.12297006"
+    - rustup target add aarch64-linux-android
+    - npm install --prefix /opt/tape-tools node@24 bun@1.4.4
+    - export PATH="/opt/tape-tools/node_modules/.bin:$PATH"
+    - ./ci/android.sh
+
+# Set this variable to your Mac runner's tag to enable the job.
+macos:
+  stage: build
+  rules:
+    - if: '$TAPE_MACOS_RUNNER'
+  tags: ["$TAPE_MACOS_RUNNER"]
+  script:
+    - bash apps/desktop/scripts/bundle-macos.sh --dmg
+    - cd dist && shasum -a 256 *.dmg > SHA256SUMS
+  artifacts:
+    name: "macos-$CI_COMMIT_SHORT_SHA"
+    paths: [dist/]
+    expire_in: 14 days
+
+website:
+  stage: build
+  image: alpine:3.22
+  script:
+    - mkdir public
+    - cp -R website/. public/
+    - test -s public/index.html
+  artifacts:
+    name: "tape-website-$CI_COMMIT_SHORT_SHA"
+    paths: [public/]
+    expire_in: 14 days
+
+publish-website:
+  stage: deploy
+  image: alpine:3.22
+  needs: [website]
+  when: manual
+  allow_failure: true
+  script:
+    - test -s public/index.html
+  pages:
+    publish: public

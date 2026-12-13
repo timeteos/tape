@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name           = 'TapeMobileBridge'
-  s.version        = '0.1.0'
+  s.version        = '0.0.0'
   s.summary        = 'Tape Rust app bridge module'
   s.description    = 'Tape Rust app bridge module'
   s.author         = 'timo'

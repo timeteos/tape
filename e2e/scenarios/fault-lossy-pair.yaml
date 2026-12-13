@@ -1,0 +1,15 @@
+devices: [a, b]
+max_steps: 40
+goals:
+  - create
+  - import
+  - device: a
+    network: unreliable
+    task: >
+      Click Probe Library in the title bar, open Devices and choose Add a device. Switch to B. Type the full
+      hyphenated code in one action and join. Allow 45 seconds. If the connection
+      fails, report the error and retry once with a fresh code. Verify B opens Probe Library.
+  - verify_b
+  - device: b
+    network: normal
+    task: Open Devices. Verify exactly two devices exist, even if pairing required a retry.

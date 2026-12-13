@@ -1,0 +1,28 @@
+devices: [a, b]
+max_steps: 35
+goals:
+  - create
+  - import
+  - tag
+  - pair
+  - verify_b
+  - device: b
+    task: Open Fixture Picks on B and verify it contains only Hyper-Ballad.
+  - device: a
+    network: partition
+    task: >
+      Right-click Fixture Picks in the sidebar on A, choose Delete tag and confirm
+      Delete. Verify Fixture Picks disappears while Hyper-Ballad and Dive stay in Tracks.
+  - device: b
+    task: >
+      Verify Fixture Picks is still present on B. From Tracks, add Dive to Fixture Picks
+      using its tag picker. Open Fixture Picks and verify both tracks appear once.
+  - device: b
+    network: normal
+    task: >
+      Wait up to 30 seconds for sync, using Sync now if needed. Verify Fixture Picks
+      disappears on B and Tracks still contains both Hyper-Ballad and Dive.
+  - device: a
+    task: >
+      Verify Fixture Picks stays absent on A and Tracks still contains both original
+      tracks.

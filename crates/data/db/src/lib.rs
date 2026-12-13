@@ -213,21 +213,44 @@ pub async fn initialize(conn: &Connection, db: &Db, version: i64) -> Result<()> 
         .get(0)
         .map_err(err)?;
     drop(rows);
-    if found != version {
-        let mut objects = tx
-            .query("SELECT 1 FROM sqlite_schema LIMIT 1", ())
+    // SQLite also reports zero for a new file. Inspect its schema before
+    // accepting version zero, including when opening a different Tape database.
+    let mut empty = false;
+    if found == 0 {
+        let mut rows = tx
+            .query("SELECT type, name FROM sqlite_schema", ())
             .await
             .map_err(err)?;
-        if found != 0 || objects.next().await.map_err(err)?.is_some() {
-            return Err(Error::driver_operation_failed(std::io::Error::other(
-                format!("unsupported database schema version {found}, expected {version}"),
-            )));
+        let mut tables = Vec::new();
+        empty = true;
+        while let Some(row) = rows.next().await.map_err(err)? {
+            empty = false;
+            if row.get::<String>(0).map_err(err)? == "table" {
+                tables.push(row.get::<String>(1).map_err(err)?);
+            }
         }
-        drop(objects);
+        if !empty && version == 0 {
+            for table in &db.schema().db.tables {
+                if !tables.contains(&table.name) {
+                    return Err(Error::driver_operation_failed(std::io::Error::other(
+                        format!(
+                            "unsupported database schema version 0: missing table {}",
+                            table.name
+                        ),
+                    )));
+                }
+            }
+        }
+    }
+    if empty {
         create_tables(&tx, db, |_| None).await.map_err(err)?;
         tx.execute(format!("PRAGMA user_version = {version}"), ())
             .await
             .map_err(err)?;
+    } else if found != version {
+        return Err(Error::driver_operation_failed(std::io::Error::other(
+            format!("unsupported database schema version {found}, expected {version}"),
+        )));
     }
     tx.commit().await.map_err(err)?;
     Ok(())

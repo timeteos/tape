@@ -1,6 +1,12 @@
 #!/bin/sh
 set -eu
 
+# Only fault-injection runs have a separate, bounded audio filesystem.
+if [ -d /tmp/tape-media ]; then
+    mkdir -p "$HOME/.local/share/tape"
+    echo /tmp/tape-media > "$HOME/.local/share/tape/files-dir"
+fi
+
 if [ -d /testdata ]; then
     mkdir -p "$HOME/.config/gtk-3.0"
     printf 'file:///testdata Tape fixtures\n' > "$HOME/.config/gtk-3.0/bookmarks"

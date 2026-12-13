@@ -1,0 +1,27 @@
+devices: [a, b]
+max_steps: 35
+goals:
+  - create
+  - import
+  - tag
+  - pair
+  - verify_b
+  - device: b
+    task: >
+      Open Settings on B. Under Downloads, turn on Fixture Picks under Keep these tags,
+      then close Settings.
+  - device: b
+    task: >
+      Allow up to 30 seconds for automatic download. Switch to Only show local data on B
+      and verify Hyper-Ballad is local while Dive is absent.
+  - device: b
+    task: >
+      Switch back to Show all library on B. Right-click Hyper-Ballad and choose Remove
+      from this device. Verify the modal explains that 1 track stays on this device
+      because automatic downloads keep it and does not allow removing it. Cancel the
+      modal.
+  - tag_dive
+  - device: b
+    task: >
+      Allow up to 30 seconds for sync and automatic download. Switch to Only show local
+      data on B and verify both Hyper-Ballad and Dive are now local.

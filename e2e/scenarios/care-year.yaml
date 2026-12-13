@@ -1,0 +1,13 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      Open Library care. On the missing year card for Post, enter 1995 directly and use Set
+      year. Do not use Look up year. Scan again and verify only Dive still lacks a year.
+  - device: a
+    task: >
+      Close Library care and inspect Hyper-Ballad's metadata in Tracks. Verify Year is 1995
+      and Album is Post.

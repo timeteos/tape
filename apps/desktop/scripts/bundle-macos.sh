@@ -7,10 +7,14 @@ if [[ "$(uname -s)" != Darwin ]]; then
 fi
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$repo_root"
-cargo build -p tape
+case "${1:-}" in
+  "") profile=debug; cargo build --locked -p tape ;;
+  --dmg) profile=release; cargo build --release --locked -p tape --no-default-features ;;
+  *) echo "Usage: $0 [--dmg]" >&2; exit 2 ;;
+esac
 bundle_path="$repo_root/target/desktop/Tape.app"
 mkdir -p "$bundle_path/Contents/MacOS" "$bundle_path/Contents/Resources"
-cp target/debug/tape "$bundle_path/Contents/MacOS/tape"
+cp "${CARGO_TARGET_DIR:-target}/$profile/tape" "$bundle_path/Contents/MacOS/tape"
 cp -R assets "$bundle_path/Contents/Resources/"
 icon_work="$(mktemp -d)"
 trap 'rm -rf "$icon_work"' EXIT
@@ -33,13 +37,20 @@ cat > "$bundle_path/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIconFile</key><string>Tape</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>0.0.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSAppNapIsDisabled</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>Tape plays to AirPlay speakers on your network.</string>
 </dict></plist>
 PLIST
 codesign --force --deep --sign - "$bundle_path"
+if [[ "$profile" == release ]]; then
+  mkdir -p dist "$icon_work/image"
+  ditto "$bundle_path" "$icon_work/image/Tape.app"
+  ln -s /Applications "$icon_work/image/Applications"
+  hdiutil create -ov -format UDZO -volname Tape -srcfolder "$icon_work/image" "dist/tape-macos-$(uname -m).dmg"
+  exit 0
+fi
 # Launch Services keeps the icon it first saw at this path; register the bundle again.
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 "$lsregister" -u "$bundle_path" || true

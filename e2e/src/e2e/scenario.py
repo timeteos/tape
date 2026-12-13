@@ -38,7 +38,8 @@ class TypeText(Spec):
     text: str
 
 
-type NetworkProfile = Literal["normal", "slow", "partition"]
+type NetworkProfile = Literal["normal", "slow", "unreliable", "partition"]
+type DiskProfile = Literal["full", "normal"]
 
 
 class Network(Spec):
@@ -80,6 +81,7 @@ class Goal(Spec):
     fixture: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]+$")
     device: str
     network: NetworkProfile | None = None
+    disk: DiskProfile | None = None
     task: str = Field(min_length=1)
 
 

@@ -73,9 +73,9 @@ certificate. ALPN chooses what happens next.
 flowchart TD
     C["TCP connection"] --> T["TLS 1.3<br/>fresh server certificate<br/>no client certificate"]
     T --> A{"ALPN"}
-    A -->|"tape/2"| S["Secret proofs,<br/>then signed device keys"]
+    A -->|"tape/0"| S["Secret proofs,<br/>then signed device keys"]
     S --> H2["HTTP/2: protocol requests and ping<br/>authorization asked again on every request"]
-    A -->|"tape-pair/3"| P["SPAKE2 on the code,<br/>then signed device keys"]
+    A -->|"tape-pair/0"| P["SPAKE2 on the code,<br/>then signed device keys"]
     P --> W["Pairing frames,<br/>one welcome"]
     A -->|"http/1.1 or none"| D["HTTP/1.1:<br/>ticket downloads only"]
     A -->|"anything else"| X["Closed"]
@@ -85,8 +85,8 @@ What each side learns, and when:
 
 | Connection | An outsider who connects learns | A secret holder learns | Our device key is sent |
 |---|---|---|---|
-| Sync (`tape/2`) | That the port speaks TLS. The server stays silent until it has checked a proof. | The server's device key. | As server: after the client proved the secret. As client: after the server proved the secret **and** the key we dialed. |
-| Pairing (`tape-pair/3`) | No device identity without the code; a checked wrong guess uses one of three attempts. | (does not apply) | After both sides confirmed the code. |
+| Sync (`tape/0`) | That the port speaks TLS. The server stays silent until it has checked a proof. | The server's device key. | As server: after the client proved the secret. As client: after the server proved the secret **and** the key we dialed. |
+| Pairing (`tape-pair/0`) | No device identity without the code; a checked wrong guess uses one of three attempts. | (does not apply) | After both sides confirmed the code. |
 | Tickets (`http/1.1`) | No device identity. The HTTP endpoint is visible; a download needs a valid token. | The same. | Never. |
 
 ## A sync connection
@@ -95,7 +95,7 @@ What each side learns, and when:
 sequenceDiagram
     participant C as Client (dials B)
     participant S as Server
-    C->>S: TLS 1.3, ALPN tape/2
+    C->>S: TLS 1.3, ALPN tape/0
     Note over C,S: Both derive the exporter: 32 bytes only this TLS session has
     C->>S: HMAC(secret, "client membership" + exporter)
     Note over S: Wrong tag: close, having sent nothing
@@ -143,7 +143,7 @@ and a 19-bit token. The new device connects to that address.
 sequenceDiagram
     participant J as Joiner
     participant I as Inviter
-    J->>I: TLS 1.3, ALPN tape-pair/3
+    J->>I: TLS 1.3, ALPN tape-pair/0
     J->>I: SPAKE2 message
     I->>J: SPAKE2 message
     Note over J,I: Both derive a key from the code
@@ -224,7 +224,7 @@ Platform downloaders (WorkManager, background `URLSession`) speak plain HTTPS
 and cannot run the proofs above. So a file is fetched in two steps:
 
 1. On the authenticated sync connection, the downloader's device asks for a
-   **ticket** (`POST /p/tape.tickets/1`, `tape-transfer`'s protocol) and gets a
+   **ticket** (`POST /p/tape.tickets/0`, `tape-transfer`'s protocol) and gets a
    token.
 2. The platform downloader fetches `GET /t/<token>/<blob>` over HTTP/1.1. The
    token is the authorization; `Tickets` decides whether it is good.

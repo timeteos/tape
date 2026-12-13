@@ -7331,7 +7331,7 @@ checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
 name = "tape"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "block2 0.6.2",
  "chrono",
@@ -7359,7 +7359,7 @@ dependencies = [
 
 [[package]]
 name = "tape-app"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "blake3",
  "chrono",
@@ -7398,7 +7398,7 @@ dependencies = [
 
 [[package]]
 name = "tape-catalog"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "tape-catalog-model",
  "tape-core",
@@ -7412,14 +7412,14 @@ dependencies = [
 
 [[package]]
 name = "tape-catalog-model"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "tape-core",
 ]
 
 [[package]]
 name = "tape-core"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "blake3",
  "serde",
@@ -7427,7 +7427,7 @@ dependencies = [
 
 [[package]]
 name = "tape-db"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "toasty",
@@ -7438,7 +7438,7 @@ dependencies = [
 
 [[package]]
 name = "tape-device-name"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "core-foundation 0.10.1",
  "libc",
@@ -7448,7 +7448,7 @@ dependencies = [
 
 [[package]]
 name = "tape-downloader"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "blake3",
  "bytes",
@@ -7469,7 +7469,7 @@ dependencies = [
 
 [[package]]
 name = "tape-generative-art"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "image",
  "tiny-skia",
@@ -7477,7 +7477,7 @@ dependencies = [
 
 [[package]]
 name = "tape-import-export"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "blake3",
  "ebur128",
@@ -7492,7 +7492,7 @@ dependencies = [
 
 [[package]]
 name = "tape-lookup"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "blake3",
  "futures-util",
@@ -7508,7 +7508,7 @@ dependencies = [
 
 [[package]]
 name = "tape-mobile"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "log",
  "serde",
@@ -7527,7 +7527,7 @@ dependencies = [
 
 [[package]]
 name = "tape-network"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "blake3",
  "bytes",
@@ -7552,7 +7552,7 @@ dependencies = [
 
 [[package]]
 name = "tape-notifications"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "mac-usernotifications",
  "tempfile",
@@ -7564,7 +7564,7 @@ dependencies = [
 
 [[package]]
 name = "tape-person-name"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "blake3",
  "unicode-normalization",
@@ -7572,7 +7572,7 @@ dependencies = [
 
 [[package]]
 name = "tape-player"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "cpal",
  "if-addrs",
@@ -7593,7 +7593,7 @@ dependencies = [
 
 [[package]]
 name = "tape-replication"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "tape-core",
  "tape-network",
@@ -7602,7 +7602,7 @@ dependencies = [
 
 [[package]]
 name = "tape-storage"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "blake3",
  "tape-core",
@@ -7616,7 +7616,7 @@ dependencies = [
 
 [[package]]
 name = "tape-tracklist"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "pollster",
  "rand 0.10.3",
@@ -7631,7 +7631,7 @@ dependencies = [
 
 [[package]]
 name = "tape-transfer"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "blake3",
  "log",
@@ -7645,7 +7645,7 @@ dependencies = [
 
 [[package]]
 name = "tape-uniffi-bindgen"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "uniffi",
 ]

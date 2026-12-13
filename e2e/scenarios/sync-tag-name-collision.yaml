@@ -1,0 +1,34 @@
+devices: [a, b]
+max_steps: 35
+goals:
+  - create
+  - import
+  - pair
+  - verify_b
+  - device: a
+    network: partition
+    task: >
+      From the tag button on Hyper-Ballad on A, create a tag named Roadtrip. Open
+      Roadtrip and verify it contains only Hyper-Ballad.
+  - device: b
+    task: >
+      From the tag button on Dive on B, create a tag also named Roadtrip. Open Roadtrip
+      and verify it contains only Dive.
+  - device: a
+    network: normal
+    task: >
+      Wait up to 30 seconds for sync, using Sync now if needed. Verify the sidebar on A
+      lists both Roadtrip and Roadtrip - 1, with one containing only Hyper-Ballad and
+      the other containing only Dive.
+  - device: b
+    task: >
+      Allow up to 30 seconds for sync. Verify the sidebar on B shows the same Roadtrip
+      and Roadtrip - 1 tags with the same track membership as on A.
+  - device: b
+    task: >
+      Open Roadtrip - 1 on B, rename it to Coastline in its header and press Enter.
+      Verify the sidebar lists Roadtrip and Coastline with no numbered suffix remaining.
+  - device: a
+    task: >
+      Allow up to 30 seconds for sync. Verify the sidebar on A lists Roadtrip and
+      Coastline with no numbered suffix and each tag keeps its single track.

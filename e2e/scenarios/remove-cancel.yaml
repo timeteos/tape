@@ -1,0 +1,13 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      Right-click Hyper-Ballad in Tracks and choose Remove from this device. Verify the
+      confirmation warns that removal deletes the last copy. Cancel without removing anything.
+  - device: a
+    task: >
+      Edit Hyper-Ballad's metadata and verify the file info says On this device and shows a
+      nonzero size. Close the editor and verify both tracks remain.

@@ -1,0 +1,27 @@
+devices: [a, b]
+max_steps: 40
+goals:
+  - create
+  - import
+  - pair
+  - verify_b
+  - device: b
+    task: >
+      Open Settings on B. Under Downloads, enable Keep the whole library, then close
+      Settings. Allow up to 30 seconds for automatic download, enable Only show local
+      data and verify both Hyper-Ballad and Dive are local on B.
+  - device: a
+    network: partition
+    fixture: credits
+    task: >
+      Import the credits folder from Tape fixtures on A. Verify Tracks on A now shows
+      five tracks, including Woman (feat. Lana Del Rey), Wanderer / Exit and Duet.
+  - device: b
+    network: normal
+    task: >
+      Wait up to 30 seconds for sync and automatic download, using Sync now if needed.
+      With Only show local data enabled on B, verify all five tracks are now local.
+  - device: b
+    task: >
+      Open Settings on B, disable Keep the whole library and close Settings. Verify all
+      five tracks remain local in Only show local data.

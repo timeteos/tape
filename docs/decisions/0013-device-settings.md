@@ -61,7 +61,7 @@ kept per library, keyed by library id. The free-space margin applies across libr
 The stored text is an envelope:
 
 ```json
-{"version": 1, "settings": { "theme": "System", "...": "..." }}
+{"version": 0, "settings": { "theme": "System", "...": "..." }}
 ```
 
 - `SETTINGS_VERSION` names the format. Any change to the fields or their

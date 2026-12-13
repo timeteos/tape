@@ -1,0 +1,13 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      Edit Dive's metadata. Set Disc to 2 and Year to 2008. Save and reopen to verify both
+      values.
+  - device: a
+    task: >
+      Use Clear for Year, check the clear indication and save. Reopen and verify Year is
+      empty, Disc is 2 and Track is 1.

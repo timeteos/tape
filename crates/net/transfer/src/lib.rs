@@ -2,7 +2,7 @@
 //! the part that is the same on every platform, around the platform's
 //! [`Downloader`](tape_downloader::Downloader).
 //!
-//! - [`tickets`]: the ticket protocol, `tape.tickets/1`, both sides. A
+//! - [`tickets`]: the ticket protocol, `tape.tickets/0`, both sides. A
 //!   device asks a member for a ticket for a list of files; the member
 //!   answers which it has; each file is then downloaded from
 //!   `https://<member>/t/<token>/<blob>`, the only way files are sent.

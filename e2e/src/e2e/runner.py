@@ -1,6 +1,7 @@
 """One disposable set of desktops and one evidence directory per run."""
 
 import json
+import re
 import subprocess
 import tempfile
 import time
@@ -12,9 +13,9 @@ from typing import TextIO
 
 import httpx
 
-from .devices import capture, input_action, measure_screen, set_network, start_devices
+from .devices import capture, input_action, measure_screen, set_disk, set_network, start_devices
 from .model import decide
-from .replay import Replay
+from .replay import Replay, save_recording
 from .scenario import (
     E2E,
     ROOT,
@@ -41,6 +42,7 @@ class Session:
     replay: Replay | None
     profile: NetworkProfile = "normal"
     events: list[dict] = field(default_factory=list)
+    disk_events: list[dict] = field(default_factory=list)
     bugs: list[dict] = field(default_factory=list)
     transitions: list[dict] = field(default_factory=list)
 
@@ -101,6 +103,9 @@ class Session:
     def goal(self, index: int, goal: Goal) -> None:
         if goal.network is not None:
             self.network(index, goal.network)
+        if goal.disk is not None:
+            set_disk(self.devices[goal.device], goal.disk)
+            self.disk_events.append({"goal": index, "device": goal.device, "profile": goal.disk})
         scripted = any(g.network is not None for g in self.scenario.goals)
         device = goal.device
         history: list[TraceEvent] = []
@@ -217,12 +222,18 @@ def run(
             report.update(
                 transitions=session.transitions,
                 network_events=session.events,
+                disk_events=session.disk_events,
                 bug_reports=session.bugs,
             )
             for index, goal in enumerate(scenario.goals, 1):
                 session.goal(index, goal)
             if replay and replay.index != len(replay.actions):
                 raise ValueError("the recorded trace contains unused actions")
+        if not replay and not session.bugs:
+            model_name = re.sub(r"[^a-zA-Z0-9._-]+", "-", model)
+            target = E2E / "recordings" / f"{path.stem}-{model_name}.zip"
+            save_recording(target, scenario, artifacts)
+            print(f"Recorded {target}", flush=True)
         report["status"] = "passed"
         return True
     except GoalFailed as error:

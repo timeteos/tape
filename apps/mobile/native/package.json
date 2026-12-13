@@ -1,6 +1,6 @@
 {
   "name": "tape-mobile-bridge",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "Tape mobile app Rust entry point and Expo bindings",
   "main": "src/index.ts",
   "author": "timo",

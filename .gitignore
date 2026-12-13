@@ -16,3 +16,6 @@ __pycache__/
 # Benchmark tooling (synthetic libraries)
 /apps/desktop/examples/bench_import.rs
 /tools/synth-library/
+
+# Local copies of CI packages
+/dist/

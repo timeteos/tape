@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from e2e.replay import Replay
+from e2e.cli import test as replay_suite
 from e2e.runner import run
 from e2e.scenario import (
     ROOT,
@@ -33,9 +33,11 @@ class DesktopTest(unittest.TestCase):
                 Goal(
                     device="a",
                     network="partition",
+                    disk="full",
                     task="Check the library remains accessible",
                 ),
-                Goal(device="a", network="normal", task="Return to normal"),
+                Goal(device="a", network="unreliable", task="Check loss and jitter"),
+                Goal(device="a", network="normal", disk="normal", task="Return to normal"),
             ],
         )
         done = Finish(kind="done", evidence="Verified on screen")
@@ -50,6 +52,7 @@ class DesktopTest(unittest.TestCase):
                 done,
                 SwitchDevice(kind="switch_device", device="b"),
                 SwitchDevice(kind="switch_device", device="a"),
+                done,
                 done,
                 done,
             ]
@@ -81,8 +84,10 @@ class DesktopTest(unittest.TestCase):
             return action
 
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fixtures = directory / "fixtures"
+        fixtures.mkdir()
         self.enterContext(patch("e2e.runner.E2E", directory))
-        directory = directory / "artifacts"
+        self.enterContext(patch("e2e.cli.E2E", directory))
         with (
             patch("e2e.runner.decide", side_effect=driver),
             patch("httpx.Client.stream", side_effect=AssertionError),
@@ -92,21 +97,21 @@ class DesktopTest(unittest.TestCase):
                     Path("desktop-test"),
                     scenario,
                     binary,
-                    ROOT / "testdata",
+                    fixtures,
                     "scripted",
                     "",
                 )
             )
-            trace = next(directory.glob("desktop-test-*/trace.jsonl"))
-            with patch("e2e.runner.decide", side_effect=AssertionError):
-                self.assertTrue(
-                    run(
-                        Path("desktop-test"),
-                        scenario,
-                        binary,
-                        ROOT / "testdata",
-                        "",
-                        "",
-                        Replay(trace),
-                    )
-                )
+            recording = directory / "recordings" / "desktop-test-scripted.zip"
+            self.assertTrue(recording.is_file())
+            args = ["e2e-test", "--binary", str(binary), "--fixtures", str(fixtures)]
+            with (
+                patch("sys.argv", args),
+                patch("e2e.cli.load_dotenv", side_effect=AssertionError),
+                patch("e2e.runner.decide", side_effect=AssertionError),
+                patch("e2e.runner.httpx.Client", side_effect=AssertionError),
+                self.assertRaises(SystemExit) as result,
+            ):
+                replay_suite()
+            self.assertEqual(result.exception.code, 0)
+            self.assertEqual(list(recording.parent.iterdir()), [recording])

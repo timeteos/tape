@@ -1,0 +1,13 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - credits
+  - device: a
+    task: >
+      In Artists right-click Cat Power and choose Rename artist. Change the name to Cedar Lane
+      and save. Verify Cedar Lane replaces Cat Power in Artists.
+  - device: a
+    task: >
+      Open Cedar Lane and verify all three tracks appear. From Duet's metadata verify Cedar
+      Lane is first and Guest is still second.

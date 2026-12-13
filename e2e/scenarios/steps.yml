@@ -6,8 +6,8 @@ import:
   device: a
   task: >
     Import the simple_track folder from the Tape fixtures bookmark in the folder chooser.
-    Confirm the preview finds two audio files. Finish the import and verify Tracks contains
-    exactly Hyper-Ballad and Dive by Pale Blue.
+    Confirm the preview finds two audio files. Finish the import once. When Home shows recently
+    imported albums, click Tracks in the sidebar and verify it contains exactly Hyper-Ballad by Björk and Dive by Pale Blue.
 tag:
   device: a
   task: >
@@ -21,7 +21,7 @@ tag_dive:
 pair:
   device: a
   task: >
-    From Probe Library's device settings on A, generate an invitation. Switch to B,
+    On A click Probe Library in the title bar and select Devices, then Add a device. Switch to B,
     join with that invitation (type the complete hyphenated code in one action),
     and finish onboarding. Verify Probe Library opens on B. Leave A's invitation
     dialog closed and finish on B.

@@ -25,6 +25,7 @@ struct DownloadJournal {
     case persist(Data, Entry?) // non-nil: transactional submit, then resume
     case deliver(Entry), rejected(Entry, String)
   }
+  private static let diskVersion = 0
   private struct Disk: Codable {
     let version: Int
     let entries: [String: Entry]
@@ -38,7 +39,7 @@ struct DownloadJournal {
 
   static func restore(_ data: Data) throws -> Self {
     let disk = try JSONDecoder().decode(Disk.self, from: data)
-    guard disk.version == 4 else {
+    guard disk.version == diskVersion else {
       throw NSError(domain: "TapeDownloadJournal", code: 1,
         userInfo: [NSLocalizedDescriptionKey: "Unsupported journal version"])
     }
@@ -57,7 +58,7 @@ struct DownloadJournal {
       next[entry.attempt] = entry
     }
     // All fields are JSON primitives; encoding cannot fail.
-    return try! JSONEncoder().encode(Disk(version: 4, entries: next))
+    return try! JSONEncoder().encode(Disk(version: Self.diskVersion, entries: next))
   }
   func submit(id: String, destination: String, size: UInt64, url: String, silent: Bool) -> [Effect] {
     let entry = Entry(id: id, attempt: UUID().uuidString, destination: destination, size: size, url: url, silent: silent)

@@ -1,6 +1,6 @@
 [project]
 name = "e2e"
-version = "0.1.0"
+version = "0.0.0"
 description = "Headless desktop UI scenarios for Tape"
 readme = "README.md"
 authors = [
@@ -17,6 +17,7 @@ dependencies = [
 
 [project.scripts]
 e2e = "e2e.cli:main"
+e2e-test = "e2e.cli:test"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]

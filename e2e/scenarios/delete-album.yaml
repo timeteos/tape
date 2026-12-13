@@ -1,0 +1,18 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - device: a
+    fixture: volumes
+    task: >
+      Import the entire volumes folder from Tape fixtures. Finish the import once and verify
+      Tracks contains 24 tracks.
+  - device: a
+    task: >
+      In Albums right-click Volume 2 and choose Delete from library. Verify the confirmation
+      targets Volume 2 and confirm. Verify Volume 1 and Volume 3 remain.
+  - device: a
+    task: >
+      Check Tracks now has 16 tracks. Open Violet Tram from Artists and verify it has only
+      Volume 1 with eight tracks. Verify Volume 3 still contains Signal 1 through Signal 8 in
+      Albums.

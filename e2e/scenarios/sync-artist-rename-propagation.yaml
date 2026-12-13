@@ -1,0 +1,25 @@
+devices: [a, b]
+max_steps: 35
+goals:
+  - create
+  - import
+  - pair
+  - verify_b
+  - device: a
+    task: >
+      Right-click Dive on A, open Edit metadata, add River Guest as a second artist and
+      save. Reopen metadata to verify Pale Blue comes first and River Guest second, then
+      close the editor.
+  - device: b
+    task: >
+      Allow up to 30 seconds for sync. Open Artists on B, open River Guest and verify
+      Dive appears there.
+  - device: b
+    task: >
+      In Artists on B, right-click River Guest, choose Rename artist, rename it to Moon
+      Guest and save. Verify River Guest disappears and Moon Guest lists Dive on B.
+  - device: a
+    task: >
+      Allow up to 30 seconds for sync. In Artists on A, verify River Guest is absent and
+      Moon Guest lists Dive. Search for Moon Guest and verify Dive is a track result.
+      Open Dive's metadata and verify Pale Blue comes first and Moon Guest second.

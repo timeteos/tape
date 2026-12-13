@@ -1,0 +1,15 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - tag
+  - tag_dive
+  - device: a
+    task: >
+      Sort Fixture Picks by title descending. Verify Hyper-Ballad precedes Dive. In Tracks set
+      title ascending and verify Dive precedes Hyper-Ballad.
+  - device: a
+    task: >
+      Reopen Fixture Picks and verify Hyper-Ballad is first and Title is descending. Return to
+      Tracks and verify Dive is still first.

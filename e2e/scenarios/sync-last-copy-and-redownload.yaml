@@ -1,0 +1,28 @@
+devices: [a, b]
+max_steps: 35
+goals:
+  - create
+  - import
+  - pair
+  - verify_b
+  - device: a
+    task: >
+      In Tracks on A, right-click Dive and choose Remove from this device. Verify the
+      dialog warns that 1 track is only on this device and removing it deletes the last
+      copy. Click Cancel so Dive stays on A.
+  - device: b
+    task: >
+      In Tracks on B, download only Dive. Allow up to 30 seconds, enable Only show local
+      data to verify Dive is local without Hyper-Ballad, then switch back to Show all
+      library.
+  - device: a
+    task: >
+      Allow up to 30 seconds for sync, using Sync now if needed. Right-click Dive in
+      Tracks on A and choose Remove from this device. Verify no last-copy warning
+      appears, then confirm Remove 1 track. Enable Only show local data on A and verify
+      only Hyper-Ballad remains local.
+  - device: a
+    task: >
+      Switch back to Show all library on A and download Dive back from B. Allow up to
+      30 seconds, enable Only show local data and verify both Hyper-Ballad and Dive are
+      local on A again.

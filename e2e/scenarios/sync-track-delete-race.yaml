@@ -1,0 +1,28 @@
+devices: [a, b]
+max_steps: 35
+goals:
+  - create
+  - import
+  - tag
+  - tag_dive
+  - pair
+  - verify_b
+  - device: b
+    task: Open Fixture Picks on B and verify it contains both Dive and Hyper-Ballad.
+  - device: a
+    network: partition
+    task: >
+      In Tracks on A, right-click Dive, choose Delete from library and confirm Delete.
+      Verify only Hyper-Ballad remains in Tracks and in Fixture Picks.
+  - device: b
+    task: >
+      Verify Dive is still visible in Tracks on B. Edit Dive's metadata to change its
+      title to Dive Remix and save. Verify Dive Remix appears on B.
+  - device: b
+    network: normal
+    task: >
+      Wait up to 30 seconds for sync, using Sync now if needed. Verify Dive and Dive
+      Remix are gone from Tracks and from Fixture Picks on B, leaving only Hyper-Ballad.
+  - device: a
+    task: >
+      Verify Tracks and Fixture Picks on A still contain only Hyper-Ballad.

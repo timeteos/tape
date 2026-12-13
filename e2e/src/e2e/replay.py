@@ -3,13 +3,15 @@ import subprocess
 import time
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from PIL import Image, ImageChops
 from pydantic import BaseModel, Field
 
 from .devices import capture, thumbnail
-from .scenario import Action, Finish, Goal, Network, NetworkProfile, TypeText
+from .scenario import Action, Finish, Goal, Network, NetworkProfile, Scenario, TypeText
 
 INVITATION = re.compile(r"[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){2}")
 
@@ -23,13 +25,32 @@ class RecordedAction(BaseModel):
     action: Annotated[Action, Field(discriminator="kind")]
 
 
+def save_recording(target: Path, scenario: Scenario, artifacts: Path) -> None:
+    """Publish a complete run atomically, retaining only what replay consumes."""
+    trace = Replay(artifacts / "trace.jsonl")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=target.parent) as directory:
+        tmp = Path(directory) / target.name
+        with ZipFile(tmp, "w", compression=ZIP_DEFLATED) as archive:
+            archive.writestr("scenario.json", scenario.model_dump_json(indent=2))
+            archive.writestr(
+                "trace.jsonl", "".join(a.model_dump_json() + "\n" for a in trace.actions)
+            )
+            frames = {a.before for a in trace.actions}
+            frames.update(a.screenshot for a in trace.actions if isinstance(a.action, Finish))
+            for name in sorted(frames):
+                with archive.open(name, "w") as stream:
+                    thumbnail((artifacts / name).read_bytes()).save(stream, format="PNG")
+        tmp.replace(target)
+
+
 class Replay:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, archive: ZipFile | None = None) -> None:
         self.path = path
+        self.archive = archive
+        data = archive.read("trace.jsonl") if archive else path.read_bytes()
         self.actions = [
-            RecordedAction.model_validate_json(line)
-            for line in path.read_text().splitlines()
-            if line.strip()
+            RecordedAction.model_validate_json(line) for line in data.splitlines() if line.strip()
         ]
         if not self.actions:
             raise ValueError("the trace contains no actions")
@@ -81,7 +102,11 @@ class Replay:
     ) -> bytes:
         if Path(filename).name != filename or not filename.endswith(".png"):
             raise ValueError(f"invalid screenshot filename: {filename!r}")
-        expected = thumbnail((self.path.parent / filename).read_bytes())
+        expected = thumbnail(
+            self.archive.read(filename)
+            if self.archive
+            else (self.path.parent / filename).read_bytes()
+        )
         deadline = time.monotonic() + 40
         while (
             sum(ImageChops.difference(expected, thumbnail(screenshot)).histogram()[25:]) > tolerance

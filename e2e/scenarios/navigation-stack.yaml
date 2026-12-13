@@ -1,0 +1,13 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      Right-click Hyper-Ballad in Tracks and choose Go to album. Verify Post opens. Click
+      Björk under the album title and verify the artist detail lists Post.
+  - device: a
+    task: >
+      Use the detail Back control once and verify Post is visible again as the album detail.
+      Close the detail and verify both original tracks are visible.

@@ -60,7 +60,7 @@ pub struct PeerAddress {
     pub address: String,
 }
 
-const VERSION: i64 = 9;
+const VERSION: i64 = 0;
 
 pub(crate) async fn open(path: &Path) -> Result<(toasty::Db, turso::Connection), StorageError> {
     let path = path
@@ -78,4 +78,56 @@ pub(crate) async fn open(path: &Path) -> Result<(toasty::Db, turso::Connection),
     let reader = database.connect()?;
     reader.busy_timeout(std::time::Duration::from_secs(5))?;
     Ok((db, reader))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn zero_version_distinguishes_new_reopened_and_unrelated_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device.db");
+        {
+            let (_, conn) = open(&path).await.unwrap();
+            conn.execute(
+                "INSERT INTO config_store_meta (key, value) VALUES ('probe', 'kept')",
+                (),
+            )
+            .await
+            .unwrap();
+        }
+        {
+            let (_, conn) = open(&path).await.unwrap();
+            let mut rows = conn
+                .query(
+                    "SELECT value FROM config_store_meta WHERE key = 'probe'",
+                    (),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                rows.next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get::<String>(0)
+                    .unwrap(),
+                "kept"
+            );
+        }
+        let other = dir.path().join("other.db");
+        {
+            let db = turso::Builder::new_local(other.to_str().unwrap())
+                .build()
+                .await
+                .unwrap();
+            db.connect()
+                .unwrap()
+                .execute("CREATE TABLE unrelated (id INTEGER)", ())
+                .await
+                .unwrap();
+        }
+        assert!(open(&other).await.is_err());
+    }
 }

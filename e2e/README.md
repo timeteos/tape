@@ -29,44 +29,105 @@ conditions and replays the recording. Omit TAPE_DOCKER_TEST for unit tests
 only. Use BIN for the Docker test or --binary for the CLI to override the
 debug executable.
 
+## Replay in CI
+
+After building the desktop binary and Docker image above, run from e2e:
+
+```sh
+uv run --locked e2e-test
+```
+
+This runs every ZIP in recordings on fresh desktops, generates synthetic
+fixtures once, and exits nonzero for an empty suite, a broken recording or
+any failed replay. It never loads .env or contacts a model. For one test,
+pass its path, e.g. `uv run e2e-test recordings/browse-meta-muse-ember.zip`.
+Pass --binary or --fixtures to override the defaults.
+
+A successful live run with no bug reports replaces the ZIP for that scenario
+and model. Each ZIP contains the expanded scenario, actions and 320×200
+grayscale checkpoints. It needs neither the original YAML nor the run
+directory. Review the screenshots and evidence under artifacts, replay the
+ZIP, then commit the ZIP to make that case available in CI. Treat recordings
+as test code. They can include typed text and screenshots of the test library.
+
 ## Run with a vision model
 
 Set OPENROUTER_API_KEY in the environment or in e2e/.env. Live runs send
 screenshots, goal text and recent actions to OpenRouter and the selected
 provider. These can include music metadata and temporary pairing codes.
-Use disposable libraries and synthetic fixtures. Live model calls incur cost.
+Use disposable libraries and synthetic fixtures. Paid model overrides can incur costs.
 
 ```sh
-fixtures=$(./fixtures.sh)
-uv run --locked e2e --fixtures "$fixtures" scenarios/care.yaml
-uv run --locked e2e --fixtures "$fixtures" scenarios/*.yaml
+uv run --locked e2e scenarios/browse.yaml
+uv run --locked e2e scenarios/*.yaml
 ```
 
-The first command generates short tones in a new directory under artifacts.
-The runner mounts that directory read-only at /testdata. The GTK folder
-chooser has a Tape fixtures bookmark. Without --fixtures, the runner uses
-the repository's testdata folder. The simple_track scenarios also work with
-the local Hyper-Ballad and Dive samples. The generated credits and catalog
-folders are required for their respective scenarios.
+Both commands generate test tones with FFmpeg using fixtures.sh. The 109
+tracks live in a fresh ignored artifacts directory, mounted read-only at
+/testdata via the Tape fixtures bookmark. No music collection is needed.
+Version the generator and recordings only. Some regression cases use real
+song titles as metadata. All audio comes from synthesized sine waves.
+
+The simple_track folder contains two samples, credits has three guest-credit
+cases and catalog has 80 distinct albums. The volumes folder adds 24 tracks
+in three subfolders with repeated titles, track numbers, varying durations,
+Unicode artist names and mixed FLAC and MP3 files. Keep the fixture layout
+stable because the file chooser is part of the recording. To reuse a custom
+fixture directory, pass the same --fixtures path during recording and replay.
 
 Each scenario and model combination gets fresh containers. The default model
-is meta/muse-ember. Repeat --model to compare providers. The suite validates
+is `meta/muse-ember-1.1:free`. Repeat --model to compare providers. The suite validates
 all files before starting, continues after individual failures and exits
 nonzero if any goal fails or a run errors. A report_bug action records
 evidence and lets the agent continue, so check bug_reports even on a pass.
 
+See also the [28 additional single-device workflows](scenarios/single.md) and
+[16 additional two-device workflows](scenarios/sync.md).
+
 | Scenario | What to verify |
 | --- | --- |
+| theme | Switch between dark and light themes across Settings visits |
+| browse | Check artist and album detail views and return to Tracks |
+| volumes | Import nested albums and distinguish repeated track titles |
 | import | Cancel, import, repeat import and search with no results |
 | tags | Tag from Tracks, remove membership, cancel and confirm deletion |
 | artists | Add, navigate, rename and remove a second artist |
 | care | Move a title guest, preserve Wanderer / Exit and rescan |
 | catalog | Sort and scroll 80 tracks, browse album and artist details |
-| onboarding | Pair, check both tracks on B, partition and reconnect |
+| onboarding | Pair, check both tracks on B, partition, reconnect and sync tag edits back to A |
 | slow-sync | Pair on a slow link and propagate a tag from B to A |
 | concurrent | Merge independent offline changes to one tag |
 | metadata-sync | Reconcile offline edits to different fields of one track |
 | downloads | Download, filter, disconnect and remove a local copy |
+
+## Fault injection
+
+Rebuild the Docker image after pulling changes to session.sh. Run the fault
+cases with `uv run --locked e2e scenarios/fault-*.yaml`. For an offline
+disk-full regression, use
+`uv run --locked e2e-test recordings/fault-full-import-reviewed.zip`.
+
+| Scenario | Failure and recovery |
+| --- | --- |
+| fault-full-import | Fill the media volume, check both errors and an empty catalog, free space and retry |
+| fault-full-existing | Fail a second import while preserving existing files and tag membership |
+| fault-full-download | Run out of space on the receiving device and retry just one download |
+| fault-lossy-pair | Pair over an unreliable link and check membership after recovery |
+| fault-lossy-bulk | Reconcile an 80-track import with an offline edit |
+| fault-lossy-transfer | Interrupt an album download and verify all eight local files after recovery |
+| fault-flapping-sync | Alternate partition, packet loss and slow service across repeated tag edits |
+
+Use `disk: full` on a goal to fill a dedicated 32 MiB tmpfs on that
+goal's device. It stays full until `disk: normal` on the same device.
+Only audio and artwork use this mount. The database, source fixtures and
+other desktop stay independent. The runner checks the mount and available
+blocks before continuing. This does not simulate a full database volume.
+
+The `unreliable` network profile applies 120 ms delay with 90 ms jitter,
+8% packet loss with 25% correlation and 1% duplication to each direction.
+The schedule replays, but individual packet drops are random. Network
+changes happen at goal boundaries. A fast transfer can finish before a
+partition, so inspect the local count before claiming an interrupted transfer.
 
 ## Write a scenario
 
@@ -108,7 +169,7 @@ Each run prints its directory under artifacts. Keep trace.jsonl together with
 its PNGs. Use the same fixtures, scenario and 1280×800 layout for replay.
 
 ```sh
-uv run --locked e2e --fixtures "$fixtures" scenarios/care.yaml \
+uv run --locked e2e scenarios/care.yaml \
   --replay artifacts/care-EXAMPLE/trace.jsonl
 ```
 

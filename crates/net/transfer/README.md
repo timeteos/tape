@@ -6,7 +6,7 @@ sections 4 and 5.
 
 ## Owns
 
-- `tickets`: the ticket protocol, `tape.tickets/1`, both sides. `ask` asks
+- `tickets`: the ticket protocol, `tape.tickets/0`, both sides. `ask` asks
   a member for a ticket for up to 1,000 files of a library; `TicketDesk`
   gives them (only for files of its open library that the device has),
   keeps them 6 hours in memory, and checks each download against them

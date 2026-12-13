@@ -1,0 +1,13 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - credits
+  - device: a
+    task: >
+      From Tracks edit Duet. Verify Cat Power and Guest are separate credits. Move Guest up
+      one position with the artist arrow and save.
+  - device: a
+    task: >
+      Reopen Duet and verify Guest comes first and Cat Power second. Close the editor and open
+      Guest from Artists. Verify Duet is there and Wanderer / Exit is absent.

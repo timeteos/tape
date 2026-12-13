@@ -1,0 +1,15 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - tag
+  - device: a
+    task: >
+      Press Ctrl+B to hide the sidebar. Verify Fixture Picks still lists only Hyper-Ballad.
+      Press Ctrl+P and search for Dive. Verify the untagged track is searchable.
+  - device: a
+    task: >
+      Press Escape without opening a result. Press Ctrl+B to restore the sidebar. Verify
+      Fixture Picks remains selected with only Hyper-Ballad. Choose Tracks and verify Dive
+      returns.

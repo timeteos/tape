@@ -683,7 +683,7 @@ A platform downloader does not implement our application authentication, so ever
 download, desktop included, goes through a ticket: one way to download,
 and what the desktop tests is what mobile uses.
 
-- **`POST /p/tape.tickets/1`**, on the authenticated sync connection (a
+- **`POST /p/tape.tickets/0`**, on the authenticated sync connection (a
   trusted member): a library id and a list of blobs. The answer: a token
   (256 random bits), and for each blob the device has *and that library
   uses*, its extension: a member of one library gets nothing of another

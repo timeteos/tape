@@ -1,0 +1,12 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      Open Library care. Find the missing cover for Post. Choose Not a problem on that finding
+      only. Verify the Post cover finding disappears while Dive still lacks a cover.
+  - device: a
+    task: >
+      Click Scan again. Verify both missing cover findings return. Do not open a cover search.

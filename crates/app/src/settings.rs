@@ -7,7 +7,7 @@ use tape_core::{LibraryId, SortOrder, TagId, TrackSort};
 
 use crate::{AlbumSortSpec, GroupBy, TagSelection, TrackSortSpec};
 
-const SETTINGS_VERSION: u32 = 10;
+const SETTINGS_VERSION: u32 = 0;
 
 #[derive(Serialize, Deserialize)]
 struct SettingsEnvelope<T> {

@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name = 'TapeDownloaderNative'
-  s.version = '0.1.0'
+  s.version = '0.0.0'
   s.summary = 'Tape background URLSession downloader'
   s.homepage = 'https://example.com'
   s.author = 'timo'

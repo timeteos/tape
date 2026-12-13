@@ -28,4 +28,4 @@ pub(crate) struct SavedState {
     pub(crate) value: String,
 }
 
-pub(crate) const VERSION: i64 = 4;
+pub(crate) const VERSION: i64 = 0;

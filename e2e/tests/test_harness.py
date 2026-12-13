@@ -7,6 +7,7 @@ from unittest.mock import patch
 import httpx
 from pydantic import ValidationError
 
+from e2e.cli import test as replay_suite
 from e2e.model import decide
 from e2e.replay import Replay
 from e2e.runner import run
@@ -19,6 +20,21 @@ class HarnessTest(unittest.TestCase):
         self.path = self.root / "example.yaml"
         self.goal = Goal(device="a", task="Create a library")
         self.scenario = Scenario(devices=["a"], goals=[self.goal])
+
+    def test_offline_suite_fails_closed_for_empty_or_corrupt_recordings(self):
+        self.enterContext(patch("e2e.cli.E2E", self.root))
+        self.enterContext(patch("e2e.cli.run", side_effect=AssertionError))
+        self.enterContext(patch("e2e.cli.load_dotenv", side_effect=AssertionError))
+        args = ["e2e-test", "--binary", __file__, "--fixtures", str(self.root)]
+        self.enterContext(patch("sys.argv", args))
+        with self.assertRaises(SystemExit) as result:
+            replay_suite()
+        self.assertEqual(result.exception.code, 2)
+        (self.root / "recordings").mkdir()
+        (self.root / "recordings" / "broken.zip").write_bytes(b"broken")
+        with self.assertRaises(SystemExit) as result:
+            replay_suite()
+        self.assertEqual(result.exception.code, 1)
 
     def test_all_scenarios_expand(self):
         for path in (E2E / "scenarios").glob("*.yaml"):
@@ -90,6 +106,7 @@ class HarnessTest(unittest.TestCase):
         self.assertFalse(run(self.path, self.scenario, self.root, self.root, "test", ""))
         report = json.loads(next(self.root.glob("artifacts/*/report.json")).read_text())
         self.assertEqual(report["status"], "failed")
+        self.assertFalse((self.root / "recordings").exists())
         self.assertEqual(report["bug_reports"][0]["screenshot"], "01-00.png")
         self.assertEqual(len(report["transitions"]), 2)
         self.assertEqual(cleanup, [True])

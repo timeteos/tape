@@ -69,7 +69,7 @@ module.exports = function withIosWidgets(config) {
 <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
 <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleShortVersionString</key><string>${config.version || '1.0.0'}</string>
+<key>CFBundleShortVersionString</key><string>${config.version || '0.0.0'}</string>
 <key>CFBundleVersion</key><string>${config.ios?.buildNumber || '1'}</string>
 <key>TapeAppGroup</key><string>${appGroup}</string>
 <key>UIAppFonts</key><array>${EXTENSION_FONTS.map((font) => `<string>${font}</string>`).join('')}</array>
@@ -125,7 +125,7 @@ module.exports = function withIosWidgets(config) {
         APPLICATION_EXTENSION_API_ONLY: 'YES',
         GENERATE_INFOPLIST_FILE: 'NO',
         CURRENT_PROJECT_VERSION: config.ios.buildNumber || '1',
-        MARKETING_VERSION: config.version || '1.0.0',
+        MARKETING_VERSION: config.version || '0.0.0',
       });
     }
 

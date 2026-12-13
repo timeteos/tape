@@ -1,0 +1,24 @@
+devices: [a, b]
+max_steps: 40
+goals:
+  - create
+  - device: a
+    fixture: volumes
+    task: Import the volumes folder from Tape fixtures. Verify 24 tracks in Tracks.
+  - pair
+  - device: b
+    task: Show all library. Open Albums and wait for Volume 1, Volume 2 and Volume 3 to appear.
+  - device: b
+    network: unreliable
+    task: Start a download of Volume 2. Finish this step once the request is submitted.
+  - device: b
+    network: partition
+    task: >
+      After five seconds open Volume 2 and note the local count. Report a bug if
+      missing tracks appear local or if the local count exceeds eight.
+  - device: b
+    network: normal
+    task: >
+      Resume or retry Volume 2 if needed. Allow up to 45 seconds. Verify 8/8 local.
+  - device: b
+    task: Switch to Only show local data and open Tracks. Verify eight tracks all from Volume 2.

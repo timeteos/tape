@@ -1,0 +1,13 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      Open Post from Albums. Right-click its detail cover and choose Edit metadata. Change
+      Album to Night Mail and save.
+  - device: a
+    task: >
+      Verify the open detail now reads Night Mail and contains Hyper-Ballad. Close it and
+      verify Albums contains Night Mail and Dive with no Post card.

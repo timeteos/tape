@@ -1,4 +1,4 @@
-//! `tape.tickets/1` (ADR 0005, section 5): a member asks another for a
+//! `tape.tickets/0` (ADR 0005, section 5): a member asks another for a
 //! ticket for a list of files, over the authenticated connection; the
 //! answer is a token and, for each file the other has, its extension. The
 //! files are then downloaded with `GET /t/<token>/<blob>`, which needs no
@@ -25,7 +25,7 @@ use tokio::task::JoinHandle;
 use crate::{Shelf, sanitize_extension};
 
 /// Protocol identifier. Bump the version on any incompatible change.
-pub const PROTOCOL: Protocol = Protocol("tape.tickets/1");
+pub const PROTOCOL: Protocol = Protocol("tape.tickets/0");
 /// Files a ticket covers at most: a library is asked in several.
 pub const MAX_BLOBS: usize = 1_000;
 /// How long a ticket stays good: long enough for a mobile system to get

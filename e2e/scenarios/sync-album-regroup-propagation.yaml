@@ -1,0 +1,27 @@
+devices: [a, b]
+max_steps: 40
+goals:
+  - create
+  - device: a
+    fixture: volumes
+    task: >
+      Import the entire volumes folder from Tape fixtures, including all subfolders.
+      Confirm the preview finds 24 tracks, finish the import once and verify Tracks
+      shows 24 tracks.
+  - pair
+  - device: b
+    task: >
+      Open Tracks on B, include remote tracks (use Show all library if shown) and allow
+      up to 30 seconds for sync. Verify 24 tracks appear. Open Albums and open Volume 1
+      to verify it lists Signal 1 through Signal 8 by Violet Tram.
+  - device: a
+    task: >
+      Open Albums on A, right-click Volume 1 and choose Edit metadata. Change Album to
+      First Signal and Year to 2025, then save. Verify Volume 1 is replaced by First
+      Signal on A.
+  - device: b
+    task: >
+      Allow up to 30 seconds for sync. Open Albums on B and verify Volume 1 is gone,
+      First Signal appears with year 2025 and eight tracks (Signal 1 through Signal 8),
+      and Volume 2 and Volume 3 remain intact. Open Violet Tram in Artists and verify
+      First Signal and Volume 2 are listed.

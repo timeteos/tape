@@ -43,7 +43,7 @@ use turso::Connection;
 
 use crate::{CatalogError, grouping};
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 42;
+pub const CATALOG_SCHEMA_VERSION: i64 = 0;
 
 #[derive(toasty::Model)]
 #[table = "schema_meta"]

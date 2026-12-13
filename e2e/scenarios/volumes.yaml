@@ -1,0 +1,14 @@
+devices: [a]
+goals:
+  - create
+  - device: a
+    fixture: volumes
+    task: >
+      Import the entire volumes folder from Tape fixtures, including all subfolders.
+      Confirm the preview finds 24 tracks. Finish the import once and verify Tracks shows 24 tracks.
+  - device: a
+    task: Open Artists and open Violet Tram. Verify the artist header says 2 albums and 16 tracks, and Volume 1 is the first album.
+  - device: a
+    task: Scroll to the bottom of the artist panel. Verify the last album is Volume 2 and contains eight tracks, Signal 1 through Signal 8, in order.
+  - device: a
+    task: Open Albums, then Volume 3. Verify Écho Quartz is the artist and all eight tracks are present.

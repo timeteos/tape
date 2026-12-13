@@ -9,10 +9,11 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
-from .scenario import ROOT, Click, Keys, NetworkProfile, Scenario, Scroll, TypeText
+from .scenario import ROOT, Click, DiskProfile, Keys, NetworkProfile, Scenario, Scroll, TypeText
 
 PROFILES = {
     "slow": ("rate", "2mbit", "delay", "100ms", "loss", "1%"),
+    "unreliable": ("delay", "120ms", "90ms", "loss", "8%", "25%", "duplicate", "1%"),
     "partition": ("loss", "100%"),
 }
 
@@ -37,8 +38,12 @@ def start_devices(
     for index, device in enumerate(scenario.devices):
         name = f"tape-e2e-{run_id}-{index}"
         tape_args = ["--offline"] if network == "none" else ["tape"]
+        mounts = []
+        if any(g.device == device and g.disk for g in scenario.goals):
+            mounts = ["--tmpfs", "/tmp/tape-media:size=32m,uid=1000,gid=1000,mode=0700"]
         docker(
             "run",
+            *mounts,
             "--detach",
             "--rm",
             "--init",
@@ -151,3 +156,28 @@ def set_network(devices: dict[str, str], profile: NetworkProfile) -> None:
         qdisc = ("replace", "dev", "eth0", "root", "netem", *PROFILES[profile])
     for name in devices.values():
         docker("exec", "-u", "0", name, "tc", "qdisc", *qdisc)
+
+
+def set_disk(container: str, profile: DiskProfile) -> None:
+    # Never fill the container root or the host. Require our exact tmpfs mount,
+    # verify Tape's pointer, bound the write and confirm ENOSPC via statfs.
+    docker(
+        "exec",
+        container,
+        "sh",
+        "-ec",
+        """
+        cd /tmp/tape-media
+        grep -q ' /tmp/tape-media tmpfs ' /proc/mounts
+        test "$(cat "$HOME/.local/share/tape/files-dir")" = "$PWD"
+        rm -f .e2e-padding
+        if [ "$1" = full ]; then
+            dd if=/dev/zero of=.e2e-padding bs=64K count=512 status=none || :
+            test "$(stat -f -c %a .)" = 0
+        else
+            test "$(stat -f -c %a .)" -gt 0
+        fi
+    """,
+        "disk",
+        profile,
+    )
