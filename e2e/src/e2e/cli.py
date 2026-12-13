@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 from .model import DEFAULT_MODEL
 from .replay import Replay
 from .runner import run
-from .scenario import E2E, ROOT, Scenario, load_scenario
+from .scenario import E2E, ROOT, FixtureSource, Scenario, load_scenario
 
 
 def add_inputs(parser: argparse.ArgumentParser) -> None:
@@ -23,16 +23,33 @@ def add_inputs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--fixtures", type=Path)
 
 
-def inputs(parser: argparse.ArgumentParser, args: argparse.Namespace) -> tuple[Path, Path]:
+def binary_input(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Path:
     if not args.binary.is_file():
         parser.error("check --binary (see README)")
-    fixtures = args.fixtures
-    if fixtures is None:
+    return args.binary.resolve()
+
+
+def resolve_fixtures(
+    source: FixtureSource,
+    override: Path | None,
+    cache: dict[FixtureSource, Path],
+) -> Path:
+    if override is not None:
+        resolved = override.resolve()
+        if not resolved.is_dir():
+            raise ValueError("check --fixtures (see README)")
+        return resolved
+    if source in cache:
+        return cache[source]
+    if source == "testdata":
+        resolved = (ROOT / "testdata").resolve()
+    else:
         directory = subprocess.check_output([E2E / "fixtures.sh"], text=True).strip()
-        fixtures = E2E / directory
-    if not fixtures.is_dir():
-        parser.error("check --fixtures (see README)")
-    return args.binary.resolve(), fixtures.resolve()
+        resolved = (E2E / directory).resolve()
+    if not resolved.is_dir():
+        raise ValueError(f"missing {source} fixtures directory: {resolved}")
+    cache[source] = resolved
+    return resolved
 
 
 def test() -> None:
@@ -44,12 +61,16 @@ def test() -> None:
     paths = args.recordings or sorted((E2E / "recordings").glob("*.zip"))
     if not paths:
         parser.error("no recordings found, run e2e with a scenario first")
-    binary, fixtures = inputs(parser, args)
+    binary = binary_input(parser, args)
+    if args.fixtures is not None and not args.fixtures.is_dir():
+        parser.error("check --fixtures (see README)")
+    fixture_cache: dict[FixtureSource, Path] = {}
     failures = 0
     for path in paths:
         try:
             with ZipFile(path) as archive:
                 scenario = Scenario.model_validate_json(archive.read("scenario.json"))
+                fixtures = resolve_fixtures(scenario.fixtures, args.fixtures, fixture_cache)
                 replay = Replay(path, archive)
                 if run(path, scenario, binary, fixtures, "", "", replay):
                     continue
@@ -91,11 +112,25 @@ def main() -> None:
         for path, scenario in scenarios:
             print(f"{path}: {len(scenario.goals)} goals")
         return
-    binary, fixtures = inputs(parser, args)
+    binary = binary_input(parser, args)
+    if args.fixtures is not None and not args.fixtures.is_dir():
+        parser.error("check --fixtures (see README)")
+    fixture_cache: dict[FixtureSource, Path] = {}
+    scenario_fixtures: dict[Path, Path] = {}
     for path, scenario in scenarios:
+        try:
+            fixtures = resolve_fixtures(scenario.fixtures, args.fixtures, fixture_cache)
+        except (ValueError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
+        scenario_fixtures[path] = fixtures
         for goal in scenario.goals:
             if goal.fixture and not (fixtures / goal.fixture).is_dir():
-                parser.error(f"{path} requires {goal.fixture} under --fixtures (run ./fixtures.sh)")
+                hint = (
+                    "check repo testdata/"
+                    if scenario.fixtures == "testdata"
+                    else "run ./fixtures.sh"
+                )
+                parser.error(f"{path} requires {goal.fixture} under --fixtures ({hint})")
     api_key = ""
     if not replay:
         load_dotenv(E2E / ".env")
@@ -104,6 +139,7 @@ def main() -> None:
             parser.error("set OPENROUTER_API_KEY or use --check or --replay")
     passed = True
     for path, scenario in scenarios:
+        fixtures = scenario_fixtures[path]
         for model in args.model or [DEFAULT_MODEL]:
             try:
                 if not run(

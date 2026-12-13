@@ -40,6 +40,7 @@ class TypeText(Spec):
 
 type NetworkProfile = Literal["normal", "slow", "unreliable", "partition"]
 type DiskProfile = Literal["full", "normal"]
+type FixtureSource = Literal["synthetic", "testdata"]
 
 
 class Network(Spec):
@@ -78,7 +79,7 @@ class TraceEvent(TypedDict):
 
 
 class Goal(Spec):
-    fixture: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]+$")
+    fixture: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*$")
     device: str
     network: NetworkProfile | None = None
     disk: DiskProfile | None = None
@@ -87,6 +88,7 @@ class Goal(Spec):
 
 class Scenario(Spec):
     devices: list[str] = Field(min_length=1, max_length=2)
+    fixtures: FixtureSource = "synthetic"
     goals: list[Goal] = Field(min_length=1)
     max_steps: int = Field(default=20, ge=1, le=100)
 

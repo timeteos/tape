@@ -62,11 +62,12 @@ uv run --locked e2e scenarios/browse.yaml
 uv run --locked e2e scenarios/*.yaml
 ```
 
-Both commands generate test tones with FFmpeg using fixtures.sh. The 109
-tracks live in a fresh ignored artifacts directory, mounted read-only at
-/testdata via the Tape fixtures bookmark. No music collection is needed.
-Version the generator and recordings only. Some regression cases use real
-song titles as metadata. All audio comes from synthesized sine waves.
+Both commands generate test tones with FFmpeg using fixtures.sh for synthetic
+scenarios, or mount the repository's `testdata/` directory read-only at `/testdata`
+when a scenario sets `fixtures: testdata`. Synthetic fixtures live in a fresh ignored
+artifacts directory, mounted read-only at `/testdata` via the Tape fixtures bookmark.
+No external music collection is needed. Some regression cases use real song titles
+and metadata. All audio comes from synthesized tones or silence.
 
 The simple_track folder contains two samples, credits has three guest-credit
 cases and catalog has 80 distinct albums. The volumes folder adds 24 tracks
@@ -99,6 +100,8 @@ See also the [28 additional single-device workflows](scenarios/single.md) and
 | concurrent | Merge independent offline changes to one tag |
 | metadata-sync | Reconcile offline edits to different fields of one track |
 | downloads | Download, filter, disconnect and remove a local copy |
+| testdata-tags-import | Import `.m3u8` tags with images and descriptions, deduplicate exact duplicates across tags and verify 4000×4000 artwork |
+| testdata-albums-artwork | Import full albums with shared folder covers and ignored `.pdf`, verify 3000×3000 covers and detect FLAC/MP3 duplicates in Library care |
 
 ## Fault injection
 

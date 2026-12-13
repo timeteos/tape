@@ -58,10 +58,20 @@ def decide(
         "response_format": {"type": "json_object"},
         "messages": [{"role": "user", "content": content_parts}],
     }
-    try:
-        content = completion(client, request)
-    except httpx.TimeoutException, httpx.RemoteProtocolError:
-        content = completion(client, request)
+    last_error: Exception | None = None
+    content = ""
+    for attempt in range(4):
+        try:
+            content = completion(client, request)
+            break
+        except (httpx.TimeoutException, httpx.RemoteProtocolError, TransientError) as error:
+            last_error = error
+            if attempt == 3:
+                raise
+            time.sleep(3 * (attempt + 1))
+    else:
+        assert last_error is not None
+        raise last_error
     # Some providers prepend prose or wrap the action in a Markdown fence.
     # Decode just one object and validate it before executing anything.
     start = content.find("{")
@@ -70,7 +80,17 @@ def decide(
     value, end = json.JSONDecoder().raw_decode(content[start:])
     if content[start + end :].strip() not in ("", "```"):
         raise ValueError("unexpected content after the JSON action")
+    if (
+        isinstance(value, dict)
+        and set(value.keys()) == {"action"}
+        and isinstance(value["action"], dict)
+    ):
+        value = value["action"]
     return ACTION.validate_python(value)
+
+
+class TransientError(RuntimeError):
+    pass
 
 
 def completion(client: httpx.Client, request: dict[str, object]) -> str:
@@ -87,9 +107,10 @@ def completion(client: httpx.Client, request: dict[str, object]) -> str:
                 raise httpx.ReadTimeout("OpenRouter response exceeded 30 seconds")
             body.extend(chunk)
         if response.is_error:
-            raise RuntimeError(
-                f"OpenRouter {response.status_code}: {body[:500].decode(errors='replace')}"
-            )
+            msg = f"OpenRouter {response.status_code}: {body[:500].decode(errors='replace')}"
+            if response.status_code in (429, 502, 503, 504):
+                raise TransientError(msg)
+            raise RuntimeError(msg)
     result = json.loads(body)
     try:
         content = result["choices"][0]["message"]["content"]

@@ -1,0 +1,37 @@
+devices: [a]
+fixtures: testdata
+max_steps: 25
+goals:
+  - create
+  - device: a
+    fixture: tags
+    task: >
+      Import the tags folder from Tape fixtures. Wait for the import to finish and confirm
+      the summary reports 254 tracks imported, 3 tag images restored, 34 already in the
+      library. Click Done to close the import dialog and verify the sidebar lists lendemain,
+      amis and FLUX.
+  - device: a
+    task: >
+      Open lendemain from the sidebar. Verify it shows its tag artwork, its description
+      "pas la veille, ni aujourd'hui", and 21 tracks including Heavy Wave and It's a Fire.
+  - device: a
+    task: >
+      Open amis from the sidebar. Verify it shows its tag artwork and 60 tracks including
+      Heavy Wave and It's a Fire.
+  - device: a
+    task: >
+      Open FLUX from the sidebar. Verify it shows its tag artwork, its description
+      "en public", and 207 tracks.
+  - device: a
+    task: >
+      Click Search in the sidebar, type Boxer, open the album Boxer by The National, and
+      click its album cover in the detail panel to open the cover viewer. Verify the cover
+      is shown and its caption reports 4000 × 4000 px. Leave the cover viewer open.
+  - device: a
+    fixture: tags
+    task: >
+      Press Escape to close the cover viewer. Click the folder-plus Import icon in the
+      top-left bar (right next to the gear Settings icon, to the left of Library care) to
+      open Import music, and import the tags folder from Tape fixtures again. Wait for it
+      to finish and confirm the summary reports 0 tracks imported and 288 already in the
+      library.

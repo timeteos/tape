@@ -13,6 +13,7 @@ fresh library. Use the same commit on devices you intend to pair.
 | Android | ARM64 APK using Expo's development signing key | `./ci/android.sh` in a fresh checkout |
 | macOS | Ad hoc signed app in a DMG for the runner's architecture | `bash apps/desktop/scripts/bundle-macos.sh --dmg` |
 | Website | Static files in `public/` | Open [website/index.html](../website/index.html) |
+| E2E | Offline desktop E2E tests and recording replays | `BIN=target/debug/tape ./ci/e2e.sh` |
 
 ## Linux
 
@@ -44,3 +45,10 @@ so the site also works under a GitLab Pages project subdirectory.
 On each push to `main`, the `website` job automatically publishes to GitLab
 Pages as soon as the site is built, independently of the app builds.
 The project's Pages access setting controls who can see it.
+
+## E2E
+
+On `main`, the `e2e` job runs in stage `test` after `linux` finishes. It unpacks
+the Linux archive built by `linux`, builds the `tape-ui-e2e` Docker image, validates
+all scenario YAML files and Python types, runs the Docker desktop test, and replays
+every recording in [e2e/recordings](../e2e/recordings) offline via `e2e-test`.

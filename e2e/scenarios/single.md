@@ -33,3 +33,5 @@ the synthetic folder imported from Tape fixtures.
 | [delete-track](delete-track.yaml) | simple_track | Cancel then confirm library deletion and check the tag and catalog. |
 | [delete-album](delete-album.yaml) | volumes | Delete one volume and preserve identically titled tracks elsewhere. |
 | [remove-cancel](remove-cancel.yaml) | simple_track | Inspect the last-copy warning and keep the local file. |
+| [testdata-tags-import](testdata-tags-import.yaml) | testdata (`tags`) | Import real `.m3u8` tags, deduplicate shared tracks across tags, and verify 4000×4000 artwork. |
+| [testdata-albums-artwork](testdata-albums-artwork.yaml) | testdata (`full_albums`, `tags`) | Import full albums with shared folder covers, ignore `.pdf`, check 3000×3000 covers and FLAC/MP3 duplicates. |

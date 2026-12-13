@@ -5,7 +5,7 @@ workflow:
 default:
   interruptible: true
 
-stages: [build]
+stages: [build, test]
 
 .linux-build:
   stage: build
@@ -83,3 +83,25 @@ website:
     expire_in: 14 days
   pages:
     publish: public
+
+e2e:
+  stage: test
+  needs: [linux]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  image: ubuntu:24.04
+  services:
+    - name: docker:27-dind
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: "/certs"
+    DOCKER_TLS_VERIFY: "1"
+    DOCKER_CERT_PATH: "$DOCKER_TLS_CERTDIR/client"
+  script:
+    - ./ci/e2e.sh
+  artifacts:
+    when: on_failure
+    name: "e2e-artifacts-$CI_COMMIT_SHORT_SHA"
+    paths: [e2e/artifacts/]
+    expire_in: 7 days

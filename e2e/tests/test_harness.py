@@ -7,11 +7,12 @@ from unittest.mock import patch
 import httpx
 from pydantic import ValidationError
 
+from e2e.cli import resolve_fixtures
 from e2e.cli import test as replay_suite
 from e2e.model import decide
 from e2e.replay import Replay
 from e2e.runner import run
-from e2e.scenario import ACTION, E2E, Click, Finish, Goal, Scenario, load_scenario
+from e2e.scenario import ACTION, E2E, ROOT, Click, Finish, Goal, Scenario, load_scenario
 
 
 class HarnessTest(unittest.TestCase):
@@ -41,6 +42,22 @@ class HarnessTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(load_scenario(path).goals)
 
+    def test_testdata_fixture_source_and_nested_subpaths(self):
+        self.path.write_text(
+            "devices: [a]\nfixtures: testdata\ngoals:\n  - device: a\n    fixture: tags/lendemain\n    task: Import\n"
+        )
+        scenario = load_scenario(self.path)
+        self.assertEqual(scenario.fixtures, "testdata")
+        self.assertEqual(scenario.goals[0].fixture, "tags/lendemain")
+        with patch("e2e.cli.subprocess.check_output", side_effect=AssertionError):
+            resolved = resolve_fixtures("testdata", None, {})
+        self.assertEqual(resolved, (ROOT / "testdata").resolve())
+        self.path.write_text(
+            "devices: [a]\nfixtures: testdata\ngoals:\n  - device: a\n    fixture: ../outside\n    task: Bad\n"
+        )
+        with self.assertRaises(ValueError):
+            load_scenario(self.path)
+
     def test_invalid_steps_are_rejected_before_launch(self):
         (self.root / "steps.yml").write_text("pair: {device: b, task: Join}")
         for step in [
@@ -58,7 +75,7 @@ class HarnessTest(unittest.TestCase):
             content = json.loads(request.content)["messages"][0]["content"]
             self.assertEqual(len(content), 4)
             self.assertIn("device b", content[2]["text"])
-            message = 'List action:\n```json\n{"kind":"click","button":"right","x":90,"y":100}\n```'
+            message = 'List action:\n```json\n{"action":{"kind":"click","button":"right","x":90,"y":100}}\n```'
             return httpx.Response(200, json={"choices": [{"message": {"content": message}}]})
 
         with httpx.Client(transport=httpx.MockTransport(respond)) as client:
