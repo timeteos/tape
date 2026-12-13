@@ -1,27 +1,40 @@
-//! Flat album card element for `UniformGrid`.
+//! Direct-painted album grid cards and single-grid pointer dispatcher for
+//! `UniformGrid`.
 //!
-//! Avoids per-card nested Taffy flex/block trees and text-measure callbacks during
-//! fast rail scrubbing: only the cover image (when drawn) and optional status
-//! badge are laid out as child elements, while the title, artist, and year paint
-//! directly from GPUI's width-independent line cache in one shared layer.
+//! Avoids per-card `Div` wrappers, nested Taffy trees, child image and icon
+//! elements, and per-card event closures: all visible cards prepaint and paint
+//! in two shared scene layers. Overscan cards only decode their cover and,
+//! once decoded, upload it to the sprite atlas without drawing it. Shaped text
+//! lines are cached across scroll frames by album, and cover files are
+//! resolved from the album's current artwork every frame.
 
-use std::sync::Arc;
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, Element, FontWeight, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, LineLayout, ObjectFit, Pixels, Style, TextStyle, Window, canvas, div,
-    img, point, px, relative, rems, size,
+    AnyElement, App, Bounds, CursorStyle, DispatchPhase, Entity, EntityId, FontWeight, Hitbox,
+    HitboxBehavior, LineLayout, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, RenderImage, TextStyle, Window, point, px, rems, size,
 };
-use tape_app::{AlbumRowViewModel, Page};
+use smallvec::SmallVec;
+use tape_app::{AlbumRowViewModel, CollectionAvailability, CollectionFiles, ListingWindow, Page};
+use tape_core::AlbumId;
 
 use crate::assets::MONO_FONT_FAMILY;
-use crate::components::downloads::collection_badge;
-use crate::components::drag::{DragPreview, DraggedCollections};
+use crate::components::drag::{CollectionDrag, DragPreview, DraggedCollections};
+use crate::components::progress::half_disc;
 use crate::components::track_row::{
-    paint_line, paint_note, paint_truncated_line, prepaint_at, rounded_fill, shape,
+    color_hash, load_cover_resource, paint_cover_image, paint_line, paint_note_glyph,
+    paint_svg_icon, paint_truncated_line, prepaint_at, rounded_fill, shape,
 };
-use crate::components::ui::{CARD_CAPTION_HEIGHT, artwork_file};
+use crate::components::ui::{CARD_CAPTION_HEIGHT, CoverResourceCache};
+use crate::components::uniform_grid::{DirectGridItems, DirectGridLayout, UniformGrid};
+use crate::icons::Icon;
 use crate::root::{Selection, TapeRoot};
 use crate::theme::theme;
 
@@ -33,8 +46,7 @@ const BADGE_GAP: f32 = 4.;
 const YEAR_GAP: f32 = 8.;
 const SELECTED_DILATE: f32 = 4.;
 
-/// Shared shaped-style constants computed once per album grid frame.
-pub(crate) struct AlbumCardStyles {
+struct CardStyles {
     title: TextStyle,
     subtitle: TextStyle,
     year: TextStyle,
@@ -43,8 +55,8 @@ pub(crate) struct AlbumCardStyles {
     note: Arc<LineLayout>,
 }
 
-impl AlbumCardStyles {
-    pub(crate) fn new(window: &Window) -> Self {
+impl CardStyles {
+    fn new(window: &Window) -> Self {
         let base = window.text_style();
         let mut title = base.clone();
         title.font_size = rems(13. / 16.).into();
@@ -70,80 +82,274 @@ impl AlbumCardStyles {
     }
 }
 
-/// Display-only album card while scrubbing the rail: keeps the cover artwork
-/// and download badge, skipping interactive wrappers and drag/menu closures.
-pub(crate) fn scrub_album_card(
-    album: &AlbumRowViewModel,
-    styles: Arc<AlbumCardStyles>,
-) -> AnyElement {
-    GridAlbumCardContent {
-        album: album.clone(),
-        selected: false,
-        styles,
-    }
-    .into_any_element()
+struct CachedCard {
+    title: String,
+    artist: String,
+    year: Option<u32>,
+    title_line: Arc<LineLayout>,
+    artist_line: Arc<LineLayout>,
+    year_line: Option<Arc<LineLayout>>,
+    last_used: u64,
 }
 
-pub(crate) fn grid_album_card(
+impl CachedCard {
+    fn matches(&self, album: &AlbumRowViewModel) -> bool {
+        self.year == album.year && self.title == album.title && self.artist == album.artist
+    }
+}
+
+#[derive(Default)]
+struct CardCache {
+    style_key: (u32, u32, u32),
+    frame: u64,
+    cards: HashMap<AlbumId, CachedCard>,
+    covers: CoverResourceCache,
+    artist_text: HashMap<String, Arc<LineLayout>>,
+    year_text: HashMap<u32, Arc<LineLayout>>,
+}
+
+impl CardCache {
+    const MAX_CACHED_CARDS: usize = 1024;
+
+    fn prepare(&mut self, style_key: (u32, u32, u32)) {
+        self.frame = self.frame.wrapping_add(1);
+        if self.style_key != style_key {
+            self.style_key = style_key;
+            self.cards.clear();
+            self.artist_text.clear();
+            self.year_text.clear();
+            return;
+        }
+        if self.cards.len() > Self::MAX_CACHED_CARDS {
+            let cutoff = self.frame.saturating_sub(64);
+            self.cards.retain(|_, card| card.last_used >= cutoff);
+            if self.cards.len() > Self::MAX_CACHED_CARDS {
+                let tight = self.frame.saturating_sub(2);
+                self.cards.retain(|_, card| card.last_used >= tight);
+            }
+        }
+        if self.artist_text.len() > 2048 {
+            self.artist_text.clear();
+        }
+        if self.year_text.len() > 512 {
+            self.year_text.clear();
+        }
+    }
+
+    fn shape_artist(&mut self, text: &str, style: &TextStyle, window: &Window) -> Arc<LineLayout> {
+        if let Some(line) = self.artist_text.get(text) {
+            return line.clone();
+        }
+        let line = shape(text, style, window);
+        self.artist_text.insert(text.to_owned(), line.clone());
+        line
+    }
+
+    fn shape_year(&mut self, year: u32, style: &TextStyle, window: &Window) -> Arc<LineLayout> {
+        if let Some(line) = self.year_text.get(&year) {
+            return line.clone();
+        }
+        let line = shape(&year.to_string(), style, window);
+        self.year_text.insert(year, line.clone());
+        line
+    }
+}
+
+struct CardPress {
     index: usize,
-    album: &AlbumRowViewModel,
-    selected: bool,
-    selection: &Selection,
-    styles: Arc<AlbumCardStyles>,
-    root: &gpui::Entity<TapeRoot>,
-) -> AnyElement {
-    let page = Page::Album(album.id.clone());
-    let dragged = DraggedCollections::of(selection, &page, &album.title);
-    let open_menu = TapeRoot::collection_context_menu_opener(
-        page.clone(),
-        &album.title,
-        album.files,
-        false,
-        root.clone(),
-    );
-    let external_root = root.clone();
-    let root = root.clone();
-    let title = album.title.clone();
-    div()
-        .id(("album-card", index))
-        .size_full()
-        .rounded_sm()
-        .cursor_pointer()
-        .hover(|style| style.bg(theme().ghost_hover))
-        .on_mouse_down(gpui::MouseButton::Right, open_menu)
-        .on_drag(dragged, |dragged, _, _, cx| {
-            DragPreview::new(&dragged.label, cx)
+    page: Page,
+    title: String,
+    offset: Point<Pixels>,
+}
+
+/// Persistent pointer state and cross-frame shaped card cache for `Albums`.
+#[derive(Default)]
+pub(crate) struct AlbumGridInput {
+    press: RefCell<Option<CardPress>>,
+    cache: RefCell<CardCache>,
+}
+
+impl AlbumGridInput {
+    pub(crate) fn clear(&self) {
+        self.press.take();
+    }
+}
+
+struct CardHit {
+    index: usize,
+    hitbox: Hitbox,
+}
+
+pub(crate) struct AlbumGridFrame {
+    window: ListingWindow<AlbumRowViewModel>,
+    input: Rc<AlbumGridInput>,
+    notify: EntityId,
+    hits: RefCell<SmallVec<[CardHit; 48]>>,
+    styles: OnceCell<CardStyles>,
+}
+
+impl AlbumGridFrame {
+    pub(crate) fn new(
+        window: ListingWindow<AlbumRowViewModel>,
+        input: Rc<AlbumGridInput>,
+        notify: EntityId,
+    ) -> Self {
+        Self {
+            window,
+            input,
+            notify,
+            hits: RefCell::default(),
+            styles: OnceCell::new(),
+        }
+    }
+
+    fn album(&self, index: usize) -> Option<&AlbumRowViewModel> {
+        self.window.row_at(index)
+    }
+
+    fn hit_index(&self, window: &Window) -> Option<(usize, Point<Pixels>)> {
+        let hits = self.hits.borrow();
+        let position = window.mouse_position();
+        for hit in hits.iter() {
+            if hit.hitbox.bounds.contains(&position) && hit.hitbox.is_hovered(window) {
+                return Some((hit.index, hit.hitbox.origin));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn configure_grid(
+        self: &Rc<Self>,
+        grid: UniformGrid,
+        root: Entity<TapeRoot>,
+    ) -> UniformGrid {
+        let frame = self.clone();
+        let drag_root = root.clone();
+        let external_root = root.clone();
+        let input = self.input.clone();
+        grid.on_drag(DraggedCollections::default(), move |dragged, _, _, cx| {
+            let Some(press) = input.press.borrow_mut().take() else {
+                return DragPreview::new(&"".into(), cx);
+            };
+            let drag = {
+                let root = drag_root.read(cx);
+                CollectionDrag::of(&root.selection, &press.page, &press.title)
+            };
+            dragged.start_at(drag, press.offset, cx)
         })
         .external_drag_payload(move |dragged: &DraggedCollections, _, cx| {
-            let page = dragged.page.clone();
+            let page = dragged.get()?.page.clone();
             external_root.update(cx, |root, cx| {
                 let scope = root.selection.collections_with(&page).export_scope();
                 root.stage_external_drag(scope, cx)
             })
         })
-        .on_click(move |event, _, cx| {
-            root.update(cx, |this, cx| {
-                this.collection_clicked(index, page.clone(), &title, event.modifiers(), cx);
+        .on_frame_paint(move |hitbox, window, cx| {
+            frame.paint_input(hitbox, root, window, cx);
+        })
+    }
+
+    fn paint_input(
+        self: &Rc<Self>,
+        grid_hitbox: &Hitbox,
+        root: Entity<TapeRoot>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mut hovered = (!cx.has_active_drag() && !window.last_input_was_touch())
+            .then(|| self.hit_index(window).map(|(idx, _)| idx))
+            .flatten();
+
+        let frame = self.clone();
+        window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture || cx.has_active_drag() {
+                return;
+            }
+            let next = frame.hit_index(window).map(|(idx, _)| idx);
+            if next != hovered {
+                hovered = next;
+                cx.notify(frame.notify);
+            }
+        });
+
+        let grid = grid_hitbox.clone();
+        let frame = self.clone();
+        let down_root = root.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture {
+                return;
+            }
+            if event.button == MouseButton::Left {
+                frame.input.press.take();
+            }
+            let Some((index, origin)) = frame.hit_index(window) else {
+                if event.button == MouseButton::Left && grid.is_hovered(window) {
+                    cx.stop_propagation();
+                }
+                return;
+            };
+            let Some(album) = frame.album(index) else {
+                return;
+            };
+            let page = Page::Album(album.id.clone());
+            match event.button {
+                MouseButton::Left => {
+                    frame.input.press.replace(Some(CardPress {
+                        index,
+                        page,
+                        title: album.title.clone(),
+                        offset: origin - grid.origin,
+                    }));
+                }
+                MouseButton::Right => {
+                    let title = album.title.clone();
+                    let files: CollectionFiles = album.files;
+                    down_root.update(cx, |root, cx| {
+                        root.open_collection_menu(&page, &title, files, event.position, window, cx);
+                    });
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+        });
+
+        let frame = self.clone();
+        let mut press = None;
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if event.button != MouseButton::Left {
+                return;
+            }
+            if phase == DispatchPhase::Capture {
+                press = frame.input.press.take();
+                return;
+            }
+            let Some(press) = press.take().filter(|_| !cx.has_active_drag()) else {
+                return;
+            };
+            let target = frame.hit_index(window).map(|(idx, _)| idx);
+            if target != Some(press.index) {
+                cx.notify(frame.notify);
+                return;
+            }
+            root.update(cx, |root, cx| {
+                root.collection_clicked(press.index, press.page, &press.title, event.modifiers, cx);
             });
-        })
-        .child(GridAlbumCardContent {
-            album: album.clone(),
-            selected,
-            styles,
-        })
-        .into_any_element()
+        });
+    }
 }
 
-struct GridAlbumCardContent {
-    album: AlbumRowViewModel,
+enum BadgeGraphic {
+    Check(Bounds<Pixels>),
+    HalfDisc(AnyElement),
+}
+
+struct PreparedCard {
+    bounds: Bounds<Pixels>,
+    hitbox: Option<Hitbox>,
     selected: bool,
-    styles: Arc<AlbumCardStyles>,
-}
-
-struct CardPaint {
     cover_bounds: Bounds<Pixels>,
-    cover_img: Option<AnyElement>,
-    badge: Option<AnyElement>,
+    cover: Option<Arc<RenderImage>>,
+    badge: Option<BadgeGraphic>,
     title_line: Arc<LineLayout>,
     title_bounds: Bounds<Pixels>,
     artist_line: Arc<LineLayout>,
@@ -151,208 +357,343 @@ struct CardPaint {
     year_line: Option<(Arc<LineLayout>, Bounds<Pixels>)>,
 }
 
-impl IntoElement for GridAlbumCardContent {
-    type Element = Self;
+enum PreparedGridCard {
+    Placeholder(Bounds<Pixels>),
+    Card(Box<PreparedCard>),
+    /// A decoded cover of an overscan card, painted outside the grid's
+    /// content mask: the scene culls it, but GPUI uploads it to the sprite
+    /// atlas now, as its decode completes, instead of in the frame that
+    /// scrolls the whole row into view.
+    Offscreen(Bounds<Pixels>, Arc<RenderImage>),
+}
 
-    fn into_element(self) -> Self::Element {
-        self
+/// Direct-painted virtual grid cards for the catalog Albums listing.
+pub(crate) struct DirectAlbumGrid {
+    frame: Rc<AlbumGridFrame>,
+    panel_page: Option<Page>,
+    selection: Selection,
+    scrubbing: bool,
+    prepared: SmallVec<[PreparedGridCard; 48]>,
+}
+
+impl DirectAlbumGrid {
+    pub(crate) fn new(
+        frame: Rc<AlbumGridFrame>,
+        panel_page: Option<Page>,
+        selection: Selection,
+        scrubbing: bool,
+    ) -> Self {
+        Self {
+            frame,
+            panel_page,
+            selection,
+            scrubbing,
+            prepared: SmallVec::new(),
+        }
     }
 }
 
-impl Element for GridAlbumCardContent {
-    type RequestLayoutState = ();
-    type PrepaintState = CardPaint;
+impl DirectGridItems for DirectAlbumGrid {
+    fn prepaint_grid(&mut self, layout: DirectGridLayout, window: &mut Window, cx: &mut App) {
+        self.prepared.clear();
+        self.frame.hits.borrow_mut().clear();
 
-    fn id(&self) -> Option<gpui::ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        style.size.height = relative(1.).into();
-        (window.request_layout(style, [], cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) -> CardPaint {
-        let cover_side = (bounds.size.height - px(CARD_CAPTION_HEIGHT))
-            .min(bounds.size.width)
+        let styles = self.frame.styles.get_or_init(|| CardStyles::new(window));
+        let cover_side = (layout.item_height - px(CARD_CAPTION_HEIGHT))
+            .min(layout.item_width)
             .max(px(0.));
-        let cover_bounds = Bounds::new(bounds.origin, size(cover_side, cover_side));
-        let path = artwork_file(self.album.artwork.as_ref(), cover_side.as_f32(), window);
-        let mut cover_img = path.map(|path| {
-            let note = self.styles.note.clone();
-            img(path)
-                .size(cover_side)
-                .aspect_square()
-                .rounded_sm()
-                .object_fit(ObjectFit::Cover)
-                .with_fallback(move || {
-                    let note = note.clone();
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, (), window, _| {
-                            paint_note(bounds, &note, window);
-                        },
+        let t = theme();
+        let style_key = (
+            window.rem_size().as_f32().to_bits(),
+            window.scale_factor().to_bits(),
+            color_hash(t.text_primary),
+        );
+        self.frame.input.cache.borrow_mut().prepare(style_key);
+
+        for row in layout.start_row..layout.end_row {
+            let row_y = layout.bounds.origin.y
+                + layout.top_padding
+                + layout.row_stride * row
+                + layout.scroll_offset.y;
+
+            for col in 0..layout.columns {
+                let index = row * layout.columns + col;
+                if index >= layout.item_count {
+                    break;
+                }
+
+                let card_bounds = Bounds::new(
+                    point(
+                        layout.bounds.origin.x
+                            + layout.offset_x
+                            + (layout.item_width + layout.gap) * col
+                            + layout.scroll_offset.x,
+                        row_y,
+                    ),
+                    size(layout.item_width, layout.item_height),
+                );
+                let visible = layout.bounds.intersect(&card_bounds);
+                let Some(album) = self.frame.album(index) else {
+                    if !visible.is_empty() {
+                        self.prepared
+                            .push(PreparedGridCard::Placeholder(card_bounds));
+                    }
+                    continue;
+                };
+
+                // Overscan cards: only pre-warm their cover image asset; skip
+                // text shaping, hitboxes, and painting while offscreen.
+                if visible.is_empty() {
+                    let cover = self
+                        .frame
+                        .input
+                        .cache
+                        .borrow_mut()
+                        .covers
+                        .resolve_for_window(album.artwork.as_ref(), cover_side.as_f32(), window);
+                    if let Some(image) = load_cover_resource(cover.as_ref(), window, cx) {
+                        let cover_bounds =
+                            Bounds::new(card_bounds.origin, size(cover_side, cover_side));
+                        self.prepared
+                            .push(PreparedGridCard::Offscreen(cover_bounds, image));
+                    }
+                    continue;
+                }
+
+                let (title_line, artist_line, year_line_layout, cover_res) = {
+                    let mut cache = self.frame.input.cache.borrow_mut();
+                    let cover = cache.covers.resolve_for_window(
+                        album.artwork.as_ref(),
+                        cover_side.as_f32(),
+                        window,
+                    );
+                    let frame = cache.frame;
+                    if let Some(cached) =
+                        cache.cards.get_mut(&album.id).filter(|c| c.matches(album))
+                    {
+                        cached.last_used = frame;
+                        (
+                            cached.title_line.clone(),
+                            cached.artist_line.clone(),
+                            cached.year_line.clone(),
+                            cover,
+                        )
+                    } else {
+                        let title_line = shape(&album.title, &styles.title, window);
+                        let artist_line =
+                            cache.shape_artist(&album.artist, &styles.subtitle, window);
+                        let year_line = album
+                            .year
+                            .map(|year| cache.shape_year(year, &styles.year, window));
+                        cache.cards.insert(
+                            album.id.clone(),
+                            CachedCard {
+                                title: album.title.clone(),
+                                artist: album.artist.clone(),
+                                year: album.year,
+                                title_line: title_line.clone(),
+                                artist_line: artist_line.clone(),
+                                year_line: year_line.clone(),
+                                last_used: frame,
+                            },
+                        );
+                        (title_line, artist_line, year_line, cover)
+                    }
+                };
+
+                let cover_bounds = Bounds::new(card_bounds.origin, size(cover_side, cover_side));
+                let cover = load_cover_resource(cover_res.as_ref(), window, cx);
+
+                let caption_top = card_bounds.top() + cover_side + px(CAPTION_TOP_PAD);
+                let (badge, badge_reserved) = if album.files.all_here() {
+                    let badge_bounds = Bounds::new(
+                        point(
+                            card_bounds.right() - px(BADGE_SIZE),
+                            caption_top + (px(TITLE_HEIGHT) - px(BADGE_SIZE)) / 2.,
+                        ),
+                        size(px(BADGE_SIZE), px(BADGE_SIZE)),
+                    );
+                    (
+                        Some(BadgeGraphic::Check(badge_bounds)),
+                        px(BADGE_SIZE + BADGE_GAP),
                     )
-                    .size(cover_side)
-                    .into_any_element()
-                })
-                .into_any_element()
-        });
-        if let Some(cover) = &mut cover_img {
-            prepaint_at(cover, cover_bounds, window, cx);
-        }
+                } else if album.files.local > 0 {
+                    let badge_bounds = Bounds::new(
+                        point(
+                            card_bounds.right() - px(BADGE_SIZE),
+                            caption_top + (px(TITLE_HEIGHT) - px(BADGE_SIZE)) / 2.,
+                        ),
+                        size(px(BADGE_SIZE), px(BADGE_SIZE)),
+                    );
+                    let mut el = half_disc(11., t.icon_muted).into_any_element();
+                    prepaint_at(&mut el, badge_bounds, window, cx);
+                    (Some(BadgeGraphic::HalfDisc(el)), px(BADGE_SIZE + BADGE_GAP))
+                } else {
+                    (None, px(0.))
+                };
 
-        let caption_top = bounds.top() + cover_side + px(CAPTION_TOP_PAD);
-        let mut badge = collection_badge(&self.album.files);
-        let badge_reserved = if let Some(badge_el) = &mut badge {
-            let badge_bounds = Bounds::new(
-                point(
-                    bounds.right() - px(BADGE_SIZE),
-                    caption_top + (px(TITLE_HEIGHT) - px(BADGE_SIZE)) / 2.,
-                ),
-                size(px(BADGE_SIZE), px(BADGE_SIZE)),
-            );
-            prepaint_at(badge_el, badge_bounds, window, cx);
-            px(BADGE_SIZE + BADGE_GAP)
-        } else {
-            px(0.)
-        };
+                let title_bounds = Bounds::new(
+                    point(card_bounds.left(), caption_top),
+                    size(
+                        (card_bounds.size.width - badge_reserved).max(px(0.)),
+                        px(TITLE_HEIGHT),
+                    ),
+                );
+                let subtitle_top = caption_top + px(TITLE_HEIGHT);
+                let year_line = year_line_layout.map(|line| {
+                    let y_bounds = Bounds::new(
+                        point(card_bounds.right() - line.width, subtitle_top),
+                        size(line.width, px(SUBTITLE_HEIGHT)),
+                    );
+                    (line, y_bounds)
+                });
+                let year_reserved = year_line
+                    .as_ref()
+                    .map_or(px(0.), |(line, _)| line.width + px(YEAR_GAP));
+                let artist_bounds = Bounds::new(
+                    point(card_bounds.left(), subtitle_top),
+                    size(
+                        (card_bounds.size.width - year_reserved).max(px(0.)),
+                        px(SUBTITLE_HEIGHT),
+                    ),
+                );
 
-        let title_bounds = Bounds::new(
-            point(bounds.left(), caption_top),
-            size(
-                (bounds.size.width - badge_reserved).max(px(0.)),
-                px(TITLE_HEIGHT),
-            ),
-        );
-        let title_line = shape(&self.album.title, &self.styles.title, window);
+                let (hitbox, selected) = if self.scrubbing {
+                    (None, false)
+                } else {
+                    let hb = window.insert_hitbox(card_bounds, HitboxBehavior::Normal);
+                    self.frame.hits.borrow_mut().push(CardHit {
+                        index,
+                        hitbox: hb.clone(),
+                    });
+                    let page = Page::Album(album.id.clone());
+                    let sel =
+                        self.panel_page.as_ref() == Some(&page) || self.selection.contains(&page);
+                    (Some(hb), sel)
+                };
 
-        let subtitle_top = caption_top + px(TITLE_HEIGHT);
-        let year_line = self.album.year.map(|year| {
-            let text = year.to_string();
-            let line = shape(&text, &self.styles.year, window);
-            let y_bounds = Bounds::new(
-                point(bounds.right() - line.width, subtitle_top),
-                size(line.width, px(SUBTITLE_HEIGHT)),
-            );
-            (line, y_bounds)
-        });
-        let year_reserved = year_line
-            .as_ref()
-            .map_or(px(0.), |(line, _)| line.width + px(YEAR_GAP));
-        let artist_bounds = Bounds::new(
-            point(bounds.left(), subtitle_top),
-            size(
-                (bounds.size.width - year_reserved).max(px(0.)),
-                px(SUBTITLE_HEIGHT),
-            ),
-        );
-        let artist_line = shape(&self.album.artist, &self.styles.subtitle, window);
-
-        CardPaint {
-            cover_bounds,
-            cover_img,
-            badge,
-            title_line,
-            title_bounds,
-            artist_line,
-            artist_bounds,
-            year_line,
+                self.prepared
+                    .push(PreparedGridCard::Card(Box::new(PreparedCard {
+                        bounds: card_bounds,
+                        hitbox,
+                        selected,
+                        cover_bounds,
+                        cover,
+                        badge,
+                        title_line,
+                        title_bounds,
+                        artist_line,
+                        artist_bounds,
+                        year_line,
+                    })));
+            }
         }
     }
 
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        state: &mut CardPaint,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        if self.prepared.is_empty() {
+            return;
+        }
         let t = theme();
+        let has_drag = cx.has_active_drag();
+        let allow_hover = !has_drag && !window.last_input_was_touch();
         let radius = rems(0.25).to_pixels(window.rem_size());
-        if self.selected {
-            rounded_fill(
-                bounds.dilate(px(SELECTED_DILATE)),
-                radius,
-                t.ghost_selected,
-                window,
-            );
+
+        if !has_drag {
+            for item in &self.prepared {
+                if let PreparedGridCard::Card(card) = item
+                    && let Some(hb) = &card.hitbox
+                {
+                    window.set_cursor_style(CursorStyle::PointingHand, hb);
+                }
+            }
         }
 
-        if let Some(cover) = &mut state.cover_img {
-            window.with_content_mask(
-                Some(ContentMask {
-                    bounds: state.cover_bounds,
-                }),
-                |window| cover.paint(window, cx),
-            );
-        } else {
-            paint_note(state.cover_bounds, &self.styles.note, window);
-        }
-
-        if let Some(badge) = &mut state.badge {
-            badge.paint(window, cx);
-        }
-
-        let caption_bounds = Bounds::new(
-            point(bounds.left(), state.title_bounds.top()),
-            size(bounds.size.width, px(TITLE_HEIGHT + SUBTITLE_HEIGHT)),
-        );
-        window.with_content_mask(
-            Some(ContentMask {
-                bounds: caption_bounds,
-            }),
-            |window| {
-                window.paint_layer(caption_bounds, |window| {
-                    paint_truncated_line(
-                        &state.title_line,
-                        state.title_bounds,
-                        t.text_primary.into(),
-                        &self.styles.title_ellipsis,
-                        window,
-                    );
-                    paint_truncated_line(
-                        &state.artist_line,
-                        state.artist_bounds,
-                        t.text_muted.into(),
-                        &self.styles.subtitle_ellipsis,
-                        window,
-                    );
-                    if let Some((line, y_bounds)) = &state.year_line {
-                        paint_line(
-                            line,
-                            y_bounds.origin,
-                            y_bounds.size.height,
-                            t.text_faint.into(),
-                            None,
-                            window,
-                        );
+        // Layer 1: selected/hover backgrounds, placeholders, and fallback cover fills.
+        window.paint_layer(bounds, |window| {
+            for item in &self.prepared {
+                match item {
+                    PreparedGridCard::Placeholder(card_bounds) => {
+                        rounded_fill(*card_bounds, radius, t.bg_surface, window);
                     }
-                });
-            },
-        );
+                    PreparedGridCard::Card(card) => {
+                        let hovered = allow_hover
+                            && card.hitbox.as_ref().is_some_and(|hb| hb.is_hovered(window));
+                        if hovered {
+                            rounded_fill(card.bounds, radius, t.ghost_hover, window);
+                        }
+                        if card.selected {
+                            rounded_fill(
+                                card.bounds.dilate(px(SELECTED_DILATE)),
+                                radius,
+                                t.ghost_selected,
+                                window,
+                            );
+                        }
+                        if card.cover.is_none() {
+                            rounded_fill(card.cover_bounds, radius, t.artwork_fallback_bg, window);
+                        }
+                    }
+                    PreparedGridCard::Offscreen(..) => {}
+                }
+            }
+        });
+
+        // Layer 2: cover images, fallback notes, badges, and all caption text.
+        let styles = self.frame.styles.get().expect("prepaint set card styles");
+        let title_color = t.text_primary.into();
+        let artist_color = t.text_muted.into();
+        let year_color = t.text_faint.into();
+        window.paint_layer(bounds, |window| {
+            for item in &mut self.prepared {
+                let card = match item {
+                    PreparedGridCard::Card(card) => card,
+                    // Outside the grid's content mask, which `UniformGrid`
+                    // sets around this paint: uploaded, never drawn.
+                    PreparedGridCard::Offscreen(cover_bounds, image) => {
+                        paint_cover_image(*cover_bounds, radius, image.clone(), window);
+                        continue;
+                    }
+                    PreparedGridCard::Placeholder(_) => continue,
+                };
+                if let Some(image) = card.cover.as_ref() {
+                    paint_cover_image(card.cover_bounds, radius, image.clone(), window);
+                } else {
+                    paint_note_glyph(card.cover_bounds, &styles.note, window);
+                }
+                if let Some(badge) = &mut card.badge {
+                    match badge {
+                        BadgeGraphic::Check(badge_bounds) => {
+                            paint_svg_icon(*badge_bounds, Icon::Check, t.icon_muted, window, cx);
+                        }
+                        BadgeGraphic::HalfDisc(el) => el.paint(window, cx),
+                    }
+                }
+                paint_truncated_line(
+                    &card.title_line,
+                    card.title_bounds,
+                    title_color,
+                    &styles.title_ellipsis,
+                    window,
+                );
+                paint_truncated_line(
+                    &card.artist_line,
+                    card.artist_bounds,
+                    artist_color,
+                    &styles.subtitle_ellipsis,
+                    window,
+                );
+                if let Some((line, y_bounds)) = &card.year_line {
+                    paint_line(
+                        line,
+                        y_bounds.origin,
+                        y_bounds.size.height,
+                        year_color,
+                        None,
+                        window,
+                    );
+                }
+            }
+        });
     }
 }

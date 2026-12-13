@@ -158,6 +158,9 @@ pub(crate) struct TapeRoot {
     pub(crate) sidebar_width: Option<Pixels>,
     /// While its edge is dragged: the pointer's x and the width at the press.
     pub(crate) sidebar_resize: Option<(Pixels, Pixels)>,
+    /// Sidebar navigation target pressed on mouse-down, matched on mouse-up
+    /// without GPUI's `.on_click` `window.refresh()` cache invalidation.
+    pub(crate) pressed_sidebar_request: Option<RequestType>,
     /// A command that could not be sent; the toast shows it until closed.
     pub(crate) local_error: Option<String>,
     /// The latest error or warning shown in the corner.
@@ -357,6 +360,7 @@ impl TapeRoot {
             progress_hovered: false,
             sidebar_width: None,
             sidebar_resize: None,
+            pressed_sidebar_request: None,
             local_error: None,
             toast: None,
             toasts_shown: 0,

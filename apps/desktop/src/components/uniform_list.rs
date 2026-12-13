@@ -15,6 +15,30 @@ type VisibleRangeCallback = dyn Fn(std::ops::Range<usize>, &mut Window, &mut App
 type FramePaintCallback = dyn FnOnce(&Hitbox, &mut Window, &mut App);
 type RenderItem = dyn Fn(usize, Pixels, &mut Window, &mut App) -> AnyElement;
 
+/// Direct-painted virtual rows for [`UniformList`]: prepaints and paints a
+/// visible range at known bounds without boxing child elements or running a
+/// per-row Taffy layout pass.
+pub(crate) trait DirectListRows {
+    #[allow(clippy::too_many_arguments)]
+    fn prepaint_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        bounds: Bounds<Pixels>,
+        inset: Pixels,
+        item_height: Pixels,
+        scroll_offset_y: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    );
+
+    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App);
+}
+
+enum ListItems {
+    Elements(Rc<RenderItem>),
+    Direct(Box<dyn DirectListRows>),
+}
+
 #[derive(Clone)]
 pub(crate) enum ListScrollHandle {
     Uniform(UniformListScrollHandle),
@@ -41,7 +65,7 @@ pub(crate) struct UniformList {
     on_visible_range: Option<Rc<VisibleRangeCallback>>,
     on_frame_paint: Option<Box<FramePaintCallback>>,
     interactivity: Interactivity,
-    render_item: Rc<RenderItem>,
+    items: ListItems,
 }
 
 pub(crate) struct UniformListFrameState {
@@ -55,6 +79,38 @@ impl UniformList {
         item_height: Pixels,
         scroll_handle: ListScrollHandle,
         render_item: impl Fn(usize, Pixels, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        Self::with_items(
+            id,
+            item_count,
+            item_height,
+            scroll_handle,
+            ListItems::Elements(Rc::new(render_item)),
+        )
+    }
+
+    pub(crate) fn direct(
+        id: impl Into<ElementId>,
+        item_count: usize,
+        item_height: Pixels,
+        scroll_handle: impl Into<ListScrollHandle>,
+        rows: impl DirectListRows + 'static,
+    ) -> Self {
+        Self::with_items(
+            id,
+            item_count,
+            item_height,
+            scroll_handle.into(),
+            ListItems::Direct(Box::new(rows)),
+        )
+    }
+
+    fn with_items(
+        id: impl Into<ElementId>,
+        item_count: usize,
+        item_height: Pixels,
+        scroll_handle: ListScrollHandle,
+        items: ListItems,
     ) -> Self {
         let mut interactivity = Interactivity::new();
         interactivity.element_id = Some(id.into());
@@ -72,7 +128,7 @@ impl UniformList {
             on_visible_range: None,
             on_frame_paint: None,
             interactivity,
-            render_item: Rc::new(render_item),
+            items,
         };
 
         this.track_scroll(&base_handle)
@@ -179,7 +235,6 @@ impl Element for UniformList {
         let item_count = self.item_count;
         let item_height = self.item_height;
         let inset = self.inset;
-        let render_item = self.render_item.clone();
         let on_visible_range = self.on_visible_range.clone();
         let content_height = self.content_height();
         let content_size = size(bounds.size.width, content_height);
@@ -188,6 +243,7 @@ impl Element for UniformList {
             ListScrollHandle::Anchored(handle) => handle.base_offset_y(),
             ListScrollHandle::Uniform(_) => px(0.),
         };
+        let items = &mut self.items;
 
         self.interactivity.prepaint(
             id,
@@ -251,23 +307,36 @@ impl Element for UniformList {
                     callback(start..end, window, cx);
                 }
 
-                let row_width = (bounds.size.width - inset * 2.).max(px(0.));
-                let available_space = size(
-                    AvailableSpace::Definite(row_width),
-                    AvailableSpace::Definite(item_height),
-                );
                 let content_mask = ContentMask { bounds };
-                window.with_content_mask(Some(content_mask), |window| {
-                    for idx in start..end {
-                        let origin = point(
-                            bounds.origin.x + inset,
-                            bounds.origin.y + item_height * idx as f32 + scroll_offset.y,
+                window.with_content_mask(Some(content_mask), |window| match items {
+                    ListItems::Elements(render_item) => {
+                        let row_width = (bounds.size.width - inset * 2.).max(px(0.));
+                        let available_space = size(
+                            AvailableSpace::Definite(row_width),
+                            AvailableSpace::Definite(item_height),
                         );
+                        for idx in start..end {
+                            let origin = point(
+                                bounds.origin.x + inset,
+                                bounds.origin.y + item_height * idx as f32 + scroll_offset.y,
+                            );
 
-                        let mut item = (render_item)(idx, row_width, window, cx);
-                        item.layout_as_root(available_space, window, cx);
-                        item.prepaint_at(origin, window, cx);
-                        frame_state.items.push(item);
+                            let mut item = (render_item)(idx, row_width, window, cx);
+                            item.layout_as_root(available_space, window, cx);
+                            item.prepaint_at(origin, window, cx);
+                            frame_state.items.push(item);
+                        }
+                    }
+                    ListItems::Direct(rows) => {
+                        rows.prepaint_range(
+                            start..end,
+                            bounds,
+                            inset,
+                            item_height,
+                            scroll_offset.y,
+                            window,
+                            cx,
+                        );
                     }
                 });
 
@@ -286,6 +355,7 @@ impl Element for UniformList {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let items = &mut self.items;
         self.interactivity.paint(
             id,
             inspector_id,
@@ -293,9 +363,16 @@ impl Element for UniformList {
             hitbox.as_ref(),
             window,
             cx,
-            |_, window, cx| {
-                for item in &mut frame_state.items {
-                    item.paint(window, cx);
+            |_, window, cx| match items {
+                ListItems::Elements(_) => {
+                    for item in &mut frame_state.items {
+                        item.paint(window, cx);
+                    }
+                }
+                ListItems::Direct(rows) => {
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        rows.paint(bounds, window, cx);
+                    });
                 }
             },
         );

@@ -1,9 +1,8 @@
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
-    Hitbox, InspectorElementId, InteractiveElement, Interactivity, IntoElement, LayoutId, Overflow,
-    Pixels, StatefulInteractiveElement, Window, point, px, relative, size,
+    App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hitbox, InspectorElementId,
+    InteractiveElement, Interactivity, IntoElement, LayoutId, Overflow, Pixels,
+    StatefulInteractiveElement, Window, px, relative, size,
 };
-use smallvec::SmallVec;
 use std::{cmp, rc::Rc};
 
 use crate::root::scroll::{AnchoredScrollHandle, ScrollGeometry};
@@ -12,8 +11,32 @@ const DEFAULT_MIN_ITEM_WIDTH: f32 = 192.0;
 const DEFAULT_ITEM_EXTRA_HEIGHT: f32 = 50.0;
 const DEFAULT_OVERSCAN_ROWS: usize = 1;
 
-type RenderItemCallback = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
 type VisibleRangeCallback = dyn Fn(std::ops::Range<usize>, &mut Window, &mut App);
+type FramePaintCallback = dyn FnOnce(&Hitbox, &mut Window, &mut App);
+
+/// Grid layout metrics passed to [`DirectGridItems`].
+#[derive(Clone, Copy)]
+pub(crate) struct DirectGridLayout {
+    pub(crate) start_row: usize,
+    pub(crate) end_row: usize,
+    pub(crate) columns: usize,
+    pub(crate) item_count: usize,
+    pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) offset_x: Pixels,
+    pub(crate) top_padding: Pixels,
+    pub(crate) item_width: Pixels,
+    pub(crate) item_height: Pixels,
+    pub(crate) gap: Pixels,
+    pub(crate) row_stride: Pixels,
+    pub(crate) scroll_offset: gpui::Point<Pixels>,
+}
+
+/// Direct-painted virtual grid items for [`UniformGrid`]: avoids per-card
+/// `Div` wrappers, `AnyElement` boxing, and per-card Taffy layout passes.
+pub(crate) trait DirectGridItems {
+    fn prepaint_grid(&mut self, layout: DirectGridLayout, window: &mut Window, cx: &mut App);
+    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App);
+}
 
 pub(crate) struct UniformGrid {
     item_count: usize,
@@ -27,12 +50,9 @@ pub(crate) struct UniformGrid {
     item_extra_height: Pixels,
     overscan_rows: usize,
     on_visible_range: Option<Rc<VisibleRangeCallback>>,
+    on_frame_paint: Option<Box<FramePaintCallback>>,
     interactivity: Interactivity,
-    render_item: RenderItemCallback,
-}
-
-pub(crate) struct UniformGridFrameState {
-    items: SmallVec<[AnyElement; 64]>,
+    items: Box<dyn DirectGridItems>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,11 +117,11 @@ impl GridSizing {
 }
 
 impl UniformGrid {
-    pub(crate) fn new(
+    pub(crate) fn direct(
         id: impl Into<ElementId>,
         item_count: usize,
         scroll_handle: AnchoredScrollHandle,
-        render_item: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+        items: impl DirectGridItems + 'static,
     ) -> Self {
         let mut interactivity = Interactivity::new();
         interactivity.element_id = Some(id.into());
@@ -120,11 +140,21 @@ impl UniformGrid {
             item_extra_height: px(DEFAULT_ITEM_EXTRA_HEIGHT),
             overscan_rows: DEFAULT_OVERSCAN_ROWS,
             on_visible_range: None,
+            on_frame_paint: None,
             interactivity,
-            render_item: Rc::new(render_item),
+            items: Box::new(items),
         };
 
         this.track_scroll(&base_handle)
+    }
+
+    /// Install frame-local input handlers after painting the visible items.
+    pub(crate) fn on_frame_paint(
+        mut self,
+        callback: impl FnOnce(&Hitbox, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_frame_paint = Some(Box::new(callback));
+        self
     }
 
     pub fn min_item_width(mut self, width: Pixels) -> Self {
@@ -212,7 +242,7 @@ impl InteractiveElement for UniformGrid {
 impl gpui::StatefulInteractiveElement for UniformGrid {}
 
 impl Element for UniformGrid {
-    type RequestLayoutState = UniformGridFrameState;
+    type RequestLayoutState = ();
     type PrepaintState = Option<Hitbox>;
 
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -242,12 +272,7 @@ impl Element for UniformGrid {
             },
         );
 
-        (
-            layout_id,
-            UniformGridFrameState {
-                items: SmallVec::new(),
-            },
-        )
+        (layout_id, ())
     }
 
     fn id(&self) -> Option<ElementId> {
@@ -259,22 +284,20 @@ impl Element for UniformGrid {
         id: Option<&GlobalElementId>,
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        frame_state: &mut Self::RequestLayoutState,
+        _: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        frame_state.items.clear();
-
         let item_count = self.item_count;
         let overscan_rows = self.overscan_rows;
         let gap = self.gap.max(px(0.0));
         let top_padding = self.top_padding.max(px(0.0));
-        let render_item = self.render_item.clone();
         let on_visible_range = self.on_visible_range.clone();
         let content_size = self.content_size_for(bounds);
         let scroll_handle = self.scroll_handle.clone();
         let external_offset_y = scroll_handle.base_offset_y();
         let metrics_for_bounds = self.compute_metrics(bounds.size.width);
+        let items = &mut self.items;
 
         self.interactivity.prepaint(
             id,
@@ -320,37 +343,24 @@ impl Element for UniformGrid {
 
                 let content_mask = ContentMask { bounds };
                 window.with_content_mask(Some(content_mask), |window| {
-                    for row in start_row..end_row {
-                        let row_y = bounds.origin.y
-                            + top_padding
-                            + metrics.row_stride * row
-                            + scroll_offset.y;
-
-                        for col in 0..metrics.columns {
-                            let idx = row * metrics.columns + col;
-                            if idx >= item_count {
-                                break;
-                            }
-
-                            let origin = point(
-                                bounds.origin.x
-                                    + metrics.offset_x
-                                    + (metrics.item_width + gap) * col
-                                    + scroll_offset.x,
-                                row_y,
-                            );
-
-                            let mut item = (render_item)(idx, window, cx);
-                            let available_space = size(
-                                AvailableSpace::Definite(metrics.item_width),
-                                AvailableSpace::Definite(metrics.item_height),
-                            );
-
-                            item.layout_as_root(available_space, window, cx);
-                            item.prepaint_at(origin, window, cx);
-                            frame_state.items.push(item);
-                        }
-                    }
+                    items.prepaint_grid(
+                        DirectGridLayout {
+                            start_row,
+                            end_row,
+                            columns: metrics.columns,
+                            item_count,
+                            bounds,
+                            offset_x: metrics.offset_x,
+                            top_padding,
+                            item_width: metrics.item_width,
+                            item_height: metrics.item_height,
+                            gap,
+                            row_stride: metrics.row_stride,
+                            scroll_offset,
+                        },
+                        window,
+                        cx,
+                    );
                 });
 
                 hitbox
@@ -363,11 +373,12 @@ impl Element for UniformGrid {
         id: Option<&GlobalElementId>,
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        frame_state: &mut Self::RequestLayoutState,
+        _: &mut Self::RequestLayoutState,
         hitbox: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
+        let items = &mut self.items;
         self.interactivity.paint(
             id,
             inspector_id,
@@ -376,21 +387,15 @@ impl Element for UniformGrid {
             window,
             cx,
             |_, window, cx| {
-                for item in &mut frame_state.items {
-                    item.paint(window, cx);
-                }
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    items.paint(bounds, window, cx);
+                });
             },
-        )
+        );
+        if let (Some(callback), Some(hitbox)) = (self.on_frame_paint.take(), hitbox) {
+            callback(hitbox, window, cx);
+        }
     }
-}
-
-pub(crate) fn uniform_grid(
-    id: impl Into<ElementId>,
-    item_count: usize,
-    scroll_handle: AnchoredScrollHandle,
-    render_item: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
-) -> UniformGrid {
-    UniformGrid::new(id, item_count, scroll_handle, render_item)
 }
 
 #[cfg(test)]

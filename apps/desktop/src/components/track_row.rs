@@ -1,30 +1,36 @@
-//! Catalog rows share one column layout and route pointer input through the
-//! visible list. Only artwork and icons need child elements.
+//! Direct-painted catalog track rows: share one column layout, route pointer
+//! input through the visible list, paint artwork and static icons directly
+//! without child elements, and batch all visible rows into two scene layers.
 
 use std::{
     borrow::Cow,
     cell::{Cell, OnceCell, RefCell},
     fmt::Arguments,
     io::{Cursor, Write},
+    ops::Range,
     rc::Rc,
     sync::Arc,
+    time::Instant,
 };
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ContentMask, CursorStyle, Element, ElementId,
-    EntityId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
-    LineLayout, ObjectFit, Pixels, Point, Rgba, Style, TextRun, TextStyle, Window, canvas, fill,
-    img, linear_color_stop, linear_gradient, point, px, relative, rems, size,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, CursorStyle, Entity, EntityId, Hitbox,
+    HitboxBehavior, Hsla, LineLayout, ObjectFit, Pixels, Point, RenderImage, Resource, Rgba,
+    SharedString, TextRun, TextStyle, TransformationMatrix, Window, canvas, fill,
+    linear_color_stop, linear_gradient, point, px, rems, size,
 };
 use smallvec::SmallVec;
 use tape_app::{FileStatus as TrackFile, ListingWindow, TrackRowViewModel};
+use tape_core::TrackId;
 
 use super::{
-    file_status::{FileStatus, file_status, scrub_indicator},
+    file_status::{FileStatus, file_status, scrub_static_icon},
     now_playing::NowPlaying,
-    sort_header::{ARTWORK_WIDTH, COLUMN_GAP, STATUS_WIDTH, TrackColumnLayout},
-    ui::{artwork_file, icon},
+    sort_header::{
+        ARTWORK_WIDTH, COLUMN_GAP, STATUS_WIDTH, TrackColumnLayout, TrackColumnsForFrame,
+    },
+    uniform_list::DirectListRows,
 };
 use crate::{
     assets::MONO_FONT_FAMILY, helpers::duration_parts, icons::Icon, root::TapeRoot, theme::theme,
@@ -32,10 +38,11 @@ use crate::{
 
 mod input;
 pub(crate) use input::TrackListInput;
-use input::{Hover, SubZone};
+use input::{CachedTrackRow, Hover, SubZone};
 
 const REVEAL_GAP: Pixels = px(16.);
 const REVEAL_FADE: Pixels = px(32.);
+
 struct RowHit {
     index: usize,
     hitbox: Hitbox,
@@ -105,506 +112,512 @@ impl TrackListFrame {
     }
 }
 
-pub(crate) struct ScrubTrackRowElement {
-    frame: Rc<TrackListFrame>,
-    index: usize,
-    columns: TrackColumnLayout,
-    providing_devices: Rc<[String]>,
-    playing: Option<NowPlaying>,
+enum IndicatorGraphic {
+    Static {
+        icon: Icon,
+        color: Rgba,
+        bounds: Bounds<Pixels>,
+    },
+    Element(AnyElement),
 }
 
-pub(crate) struct ScrubRowPaint {
+struct PreparedRow {
+    index: usize,
+    bounds: Bounds<Pixels>,
+    hitbox: Option<Hitbox>,
+    selected: bool,
+    picker_open: bool,
+    file_acts: bool,
+    is_local: bool,
     cells: [Option<TextCell>; 7],
     artwork_bounds: Bounds<Pixels>,
-    artwork: Option<AnyElement>,
-    indicator: AnyElement,
+    artwork: Option<Arc<RenderImage>>,
+    status_bounds: Bounds<Pixels>,
+    indicator: IndicatorGraphic,
+    cancel: Option<IndicatorGraphic>,
+    tag_bounds: Option<Bounds<Pixels>>,
 }
 
-impl ScrubTrackRowElement {
+enum PreparedTrackRow {
+    Placeholder(Bounds<Pixels>),
+    Row(Box<PreparedRow>),
+}
+
+/// Direct-painted virtual rows for the catalog Tracks and Tag listings.
+pub(crate) struct DirectTrackRows {
+    frame: Rc<TrackListFrame>,
+    columns: Rc<TrackColumnsForFrame>,
+    root: Entity<TapeRoot>,
+    playing: Option<(TrackId, NowPlaying)>,
+    scrubbing: bool,
+    providing_devices: Rc<[String]>,
+    prepared: SmallVec<[PreparedTrackRow; 64]>,
+}
+
+impl DirectTrackRows {
     pub(crate) fn new(
         frame: Rc<TrackListFrame>,
-        index: usize,
-        columns: TrackColumnLayout,
+        columns: Rc<TrackColumnsForFrame>,
+        root: Entity<TapeRoot>,
+        playing: Option<(TrackId, NowPlaying)>,
+        scrubbing: bool,
         providing_devices: Rc<[String]>,
-        playing: Option<NowPlaying>,
     ) -> Self {
         Self {
             frame,
-            index,
             columns,
-            providing_devices,
+            root,
             playing,
+            scrubbing,
+            providing_devices,
+            prepared: SmallVec::new(),
         }
     }
 }
 
-impl IntoElement for ScrubTrackRowElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
-impl Element for ScrubTrackRowElement {
-    type RequestLayoutState = ();
-    type PrepaintState = Option<ScrubRowPaint>;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
+impl DirectListRows for DirectTrackRows {
+    fn prepaint_range(
         &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        style.size.height = self.frame.height.into();
-        (window.request_layout(style, [], cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
+        range: Range<usize>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<ScrubRowPaint> {
-        let visible = window.content_mask().bounds.intersect(&bounds);
-        if visible.is_empty() {
-            return None;
-        }
-        let track = self.frame.track(self.index)?;
-        let text_style = self.frame.text.get_or_init(|| RowTextStyles::new(window));
-        let layout = self.columns;
-        let inner = Bounds::new(
-            bounds.origin,
-            size(bounds.size.width, bounds.size.height - px(1.)),
-        );
-        let status_bounds = centered_square(inner, bounds.left() + layout.leading.x, STATUS_WIDTH);
-        let artwork_size = ARTWORK_WIDTH.min((bounds.size.height - px(8.)).max(px(0.)));
-        let artwork_bounds = centered_square(
-            inner,
-            status_bounds.right() + COLUMN_GAP + (ARTWORK_WIDTH - artwork_size) / 2.,
-            artwork_size,
-        );
-        let mut artwork = track_artwork_element(
-            artwork_file(track.artwork.as_ref(), artwork_size.as_f32(), window),
-            artwork_size,
-            &text_style.note,
-        );
-        if let Some(artwork) = &mut artwork {
-            prepaint_at(artwork, artwork_bounds, window, cx);
-        }
-        let (mut indicator, indicator_size) = match self.playing {
-            Some(mark) => mark.indicator(),
-            None => scrub_indicator(track, &self.providing_devices),
-        };
-        prepaint_at(
-            &mut indicator,
-            centered_icon(status_bounds, px(indicator_size)),
-            window,
-            cx,
-        );
-        let cells = shape_cells(track, layout, inner, text_style, window);
-        Some(ScrubRowPaint {
-            cells,
-            artwork_bounds,
-            artwork,
-            indicator,
-        })
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        state: &mut Option<ScrubRowPaint>,
+        inset: Pixels,
+        item_height: Pixels,
+        scroll_offset_y: Pixels,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let Some(row) = state else { return };
+        self.prepared.clear();
+        self.frame.hits.borrow_mut().clear();
+
+        let row_width = (bounds.size.width - inset * 2.).max(px(0.));
+        let layout = self.columns.at_width(row_width);
+        let text_style = self.frame.text.get_or_init(|| RowTextStyles::new(window));
         let t = theme();
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            window.paint_layer(bounds, |window| {
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(bounds.left(), bounds.bottom() - px(1.)),
-                        size(bounds.size.width, px(1.)),
-                    ),
-                    t.border,
-                ));
-                if row.artwork.is_none() {
-                    paint_note_bg(row.artwork_bounds, window);
+        let style_key = (
+            window.rem_size().as_f32().to_bits(),
+            window.scale_factor().to_bits(),
+            color_hash(t.text_primary),
+        );
+        self.frame.input.row_cache.borrow_mut().prepare(style_key);
+        let col_mask = (0..7).fold(0u8, |mask, i| {
+            mask | if layout.text[i].is_some() { 1 << i } else { 0 }
+        });
+
+        let position = window.mouse_position();
+        let has_drag = cx.has_active_drag();
+        let artwork_size = ARTWORK_WIDTH.min((item_height - px(8.)).max(px(0.)));
+        let now = Instant::now();
+        let mut visible_start = usize::MAX;
+        let mut visible_end = 0usize;
+
+        for index in range {
+            let row_bounds = Bounds::new(
+                point(
+                    bounds.origin.x + inset,
+                    bounds.origin.y + item_height * index as f32 + scroll_offset_y,
+                ),
+                size(row_width, item_height),
+            );
+            let visible = bounds.intersect(&row_bounds);
+            let Some(track) = self.frame.track(index) else {
+                if !visible.is_empty() {
+                    self.prepared
+                        .push(PreparedTrackRow::Placeholder(row_bounds));
                 }
+                continue;
+            };
+
+            // Pre-warm cover image for overscan rows without shaping text or hitboxes.
+            if visible.is_empty() {
+                let cover = self.frame.input.row_cache.borrow_mut().resolve_cover(
+                    track.artwork.as_ref(),
+                    artwork_size.as_f32(),
+                    window,
+                );
+                if let Some(res) = cover.as_ref() {
+                    let _ = window.use_asset::<gpui::ImgResourceLoader>(res, cx);
+                }
+                continue;
+            }
+
+            let inner = Bounds::new(
+                row_bounds.origin,
+                size(row_bounds.size.width, row_bounds.size.height - px(1.)),
+            );
+            let row_x = row_bounds.left();
+            let status_bounds = centered_square(inner, row_x + layout.leading.x, STATUS_WIDTH);
+            let artwork_bounds = centered_square(
+                inner,
+                status_bounds.right() + COLUMN_GAP + (ARTWORK_WIDTH - artwork_size) / 2.,
+                artwork_size,
+            );
+
+            // Look up or populate cached shaped text lines; always resolve cover
+            // from the track's live artwork path so arrival/changes take effect immediately.
+            let (lines, cover_res) = {
+                let mut cache = self.frame.input.row_cache.borrow_mut();
+                let cover =
+                    cache.resolve_cover(track.artwork.as_ref(), artwork_size.as_f32(), window);
+                let lines = if let Some(lines) = cache.get(track, col_mask) {
+                    lines
+                } else {
+                    let lines = shape_track_lines(track, col_mask, text_style, &mut cache, window);
+                    cache.insert(
+                        track.id.clone(),
+                        CachedTrackRow {
+                            col_mask,
+                            title: track.title.clone(),
+                            album: track.album.clone(),
+                            artist: track.artist.clone(),
+                            year: track.year,
+                            track_number: track.track_number,
+                            listen_count: track.listen_count,
+                            duration_ms: track.duration_ms,
+                            lines: lines.clone(),
+                            last_used: 0,
+                        },
+                    );
+                    lines
+                };
+                (lines, cover)
+            };
+
+            let is_local = matches!(track.file, TrackFile::Local(_));
+            let cells = build_cells(&lines, layout, inner, is_local, text_style);
+            let artwork = load_cover_resource(cover_res.as_ref(), window, cx);
+            let playing = self
+                .playing
+                .as_ref()
+                .filter(|(id, _)| *id == track.id)
+                .map(|(_, mark)| *mark);
+
+            if self.scrubbing {
+                let indicator = match playing {
+                    Some(mark) => {
+                        let (icon, color, sz) = mark.static_icon();
+                        IndicatorGraphic::Static {
+                            icon,
+                            color,
+                            bounds: centered_icon(status_bounds, px(sz)),
+                        }
+                    }
+                    None => match scrub_static_icon(track, &self.providing_devices) {
+                        Ok((icon, color, sz)) => IndicatorGraphic::Static {
+                            icon,
+                            color,
+                            bounds: centered_icon(status_bounds, px(sz)),
+                        },
+                        Err((mut el, sz)) => {
+                            prepaint_at(&mut el, centered_icon(status_bounds, px(sz)), window, cx);
+                            IndicatorGraphic::Element(el)
+                        }
+                    },
+                };
+                self.prepared
+                    .push(PreparedTrackRow::Row(Box::new(PreparedRow {
+                        index,
+                        bounds: row_bounds,
+                        hitbox: None,
+                        selected: false,
+                        picker_open: false,
+                        file_acts: false,
+                        is_local,
+                        cells,
+                        artwork_bounds,
+                        artwork,
+                        status_bounds,
+                        indicator,
+                        cancel: None,
+                        tag_bounds: None,
+                    })));
+                continue;
+            }
+
+            visible_start = visible_start.min(index);
+            visible_end = visible_end.max(index + 1);
+
+            let (status, selected, picker_open) = {
+                let root = self.root.read(cx);
+                (
+                    file_status(track, &root.library_info_view.devices, &root.downloads_view),
+                    root.selection.contains_track(&track.id, false),
+                    root.tag_picker_on(&track.id),
+                )
+            };
+            let file_acts = playing.is_none() && status.acts();
+            let hitbox = window.insert_hitbox(row_bounds, HitboxBehavior::Normal);
+
+            let tag_size = layout
+                .tags
+                .width
+                .min((inner.size.height - px(8.)).max(px(0.)));
+            let tag_bounds = Bounds::new(
+                point(row_x + layout.tags.x, inner.center().y - tag_size / 2.),
+                size(layout.tags.width, tag_size),
+            );
+            let reveal = std::array::from_fn(|i| {
+                cells[i]
+                    .as_ref()
+                    .filter(|cell| cell.line.width > cell.bounds.size.width)
+                    .map(|cell| cell.bounds)
             });
-            window.paint_layer(bounds, |window| {
-                let text = self.frame.text.get().expect("prepaint set the text style");
-                for (index, cell) in row.cells.iter().enumerate() {
-                    if let Some(cell) = cell {
-                        cell.paint(&text.ellipsis[usize::from(index >= 3)], window);
+
+            if visible.contains(&position) && !has_drag {
+                if let Some(cell) = (0..3).find_map(|i| {
+                    reveal[i]
+                        .filter(|b| b.contains(&position))
+                        .and(cells[i].as_ref())
+                }) {
+                    let mut overlay = reveal_line(cell, hitbox.clone()).into_any_element();
+                    overlay.layout_as_root(AvailableSpace::min_size(), window, cx);
+                    window.defer_draw(
+                        overlay,
+                        cell.bounds.origin,
+                        0,
+                        Some(ContentMask { bounds: visible }),
+                    );
+                }
+                if playing.is_none() {
+                    self.frame.input.prepaint_tooltip(
+                        &track.id,
+                        status_bounds.intersect(&visible),
+                        hitbox.clone(),
+                        &status,
+                        window,
+                        cx,
+                    );
+                }
+            }
+
+            let indicator = if let Some(mark) = playing {
+                let (icon, color, sz) = mark.static_icon();
+                IndicatorGraphic::Static {
+                    icon,
+                    color,
+                    bounds: centered_icon(status_bounds, px(sz)),
+                }
+            } else {
+                let completing = self.frame.input.check_completing(
+                    index,
+                    track.blob,
+                    status == FileStatus::Local,
+                    status.is_downloading_or_done(),
+                    now,
+                );
+                if completing {
+                    let (mut el, sz) =
+                        FileStatus::completion_indicator(("track-status", index).into());
+                    prepaint_at(&mut el, centered_icon(status_bounds, px(sz)), window, cx);
+                    IndicatorGraphic::Element(el)
+                } else if let Some((icon, color, sz)) = status.static_icon(false) {
+                    IndicatorGraphic::Static {
+                        icon,
+                        color,
+                        bounds: centered_icon(status_bounds, px(sz)),
+                    }
+                } else {
+                    let (mut el, sz) = status.indicator(("track-status", index).into(), false);
+                    prepaint_at(&mut el, centered_icon(status_bounds, px(sz)), window, cx);
+                    IndicatorGraphic::Element(el)
+                }
+            };
+
+            let cancel =
+                (status.is_transferring() && status_bounds.contains(&position)).then(|| {
+                    if let Some((icon, color, sz)) = status.static_icon(true) {
+                        IndicatorGraphic::Static {
+                            icon,
+                            color,
+                            bounds: centered_icon(status_bounds, px(sz)),
+                        }
+                    } else {
+                        let (mut el, sz) = status.indicator(("track-status", index).into(), true);
+                        prepaint_at(&mut el, centered_icon(status_bounds, px(sz)), window, cx);
+                        IndicatorGraphic::Element(el)
+                    }
+                });
+
+            self.frame.hits.borrow_mut().push(RowHit {
+                index,
+                hitbox: hitbox.clone(),
+                status: status_bounds,
+                tags: tag_bounds,
+                reveal,
+                file_acts,
+            });
+            self.prepared
+                .push(PreparedTrackRow::Row(Box::new(PreparedRow {
+                    index,
+                    bounds: row_bounds,
+                    hitbox: Some(hitbox),
+                    selected,
+                    picker_open,
+                    file_acts,
+                    is_local,
+                    cells,
+                    artwork_bounds,
+                    artwork,
+                    status_bounds,
+                    indicator,
+                    cancel,
+                    tag_bounds: Some(tag_bounds),
+                })));
+        }
+        let visible_indices = if visible_start < visible_end {
+            visible_start..visible_end
+        } else {
+            0..0
+        };
+        self.frame.input.prune_seen_downloads(visible_indices);
+    }
+
+    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        if self.prepared.is_empty() {
+            return;
+        }
+        let t = theme();
+        let has_drag = cx.has_active_drag();
+        let allow_hover = !has_drag && !window.last_input_was_touch();
+        let mouse_pos = window.mouse_position();
+        let rem = window.rem_size();
+        let radius_sm = rems(0.25).to_pixels(rem);
+        let radius_status = rems(0.125).to_pixels(rem);
+        let radius_tag = rems(0.375).to_pixels(rem);
+        let landing = self.frame.landing.get();
+
+        // Set pointer cursor for visible interactive rows.
+        if !has_drag {
+            for item in &self.prepared {
+                if let PreparedTrackRow::Row(row) = item
+                    && let Some(hitbox) = &row.hitbox
+                {
+                    window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+                }
+            }
+        }
+
+        // Layer 1: all row backgrounds, dividers, hover/tag pills, and note artwork backgrounds.
+        window.paint_layer(bounds, |window| {
+            for item in &self.prepared {
+                match item {
+                    PreparedTrackRow::Placeholder(row_bounds) => {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(row_bounds.left(), row_bounds.bottom() - px(1.)),
+                                size(row_bounds.size.width, px(1.)),
+                            ),
+                            t.border,
+                        ));
+                    }
+                    PreparedTrackRow::Row(row) => {
+                        let hovered = allow_hover
+                            && row.hitbox.as_ref().is_some_and(|hb| hb.is_hovered(window));
+                        if row.selected || hovered {
+                            window.paint_quad(fill(
+                                row.bounds,
+                                if row.selected {
+                                    t.ghost_selected
+                                } else {
+                                    t.track_bg_hover
+                                },
+                            ));
+                        }
+                        let row_landing = landing.filter(|(idx, _)| *idx == row.index);
+                        let (y, height, color) = match row_landing {
+                            Some((_, false)) => (row.bounds.top(), px(2.), t.accent),
+                            Some((_, true)) => (row.bounds.bottom() - px(2.), px(2.), t.accent),
+                            None => (row.bounds.bottom() - px(1.), px(1.), t.border),
+                        };
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(row.bounds.left(), y),
+                                size(row.bounds.size.width, height),
+                            ),
+                            color,
+                        ));
+                        if hovered && row.file_acts && row.status_bounds.contains(&mouse_pos) {
+                            rounded_fill(row.status_bounds, radius_status, t.ghost_hover, window);
+                        }
+                        if let Some(tag_bounds) = row.tag_bounds {
+                            let tags_hovered = hovered && tag_bounds.contains(&mouse_pos);
+                            let tag_color = if row.picker_open {
+                                t.bg_active
+                            } else if tags_hovered {
+                                t.bg_muted
+                            } else {
+                                t.bg_base
+                            };
+                            rounded_fill(tag_bounds, radius_tag, tag_color, window);
+                        }
+                        if row.artwork.is_none() {
+                            rounded_fill(
+                                row.artwork_bounds,
+                                radius_sm,
+                                t.artwork_fallback_bg,
+                                window,
+                            );
+                        }
                     }
                 }
-                if let Some(artwork) = &mut row.artwork {
-                    artwork.paint(window, cx);
+            }
+        });
+
+        // Layer 2: all text glyphs, cover images, status icons, and tag icons.
+        let text = self.frame.text.get().expect("prepaint set the text style");
+        window.paint_layer(bounds, |window| {
+            for item in &mut self.prepared {
+                let PreparedTrackRow::Row(row) = item else {
+                    continue;
+                };
+                let hovered =
+                    allow_hover && row.hitbox.as_ref().is_some_and(|hb| hb.is_hovered(window));
+                let status_hovered = hovered && row.status_bounds.contains(&mouse_pos);
+
+                for (col_idx, cell) in row.cells.iter().enumerate() {
+                    if let Some(cell) = cell {
+                        cell.paint(&text.ellipsis[usize::from(col_idx >= 3)], window);
+                    }
+                }
+                if let Some(image) = row.artwork.as_ref() {
+                    paint_cover_image(row.artwork_bounds, radius_sm, image.clone(), window);
                 } else {
                     paint_note_glyph(row.artwork_bounds, &text.note, window);
                 }
-                row.indicator.paint(window, cx);
-            });
+                if let Some(cancel) = row.cancel.as_mut().filter(|_| status_hovered) {
+                    paint_indicator(cancel, window, cx);
+                } else {
+                    paint_indicator(&mut row.indicator, window, cx);
+                }
+                if let Some(tag_bounds) = row.tag_bounds {
+                    paint_svg_icon(
+                        centered_icon(tag_bounds, px(14.)),
+                        Icon::Hash,
+                        t.text_primary,
+                        window,
+                        cx,
+                    );
+                }
+                let _ = row.is_local;
+            }
         });
     }
 }
 
-fn track_artwork_element(
-    path: Option<std::path::PathBuf>,
-    artwork_size: Pixels,
-    note: &Arc<LineLayout>,
-) -> Option<AnyElement> {
-    path.map(|path| {
-        let note = note.clone();
-        img(path)
-            .size(artwork_size)
-            .rounded_sm()
-            .object_fit(ObjectFit::Cover)
-            .with_fallback(move || {
-                let note = note.clone();
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, (), window, _| {
-                        paint_note(bounds, &note, window);
-                    },
-                )
-                .size(artwork_size)
-                .into_any_element()
-            })
-            .into_any_element()
-    })
-}
-
-pub(crate) struct TrackRowElement {
-    frame: Rc<TrackListFrame>,
-    index: usize,
-    status: FileStatus,
-    columns: TrackColumnLayout,
-    selected: bool,
-    picker_open: bool,
-    playing: Option<NowPlaying>,
+fn paint_indicator(indicator: &mut IndicatorGraphic, window: &mut Window, cx: &mut App) {
+    match indicator {
+        IndicatorGraphic::Static {
+            icon,
+            color,
+            bounds,
+        } => paint_svg_icon(*bounds, *icon, *color, window, cx),
+        IndicatorGraphic::Element(el) => el.paint(window, cx),
+    }
 }
 
 struct TextCell {
     bounds: Bounds<Pixels>,
     line: Arc<LineLayout>,
     color: Hsla,
-}
-
-pub(crate) struct RowPaint {
-    hitbox: Hitbox,
-    cells: [Option<TextCell>; 7],
-    artwork_bounds: Bounds<Pixels>,
-    artwork: Option<AnyElement>,
-    status_bounds: Bounds<Pixels>,
-    indicator: AnyElement,
-    cancel: Option<AnyElement>,
-    tag_bounds: Bounds<Pixels>,
-    tag: AnyElement,
-}
-
-impl TrackRowElement {
-    pub(crate) fn new(
-        frame: Rc<TrackListFrame>,
-        index: usize,
-        columns: TrackColumnLayout,
-        track: &TrackRowViewModel,
-        root: &TapeRoot,
-        playing: Option<NowPlaying>,
-    ) -> Self {
-        Self {
-            frame,
-            index,
-            columns,
-            status: file_status(track, &root.library_info_view.devices, &root.downloads_view),
-            selected: root.selection.contains_track(&track.id, false),
-            picker_open: root.tag_picker_on(&track.id),
-            playing,
-        }
-    }
-
-    /// A click on the file icon acts on the file, not on the track playing:
-    /// its icon is the playing mark.
-    fn file_acts(&self) -> bool {
-        self.playing.is_none() && self.status.acts()
-    }
-}
-
-impl IntoElement for TrackRowElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
-impl Element for TrackRowElement {
-    type RequestLayoutState = ();
-    type PrepaintState = Option<RowPaint>;
-
-    fn id(&self) -> Option<ElementId> {
-        Some(("track-row", self.index).into())
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        style.size.height = self.frame.height.into();
-        (window.request_layout(style, [], cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<RowPaint> {
-        let visible = window.content_mask().bounds.intersect(&bounds);
-        if visible.is_empty() {
-            return None;
-        }
-        let track = self.frame.track(self.index).expect("row from this frame");
-        let text_style = self.frame.text.get_or_init(|| RowTextStyles::new(window));
-        let layout = self.columns;
-        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let inner = Bounds::new(
-            bounds.origin,
-            size(bounds.size.width, bounds.size.height - px(1.)),
-        );
-        let row_x = bounds.left();
-        let status_bounds = centered_square(inner, row_x + layout.leading.x, STATUS_WIDTH);
-        let artwork_size = ARTWORK_WIDTH.min((bounds.size.height - px(8.)).max(px(0.)));
-        let artwork_bounds = centered_square(
-            inner,
-            status_bounds.right() + COLUMN_GAP + (ARTWORK_WIDTH - artwork_size) / 2.,
-            artwork_size,
-        );
-        let tag_size = layout
-            .tags
-            .width
-            .min((inner.size.height - px(8.)).max(px(0.)));
-        let tag_bounds = Bounds::new(
-            point(row_x + layout.tags.x, inner.center().y - tag_size / 2.),
-            size(layout.tags.width, tag_size),
-        );
-        let cells = shape_cells(track, layout, inner, text_style, window);
-        let reveal = std::array::from_fn(|i| {
-            cells[i]
-                .as_ref()
-                .filter(|cell| cell.line.width > cell.bounds.size.width)
-                .map(|cell| cell.bounds)
-        });
-
-        let position = window.mouse_position();
-        if visible.contains(&position) && !cx.has_active_drag() {
-            if let Some(cell) = (0..3).find_map(|i| {
-                reveal[i]
-                    .filter(|bounds| bounds.contains(&position))
-                    .and(cells[i].as_ref())
-            }) {
-                let mut overlay = reveal_line(cell, hitbox.clone()).into_any_element();
-                overlay.layout_as_root(AvailableSpace::min_size(), window, cx);
-                window.defer_draw(
-                    overlay,
-                    cell.bounds.origin,
-                    0,
-                    Some(ContentMask { bounds: visible }),
-                );
-            }
-            if self.playing.is_none() {
-                self.frame.input.prepaint_tooltip(
-                    &track.id,
-                    status_bounds.intersect(&visible),
-                    hitbox.clone(),
-                    &self.status,
-                    window,
-                    cx,
-                );
-            }
-        }
-
-        let mut artwork = track_artwork_element(
-            artwork_file(track.artwork.as_ref(), artwork_size.as_f32(), window),
-            artwork_size,
-            &text_style.note,
-        );
-        if let Some(artwork) = &mut artwork {
-            prepaint_at(artwork, artwork_bounds, window, cx);
-        }
-        let (mut indicator, indicator_size) = match self.playing {
-            Some(mark) => mark.indicator(),
-            None => self
-                .status
-                .row_indicator(("track-status", self.index).into(), track.blob),
-        };
-        prepaint_at(
-            &mut indicator,
-            centered_icon(status_bounds, px(indicator_size)),
-            window,
-            cx,
-        );
-        let cancel =
-            (self.status.is_transferring() && status_bounds.contains(&position)).then(|| {
-                let (mut cancel, size) = self
-                    .status
-                    .indicator(("track-status", self.index).into(), true);
-                prepaint_at(
-                    &mut cancel,
-                    centered_icon(status_bounds, px(size)),
-                    window,
-                    cx,
-                );
-                cancel
-            });
-        let mut tag = icon(Icon::Hash, 14., theme().text_primary);
-        prepaint_at(&mut tag, centered_icon(tag_bounds, px(14.)), window, cx);
-
-        self.frame.hits.borrow_mut().push(RowHit {
-            index: self.index,
-            hitbox: hitbox.clone(),
-            status: status_bounds,
-            tags: tag_bounds,
-            reveal,
-            file_acts: self.file_acts(),
-        });
-        Some(RowPaint {
-            hitbox,
-            cells,
-            artwork_bounds,
-            artwork,
-            status_bounds,
-            indicator,
-            cancel,
-            tag_bounds,
-            tag,
-        })
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        state: &mut Option<RowPaint>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let Some(row) = state else { return };
-        let t = theme();
-        let hovered = !cx.has_active_drag()
-            && !window.last_input_was_touch()
-            && row.hitbox.is_hovered(window);
-        let status_hovered = hovered && row.status_bounds.contains(&window.mouse_position());
-        let tags_hovered = hovered && row.tag_bounds.contains(&window.mouse_position());
-        if !cx.has_active_drag() {
-            window.set_cursor_style(CursorStyle::PointingHand, &row.hitbox);
-        }
-
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            window.paint_layer(bounds, |window| {
-                if self.selected || hovered {
-                    window.paint_quad(fill(
-                        bounds,
-                        if self.selected {
-                            t.ghost_selected
-                        } else {
-                            t.track_bg_hover
-                        },
-                    ));
-                }
-                let landing = self
-                    .frame
-                    .landing
-                    .get()
-                    .filter(|(index, _)| *index == self.index);
-                let (y, height, color) = match landing {
-                    Some((_, false)) => (bounds.top(), px(2.), t.accent),
-                    Some((_, true)) => (bounds.bottom() - px(2.), px(2.), t.accent),
-                    None => (bounds.bottom() - px(1.), px(1.), t.border),
-                };
-                window.paint_quad(fill(
-                    Bounds::new(point(bounds.left(), y), size(bounds.size.width, height)),
-                    color,
-                ));
-                if status_hovered && self.file_acts() {
-                    rounded_fill(
-                        row.status_bounds,
-                        rems(0.125).to_pixels(window.rem_size()),
-                        t.ghost_hover,
-                        window,
-                    );
-                }
-                let tag_color = if self.picker_open {
-                    t.bg_active
-                } else if tags_hovered {
-                    t.bg_muted
-                } else {
-                    t.bg_base
-                };
-                rounded_fill(
-                    row.tag_bounds,
-                    rems(0.375).to_pixels(window.rem_size()),
-                    tag_color,
-                    window,
-                );
-                if row.artwork.is_none() {
-                    paint_note_bg(row.artwork_bounds, window);
-                }
-            });
-            window.paint_layer(bounds, |window| {
-                let text = self.frame.text.get().expect("prepaint set the text style");
-                for (index, cell) in row.cells.iter().enumerate() {
-                    if let Some(cell) = cell {
-                        cell.paint(&text.ellipsis[usize::from(index >= 3)], window);
-                    }
-                }
-                if let Some(artwork) = &mut row.artwork {
-                    artwork.paint(window, cx);
-                } else {
-                    paint_note_glyph(row.artwork_bounds, &text.note, window);
-                }
-                if let Some(cancel) = row.cancel.as_mut().filter(|_| status_hovered) {
-                    cancel.paint(window, cx);
-                } else {
-                    row.indicator.paint(window, cx);
-                }
-                row.tag.paint(window, cx);
-            });
-        });
-    }
 }
 
 struct RowTextStyles {
@@ -631,6 +644,49 @@ impl RowTextStyles {
     }
 }
 
+pub(crate) fn color_hash(c: Rgba) -> u32 {
+    c.r.to_bits() ^ c.g.to_bits().rotate_left(7) ^ c.b.to_bits().rotate_left(15)
+}
+
+pub(crate) fn load_cover_resource(
+    resource: Option<&Resource>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let resource = resource?;
+    match window.use_asset::<gpui::ImgResourceLoader>(resource, cx) {
+        Some(Ok(data)) if data.frame_count() > 0 => Some(data),
+        _ => None,
+    }
+}
+
+pub(crate) fn paint_cover_image(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    data: Arc<RenderImage>,
+    window: &mut Window,
+) {
+    let image_bounds = ObjectFit::Cover.get_bounds(bounds, data.size(0));
+    let _ = window.paint_image(bounds, image_bounds, radius.into(), data, 0, false);
+}
+
+pub(crate) fn paint_svg_icon(
+    bounds: Bounds<Pixels>,
+    icon: Icon,
+    color: Rgba,
+    window: &mut Window,
+    cx: &App,
+) {
+    let _ = window.paint_svg(
+        bounds,
+        SharedString::new_static(icon.asset_path()),
+        None,
+        TransformationMatrix::unit(),
+        color.into(),
+        cx,
+    );
+}
+
 pub(crate) fn shape(text: &str, style: &TextStyle, window: &Window) -> Arc<LineLayout> {
     let text = if text.contains(['\n', '\r']) {
         Cow::Owned(text.replace(['\n', '\r'], " "))
@@ -648,21 +704,17 @@ pub(crate) fn shape(text: &str, style: &TextStyle, window: &Window) -> Arc<LineL
     )
 }
 
-fn shape_cells(
+fn shape_track_lines(
     track: &TrackRowViewModel,
-    layout: TrackColumnLayout,
-    row: Bounds<Pixels>,
+    col_mask: u8,
     styles: &RowTextStyles,
+    cache: &mut input::TrackRowCache,
     window: &Window,
-) -> [Option<TextCell>; 7] {
-    let t = theme();
-    let main_color = if matches!(track.file, TrackFile::Local(_)) {
-        styles.sans.color
-    } else {
-        t.text_muted.into()
-    };
+) -> [Option<Arc<LineLayout>>; 7] {
     std::array::from_fn(|index| {
-        let col = layout.text[index]?;
+        if col_mask & (1 << index) == 0 {
+            return None;
+        }
         let mut buffer = [0; 32];
         let text = match index {
             0 => track.title.as_str(),
@@ -679,16 +731,41 @@ fn shape_cells(
                 None => "--:--",
             },
         };
-        if text.is_empty() || col.width <= px(0.) {
+        if text.is_empty() {
             return None;
         }
-        let style = if index < 3 {
-            &styles.sans
+        if index == 0 {
+            Some(shape(text, &styles.sans, window))
         } else {
-            &styles.mono
-        };
+            let mono = index >= 3;
+            let style = if mono { &styles.mono } else { &styles.sans };
+            Some(cache.shape_shared(mono, text, style, window))
+        }
+    })
+}
+
+fn build_cells(
+    lines: &[Option<Arc<LineLayout>>; 7],
+    layout: TrackColumnLayout,
+    row: Bounds<Pixels>,
+    is_local: bool,
+    styles: &RowTextStyles,
+) -> [Option<TextCell>; 7] {
+    let t = theme();
+    let main_color = if is_local {
+        styles.sans.color
+    } else {
+        t.text_muted.into()
+    };
+    let muted_color: Hsla = t.text_muted.into();
+    std::array::from_fn(|index| {
+        let col = layout.text[index]?;
+        if col.width <= px(0.) {
+            return None;
+        }
+        let line = lines[index].as_ref()?.clone();
         let color = if matches!(index, 3 | 4 | 5) {
-            t.text_muted.into()
+            muted_color
         } else {
             main_color
         };
@@ -697,7 +774,7 @@ fn shape_cells(
                 point(row.left() + col.x, row.top()),
                 size(col.width, row.size.height),
             ),
-            line: shape(text, style, window),
+            line,
             color,
         })
     })
@@ -838,7 +915,7 @@ fn centered_square(row: Bounds<Pixels>, x: Pixels, side: Pixels) -> Bounds<Pixel
     Bounds::new(point(x, row.center().y - side / 2.), size(side, side))
 }
 
-fn centered_icon(frame: Bounds<Pixels>, side: Pixels) -> Bounds<Pixels> {
+pub(crate) fn centered_icon(frame: Bounds<Pixels>, side: Pixels) -> Bounds<Pixels> {
     centered_square(frame, frame.center().x - side / 2., side)
 }
 
@@ -867,15 +944,6 @@ pub(crate) fn rounded_fill(
     window.paint_quad(quad);
 }
 
-pub(crate) fn paint_note_bg(bounds: Bounds<Pixels>, window: &mut Window) {
-    rounded_fill(
-        bounds,
-        rems(0.25).to_pixels(window.rem_size()),
-        theme().artwork_fallback_bg,
-        window,
-    );
-}
-
 pub(crate) fn paint_note_glyph(bounds: Bounds<Pixels>, note: &LineLayout, window: &mut Window) {
     let origin = point(bounds.center().x - note.width / 2., bounds.top());
     paint_line(
@@ -886,9 +954,4 @@ pub(crate) fn paint_note_glyph(bounds: Bounds<Pixels>, note: &LineLayout, window
         None,
         window,
     );
-}
-
-pub(crate) fn paint_note(bounds: Bounds<Pixels>, note: &LineLayout, window: &mut Window) {
-    paint_note_bg(bounds, window);
-    window.paint_layer(bounds, |window| paint_note_glyph(bounds, note, window));
 }

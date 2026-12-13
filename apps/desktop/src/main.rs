@@ -57,6 +57,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     config.opens_on_home = true;
     // Tall desktop windows with compact rows can show 50+ tracks at once.
     config.rail_rows = 64;
+    // Fast initial screen window (~10 viewports) so opening a listing paints quickly
+    // while typical wheel scrolling stays inside it; deeper scrolling expands to MAX_ROWS.
+    config.initial_window_rows = 288;
     config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
     let files_path = config.files_path.clone();
     let outputs = OutputSelection::default();

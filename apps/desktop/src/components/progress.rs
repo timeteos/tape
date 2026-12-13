@@ -184,6 +184,9 @@ pub(crate) fn spinner(id: impl Into<ElementId>, size: f32, color: Rgba) -> impl 
     )
 }
 
+/// Duration of the download-completed ring-to-check animation.
+pub(crate) const COMPLETION_DURATION: Duration = Duration::from_millis(650);
+
 /// A download completing, in 650ms: the full ring of 13 pixels fades and
 /// shrinks while a check draws itself, which then takes the colour and size of
 /// the resting [`Icon::Check`] of 14 pixels, shown at the end (at once under
@@ -191,7 +194,7 @@ pub(crate) fn spinner(id: impl Into<ElementId>, size: f32, color: Rgba) -> impl 
 pub(crate) fn completion(id: impl Into<ElementId>) -> impl IntoElement {
     h_flex().size(px(14.)).flex_none().with_animation(
         id,
-        Animation::new(Duration::from_millis(650)),
+        Animation::new(COMPLETION_DURATION),
         |this, at| {
             if at >= 1. {
                 return this.child(icon(Icon::Check, 14., theme().icon_muted));

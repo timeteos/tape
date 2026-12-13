@@ -28,18 +28,18 @@ impl NowPlaying {
         }
     }
 
-    pub(crate) fn icon(self) -> AnyElement {
+    pub(crate) fn static_icon(self) -> (Icon, gpui::Rgba, f32) {
         let glyph = if self.paused {
             Icon::PlayerPause
         } else {
             Icon::AudioOn
         };
-        icon(glyph, ICON_SIZE, theme().accent)
+        (glyph, theme().accent, ICON_SIZE)
     }
 
-    /// The icon and its size, as a painted row takes its file icon.
-    pub(crate) fn indicator(self) -> (AnyElement, f32) {
-        (self.icon(), ICON_SIZE)
+    pub(crate) fn icon(self) -> AnyElement {
+        let (glyph, color, size) = self.static_icon();
+        icon(glyph, size, color)
     }
 
     /// The mark over artwork `size` wide with corners `radius`, in a

@@ -2,12 +2,28 @@
 //! mipmaps, so a cover is drawn from the smallest file at least as big as the
 //! frame it fills.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
 use gpui::prelude::*;
-use gpui::{AnyElement, Bounds, Div, Img, ObjectFit, Pixels, Window, canvas, img, point, size};
+use gpui::{
+    AnyElement, Bounds, Div, Img, ObjectFit, Pixels, Resource, Window, canvas, img, point, size,
+};
 use tape_app::Artwork;
 
 use crate::components::track_row::prepaint_at;
 use crate::theme::theme;
+
+/// The file path to draw a cover `size` logical pixels wide at `scale_factor`,
+/// borrowed from `artwork` without allocating.
+pub(crate) fn artwork_path(
+    artwork: Option<&Artwork>,
+    size: f32,
+    scale_factor: f32,
+) -> Option<&Path> {
+    let edge = (size * scale_factor).ceil() as u32;
+    artwork?.path(edge)
+}
 
 /// The file to draw a cover `size` logical pixels wide, for an element that
 /// already knows its size (one that lays itself out).
@@ -15,9 +31,50 @@ pub(crate) fn artwork_file(
     artwork: Option<&Artwork>,
     size: f32,
     window: &Window,
-) -> Option<std::path::PathBuf> {
-    let edge = (size * window.scale_factor()).ceil() as u32;
-    artwork?.path(edge).map(std::path::Path::to_path_buf)
+) -> Option<PathBuf> {
+    artwork_path(artwork, size, window.scale_factor()).map(Path::to_path_buf)
+}
+
+/// Bounded path-to-`Resource` cache for direct-painted catalog items.
+///
+/// Keyed strictly on the live resolved file path (never caching `None` or
+/// binding artwork to an item id/index), so artwork arrival, replacement,
+/// removal, thumbnail creation, and scale/size changes take effect immediately.
+#[derive(Default)]
+pub(crate) struct CoverResourceCache {
+    resources: HashMap<PathBuf, Resource>,
+}
+
+impl CoverResourceCache {
+    const MAX_ENTRIES: usize = 2048;
+
+    pub(crate) fn resolve(
+        &mut self,
+        artwork: Option<&Artwork>,
+        size: f32,
+        scale_factor: f32,
+    ) -> Option<Resource> {
+        let path = artwork_path(artwork, size, scale_factor)?;
+        if let Some(resource) = self.resources.get(path) {
+            return Some(resource.clone());
+        }
+        if self.resources.len() >= Self::MAX_ENTRIES {
+            self.resources.clear();
+        }
+        let owned = path.to_path_buf();
+        let resource = Resource::from(owned.clone());
+        self.resources.insert(owned, resource.clone());
+        Some(resource)
+    }
+
+    pub(crate) fn resolve_for_window(
+        &mut self,
+        artwork: Option<&Artwork>,
+        size: f32,
+        window: &Window,
+    ) -> Option<Resource> {
+        self.resolve(artwork, size, window.scale_factor())
+    }
 }
 
 /// An image filling the frame it is in, from the file that suits the size
@@ -154,5 +211,84 @@ mod tests {
         let drawn = anchored_cover(frame(100., 100.), 0.5);
         assert_eq!(drawn.size, size(px(100.), px(200.)));
         assert_eq!(drawn.origin, point(px(10.), px(-5.)));
+    }
+
+    fn resource_path(res: Option<Resource>) -> Option<PathBuf> {
+        match res {
+            Some(Resource::Path(path)) => Some(path.to_path_buf()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn cover_resource_cache_reflects_arrival_change_thumbnail_and_removal() {
+        let mut cache = CoverResourceCache::default();
+        let size = tape_app::ImageSize {
+            width: 1000,
+            height: 1000,
+        };
+
+        // Initially absent: never caches None.
+        assert!(cache.resolve(None, 40., 1.).is_none());
+
+        // Original arrives without thumbnails yet.
+        let orig_a = PathBuf::from("/covers/a-orig.jpg");
+        let art_a_orig = Artwork {
+            thumbnails: vec![],
+            original: Some(orig_a.clone()),
+            size,
+        };
+        assert_eq!(
+            resource_path(cache.resolve(Some(&art_a_orig), 40., 1.)),
+            Some(orig_a.clone())
+        );
+
+        // Thumbnail becomes available for the same artwork: picks thumbnail immediately.
+        let thumb_64 = PathBuf::from("/covers/a-64.jpg");
+        let thumb_256 = PathBuf::from("/covers/a-256.jpg");
+        let art_a_thumbs = Artwork {
+            thumbnails: vec![(64, thumb_64.clone()), (256, thumb_256.clone())],
+            original: Some(orig_a),
+            size,
+        };
+        assert_eq!(
+            resource_path(cache.resolve(Some(&art_a_thumbs), 40., 1.)),
+            Some(thumb_64.clone())
+        );
+        // Scale factor / larger size selects larger thumbnail immediately.
+        assert_eq!(
+            resource_path(cache.resolve(Some(&art_a_thumbs), 200., 1.)),
+            Some(thumb_256.clone())
+        );
+        assert_eq!(
+            resource_path(cache.resolve(Some(&art_a_thumbs), 40., 2.)),
+            Some(thumb_256)
+        );
+
+        // Cover changes to a new blob: picks new path immediately.
+        let thumb_b = PathBuf::from("/covers/b-64.jpg");
+        let art_b = Artwork {
+            thumbnails: vec![(64, thumb_b.clone())],
+            original: None,
+            size,
+        };
+        assert_eq!(
+            resource_path(cache.resolve(Some(&art_b), 40., 1.)),
+            Some(thumb_b)
+        );
+
+        // Cover removed: returns None immediately.
+        assert!(cache.resolve(None, 40., 1.).is_none());
+
+        // Cache hit reuses the exact same Arc<Path>.
+        let first = cache.resolve(Some(&art_a_thumbs), 40., 1.);
+        let second = cache.resolve(Some(&art_a_thumbs), 40., 1.);
+        match (first, second) {
+            (Some(Resource::Path(a)), Some(Resource::Path(b))) => {
+                assert!(std::sync::Arc::ptr_eq(&a, &b));
+                assert_eq!(&*a, thumb_64.as_path());
+            }
+            _ => panic!("expected Resource::Path"),
+        }
     }
 }

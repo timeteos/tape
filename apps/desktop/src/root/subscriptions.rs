@@ -61,8 +61,16 @@ impl TapeRoot {
         self.watch(
             settings,
             |this, next, cx| {
+                // `all_music_group_by` is persisted by the core when switching
+                // between Tracks/Albums/Artists, but no desktop view reads it.
+                // Avoid triggering a full-window redraw of the outgoing view.
+                let mut prev = this.settings.clone();
+                prev.all_music_group_by = next.all_music_group_by;
+                let visual_changed = prev != next;
                 this.settings = next;
-                cx.notify();
+                if visual_changed {
+                    cx.notify();
+                }
             },
             cx,
         );
@@ -155,7 +163,8 @@ impl TapeRoot {
             app.catalog.updates,
             |this, next_view, cx| {
                 // The selection is of the rows shown: other rows clear it.
-                if this.scroll.show(&next_view) {
+                let switched = this.scroll.show(&next_view);
+                if switched {
                     this.leave_selection_surface(false);
                     this.rails.reset();
                     this.row_motion = Default::default();
@@ -167,9 +176,16 @@ impl TapeRoot {
                     this.clear_selection();
                 }
                 this.rows_arrived();
-                this.local_error = None;
+                let had_error = this.local_error.take().is_some();
 
-                cx.notify();
+                if had_error || !this.overlays.is_empty() {
+                    cx.notify();
+                } else {
+                    this.surfaces.notify(Surface::Catalog, cx);
+                    if switched {
+                        this.surfaces.notify(Surface::Sidebar, cx);
+                    }
+                }
             },
             cx,
         );
@@ -244,9 +260,15 @@ impl TapeRoot {
                 if this.pending_local_only == Some(next_view.local_only) {
                     this.pending_local_only = None;
                 }
+                let tags_or_files_changed = this.tags_view.tags != next_view.tags
+                    || this.tags_view.library_files != next_view.library_files;
                 this.tags_view = next_view;
-                this.local_error = None;
-                cx.notify();
+                let had_error = this.local_error.take().is_some();
+                if tags_or_files_changed || had_error || !this.overlays.is_empty() {
+                    cx.notify();
+                } else {
+                    this.surfaces.notify(Surface::Sidebar, cx);
+                }
             },
             cx,
         );

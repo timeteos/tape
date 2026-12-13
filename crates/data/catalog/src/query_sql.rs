@@ -9,6 +9,34 @@ use crate::{CatalogError, SortValue};
 pub struct SqlQuery {
     pub sql: String,
     pub params: Vec<Value>,
+    /// True only when the SQL text comes from a small, bounded set of fixed
+    /// shapes (no variable-length `IN (...)` lists or arbitrary filter trees),
+    /// so caching the prepared statement on pooled connections stays bounded.
+    pub cacheable: bool,
+}
+
+/// Whether `filter` compiles to one of the small fixed set of listing filter
+/// shapes safe to cache with `prepare_cached`.
+pub(crate) fn is_cacheable_filter(filter: &TrackFilter) -> bool {
+    match filter {
+        TrackFilter::All | TrackFilter::Local | TrackFilter::HasNoTags | TrackFilter::HasTag(_) => {
+            true
+        }
+        TrackFilter::Albums(ids) => ids.len() == 1,
+        TrackFilter::And(filters) => {
+            filters.len() <= 2
+                && filters.iter().all(|f| {
+                    matches!(
+                        f,
+                        TrackFilter::All
+                            | TrackFilter::Local
+                            | TrackFilter::HasTag(_)
+                            | TrackFilter::HasNoTags
+                    )
+                })
+        }
+        _ => false,
+    }
 }
 
 pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
@@ -31,9 +59,11 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
     sql.push_str(&format!(" ORDER BY {}", track_order_fields(&query.sort)));
     append_pagination(&mut sql, &mut builder.params, query.limit, query.offset);
 
+    let cacheable = is_cacheable_filter(&query.filter) && query.sort.len() <= 4;
     Ok(SqlQuery {
         sql,
         params: builder.params,
+        cacheable,
     })
 }
 
@@ -44,9 +74,11 @@ pub fn track_ids_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
     let mut sql = format!("SELECT tracks.id FROM {from}");
     sql.push_str(&format!(" ORDER BY {}", track_order_fields(&query.sort)));
     append_pagination(&mut sql, &mut builder.params, query.limit, query.offset);
+    let cacheable = is_cacheable_filter(&query.filter) && query.sort.len() <= 4;
     Ok(SqlQuery {
         sql,
         params: builder.params,
+        cacheable,
     })
 }
 
@@ -89,9 +121,11 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
     sql.push_str(&format!(" ORDER BY {}", track_order_fields(&query.sort)));
     append_pagination(&mut sql, &mut builder.params, query.limit, query.offset);
 
+    let cacheable = is_cacheable_filter(&query.filter) && query.sort.len() <= 4;
     Ok(SqlQuery {
         sql,
         params: builder.params,
+        cacheable,
     })
 }
 
@@ -101,10 +135,43 @@ pub fn listing_totals_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogErr
             sql: "SELECT COALESCE(SUM(duration), 0), COALESCE(SUM(local_bytes), 0) FROM albums"
                 .into(),
             params: Vec::new(),
+            cacheable: true,
         });
     }
     track_aggregate(
         "COALESCE(SUM(duration_seconds), 0), COALESCE(SUM(CASE WHEN on_device = 1 THEN size END), 0)",
+        filter,
+    )
+}
+
+/// Track count, total duration and local bytes in one pass.
+pub fn track_listing_summary_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogError> {
+    if *filter == TrackFilter::All {
+        return Ok(SqlQuery {
+            sql: "SELECT COALESCE(SUM(tracks), 0), COALESCE(SUM(duration), 0), COALESCE(SUM(local_bytes), 0) FROM albums"
+                .into(),
+            params: Vec::new(),
+            cacheable: true,
+        });
+    }
+    track_aggregate(
+        "COUNT(*), COALESCE(SUM(duration_seconds), 0), COALESCE(SUM(CASE WHEN on_device = 1 THEN size END), 0)",
+        filter,
+    )
+}
+
+/// Album count, total duration and local bytes in one pass.
+pub fn album_listing_summary_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogError> {
+    if *filter == TrackFilter::All {
+        return Ok(SqlQuery {
+            sql: "SELECT COUNT(*), COALESCE(SUM(duration), 0), COALESCE(SUM(local_bytes), 0) FROM albums"
+                .into(),
+            params: Vec::new(),
+            cacheable: true,
+        });
+    }
+    track_aggregate(
+        "COUNT(DISTINCT tracks.album_id), COALESCE(SUM(duration_seconds), 0), COALESCE(SUM(CASE WHEN on_device = 1 THEN size END), 0)",
         filter,
     )
 }
@@ -114,11 +181,13 @@ pub fn track_count_query(filter: TrackFilter) -> Result<SqlQuery, CatalogError> 
         TrackFilter::All => Ok(SqlQuery {
             sql: "SELECT COALESCE(SUM(tracks), 0) FROM albums".into(),
             params: Vec::new(),
+            cacheable: true,
         }),
         TrackFilter::HasTag(tag) => Ok(SqlQuery {
             sql: "SELECT COUNT(DISTINCT track_id) FROM track_tag_associations WHERE tag_id = ?"
                 .into(),
             params: vec![Value::Text(tag.0)],
+            cacheable: true,
         }),
         filter => track_aggregate("COUNT(*)", &filter),
     }
@@ -130,6 +199,7 @@ fn track_aggregate(columns: &str, filter: &TrackFilter) -> Result<SqlQuery, Cata
     Ok(SqlQuery {
         sql: format!("SELECT {columns} FROM {from}"),
         params: builder.params,
+        cacheable: is_cacheable_filter(filter),
     })
 }
 
@@ -160,6 +230,7 @@ pub fn album_group_count_query(filter: &TrackFilter) -> Result<SqlQuery, Catalog
         return Ok(SqlQuery {
             sql: "SELECT COUNT(*) FROM albums".to_owned(),
             params: Vec::new(),
+            cacheable: true,
         });
     }
     track_aggregate("COUNT(DISTINCT tracks.album_id)", filter)
@@ -177,15 +248,41 @@ pub fn album_groups_query(
     limit: Option<u32>,
     offset: Option<u32>,
 ) -> Result<SqlQuery, CatalogError> {
+    album_groups_sql(filter, sort, limit, offset, false)
+}
+
+/// The album groups together with each album's materialized file totals
+/// (`albums.tracks, albums.local_tracks, albums.bytes, albums.local_bytes`).
+pub fn album_groups_with_files_query(
+    filter: &TrackFilter,
+    sort: &[AlbumSortOrder],
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<SqlQuery, CatalogError> {
+    album_groups_sql(filter, sort, limit, offset, true)
+}
+
+fn album_groups_sql(
+    filter: &TrackFilter,
+    sort: &[AlbumSortOrder],
+    limit: Option<u32>,
+    offset: Option<u32>,
+    include_files: bool,
+) -> Result<SqlQuery, CatalogError> {
     let mut builder = SqlBuilder::new();
     let where_sql = builder.track_filter(filter, "tracks")?;
+    let file_cols = if include_files {
+        ", albums.tracks, albums.local_tracks, albums.bytes, albums.local_bytes"
+    } else {
+        ""
+    };
     let mut sql = match where_sql {
         // Every track counts: the view has the totals.
-        None => format!("{ALBUM_GROUP_COLUMNS} FROM albums"),
+        None => format!("{ALBUM_GROUP_COLUMNS}{file_cols} FROM albums"),
         Some(where_sql) => format!(
             r#"
             SELECT albums.id, albums.title, albums.artist_id, albums.artist, albums.year,
-                   COUNT(tracks.id), SUM(tracks.duration_seconds), albums.artist_sort
+                   COUNT(tracks.id), SUM(tracks.duration_seconds), albums.artist_sort{file_cols}
             FROM albums
             JOIN tracks ON tracks.album_id = albums.id
             WHERE {where_sql}
@@ -199,6 +296,7 @@ pub fn album_groups_query(
     Ok(SqlQuery {
         sql,
         params: builder.params,
+        cacheable: is_cacheable_filter(filter) && sort.len() <= 3,
     })
 }
 
@@ -215,7 +313,11 @@ pub fn artist_count_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogError
         sql.push_str(&matching.sql);
         params = matching.params;
     }
-    Ok(SqlQuery { sql, params })
+    Ok(SqlQuery {
+        sql,
+        params,
+        cacheable: is_cacheable_filter(filter),
+    })
 }
 
 /// Sample row IDs and labels in the listing's order. Use zero-based ranks
@@ -225,10 +327,11 @@ fn rail_query(
     id: &str,
     from_where: &str,
     order_fields: &str,
-    params: Vec<Value>,
+    mut params: Vec<Value>,
     sample: crate::RailSampling,
+    cacheable: bool,
 ) -> SqlQuery {
-    let predicate = rail_sample_predicate("rank", sample);
+    let predicate = rail_sample_predicate("rank", sample, &mut params);
     SqlQuery {
         sql: format!(
             "SELECT value, id, rank FROM (SELECT {value} AS value, {id} AS id, \
@@ -236,15 +339,25 @@ fn rail_query(
              WHERE {predicate} ORDER BY rank"
         ),
         params,
+        cacheable,
     }
 }
 
-fn rail_sample_predicate(rank: &str, sample: crate::RailSampling) -> String {
+fn rail_sample_predicate(
+    rank: &str,
+    sample: crate::RailSampling,
+    params: &mut Vec<Value>,
+) -> String {
     let step = sample.step.max(1);
     let next_tick = step.saturating_sub(sample.before);
     let after = sample.after.max(1);
     let tail = sample.tail_start;
-    format!("{rank} % {step} < {after} OR {rank} % {step} >= {next_tick} OR {rank} >= {tail}")
+    params.push(Value::Integer(step as i64));
+    params.push(Value::Integer(after as i64));
+    params.push(Value::Integer(step as i64));
+    params.push(Value::Integer(next_tick as i64));
+    params.push(Value::Integer(tail));
+    format!("{rank} % ? < ? OR {rank} % ? >= ? OR {rank} >= ?")
 }
 
 /// How a rail query's integer values become ticks; text values are
@@ -305,8 +418,9 @@ pub fn track_rail_query(
             .iter()
             .copied()
             .eq(default_sort.map(|sort| TrackSortOrder::new(sort, true)));
+    let cacheable = is_cacheable_filter(filter) && sort.len() <= 4;
     let sql = if late_lookup {
-        let predicate = rail_sample_predicate("r.rank", sample);
+        let predicate = rail_sample_predicate("r.rank", sample, &mut builder.params);
         SqlQuery {
             sql: format!(
                 "SELECT {value}, r.id, r.rank FROM
@@ -314,9 +428,18 @@ pub fn track_rail_query(
                  CROSS JOIN tracks ON r.id = tracks.id WHERE {predicate} ORDER BY r.rank"
             ),
             params: builder.params,
+            cacheable,
         }
     } else {
-        rail_query(value, "tracks.id", &from, &order, builder.params, sample)
+        rail_query(
+            value,
+            "tracks.id",
+            &from,
+            &order,
+            builder.params,
+            sample,
+            cacheable,
+        )
     };
     Ok((sql, number))
 }
@@ -342,6 +465,7 @@ pub fn album_rail_query(
             AlbumSort::Year => ("albums.year", year),
         };
     let order = album_order_fields(sort);
+    let cacheable = is_cacheable_filter(filter) && sort.len() <= 3;
     Ok((
         rail_query(
             value,
@@ -350,6 +474,7 @@ pub fn album_rail_query(
             &order,
             builder.params,
             sample,
+            cacheable,
         ),
         number,
     ))
@@ -374,6 +499,7 @@ pub fn artist_rail_query(
         ARTIST_ORDER_FIELDS,
         params,
         sample,
+        is_cacheable_filter(filter),
     );
     Ok((query, text))
 }
@@ -410,6 +536,7 @@ pub fn tracks_where(
     Ok(SqlQuery {
         sql,
         params: builder.params,
+        cacheable: false,
     })
 }
 
@@ -418,6 +545,7 @@ pub fn tracks_where(
 /// `None` when the filter matches every track.
 pub fn matching_artists_condition(filter: &TrackFilter) -> Result<Option<SqlQuery>, CatalogError> {
     let mut builder = SqlBuilder::new();
+    let cacheable = is_cacheable_filter(filter);
     Ok(builder
         .track_filter(filter, "tracks")?
         .map(|condition| SqlQuery {
@@ -427,6 +555,7 @@ pub fn matching_artists_condition(filter: &TrackFilter) -> Result<Option<SqlQuer
                 names_it = crate::grouping::names_artist_eq("tracks", "artists.id"),
             ),
             params: builder.params,
+            cacheable,
         }))
 }
 
@@ -557,6 +686,10 @@ fn track_order_fields(sort: &[TrackSortOrder]) -> String {
             TrackSort::TagOrder => {
                 fields.push(format!("tag_position.position {direction}"));
                 fields.push(format!("tag_position.track_id {direction}"));
+                // `(tag_id, track_id)` is unique in `track_tag_positions`, so
+                // later sort keys can never break a tie. Stopping here keeps
+                // `ORDER BY` aligned with `idx_track_tag_positions_order`.
+                break;
             }
             TrackSort::Title => fields.push(format!("tracks.title COLLATE NOCASE {direction}")),
             // An album's title is its tracks' `album`.
@@ -646,7 +779,8 @@ fn tracks_from(
         _ => std::slice::from_ref(filter),
     };
     let mut conditions = Vec::new();
-    let mut source = if sort.iter().any(|s| s.sort == TrackSort::TagOrder) {
+    let tag_order = sort.iter().any(|s| s.sort == TrackSort::TagOrder);
+    let mut source = if tag_order {
         tracks_with_tag_positions(filter, &mut builder.params)?.to_owned()
     } else {
         "tracks".to_owned()
@@ -664,6 +798,14 @@ fn tracks_from(
     }
     for (index, filter) in filters.iter().enumerate() {
         if driving_tag.as_ref().is_some_and(|(tag, _)| *tag == index) {
+            continue;
+        }
+        if tag_order && let TrackFilter::HasTag(tag) = filter {
+            builder.params.push(Value::Text(tag.0.clone()));
+            conditions.push(
+                "EXISTS (SELECT 1 FROM track_tag_associations WHERE tag_id = ? AND track_id = tag_position.track_id)"
+                    .to_owned(),
+            );
             continue;
         }
         if let Some(sql) = builder.track_filter(filter, "tracks")? {
@@ -700,4 +842,104 @@ fn tracks_with_tag_positions(
     params.push(Value::Text(tag.0.clone()));
     Ok("track_tag_positions tag_position \
         JOIN tracks ON tracks.id = tag_position.track_id AND tag_position.tag_id = ?")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tape_core::{AlbumId, ArtistId, TrackId};
+
+    #[test]
+    fn statement_caching_is_restricted_to_bounded_fixed_shapes() {
+        assert!(track_view_rows_query(TrackQuery::new()).unwrap().cacheable);
+        assert!(
+            track_view_rows_query(
+                TrackQuery::new().filter(TrackFilter::HasTag(TagId("t1".into())))
+            )
+            .unwrap()
+            .cacheable
+        );
+        assert!(
+            track_view_rows_query(TrackQuery::new().filter(TrackFilter::and(vec![
+                TrackFilter::HasTag(TagId("t1".into())),
+                TrackFilter::Local,
+            ])))
+            .unwrap()
+            .cacheable
+        );
+        assert!(
+            track_view_rows_query(
+                TrackQuery::new().filter(TrackFilter::Albums(vec![AlbumId("a1".into())]))
+            )
+            .unwrap()
+            .cacheable
+        );
+
+        // Variable-length IN lists and arbitrary filter trees must bypass prepare_cached.
+        assert!(
+            !track_view_rows_query(TrackQuery::new().filter(TrackFilter::Ids(vec![
+                TrackId("1".into()),
+                TrackId("2".into()),
+            ])))
+            .unwrap()
+            .cacheable
+        );
+        assert!(
+            !track_view_rows_query(TrackQuery::new().filter(TrackFilter::HasAnyTag(vec![
+                TagId("t1".into()),
+                TagId("t2".into()),
+            ])))
+            .unwrap()
+            .cacheable
+        );
+        assert!(
+            !track_view_rows_query(TrackQuery::new().filter(TrackFilter::HasAllTags(vec![
+                TagId("t1".into()),
+                TagId("t2".into()),
+            ])))
+            .unwrap()
+            .cacheable
+        );
+        assert!(
+            !track_view_rows_query(TrackQuery::new().filter(TrackFilter::Albums(vec![
+                AlbumId("a1".into()),
+                AlbumId("a2".into()),
+            ])))
+            .unwrap()
+            .cacheable
+        );
+        assert!(
+            !track_view_rows_query(
+                TrackQuery::new().filter(TrackFilter::Artists(vec![ArtistId("ar1".into()),]))
+            )
+            .unwrap()
+            .cacheable
+        );
+    }
+
+    #[test]
+    fn rail_queries_parameterize_sampling_so_sql_shape_is_constant() {
+        let s1 = crate::RailSampling {
+            step: 132,
+            before: 8,
+            after: 64,
+            tail_start: 6536,
+        };
+        let s2 = crate::RailSampling {
+            step: 15,
+            before: 8,
+            after: 24,
+            tail_start: 636,
+        };
+        let (q1, _) = album_rail_query(&TrackFilter::All, &[], s1).unwrap();
+        let (q2, _) = album_rail_query(&TrackFilter::All, &[], s2).unwrap();
+        assert!(q1.cacheable);
+        assert!(q2.cacheable);
+        assert_eq!(q1.sql, q2.sql);
+        assert_ne!(q1.params, q2.params);
+
+        let (q_var, _) =
+            album_rail_query(&TrackFilter::Ids(vec![TrackId("1".into())]), &[], s1).unwrap();
+        assert!(!q_var.cacheable);
+    }
 }

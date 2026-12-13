@@ -45,10 +45,20 @@ impl TapeRoot {
             icon(Icon::Home, 14., if home { t.icon } else { t.icon_muted }),
         )
         .child(div().flex_1().min_w_0().truncate().child("Home"))
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.show_catalog(RequestType::Home);
-            cx.notify();
-        }));
+        .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, _| {
+            if event.button == MouseButton::Left {
+                window.prevent_default();
+                this.pressed_sidebar_request = Some(RequestType::Home);
+            }
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| {
+                if this.pressed_sidebar_request.take() == Some(RequestType::Home) {
+                    this.show_catalog(RequestType::Home);
+                }
+            }),
+        );
 
         let search_header = Self::sidebar_section_header(
             "search-section-header",
@@ -124,6 +134,7 @@ impl TapeRoot {
                     |(index, (label, row_icon, group))| {
                         let request = RequestType::FullLibrary(group);
                         let is_selected = self.tags_view.request == request;
+                        let down_request = request.clone();
                         sidebar_row(
                             ("library-row", index),
                             is_selected,
@@ -134,10 +145,22 @@ impl TapeRoot {
                             ),
                         )
                         .child(div().flex_1().min_w_0().truncate().child(label))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.show_catalog(request.clone());
-                            cx.notify();
-                        }))
+                        .capture_any_mouse_down(cx.listener(
+                            move |this, event: &MouseDownEvent, window, _| {
+                                if event.button == MouseButton::Left {
+                                    window.prevent_default();
+                                    this.pressed_sidebar_request = Some(down_request.clone());
+                                }
+                            },
+                        ))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, _| {
+                                if this.pressed_sidebar_request.take().as_ref() == Some(&request) {
+                                    this.show_catalog(request.clone());
+                                }
+                            }),
+                        )
                     },
                 )))
             })
@@ -157,9 +180,8 @@ impl TapeRoot {
                                     this.child(link_button(
                                         "tag-reset",
                                         "Reset",
-                                        Some(Box::new(cx.listener(|this, _, _, cx| {
+                                        Some(Box::new(cx.listener(|this, _, _, _| {
                                             this.set_tag_filter(None);
-                                            cx.notify();
                                         }))),
                                     ))
                                 })
@@ -202,7 +224,7 @@ impl TapeRoot {
                                         )
                                         // The whole row filters by the tag; only the
                                         // trailing dot has the "add to selection" click.
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_click(cx.listener(move |this, _, _, _| {
                                             if let Some(next) = next_tag_filter(
                                                 TagClickField::Text,
                                                 tag_id.clone(),
@@ -210,7 +232,6 @@ impl TapeRoot {
                                             ) {
                                                 this.set_tag_filter(next);
                                             }
-                                            cx.notify();
                                         }))
                                         .on_mouse_down(gpui::MouseButton::Right, open_menu)
                                         .map(|row| {
@@ -268,7 +289,6 @@ impl TapeRoot {
                                                     ) {
                                                         this.set_tag_filter(next);
                                                     }
-                                                    cx.notify();
                                                 })),
                                         )
                                     },

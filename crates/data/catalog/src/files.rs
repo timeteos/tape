@@ -177,11 +177,11 @@ impl Catalog {
         Ok(files.into_iter().map(|(id, f)| (ArtistId(id), f)).collect())
     }
 
-    async fn has_active_transfers(&self) -> Result<bool, CatalogError> {
+    pub(crate) async fn has_active_transfers(&self) -> Result<bool, CatalogError> {
         let mut rows = self
             .inner
             .readers
-            .query(
+            .query_cached(
                 "SELECT EXISTS(SELECT 1 FROM downloading) OR EXISTS(SELECT 1 FROM pending_downloads)",
                 (),
             )
@@ -232,6 +232,20 @@ impl Catalog {
         &self,
         tags: &[TagId],
     ) -> Result<HashMap<TagId, CollectionFiles>, CatalogError> {
+        Ok(self
+            .tag_files_with_duration(tags)
+            .await?
+            .into_iter()
+            .map(|(id, (files, _))| (id, files))
+            .collect())
+    }
+
+    /// The audio files and total duration (seconds) of the tracks carrying each
+    /// of these tags, computed in one pass.
+    pub async fn tag_files_with_duration(
+        &self,
+        tags: &[TagId],
+    ) -> Result<HashMap<TagId, (CollectionFiles, u64)>, CatalogError> {
         let mut ids: Vec<_> = tags.to_vec();
         ids.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         ids.dedup();
@@ -239,7 +253,7 @@ impl Catalog {
         for chunk in ids.chunks(400) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let sql = format!(
-                "SELECT members.tag_id, {FILES_COLUMNS} FROM (
+                "SELECT members.tag_id, {FILES_COLUMNS}, COALESCE(SUM(tracks.duration_seconds), 0) FROM (
                     SELECT DISTINCT tag_id, track_id FROM track_tag_associations
                     WHERE tag_id IN ({placeholders})
                  ) AS members
@@ -254,7 +268,9 @@ impl Catalog {
                 .query(&sql, params_from_iter(ids))
                 .await?;
             while let Some(row) = rows.next().await? {
-                found.insert(TagId(row.get(0)?), files_from(&row, 1)?);
+                let files = files_from(&row, 1)?;
+                let duration = row.get::<i64>(7)?.max(0) as u64;
+                found.insert(TagId(row.get(0)?), (files, duration));
             }
         }
         Ok(found)

@@ -22,6 +22,8 @@ use gpui::{
 use tape_app::CatalogViewModel;
 
 use super::TapeRoot;
+use crate::components::album_card::AlbumGridInput;
+use crate::components::artist_list::ArtistListInput;
 use crate::components::track_row::TrackListInput;
 use crate::components::ui::v_flex;
 use crate::theme::theme;
@@ -51,6 +53,8 @@ impl Surfaces {
             catalog: cx.new(|_| CatalogSurface {
                 root: root.clone(),
                 tracks: Rc::default(),
+                albums: Rc::default(),
+                artists: Rc::default(),
             }),
             tracklist: cx.new(|_| TracklistSurface(root)),
         }
@@ -157,12 +161,20 @@ impl Render for PlayerBarSurface {
 pub(crate) struct CatalogSurface {
     root: WeakEntity<TapeRoot>,
     tracks: Rc<TrackListInput>,
+    albums: Rc<AlbumGridInput>,
+    artists: Rc<ArtistListInput>,
 }
 
 impl Render for CatalogSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         render_root(&self.root, cx, |root, cx| {
-            root.render_catalog(window, self.tracks.clone(), cx)
+            root.render_catalog(
+                window,
+                self.tracks.clone(),
+                self.albums.clone(),
+                self.artists.clone(),
+                cx,
+            )
         })
     }
 }
@@ -184,6 +196,8 @@ impl TapeRoot {
         &self,
         window: &mut Window,
         tracks: Rc<TrackListInput>,
+        albums: Rc<AlbumGridInput>,
+        artists: Rc<ArtistListInput>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let side_panel_full = self.is_side_panel_full_view();
@@ -191,6 +205,16 @@ impl TapeRoot {
             || !matches!(&self.catalog_view, CatalogViewModel::Tracks(data) if data.window.metadata.total_count > 0)
         {
             tracks.clear();
+        }
+        if side_panel_full
+            || !matches!(&self.catalog_view, CatalogViewModel::Albums(data) if data.window.metadata.total_count > 0)
+        {
+            albums.clear();
+        }
+        if side_panel_full
+            || !matches!(&self.catalog_view, CatalogViewModel::Artists(data) if data.window.metadata.total_count > 0)
+        {
+            artists.clear();
         }
         let column = v_flex()
             .id("main-content")
@@ -211,10 +235,10 @@ impl TapeRoot {
                 _ if self.is_library_empty() => self.render_empty_library(cx),
                 // In place of the listing, which stays as it is.
                 _ if side_panel_full => self.render_side_panel_item(false, cx),
-                CatalogViewModel::Home(_) => self.render_home(cx),
-                CatalogViewModel::Albums(_) => self.render_album_grid(cx),
+                CatalogViewModel::Home(_) => self.render_home(window, cx),
+                CatalogViewModel::Albums(_) => self.render_album_grid(albums, cx),
                 CatalogViewModel::Tracks(_) => self.render_track_list(tracks, cx),
-                CatalogViewModel::Artists(_) => self.render_artist_list(cx),
+                CatalogViewModel::Artists(_) => self.render_artist_list(artists, cx),
             })
             // Over the content, in its left gutter.
             .child(self.render_sidebar_knob(cx));

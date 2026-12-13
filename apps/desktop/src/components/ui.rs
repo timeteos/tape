@@ -21,7 +21,7 @@ use crate::theme::theme;
 
 mod artwork;
 mod headers;
-pub(crate) use artwork::{artwork, artwork_anchored, artwork_file, artwork_img};
+pub(crate) use artwork::{CoverResourceCache, artwork, artwork_anchored, artwork_img};
 pub(crate) use headers::{album_header, subscreen_header};
 
 pub(crate) type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
