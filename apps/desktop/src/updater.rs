@@ -13,7 +13,6 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha512};
@@ -143,50 +142,9 @@ fn download_base_url() -> String {
         .unwrap_or_else(|| DEFAULT_DOWNLOAD_BASE_URL.to_owned())
 }
 
-fn http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent(format!(
-            "Tape/{} (+https://gitlab.com/timete_OS/tape)",
-            cli_version()
-        ))
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|error| format!("failed to initialize HTTP client: {error}"))
-}
-
-fn run_async<F, T>(future: F) -> Result<T, String>
-where
-    F: std::future::Future<Output = Result<T, String>>,
-{
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("failed to start update runtime: {error}"))?;
-    runtime.block_on(future)
-}
-
-/// Runs a blocking update operation on a dedicated OS thread (never holding a
-/// GPUI background-executor worker across slow network I/O).
-pub(crate) async fn run_on_thread<T, F>(work: F) -> Result<T, String>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, String> + Send + 'static,
-{
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    std::thread::Builder::new()
-        .name("tape-updater".to_owned())
-        .spawn(move || {
-            let _ = tx.send(work());
-        })
-        .map_err(|error| format!("failed to start updater thread: {error}"))?;
-    rx.await
-        .map_err(|_| "updater thread exited unexpectedly".to_owned())?
-}
-
 /// Checks GitLab for a newer release than the currently running binary.
 pub(crate) fn check_for_update() -> Result<Option<ReleaseInfo>, String> {
-    run_async(check_for_update_from(
+    crate::http::block_on(check_for_update_from(
         &update_api_url(),
         CURRENT_RELEASE_TAG,
         CURRENT_COMMIT_SHA,
@@ -198,7 +156,7 @@ async fn check_for_update_from(
     current_tag: &str,
     current_commit: &str,
 ) -> Result<Option<ReleaseInfo>, String> {
-    let client = http_client()?;
+    let client = crate::http::client()?;
     let response = client
         .get(api_url)
         .send()
@@ -391,7 +349,7 @@ pub(crate) fn install_update(release: ReleaseInfo) -> Result<InstalledUpdate, St
         assets_dir: &assets_dir,
         icon_path: icon_path.as_deref(),
     };
-    run_async(install_update_into(&release, &target))
+    crate::http::block_on(install_update_into(&release, &target))
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -427,7 +385,7 @@ async fn install_update_into(
         release.tag
     );
 
-    let client = http_client()?;
+    let client = crate::http::client()?;
     let sums_path = tmp.path().join("SHA512SUMS");
 
     // 1. Download and verify the signed manifest BEFORE downloading the large archive.

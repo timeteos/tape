@@ -4,8 +4,8 @@
 use gpui::{App, KeyBinding, Menu, MenuItem, SystemMenuType};
 
 use crate::{
-    Hide, HideOthers, ImportMusic, Minimize, OpenSearch, OpenSettings, Quit, ShowAll,
-    ToggleFilters, ToggleTracklist, Zoom,
+    Hide, HideOthers, ImportMusic, Minimize, OpenSearch, OpenSettings, Quit, ReportProblem,
+    ShowAll, ToggleFilters, ToggleTracklist, Zoom,
 };
 
 pub(crate) fn init(cx: &mut App) {
@@ -45,5 +45,6 @@ pub(crate) fn init(cx: &mut App) {
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),
         ]),
+        Menu::new("Help").items([MenuItem::action("Report a Problem…", ReportProblem)]),
     ]);
 }

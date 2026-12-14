@@ -145,7 +145,8 @@ impl TapeRoot {
                     .child(self.download_settings(cx))
                     .child(self.files_dir_settings(cx))
                     .child(self.notification_settings(cx))
-                    .child(self.app_update_settings(cx)),
+                    .child(self.app_update_settings(cx))
+                    .child(self.help_settings(cx)),
             )
             .child(dialog_footer(
                 None,
@@ -605,6 +606,23 @@ impl TapeRoot {
             );
         }
         section("Updates", rows)
+    }
+
+    fn help_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
+        section(
+            "Help",
+            [row(
+                "Report a problem",
+                Some("Tell Tape's developers what went wrong"),
+                secondary_button(
+                    "report-problem",
+                    "Report…",
+                    Some(Box::new(cx.listener(|this, _, window, cx| {
+                        this.open_bug_report(window, cx);
+                    }))),
+                ),
+            )],
+        )
     }
 }
 

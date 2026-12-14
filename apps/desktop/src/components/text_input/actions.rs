@@ -1,9 +1,10 @@
 //! Platform key bindings and editing actions for [`TextInput`].
 //!
 //! The bindings follow each platform's text-editing conventions. `secondary`
-//! is cmd on macOS and ctrl elsewhere.
+//! is cmd on macOS and ctrl elsewhere. Home and end go to the ends of the
+//! line, which in one line are the text's.
 
-use gpui::{App, ClipboardItem, Context, KeyBinding, Window, actions};
+use gpui::{App, ClipboardItem, Context, KeyBinding, Window, actions, point};
 
 use super::history::Snapshot;
 use super::{Edited, TextInput};
@@ -37,17 +38,38 @@ actions!(
         Copy,
         Undo,
         Redo,
+        // A text area's.
+        Newline,
+        Up,
+        Down,
+        SelectUp,
+        SelectDown,
+        DocumentStart,
+        DocumentEnd,
+        SelectToDocumentStart,
+        SelectToDocumentEnd,
     ]
 );
 
 pub(super) const CONTEXT: &str = "TapeTextInput";
 /// The context of an input that leaves up and down to its parent.
 pub(super) const CONTEXT_KEEPING_ARROWS: &str = "TapeTextInput TapeKeepsArrows";
+/// The context of a text area, [`TextInput::multiline`].
+pub(super) const CONTEXT_AREA: &str = "TapeTextInput TapeTextArea";
 
 /// The editing keys of every [`TextInput`].
 pub(crate) fn bind_keys(cx: &mut App) {
     let ctx = Some(CONTEXT);
+    let area = Some("TapeTextArea");
+    // In one line, the document's start and end are the line's.
+    let line = Some("TapeTextInput && !TapeTextArea");
     cx.bind_keys([
+        KeyBinding::new("enter", Newline, area),
+        KeyBinding::new("shift-enter", Newline, area),
+        KeyBinding::new("up", Up, area),
+        KeyBinding::new("down", Down, area),
+        KeyBinding::new("shift-up", SelectUp, area),
+        KeyBinding::new("shift-down", SelectDown, area),
         KeyBinding::new("backspace", Backspace, ctx),
         KeyBinding::new("delete", Delete, ctx),
         KeyBinding::new("left", Left, ctx),
@@ -67,8 +89,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, ctx),
     ]);
     if cfg!(target_os = "macos") {
-        let vertical = Some("TapeTextInput && !TapeKeepsArrows");
+        let vertical = Some("TapeTextInput && !TapeKeepsArrows && !TapeTextArea");
         cx.bind_keys([
+            KeyBinding::new("cmd-up", DocumentStart, area),
+            KeyBinding::new("cmd-down", DocumentEnd, area),
+            KeyBinding::new("cmd-shift-up", SelectToDocumentStart, area),
+            KeyBinding::new("cmd-shift-down", SelectToDocumentEnd, area),
             KeyBinding::new("cmd-left", Home, ctx),
             KeyBinding::new("cmd-right", End, ctx),
             KeyBinding::new("cmd-shift-left", SelectToHome, ctx),
@@ -101,11 +127,14 @@ pub(crate) fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-shift-right", SelectWordRight, ctx),
             KeyBinding::new("ctrl-backspace", DeleteWordLeft, ctx),
             KeyBinding::new("ctrl-delete", DeleteWordRight, ctx),
-            // One line: the document's start and end are the line's.
-            KeyBinding::new("ctrl-home", Home, ctx),
-            KeyBinding::new("ctrl-end", End, ctx),
-            KeyBinding::new("ctrl-shift-home", SelectToHome, ctx),
-            KeyBinding::new("ctrl-shift-end", SelectToEnd, ctx),
+            KeyBinding::new("ctrl-home", Home, line),
+            KeyBinding::new("ctrl-end", End, line),
+            KeyBinding::new("ctrl-shift-home", SelectToHome, line),
+            KeyBinding::new("ctrl-shift-end", SelectToEnd, line),
+            KeyBinding::new("ctrl-home", DocumentStart, area),
+            KeyBinding::new("ctrl-end", DocumentEnd, area),
+            KeyBinding::new("ctrl-shift-home", SelectToDocumentStart, area),
+            KeyBinding::new("ctrl-shift-end", SelectToDocumentEnd, area),
             KeyBinding::new("shift-insert", Paste, ctx),
             KeyBinding::new("ctrl-insert", Copy, ctx),
             KeyBinding::new("shift-delete", Cut, ctx),
@@ -191,11 +220,11 @@ impl TextInput {
     }
 
     pub(super) fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, window, cx);
+        self.move_to(self.line_start(self.cursor_offset()), window, cx);
     }
 
     pub(super) fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.content.len(), window, cx);
+        self.move_to(self.line_end(self.cursor_offset()), window, cx);
     }
 
     pub(super) fn select_to_home(
@@ -204,7 +233,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_to(0, window, cx);
+        self.select_to(self.line_start(self.cursor_offset()), window, cx);
     }
 
     pub(super) fn select_to_end(
@@ -213,7 +242,68 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.select_to(self.line_end(self.cursor_offset()), window, cx);
+    }
+
+    pub(super) fn document_start(
+        &mut self,
+        _: &DocumentStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_to(0, window, cx);
+    }
+
+    pub(super) fn document_end(
+        &mut self,
+        _: &DocumentEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_to(self.content.len(), window, cx);
+    }
+
+    pub(super) fn select_to_document_start(
+        &mut self,
+        _: &SelectToDocumentStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_to(0, window, cx);
+    }
+
+    pub(super) fn select_to_document_end(
+        &mut self,
+        _: &SelectToDocumentEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.select_to(self.content.len(), window, cx);
+    }
+
+    pub(super) fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(None, "\n", true, window, cx);
+    }
+
+    pub(super) fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.row_offset(-1), window, cx);
+    }
+
+    pub(super) fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.row_offset(1), window, cx);
+    }
+
+    pub(super) fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.row_offset(-1), window, cx);
+    }
+
+    pub(super) fn select_down(
+        &mut self,
+        _: &SelectDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_to(self.row_offset(1), window, cx);
     }
 
     pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -248,7 +338,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.delete_to(0, window, cx);
+        self.delete_to(self.line_start(self.cursor_offset()), window, cx);
     }
 
     pub(super) fn delete_to_line_end(
@@ -257,7 +347,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.delete_to(self.content.len(), window, cx);
+        self.delete_to(self.line_end(self.cursor_offset()), window, cx);
     }
 
     pub(super) fn show_character_palette(
@@ -308,7 +398,8 @@ impl TextInput {
         }
     }
 
-    /// Inserts `text` as one step of its own; line breaks become spaces.
+    /// Inserts `text` as one step of its own; in one line, line breaks
+    /// become spaces.
     pub(super) fn paste_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.edit(None, text, false, window, cx);
     }
@@ -325,6 +416,22 @@ impl TextInput {
             self.selected_range.clone()
         };
         self.edit(Some(range), "", false, window, cx);
+    }
+
+    /// The offset `rows` rows above (negative) or below the cursor, at the
+    /// same x; past the first row, the start, and past the last, the end.
+    fn row_offset(&self, rows: i32) -> usize {
+        let past = if rows < 0 { 0 } else { self.content.len() };
+        let Some(area) = self.current_area() else {
+            return past;
+        };
+        let cursor = area.position_for_index(self.cursor_offset());
+        // The middle of the target row.
+        let y = cursor.y + area.line_height * (rows as f32 + 0.5);
+        if y < gpui::px(0.) || y >= area.height() {
+            return past;
+        }
+        self.clamp_offset(area.index_for_position(point(cursor.x, y)))
     }
 
     fn word_start_before_cursor(&self) -> usize {

@@ -1,15 +1,64 @@
-//! The element that shapes and paints the line of a [`TextInput`]: text,
-//! selection, cursor, and the platform input handler.
+//! The element that shapes and paints the line of a one-line [`TextInput`]:
+//! text, selection, cursor, and the platform input handler. A text area's
+//! lines are in `area`.
 
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, ContentMask, ElementId, ElementInputHandler, Entity, GlobalElementId, Hsla,
-    LayoutId, PaintQuad, Pixels, ShapedLine, Style, TextRun, UnderlineStyle, Window, fill, point,
-    px, relative, size,
+    LayoutId, PaintQuad, Pixels, ShapedLine, SharedString, Style, TextRun, TextStyle,
+    UnderlineStyle, Window, fill, point, px, relative, size,
 };
 
 use super::TextInput;
 use crate::theme::theme;
+
+/// The text to shape (the placeholder while the input is empty) and its
+/// runs, the IME composition underlined.
+pub(super) fn display_runs(input: &TextInput, style: &TextStyle) -> (SharedString, Vec<TextRun>) {
+    let content = &input.content;
+    let (display_text, color) = if content.is_empty() {
+        (
+            input.placeholder.clone(),
+            Hsla::from(theme().text_muted).opacity(0.6),
+        )
+    } else {
+        (content.clone(), style.color)
+    };
+    let run = TextRun {
+        len: display_text.len(),
+        font: style.font(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let runs = match input.marked_range.as_ref().filter(|_| !content.is_empty()) {
+        Some(marked_range) => vec![
+            TextRun {
+                len: marked_range.start,
+                ..run.clone()
+            },
+            TextRun {
+                len: marked_range.end - marked_range.start,
+                underline: Some(UnderlineStyle {
+                    color: Some(run.color),
+                    thickness: px(1.0),
+                    wavy: false,
+                }),
+                ..run.clone()
+            },
+            TextRun {
+                len: display_text.len() - marked_range.end,
+                ..run
+            },
+        ]
+        .into_iter()
+        .filter(|run| run.len > 0)
+        .collect(),
+        None => vec![run],
+    };
+    (display_text, runs)
+}
 
 pub(super) struct TextElement {
     pub(super) input: Entity<TextInput>,
@@ -71,49 +120,7 @@ impl Element for TextElement {
         let cursor = input.cursor_offset();
         let style = window.text_style();
 
-        let (display_text, text_color) = if content.is_empty() {
-            (
-                input.placeholder.clone(),
-                Hsla::from(t.text_muted).opacity(0.6),
-            )
-        } else {
-            (content.clone(), style.color)
-        };
-
-        let run = TextRun {
-            len: display_text.len(),
-            font: style.font(),
-            color: text_color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let runs = match input.marked_range.as_ref().filter(|_| !content.is_empty()) {
-            Some(marked_range) => vec![
-                TextRun {
-                    len: marked_range.start,
-                    ..run.clone()
-                },
-                TextRun {
-                    len: marked_range.end - marked_range.start,
-                    underline: Some(UnderlineStyle {
-                        color: Some(run.color),
-                        thickness: px(1.0),
-                        wavy: false,
-                    }),
-                    ..run.clone()
-                },
-                TextRun {
-                    len: display_text.len() - marked_range.end,
-                    ..run
-                },
-            ]
-            .into_iter()
-            .filter(|run| run.len > 0)
-            .collect(),
-            None => vec![run],
-        };
-
+        let (display_text, runs) = display_runs(input, &style);
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window
             .text_system()

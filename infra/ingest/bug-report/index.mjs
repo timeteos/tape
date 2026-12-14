@@ -1,6 +1,7 @@
 // Files a bug report sent by a Tape app as a confidential GitLab issue.
 //
 // Request: POST with a JSON object of strings.
+//   title        required, the user's summary, the issue's title
 //   message      required, what the user wrote
 //   app_version  required, e.g. "2026.12.14-45"
 //   platform     required, e.g. "linux", "macos", "windows", "ios", "android"
@@ -15,13 +16,15 @@
 //
 // Every value comes from the client, so the issue shows each one as code:
 // GitLab then neither notifies @mentions, links references nor loads images
-// from it. The title only keeps characters safe in any context.
+// from it. The title is one line, and a zero-width space follows each
+// character that starts a mention or a reference (@user, #1, !1, ~label…).
 
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 
 const MAX_BODY_BYTES = 64 * 1024;
 
 const FIELDS = {
+  title: { required: true, maxLength: 120 },
   message: { required: true, maxLength: 20_000 },
   app_version: { required: true, maxLength: 64 },
   platform: { required: true, maxLength: 64 },
@@ -86,7 +89,8 @@ function parseReport(text) {
       if (required) throw new Error(`"${name}" is missing`);
       continue;
     }
-    if (text.length > maxLength) {
+    // In characters, as the apps count them: not UTF-16 code units.
+    if ([...text].length > maxLength) {
       throw new Error(`"${name}" is longer than ${maxLength} characters`);
     }
     report[name] = text;
@@ -104,7 +108,7 @@ async function fileIssue(report) {
         "PRIVATE-TOKEN": await gitlabToken(),
       },
       body: JSON.stringify({
-        title: `Bug report: ${titleSafe(report.platform)} ${titleSafe(report.app_version)}`,
+        title: issueTitle(report.title),
         description: describe(report),
         confidential: true,
         labels: "bug-report",
@@ -149,8 +153,11 @@ function describe(report) {
   return lines.join("\n");
 }
 
-function titleSafe(text) {
-  return text.replace(/[^A-Za-z0-9._+-]/g, "").slice(0, 64) || "unknown";
+function issueTitle(text) {
+  return text
+    .replace(/[\p{Cc}\s]+/gu, " ")
+    .replace(/[@#!~%$&]/g, "$&\u200B")
+    .trim();
 }
 
 function inline(text) {

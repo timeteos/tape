@@ -6,6 +6,7 @@ pub(crate) mod album_grid;
 mod artist_detail;
 pub(crate) mod artist_image_fill;
 pub(crate) mod artist_list;
+pub(crate) mod bug_report_modal;
 pub(crate) mod confirmation;
 pub(crate) mod content;
 pub(crate) mod context_menu;

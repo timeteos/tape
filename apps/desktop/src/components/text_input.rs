@@ -1,14 +1,17 @@
-//! A one-line text input: typing through the platform input handler (IME
+//! A text input: typing through the platform input handler (IME
 //! composition included), selection by mouse and keyboard, clipboard, word
-//! movement and deletion, undo and redo.
+//! movement and deletion, undo and redo. One line, or a text area of several
+//! rows ([`TextInput::multiline`]).
 //!
 //! A port of GPUI's `examples/input.rs` at the pinned revision, with
 //! character (not grapheme) boundaries, horizontal scrolling and the theme.
-//! Its keys are bound in the `TapeTextInput` context ([`bind_keys`]); the
-//! files beside this one hold them (`actions`), the mouse (`mouse`), the line
-//! drawing (`element`) and the undo steps (`history`).
+//! Its keys are bound in the `TapeTextInput` context, a text area's also in
+//! `TapeTextArea` ([`bind_keys`]); the files beside this one hold them
+//! (`actions`), the mouse (`mouse`), the line drawing (`element`), the text
+//! area's (`area`) and the undo steps (`history`).
 
 mod actions;
+mod area;
 mod element;
 mod history;
 mod mouse;
@@ -18,11 +21,13 @@ use std::ops::Range;
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, CursorStyle, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    MouseButton, Pixels, Point, ShapedLine, SharedString, UTF16Selection, Window, point, px, rems,
+    MouseButton, Pixels, Point, ScrollEvent, ShapedLine, SharedString, UTF16Selection, Window,
+    point, px, rems,
 };
 
 pub(crate) use self::actions::{Backspace, Delete, bind_keys};
-use self::actions::{CONTEXT, CONTEXT_KEEPING_ARROWS};
+use self::actions::{CONTEXT, CONTEXT_AREA, CONTEXT_KEEPING_ARROWS};
+use self::area::{AreaLayout, TextAreaElement};
 use self::element::TextElement;
 use self::history::{History, Snapshot};
 use crate::assets::MONO_FONT_FAMILY;
@@ -62,6 +67,15 @@ pub(crate) struct TextInput {
     history: History,
     /// Up and down are not this input's (macOS: home and end).
     keeps_arrows: bool,
+    /// A text area of this many rows; `None` for one line.
+    rows: Option<usize>,
+    /// How far a text area is scrolled down, so the cursor stays visible.
+    scroll_y: Pixels,
+    /// A text area's lines as last painted.
+    last_area: Option<AreaLayout>,
+    /// The cursor and text length a text area last scrolled to show: it
+    /// scrolls again only when they change.
+    revealed: (usize, usize),
 }
 
 impl EventEmitter<Edited> for TextInput {}
@@ -88,7 +102,18 @@ impl TextInput {
             centered: false,
             history: History::default(),
             keeps_arrows: false,
+            rows: None,
+            scroll_y: px(0.),
+            last_area: None,
+            revealed: (0, 0),
         }
+    }
+
+    /// A text area of `rows` rows: Enter starts a new line, long lines wrap,
+    /// and up and down move between rows.
+    pub(crate) fn multiline(mut self, rows: usize) -> Self {
+        self.rows = Some(rows.max(1));
+        self
     }
 
     /// Typing or pasting stops at `max` characters.
@@ -145,6 +170,7 @@ impl TextInput {
         self.selection_reversed = false;
         self.marked_range = None;
         self.scroll_x = px(0.);
+        self.scroll_y = px(0.);
         self.history.clear();
         cx.notify();
     }
@@ -218,8 +244,14 @@ impl TextInput {
             .unwrap_or_else(|| self.selected_range.clone())
     }
 
-    fn single_line_text(&self, range: &Range<usize>, text: &str) -> String {
-        let text = text.replace(['\r', '\n'], " ");
+    /// `text` as this input takes it in place of `range`: line breaks become
+    /// spaces in one line, and `\n` in a text area; cut at `max_chars`.
+    fn fitted_text(&self, range: &Range<usize>, text: &str) -> String {
+        let text = if self.rows.is_some() {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            text.replace(['\r', '\n'], " ")
+        };
         if let Some(max) = self.max_chars {
             let kept = self.content[..range.start].chars().count()
                 + self.content[range.end..].chars().count();
@@ -242,7 +274,7 @@ impl TextInput {
             return;
         }
         let range = self.edit_range(range);
-        let fitted = self.single_line_text(&range, new_text);
+        let fitted = self.fitted_text(&range, new_text);
         let composing = self.marked_range.is_some();
         // Nothing fits under `max_chars`: keep the selection rather than
         // delete it for nothing.
@@ -335,6 +367,48 @@ impl TextInput {
             .char_indices()
             .next_back()
             .map_or(0, |(index, _)| index)
+    }
+
+    /// The start of the line `offset` is on: the text's in one line.
+    fn line_start(&self, offset: usize) -> usize {
+        self.content[..offset]
+            .rfind('\n')
+            .map_or(0, |index| index + 1)
+    }
+
+    /// The end of the line `offset` is on, before its line break.
+    fn line_end(&self, offset: usize) -> usize {
+        self.content[offset..]
+            .find('\n')
+            .map_or(self.content.len(), |index| offset + index)
+    }
+
+    /// `offset` inside the text, on a char boundary: a layout may predate the
+    /// last edit, or be the placeholder's.
+    fn clamp_offset(&self, offset: usize) -> usize {
+        let mut offset = offset.min(self.content.len());
+        while !self.content.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        offset
+    }
+
+    /// A text area's layout, if it is of the current text.
+    fn current_area(&self) -> Option<&AreaLayout> {
+        self.last_area
+            .as_ref()
+            .filter(|area| area.text == self.content)
+    }
+
+    fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(area) = self.last_area.as_ref() else {
+            return;
+        };
+        let delta = event.delta.pixel_delta(area.line_height).y;
+        // Painting keeps it inside the text.
+        self.scroll_y = (self.scroll_y - delta).max(px(0.));
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
@@ -434,7 +508,7 @@ impl EntityInputHandler for TextInput {
             return;
         }
         let range = self.edit_range(range_utf16.map(|range| self.range_from_utf16(&range)));
-        let new_text = self.single_line_text(&range, new_text);
+        let new_text = self.fitted_text(&range, new_text);
 
         if self.marked_range.is_none() {
             self.history.start_composition(self.snapshot());
@@ -473,11 +547,22 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        let range = self.range_from_utf16(&range_utf16);
+        if self.rows.is_some() {
+            let area = self.current_area()?;
+            let start = area.position_for_index(range.start);
+            let end = area.position_for_index(range.end);
+            let right = if end.y == start.y { end.x } else { start.x };
+            let origin = point(bounds.left(), bounds.top() - self.scroll_y);
+            return Some(Bounds::from_corners(
+                origin + start,
+                origin + point(right, start.y + area.line_height),
+            ));
+        }
         let last_layout = self.last_layout.as_ref()?;
         if last_layout.text != self.content {
             return None;
         }
-        let range = self.range_from_utf16(&range_utf16);
         let left = bounds.left() - self.scroll_x;
         Some(Bounds::from_corners(
             point(left + last_layout.x_for_index(range.start), bounds.top()),
@@ -504,6 +589,11 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let line_point = self.last_bounds?.localize(&point)?;
+        if self.rows.is_some() {
+            let area = self.current_area()?;
+            let index = area.index_for_position(line_point + gpui::point(px(0.), self.scroll_y));
+            return Some(self.offset_to_utf16(self.clamp_offset(index)));
+        }
         let last_layout = self.last_layout.as_ref()?;
         if last_layout.text != self.content {
             return None;
@@ -530,6 +620,7 @@ impl Render for TextInput {
             ));
         let line_height = window.rem_size() * ((size + 5.) / BASE_REM_SIZE.as_f32());
         let horizontal_padding = px(8.);
+        let rows = self.rows;
         h_flex()
             .map(|input| {
                 if let Some(columns) = self.monospace_columns {
@@ -551,9 +642,12 @@ impl Render for TextInput {
                     input.w_full()
                 }
             })
-            .h(line_height + px(12.))
+            .h(line_height * rows.unwrap_or(1) as f32 + px(12.))
             .px(horizontal_padding)
-            .key_context(if self.keeps_arrows {
+            .when(rows.is_some(), |area| area.items_start().py(px(6.)))
+            .key_context(if rows.is_some() {
+                CONTEXT_AREA
+            } else if self.keeps_arrows {
                 CONTEXT_KEEPING_ARROWS
             } else {
                 CONTEXT
@@ -579,6 +673,15 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::select_to_home))
             .on_action(cx.listener(Self::select_to_end))
+            .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::document_start))
+            .on_action(cx.listener(Self::document_end))
+            .on_action(cx.listener(Self::select_to_document_start))
+            .on_action(cx.listener(Self::select_to_document_end))
             .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
@@ -590,6 +693,9 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .when(rows.is_some(), |area| {
+                area.on_scroll(cx.listener(Self::on_scroll))
+            })
             .border_1()
             .rounded_sm()
             .map(|input| {
@@ -611,7 +717,13 @@ impl Render for TextInput {
             .font_weight(weight)
             .text_color(color)
             .overflow_hidden()
-            .child(TextElement { input: cx.entity() })
+            .map(|input| {
+                if rows.is_some() {
+                    input.child(TextAreaElement { input: cx.entity() })
+                } else {
+                    input.child(TextElement { input: cx.entity() })
+                }
+            })
     }
 }
 

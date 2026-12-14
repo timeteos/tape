@@ -2,7 +2,7 @@
 //! word, triple click for the line, drag; on Linux, middle click pastes the
 //! primary selection.
 
-use gpui::{Context, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window};
+use gpui::{Context, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, point};
 
 use super::TextInput;
 use crate::components::{primary_selection, words};
@@ -29,8 +29,8 @@ impl TextInput {
                     self.select_to(word.end, window, cx);
                 }
                 _ => {
-                    self.move_to(0, window, cx);
-                    self.select_to(self.content.len(), window, cx);
+                    self.move_to(self.line_start(index), window, cx);
+                    self.select_to(self.line_end(index), window, cx);
                 }
             }
         }
@@ -80,6 +80,14 @@ impl TextInput {
         if self.content.is_empty() {
             return 0;
         }
+        if self.rows.is_some() {
+            let (Some(bounds), Some(area)) = (self.last_bounds.as_ref(), self.last_area.as_ref())
+            else {
+                return 0;
+            };
+            let local = position - bounds.origin + point(Pixels::ZERO, self.scroll_y);
+            return self.clamp_offset(area.index_for_position(local));
+        }
         let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
         else {
             return 0;
@@ -90,14 +98,6 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        // The line may predate the last edit (or be the placeholder): keep
-        // its index inside the text, on a char boundary.
-        let mut index = line
-            .closest_index_for_x(position.x - bounds.left() + self.scroll_x)
-            .min(self.content.len());
-        while !self.content.is_char_boundary(index) {
-            index -= 1;
-        }
-        index
+        self.clamp_offset(line.closest_index_for_x(position.x - bounds.left() + self.scroll_x))
     }
 }

@@ -1,10 +1,13 @@
 //! Desktop app initialization, platform shortcuts and window focus.
 
 mod assets;
+mod bug_report;
 mod components;
 pub mod files_dir;
 mod helpers;
+mod http;
 mod icons;
+pub mod logging;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod media_controls;
 mod menus;
@@ -63,6 +66,7 @@ actions!(
         Dismiss,
         Quit,
         OpenSettings,
+        ReportProblem,
         ImportMusic,
         Hide,
         HideOthers,
@@ -122,7 +126,7 @@ pub fn run(
                 KeyBinding::new("escape", Dismiss, Some("Tape && !TapeTextInput")),
                 KeyBinding::new("escape", Dismiss, Some("TapeOverlay")),
                 KeyBinding::new("secondary-i", EditMetadata, Some("Tape")),
-                // The metadata editor, and Library care.
+                // Forms: the metadata editor, Library care and the bug report.
                 KeyBinding::new("enter", SaveEdit, Some("TapeEditor")),
                 KeyBinding::new("secondary-enter", SaveEdit, Some("TapeEditor")),
                 KeyBinding::new("tab", FocusNextField, Some("TapeEditor")),

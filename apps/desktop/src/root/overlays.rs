@@ -13,6 +13,7 @@ use super::{
 };
 use crate::Dismiss;
 use crate::components::artist_image_fill::ArtistImageFill;
+use crate::components::bug_report_modal::BugReportModal;
 use crate::components::confirmation::Confirmation;
 use crate::components::cover_viewer::CoverViewer;
 use crate::components::library_care::LibraryCare;
@@ -51,6 +52,7 @@ pub(crate) enum Overlay {
     Cover(CoverViewer),
     /// The playing track's embedded lyrics.
     Lyrics(LyricsModal),
+    BugReport(BugReportModal),
 }
 
 pub(crate) struct SearchPalette {
@@ -168,6 +170,7 @@ accessors! { mut
     output_menu_mut: OutputMenu(OutputMenu);
     cover_viewer_mut: Cover(CoverViewer);
     lyrics_modal_mut: Lyrics(LyricsModal);
+    bug_report_mut: BugReport(BugReportModal);
 }
 
 impl TapeRoot {
@@ -230,6 +233,7 @@ impl TapeRoot {
                 inputs[0].read(cx).focus_handle(cx)
             }
             Some(Overlay::Care(care)) => care.focus_handle.clone(),
+            Some(Overlay::BugReport(report)) => report.title.read(cx).focus_handle(cx),
             _ => self.focus_handle.clone(),
         };
         handle.focus(window, cx);
@@ -295,6 +299,7 @@ impl TapeRoot {
             Overlay::OutputMenu(menu) => self.render_output_menu_overlay(menu, cx),
             Overlay::Cover(viewer) => self.render_cover_viewer(viewer, cx),
             Overlay::Lyrics(modal) => self.render_lyrics_modal(modal, cx),
+            Overlay::BugReport(modal) => self.render_bug_report_modal(modal, cx),
         }
     }
 }

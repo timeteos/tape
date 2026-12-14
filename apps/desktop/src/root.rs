@@ -27,7 +27,7 @@ use crate::components::scrollbar::ScrollbarState;
 use crate::components::ui::{WindowCorners, v_flex};
 
 use crate::theme::theme;
-use crate::{EditMetadata, ImportMusic, Minimize, OpenSettings, Zoom};
+use crate::{EditMetadata, ImportMusic, Minimize, OpenSettings, ReportProblem, Zoom};
 
 pub(crate) mod catalog;
 mod commands;
@@ -432,7 +432,7 @@ impl TapeRoot {
         cx.notify();
 
         let task = cx.spawn(async move |this, cx| {
-            let result = crate::updater::run_on_thread(crate::updater::check_for_update).await;
+            let result = crate::http::run_on_thread(crate::updater::check_for_update).await;
             let _ = this.update(cx, |this, cx| {
                 this.update_task = None;
                 match result {
@@ -490,10 +490,9 @@ impl TapeRoot {
 
         let release_for_bg = release.clone();
         let task = cx.spawn(async move |this, cx| {
-            let result = crate::updater::run_on_thread(move || {
-                crate::updater::install_update(release_for_bg)
-            })
-            .await;
+            let result =
+                crate::http::run_on_thread(move || crate::updater::install_update(release_for_bg))
+                    .await;
             let _ = this.update(cx, |this, cx| {
                 this.update_task = None;
                 match result {
@@ -685,6 +684,9 @@ impl Render for TapeRoot {
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings_modal(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ReportProblem, window, cx| {
+                this.open_bug_report(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ImportMusic, window, cx| {
                 // As the header's import button: a device that can import,

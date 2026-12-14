@@ -9,7 +9,6 @@ use tokio::sync::mpsc;
 
 mod importer;
 mod library_storage;
-mod logging;
 
 #[derive(Debug, Parser)]
 #[command(author, version = tape_ui::updater::cli_version(), about = "Tape desktop app")]
@@ -31,7 +30,7 @@ struct Args {
 }
 
 fn main() {
-    logging::init();
+    tape_ui::logging::init();
     if let Err(error) = run() {
         log::error!("{error}");
         std::process::exit(1);
