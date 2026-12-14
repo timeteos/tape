@@ -34,6 +34,7 @@ fn track_menu(ids: &[&str], playable: bool) -> TrackContextMenuContext {
         position: point(px(0.), px(0.)),
         download: None,
         removal: None,
+        tracklist: None,
     }
 }
 
@@ -76,6 +77,42 @@ fn the_menu_of_one_track_ends_with_the_deletion() {
     let remote = lines(&track_entries(&track_menu(&["a"], false), true, true, true));
     assert_eq!(remote[..3], ["~Play next", "~Add to queue", "-"]);
     assert!(remote.contains(&"~Export…".to_owned()));
+}
+
+#[test]
+fn the_menu_of_a_tracklist_entry_removes_it_instead_of_queueing() {
+    let mut menu = track_menu(&["a"], true);
+    let entry = crate::root::TracklistMenuEntry {
+        version: Default::default(),
+        position: 4,
+        removable: true,
+    };
+    menu.tracklist = Some(entry);
+    let entries = track_entries(&menu, true, true, true);
+    assert_eq!(lines(&entries)[..2], ["Remove from tracklist", "-"]);
+    assert_eq!(
+        entries[0],
+        Entry::item(
+            "Remove from tracklist",
+            true,
+            MenuAction::RemoveFromTracklist {
+                version: Default::default(),
+                position: 4,
+            }
+        )
+    );
+    // The current entry stays.
+    menu.tracklist = Some(crate::root::TracklistMenuEntry {
+        removable: false,
+        ..entry
+    });
+    let current = lines(&track_entries(&menu, true, true, true));
+    assert_eq!(current[0], "~Remove from tracklist");
+    assert!(
+        !current
+            .iter()
+            .any(|line| line.contains("queue") || line.contains("Play next"))
+    );
 }
 
 #[test]

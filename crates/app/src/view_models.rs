@@ -559,6 +559,9 @@ pub struct TracklistViewModel {
     pub total_count: usize,
     pub visible_range: Range<usize>,
     pub rows: Vec<TrackRowViewModel>,
+    /// Each row's entry: an id of its own, kept as the entry moves, unlike
+    /// its position, and told apart from another entry of the same track.
+    pub entries: Vec<u64>,
     /// The tape position of the current track, if there is one. Rows before
     /// it are history, rows after it are Queue followed by Next up.
     pub head: Option<usize>,

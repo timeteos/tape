@@ -16,7 +16,7 @@ Several commands depend on the state the UI was showing when the user acted:
   ranges and sort toggles apply to the listing on screen; `Play` starts playback
   of the current catalog view (a listing) without making the UI
   reconstruct the query or track list.
-- **Tracklist** (`ActivateTracklistEntry`, `SwapTracklistEntries`,
+- **Tracklist** (`ActivateTracklistEntry`, `MoveTracklistEntry`,
   `RemoveTracklistEntry`): all reference zero-based positions on the unified
   tracklist tape. If the track advances or another edit lands first, those
   indices point to different entries.
@@ -110,7 +110,7 @@ state currently shown on screen:
   `ShowStack(stack)` are absolute. None of them carries a version.
 - **Requires `TracklistVersion`:**
   - `PlaybackCommand::ActivateTracklistEntry { version, position, play }`
-  - `PlaybackCommand::SwapTracklistEntries { version, first, second }`
+  - `PlaybackCommand::MoveTracklistEntry { version, from, to, queued }`
   - `PlaybackCommand::RemoveTracklistEntry { version, position }`
 - **Requires `PlayerVersion`:**
   - `PlaybackCommand::Seek { version, position_ms }`

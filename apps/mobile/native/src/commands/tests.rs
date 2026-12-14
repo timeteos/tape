@@ -636,16 +636,31 @@ fn the_bridge_pages_and_edits_playback_by_absolute_tracklist_position() {
     assert_eq!(page.head, Some(60));
     let queued_row = page.rows[0].id.clone(); // pos 250 (inside Queue)
     let next_row = page.rows[12].id.clone(); // pos 262 (first in Next up)
+    // The first of Next up into the Queue, then the Queue's old first out
+    // to the start of Next up: the two trade sections.
     dispatch_playback(
         &bridge,
-        PlaybackBridgeCommand::SwapTracklistEntries {
+        PlaybackBridgeCommand::MoveTracklistEntry {
             version: page.version,
-            first: 250,
-            second: 262,
+            from: 262,
+            to: 250,
+            queued: true,
         },
     );
-    let swapped = wait_for_tracklist("cross-section swap", &|list| {
-        list.rows[0].id == next_row && list.rows[12].id == queued_row
+    let moved_in = wait_for_tracklist("move into the Queue", &|list| {
+        list.queue_len == 202 && list.rows[0].id == next_row && list.rows[1].id == queued_row
+    });
+    dispatch_playback(
+        &bridge,
+        PlaybackBridgeCommand::MoveTracklistEntry {
+            version: moved_in.version,
+            from: 251,
+            to: 262,
+            queued: false,
+        },
+    );
+    let swapped = wait_for_tracklist("move out of the Queue", &|list| {
+        list.queue_len == 201 && list.rows[0].id == next_row && list.rows[12].id == queued_row
     });
     assert_ne!(swapped.version, page.version);
     dispatch_playback(

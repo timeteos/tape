@@ -497,7 +497,8 @@ playback continuing uninterrupted.
 
 Each library has a device-local `tracklist.db` alongside its catalog. It stores frozen
 source IDs, a single unified sequence with `head` and `queue_end` pointers, edits, repeat
-mode and occurrence identities. Closing preserves it; reopening restores it stopped,
+mode, occurrence identities and the position in the current entry. Closing preserves it;
+reopening restores it stopped, on that position,
 without starting audio or rerunning source queries. Catalog IDs stream into bounded source
 batches. Both desktop and mobile tracklists infinite-scroll over the unified tape, loading
 bounded windows via `ReadTracklistPage` (`None` follows the head).

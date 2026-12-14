@@ -4,7 +4,7 @@ use std::time::Instant;
 use gpui::prelude::*;
 use gpui::{
     App, Context, CursorStyle, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ObjectFit, Pixels, Point, Rgba, ScrollHandle, Window, canvas, div, px, rems,
+    ObjectFit, Pixels, Point, Rgba, ScrollHandle, ScrollStrategy, Window, canvas, div, px, rems,
 };
 use tape_app::{AppCommand, PlaybackCommand, TrackRowViewModel};
 
@@ -41,109 +41,277 @@ const PAGE_WINDOW: usize = FOLLOW_RADIUS * 2;
 /// Buffer requested before the first visible row when scrolling away from the head.
 const SCROLL_LEAD: usize = 25;
 
-/// Virtual layout of the unified tracklist (O(1) lookup, no materialization).
-#[derive(Clone, Copy)]
-struct Layout {
+/// A section of the tracklist, under its header, in the order they show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Section {
+    History,
+    Current,
+    Queue,
+    Next,
+}
+
+/// Virtual layout of the unified tracklist (O(1) lookup, no materialization):
+/// History, Now playing, Queue and Next up, each under its header, as on
+/// mobile. A section with no entry shows no header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Layout {
     total: usize,
-    queue_start: usize,
+    head: Option<usize>,
     queue_len: usize,
-    has_queue: bool,
-    has_next_header: bool,
+}
+
+/// A move of the entry at `from` to `to` (counted after the move), in the
+/// Queue when `queued`: `MoveTracklistEntry`, as the core makes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Move {
+    pub(super) from: usize,
+    pub(super) to: usize,
+    pub(super) queued: bool,
+}
+
+impl Move {
+    /// The tape position whose entry shows at `position` once moved.
+    pub(super) fn source_of(self, position: usize) -> usize {
+        if position == self.to {
+            return self.from;
+        }
+        let without = if position < self.to {
+            position
+        } else {
+            position - 1
+        };
+        if without < self.from {
+            without
+        } else {
+            without + 1
+        }
+    }
+
+    /// Where the entry at tape position `source` shows once moved.
+    pub(super) fn target_of(self, source: usize) -> usize {
+        if source == self.from {
+            return self.to;
+        }
+        let without = if source < self.from {
+            source
+        } else {
+            source - 1
+        };
+        if without < self.to {
+            without
+        } else {
+            without + 1
+        }
+    }
 }
 
 impl Layout {
-    fn from_view(view: &tape_app::TracklistViewModel) -> Self {
-        let total = view.total_count;
-        let queue_start = view.head.map_or(0, |head| head + 1).min(total);
-        let queue_len = view.queue_len.min(total.saturating_sub(queue_start));
-        let next_start = queue_start + queue_len;
-        let has_queue = queue_len > 0;
-        let has_next_header = has_queue && next_start < total;
+    pub(super) fn new(total: usize, head: Option<usize>, queue_len: usize) -> Self {
+        let head = head.filter(|head| *head < total);
+        let after_head = head.map_or(0, |head| head + 1);
         Self {
             total,
-            queue_start,
-            queue_len,
-            has_queue,
-            has_next_header,
+            head,
+            queue_len: queue_len.min(total - after_head.min(total)),
         }
     }
 
-    fn item_count(self) -> usize {
-        self.total + usize::from(self.has_queue) + usize::from(self.has_next_header)
+    fn from_view(view: &tape_app::TracklistViewModel) -> Self {
+        Self::new(view.total_count, view.head, view.queue_len)
     }
 
-    fn item_at(self, index: usize) -> Option<TracklistItem> {
-        if index >= self.item_count() {
-            return None;
-        }
-        if !self.has_queue || index < self.queue_start {
-            return Some(TracklistItem::Row(index));
-        }
-        if index == self.queue_start {
-            return Some(TracklistItem::QueueHeader);
-        }
-        let next_header_at = self.queue_start + 1 + self.queue_len;
-        if index < next_header_at {
-            return Some(TracklistItem::Row(index - 1));
-        }
-        if self.has_next_header && index == next_header_at {
-            return Some(TracklistItem::NextHeader);
-        }
-        let offset = 1 + usize::from(self.has_next_header);
-        Some(TracklistItem::Row(index - offset))
+    fn after_head(self) -> usize {
+        self.head.map_or(0, |head| head + 1)
+    }
+
+    /// Each section: its first tape position and its length.
+    fn sections(self) -> [(Section, usize, usize); 4] {
+        let after_head = self.after_head();
+        let next = after_head + self.queue_len;
+        [
+            (Section::History, 0, self.head.unwrap_or(0)),
+            (
+                Section::Current,
+                self.head.unwrap_or(0),
+                usize::from(self.head.is_some()),
+            ),
+            (Section::Queue, after_head, self.queue_len),
+            (Section::Next, next, self.total.saturating_sub(next)),
+        ]
+    }
+
+    /// The sections shown, with the list index of each one's header.
+    fn shown_sections(self) -> impl Iterator<Item = (usize, Section, usize, usize)> {
+        let mut index = 0;
+        self.sections()
+            .into_iter()
+            .filter(|(_, _, len)| *len > 0)
+            .map(move |(section, first, len)| {
+                let header = index;
+                index += 1 + len;
+                (header, section, first, len)
+            })
+    }
+
+    pub(super) fn item_count(self) -> usize {
+        self.shown_sections().map(|(_, _, _, len)| 1 + len).sum()
+    }
+
+    pub(super) fn item_at(self, index: usize) -> Option<TracklistItem> {
+        self.shown_sections()
+            .find(|(header, _, _, len)| index <= header + len)
+            .map(|(header, section, first, len)| {
+                if index == header {
+                    TracklistItem::Header(section, len)
+                } else {
+                    TracklistItem::Row(first + index - header - 1)
+                }
+            })
     }
 
     /// Virtual list index for a tape position (inverse of `item_at`).
-    fn index_of(self, position: usize) -> Option<usize> {
-        if position >= self.total {
-            return None;
-        }
-        if !self.has_queue || position < self.queue_start {
-            return Some(position);
-        }
-        if position < self.queue_start + self.queue_len {
-            return Some(position + 1);
-        }
-        let offset = 1 + usize::from(self.has_next_header);
-        Some(position + offset)
+    pub(super) fn index_of(self, position: usize) -> Option<usize> {
+        self.shown_sections()
+            .find(|(_, _, first, len)| position >= *first && position < first + len)
+            .map(|(header, _, first, _)| header + 1 + position - first)
     }
 
     /// Top Y (in list content coordinates) of a tape position.
-    fn content_y_of(self, position: usize) -> Option<f32> {
+    pub(super) fn content_y_of(self, position: usize) -> Option<f32> {
         self.index_of(position).map(|idx| idx as f32 * ROW_HEIGHT)
     }
 
     /// Tape position at `content_y` px from the top of the list; on a header,
     /// the row immediately under it.
-    fn position_at_y(self, content_y: f32) -> Option<usize> {
+    pub(super) fn position_at_y(self, content_y: f32) -> Option<usize> {
         if self.total == 0 {
             return None;
         }
         let raw_index = (content_y / ROW_HEIGHT).floor().max(0.) as usize;
-        if raw_index >= self.item_count() {
-            return Some(self.total - 1);
-        }
         match self.item_at(raw_index) {
-            Some(TracklistItem::Row(pos)) => Some(pos),
-            Some(TracklistItem::QueueHeader) => Some(self.queue_start.min(self.total - 1)),
-            Some(TracklistItem::NextHeader) => {
-                Some((self.queue_start + self.queue_len).min(self.total - 1))
+            Some(TracklistItem::Row(position)) => Some(position),
+            Some(TracklistItem::Header(..)) => {
+                self.item_at(raw_index + 1).and_then(|item| match item {
+                    TracklistItem::Row(position) => Some(position),
+                    TracklistItem::Header(..) => None,
+                })
             }
             None => Some(self.total - 1),
         }
     }
 
-    /// Where the row at `from` can be dropped: on its side of the current
-    /// entry, which the core never swaps.
-    fn drop_target(self, head: Option<usize>, from: usize, candidate: usize) -> usize {
-        if self.total == 0 {
-            return 0;
+    /// The layout once `step` is made, or `None` when the core refuses it
+    /// (the rules of `Tracklist::move_entry`).
+    pub(super) fn moved(self, step: Move) -> Option<Self> {
+        let Move { from, to, queued } = step;
+        if from >= self.total || to >= self.total || Some(from) == self.head {
+            return None;
         }
-        match head {
-            Some(head) if from < head => candidate.min(head - 1),
-            Some(head) => candidate.clamp((head + 1).min(self.total - 1), self.total - 1),
-            None => candidate.min(self.total - 1),
+        // Without the entry, then with it at `to`.
+        let head = self.head.map(|head| head - usize::from(from < head));
+        let mut queue_end = self.after_head() + self.queue_len;
+        queue_end -= usize::from(from < queue_end);
+        let head = match head {
+            Some(head) if to <= head => {
+                if queued {
+                    return None;
+                }
+                queue_end += 1;
+                Some(head + 1)
+            }
+            head if queued => {
+                if to > queue_end {
+                    return None;
+                }
+                queue_end += 1;
+                head
+            }
+            head => {
+                if to < queue_end {
+                    return None;
+                }
+                head
+            }
+        };
+        let after_head = head.map_or(0, |head| head + 1);
+        Some(Self {
+            total: self.total,
+            head,
+            queue_len: queue_end - after_head,
+        })
+    }
+
+    /// The move that leaves the entry at `from` where it is.
+    pub(super) fn staying(self, from: usize) -> Move {
+        let after_head = self.after_head();
+        Move {
+            from,
+            to: from,
+            queued: from >= after_head && from < after_head + self.queue_len,
         }
+    }
+
+    /// Where the entry at `from`, held with its top at `card_top` (content
+    /// coordinates), would be dropped: in History, the Queue or Next up,
+    /// wherever its place comes nearest the card. It never lands on the
+    /// current entry, which the core never moves, nor starts a Queue: with
+    /// none, a Queue starts from the track menu. The Queue's only entry keeps
+    /// its place in it.
+    pub(super) fn drop_target(self, from: usize, card_top: f32) -> Option<Move> {
+        if from >= self.total || Some(from) == self.head {
+            return None;
+        }
+        let head = self.head.map(|head| head - usize::from(from < head));
+        let mut queue_end = self.after_head() + self.queue_len;
+        queue_end -= usize::from(from < queue_end);
+        let last = self.total - 1;
+        let queue_start = head.map_or(0, |head| head + 1);
+        let mut places = Vec::with_capacity(3);
+        if let Some(head) = head {
+            places.push((false, 0, head));
+        }
+        if queue_end > queue_start || self.staying(from).queued {
+            places.push((true, queue_start, queue_end));
+        }
+        places.push((false, queue_end, last));
+        // Its own place first: another as near (Next up's start, at the end
+        // of the Queue) does not take it.
+        let staying = self.staying(from);
+        let here = (staying, (self.content_y_of(from)? - card_top).abs());
+        std::iter::once(Some(here))
+            .chain(places.into_iter().map(|(queued, first, end)| {
+                // Every place of a section has the same layout around it.
+                let moved = self.moved(Move {
+                    from,
+                    to: first,
+                    queued,
+                })?;
+                let to = moved
+                    .position_at_y(card_top + ROW_HEIGHT * 0.5)
+                    .unwrap_or(first)
+                    .clamp(first, end);
+                let top = moved.content_y_of(to)?;
+                Some((Move { from, to, queued }, (top - card_top).abs()))
+            }))
+            .flatten()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(step, _)| step)
+    }
+
+    /// Whether the middle of the current row is in a viewport `height` px
+    /// tall, scrolled to `offset_y`. Not measured yet, or with no current
+    /// entry, it is taken as shown.
+    fn shows_current(self, offset_y: f32, height: f32) -> bool {
+        let Some(head) = self.head else {
+            return true;
+        };
+        if height <= 0. {
+            return true;
+        }
+        self.content_y_of(head).is_some_and(|top| {
+            let middle = top + offset_y + ROW_HEIGHT * 0.5;
+            (0. ..=height).contains(&middle)
+        })
     }
 
     /// Map a visible range of virtual indices to the inclusive tape-position span they touch.
@@ -160,13 +328,24 @@ impl Layout {
     }
 }
 
-/// An item of the tracklist's single virtualized list.
+/// Where a row is drawn.
 #[derive(Clone, Copy)]
-enum TracklistItem {
+struct RowPlace {
+    /// The item index in the virtualized list (for element ids).
+    index: usize,
+    /// The absolute position on the tracklist tape.
+    position: usize,
+    /// The current entry's position, as shown (a held row moves both).
+    head: Option<usize>,
+}
+
+/// An item of the tracklist's single virtualized list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TracklistItem {
     /// The tape row at this position.
     Row(usize),
-    QueueHeader,
-    NextHeader,
+    /// A section's header, and how many entries it has.
+    Header(Section, usize),
 }
 
 /// The item of the list under `position`, given its scroll handle.
@@ -194,7 +373,7 @@ fn grip_dots(color: Rgba) -> Div {
 }
 
 impl TapeRoot {
-    fn tracklist_entry_at(&self, position: usize) -> Option<&TrackRowViewModel> {
+    pub(crate) fn tracklist_entry_at(&self, position: usize) -> Option<&TrackRowViewModel> {
         let loaded = &self.tracklist_view.visible_range;
         if position >= loaded.start && position < loaded.end {
             self.tracklist_view.rows.get(position - loaded.start)
@@ -224,6 +403,22 @@ impl TapeRoot {
             format!("{total} tracks")
         };
 
+        // Scrolled away from the current track, the header offers to go back
+        // to it. Clear is Next up's, under Now playing.
+        let current_key = (self.tracklist_view.head.is_some() && !self.tracklist_shows_current)
+            .then(|| {
+                key_strip(
+                    StripForm::Bordered,
+                    [Key::new(
+                        "tracklist-current",
+                        Some(Box::new(cx.listener(|this, _, _, cx| {
+                            this.scroll_tracklist_to_current();
+                            cx.notify();
+                        }))),
+                    )
+                    .label("Current")],
+                )
+            });
         let header = h_flex()
             .w_full()
             .h(px(32.))
@@ -235,19 +430,17 @@ impl TapeRoot {
                     .child(div().text_color(t.text_faint).child("TRACKLIST"))
                     .child(div().text_color(t.text_muted).child(count_label)),
             )
-            .child(key_strip(
-                StripForm::Bordered,
-                [Key::new(
-                    "clear-tracklist",
-                    Some(Box::new(cx.listener(|this, _, _, cx| {
-                        this.clear_tracklist();
-                        cx.notify();
-                    }))),
-                )
-                .label("Clear")],
-            ));
+            .children(current_key);
 
-        let layout = Layout::from_view(&self.tracklist_view);
+        // While a row is held or lands, the list shows the tracklist as the
+        // move makes it.
+        let base = Layout::from_view(&self.tracklist_view);
+        let shown_move = self
+            .tracklist_drag
+            .optimistic_move(self.tracklist_view.version)
+            .and_then(|step| Some((base.moved(step)?, step)));
+        let layout = shown_move.map_or(base, |(layout, _)| layout);
+        let shown_move = shown_move.map(|(_, step)| step);
         let item_count = layout.item_count();
         let is_active_drag = self.tracklist_drag.is_active();
         let is_dragging = self.tracklist_drag.is_dragging();
@@ -266,6 +459,7 @@ impl TapeRoot {
             let range_entity = entity.clone();
             let notify_id = self.surfaces.id(Surface::Tracklist);
             let base_handle = self.tracklist_scroll_handle.0.borrow().base_handle.clone();
+            let range_handle = base_handle.clone();
             let viewport = self.tracklist_viewport();
             if self
                 .tracklist_drag
@@ -295,9 +489,6 @@ impl TapeRoot {
                 });
             };
 
-            let swap = self
-                .tracklist_drag
-                .optimistic_swap(self.tracklist_view.version);
             let hidden_slot = self.tracklist_drag.hidden_slot();
             let gap_opacity = self.tracklist_drag.gap_opacity(now, reduce_motion);
             let held_overlay = self.render_held_row(layout, viewport, now, reduce_motion);
@@ -306,9 +497,7 @@ impl TapeRoot {
                 .flex_1()
                 .relative()
                 .overflow_hidden()
-                .when(is_active_drag, |this| {
-                    this.cursor(CursorStyle::ClosedHand)
-                })
+                .when(is_active_drag, |this| this.cursor(CursorStyle::ClosedHand))
                 .child(
                     uniform_list(
                         "tracklist-scroll",
@@ -329,16 +518,18 @@ impl TapeRoot {
                                     if hidden_slot == Some(position) {
                                         return Self::render_gap_slot(gap_opacity);
                                     }
-                                    let source_pos = swap.map_or(position, |swap| {
-                                        swap.shown_position(position)
-                                    });
+                                    let source_pos = shown_move
+                                        .map_or(position, |step| step.source_of(position));
                                     let offset_y =
-                                        this.tracklist_drag.displaced_offset_y(position, now);
+                                        this.tracklist_drag.displaced_offset_y(source_pos, now);
                                     if let Some(row) = this.tracklist_entry_at(source_pos) {
                                         let hovered = hovered == Some(index);
                                         this.render_tracklist_row(
-                                            index,
-                                            position,
+                                            RowPlace {
+                                                index,
+                                                position,
+                                                head: layout.head,
+                                            },
                                             row,
                                             hovered,
                                             offset_y,
@@ -348,14 +539,25 @@ impl TapeRoot {
                                         Self::render_tracklist_placeholder(index)
                                     }
                                 }
-                                TracklistItem::QueueHeader => this.render_queue_header(cx),
-                                TracklistItem::NextHeader => Self::render_section_header("Next up"),
+                                TracklistItem::Header(section, len) => {
+                                    this.render_section_header(section, len, cx)
+                                }
                             })
                         },
                     )
                     .on_visible_range(move |visible, _window, cx| {
-                        range_entity.update(cx, |this, _| {
+                        range_entity.update(cx, |this, cx| {
                             this.ensure_tracklist_page(visible);
+                            // Measured now, scrolled as drawn: the header changes
+                            // when the current row comes into or out of view.
+                            let shows = layout.shows_current(
+                                range_handle.offset().y.as_f32(),
+                                range_handle.bounds().size.height.as_f32(),
+                            );
+                            if shows != this.tracklist_shows_current {
+                                this.tracklist_shows_current = shows;
+                                this.surfaces.notify(Surface::Tracklist, cx);
+                            }
                         });
                     }),
                 )
@@ -388,6 +590,25 @@ impl TapeRoot {
             .child(Self::sidebar_divider())
             .child(body)
             .into_any_element()
+    }
+
+    /// Brings the current track into view in the tracklist panel, and has
+    /// the app send the rows around it again.
+    pub(crate) fn scroll_tracklist_to_current(&mut self) {
+        let head = self.tracklist_view.head.unwrap_or(0);
+        // Follow the current track again, unless its rows are there.
+        if !self.tracklist_follows_head || !self.tracklist_view.visible_range.contains(&head) {
+            self.requested_tracklist_page = None;
+            self.tracklist_follows_head = true;
+            self.dispatch(AppCommand::Playback(PlaybackCommand::ReadTracklistPage {
+                start: None,
+            }));
+        }
+        let index = Layout::from_view(&self.tracklist_view)
+            .index_of(head)
+            .unwrap_or(0);
+        self.tracklist_scroll_handle
+            .scroll_to_item(index, ScrollStrategy::Center);
     }
 
     fn ensure_tracklist_page(&mut self, visible: Range<usize>) {
@@ -493,25 +714,40 @@ impl TapeRoot {
             .children(trailing)
     }
 
-    fn render_section_header(label: &'static str) -> gpui::AnyElement {
-        Self::section_header_frame(label, None, None).into_any_element()
-    }
-
-    fn render_queue_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let clear = Key::new(
-            "clear-queue",
-            Some(Box::new(cx.listener(|this, _, _, cx| {
-                this.dispatch(AppCommand::Playback(PlaybackCommand::ClearQueue));
-                cx.notify();
-            }))),
-        )
-        .label("Clear");
-        Self::section_header_frame(
-            "Queue",
-            Some(self.tracklist_view.queue_len),
-            Some(key_strip(StripForm::Bordered, [clear]).into_any_element()),
-        )
-        .into_any_element()
+    /// A section's header: Queue and Next up clear what they show (Next
+    /// up, all that is to come).
+    fn render_section_header(
+        &self,
+        section: Section,
+        len: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let clear = |id: &'static str, command: fn() -> PlaybackCommand| {
+            let clear = Key::new(
+                id,
+                Some(Box::new(cx.listener(move |this, _, _, cx| {
+                    this.dispatch(AppCommand::Playback(command()));
+                    cx.notify();
+                }))),
+            )
+            .label("Clear");
+            key_strip(StripForm::Bordered, [clear]).into_any_element()
+        };
+        let (label, count, trailing) = match section {
+            Section::History => ("History", Some(len), None),
+            Section::Current => ("Now playing", None, None),
+            Section::Queue => (
+                "Queue",
+                Some(len),
+                Some(clear("clear-queue", || PlaybackCommand::ClearQueue)),
+            ),
+            Section::Next => (
+                "Next up",
+                Some(len),
+                Some(clear("clear-tracklist", || PlaybackCommand::ClearTracklist)),
+            ),
+        };
+        Self::section_header_frame(label, count, trailing).into_any_element()
     }
 
     /// Shared row interior used by live list rows and the lifted drag card
@@ -594,14 +830,16 @@ impl TapeRoot {
             )
     }
 
-    /// `index` is the item index in the virtualized list (for element ids);
-    /// `position` is the absolute position on the tracklist tape. Only the
+    /// Only the
     /// hovered non-current row mounts its remove button; other non-current
     /// rows reserve its width so text does not shift on hover.
     fn render_tracklist_row(
         &self,
-        index: usize,
-        position: usize,
+        RowPlace {
+            index,
+            position,
+            head,
+        }: RowPlace,
         entry: &TrackRowViewModel,
         hovered: bool,
         offset_y: f32,
@@ -610,7 +848,6 @@ impl TapeRoot {
         let t = theme();
         let is_dragging = self.tracklist_drag.is_dragging();
         let version = self.tracklist_view.version;
-        let head = self.tracklist_view.head;
         let is_current = head == Some(position);
         let is_history = head.is_some_and(|head| position < head);
         let now_playing = is_current.then(|| {
@@ -691,6 +928,16 @@ impl TapeRoot {
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, _, _| {
                         this.press_tracklist_row(version, index, position, event.position);
+                    }),
+                )
+            })
+            .when(!is_dragging, |this| {
+                this.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        if version == this.tracklist_view.version {
+                            this.open_tracklist_context_menu(position, event, window, cx);
+                        }
                     }),
                 )
             })

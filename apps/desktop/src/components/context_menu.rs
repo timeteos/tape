@@ -16,7 +16,7 @@ use crate::helpers::format_bytes;
 use crate::helpers::tracks_text;
 use crate::root::{
     CollectionContextMenu, Collections, Overlay, TagContextMenu, TagTarget, TapeRoot,
-    TrackContextMenuContext,
+    TrackContextMenuContext, TracklistMenuEntry,
 };
 use crate::theme::theme;
 
@@ -54,6 +54,11 @@ pub(crate) enum MenuAction {
     DeleteTag {
         tag_id: TagId,
         name: String,
+    },
+    /// Take the entry off the tracklist, if it is still at that version.
+    RemoveFromTracklist {
+        version: tape_app::TracklistVersion,
+        position: usize,
     },
 }
 
@@ -281,10 +286,19 @@ fn track_entries(
                 },
             )
         };
-        let mut entries = vec![queue("Play next", true)];
-        if has_queue {
-            entries.push(queue("Add to queue", false));
-        }
+        // On the tracklist, the track is queued already: it can go instead.
+        let mut entries = match menu.tracklist {
+            Some(entry) => vec![Entry::item(
+                "Remove from tracklist",
+                entry.removable,
+                MenuAction::RemoveFromTracklist {
+                    version: entry.version,
+                    position: entry.position,
+                },
+            )],
+            None if has_queue => vec![queue("Play next", true), queue("Add to queue", false)],
+            None => vec![queue("Play next", true)],
+        };
         let album = menu.album_id.clone().map(Page::Album);
         let navigation = [("Go to album".to_owned(), album, menu.album_name.clone())]
             .into_iter()
@@ -525,7 +539,34 @@ impl TapeRoot {
             position: Default::default(),
             download: None,
             removal: None,
+            tracklist: None,
         }
+    }
+
+    /// The right-click handler of a tracklist row: the menu of its track
+    /// alone, whatever the library's selection.
+    pub(crate) fn open_tracklist_context_menu(
+        &mut self,
+        position: usize,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(track) = self.tracklist_entry_at(position) else {
+            return;
+        };
+        let mut menu = Self::track_menu_context(track);
+        menu.tracks = vec![menu.track_id.clone()];
+        menu.position = event.position;
+        menu.tracklist = Some(TracklistMenuEntry {
+            version: self.tracklist_view.version,
+            position,
+            removable: self.tracklist_view.head != Some(position),
+        });
+        let tracks = menu.tracks.clone();
+        self.open_overlay(Overlay::TrackMenu(menu), window, cx);
+        self.count_menu_tracks(tracks, cx);
+        cx.stop_propagation();
     }
 
     fn show_track_menu(
@@ -767,6 +808,11 @@ impl TapeRoot {
             }
             MenuAction::DeleteTag { tag_id, name } => {
                 self.open_delete_tag_modal(tag_id, name, window, cx);
+            }
+            MenuAction::RemoveFromTracklist { version, position } => {
+                self.dispatch(AppCommand::Playback(
+                    PlaybackCommand::RemoveTracklistEntry { version, position },
+                ));
             }
         }
     }

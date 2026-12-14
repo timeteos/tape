@@ -25,7 +25,9 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
-use storage::{INSERT_ROWS, Storage, execute, insert_rows, scalar, shift, shift_range, value};
+use storage::{
+    INSERT_ROWS, POSITION, STATE, Storage, execute, insert_rows, scalar, shift, shift_range, value,
+};
 pub use storage::{Result, Source, SourceBuilder};
 use turso::{Connection, params};
 
@@ -89,7 +91,7 @@ impl<T: Track> Tracklist<T> {
         let state = {
             let _connection = storage.connection.lock().unwrap();
             storage
-                .saved_state()?
+                .saved(STATE)?
                 .map(|value| serde_json::from_str(&value))
                 .transpose()?
                 .unwrap_or_default()
@@ -141,7 +143,7 @@ impl<T: Track> Tracklist<T> {
                 let (changed, result) = f(&c, &mut state)?;
                 if changed {
                     state.version += 1;
-                    self.storage.save_state(serde_json::to_string(&state)?)?;
+                    self.storage.save(STATE, serde_json::to_string(&state)?)?;
                     execute(&c, "COMMIT", ())?;
                 } else {
                     execute(&c, "ROLLBACK", ())?;
@@ -337,6 +339,32 @@ impl<T: Track> Tracklist<T> {
     pub fn head(&self) -> Option<usize> {
         self.state.head
     }
+    /// Saves how far into the current entry playback is, in ms, for a
+    /// restart to go on from there. Not an edit: the version stays.
+    pub fn save_position(&self, ms: u64) {
+        let Some(entry) = self.current() else {
+            return;
+        };
+        self.read_db(|_| {
+            self.storage
+                .save(POSITION, serde_json::to_string(&(entry, ms))?)
+        });
+    }
+    /// How far into the current entry playback was saved, if it was saved
+    /// on this entry: on another, it starts from the beginning.
+    pub fn saved_position(&self) -> Option<u64> {
+        let current = self.current()?;
+        let saved: Option<(T, u64)> = self.read_db(|_| {
+            Ok(self
+                .storage
+                .saved(POSITION)?
+                .map(|value| serde_json::from_str(&value))
+                .transpose()?)
+        });
+        saved
+            .filter(|(entry, _)| *entry == current)
+            .map(|(_, ms)| ms)
+    }
     pub fn len(&self) -> usize {
         self.state.len
     }
@@ -499,25 +527,69 @@ impl<T: Track> Tracklist<T> {
         self.queue(tracks, false)
     }
 
-    /// Exchange two non-current entries on the tape. `queue_end` stays put so
-    /// swapping across the Queue / Next up boundary moves entries between them.
-    pub fn swap(&mut self, a: usize, b: usize) -> bool {
-        if a >= self.len() || b >= self.len() || Some(a) == self.head() || Some(b) == self.head() {
+    /// Move a non-current entry so that it ends at `to`, in the Queue when
+    /// `queued`, the other entries closing up behind it and making room
+    /// before it. `to` counts in the tape as it is after the move (`< len`).
+    ///
+    /// Where it lands decides its section: before the current entry, in
+    /// History (`queued` must be false); after it, in the Queue when
+    /// `queued` (no further than the Queue's end, which may start a Queue),
+    /// else in Next up (no earlier than the Queue's end). A move to the same
+    /// place with the other `queued` moves it across the Queue / Next up
+    /// boundary. Returns false, changing nothing, for any other move.
+    pub fn move_entry(&mut self, from: usize, to: usize, queued: bool) -> bool {
+        let len = self.len();
+        if from >= len || to >= len || Some(from) == self.head() {
             return false;
         }
-        self.edit(|c, _| {
-            let x = scalar(c, "SELECT record FROM sequence WHERE pos=?", [a as i64])?;
-            let y = scalar(c, "SELECT record FROM sequence WHERE pos=?", [b as i64])?;
-            execute(
-                c,
-                "UPDATE sequence SET record=? WHERE pos=?",
-                params![y, a as i64],
-            )?;
-            execute(
-                c,
-                "UPDATE sequence SET record=? WHERE pos=?",
-                params![x, b as i64],
-            )?;
+        let mut target = self.state.clone();
+        // Without the entry: what is after it closes up.
+        target.head = target.head.map(|head| head - usize::from(from < head));
+        let mut queue_end = self.state.queue_end.max(self.after_head());
+        queue_end -= usize::from(from < queue_end);
+        // With it at `to`: what is from there on makes room.
+        match target.head {
+            Some(head) if to <= head => {
+                if queued {
+                    return false;
+                }
+                target.head = Some(head + 1);
+                queue_end += 1;
+            }
+            _ if queued => {
+                if to > queue_end {
+                    return false;
+                }
+                queue_end += 1;
+            }
+            _ => {
+                if to < queue_end {
+                    return false;
+                }
+            }
+        }
+        target.queue_end = queue_end;
+        target.normalize_queue_end();
+        if from == to && target.queue_end == self.state.queue_end {
+            return true;
+        }
+        self.edit(|c, s| {
+            if from != to {
+                let record = scalar(c, "SELECT record FROM sequence WHERE pos=?", [from as i64])?;
+                execute(c, "DELETE FROM sequence WHERE pos=?", [from as i64])?;
+                if from < to {
+                    shift_range(c, from + 1, to + 1, -1)?;
+                } else {
+                    shift_range(c, to, from, 1)?;
+                }
+                execute(
+                    c,
+                    "INSERT INTO sequence VALUES(?,?)",
+                    params![to as i64, record],
+                )?;
+            }
+            s.head = target.head;
+            s.queue_end = target.queue_end;
             Ok(true)
         })
     }
@@ -582,6 +654,8 @@ impl<T: Track> Tracklist<T> {
         self.edit(|c, s| {
             execute(c, "DELETE FROM sequence", ())?;
             execute(c, "DELETE FROM records", ())?;
+            // Ids start over: a new entry could take the saved one's.
+            execute(c, "DELETE FROM state WHERE id=?", [POSITION])?;
             let repeat = s.repeat;
             let version = s.version;
             *s = State {
@@ -682,29 +756,16 @@ impl<T: Track> Clone for Tracklist<T> {
         let from = self.storage.connection.lock().unwrap();
         let to = copy.storage.connection.lock().unwrap();
         execute(&to, "BEGIN", ()).unwrap();
-        for (table, columns) in [("records", 4), ("sequence", 2)] {
+        for (table, columns) in [("records", 4), ("sequence", 2), ("state", 2)] {
+            let insert = format!(
+                "INSERT OR REPLACE INTO {table} VALUES({})",
+                vec!["?"; columns].join(",")
+            );
             let mut rows = block_on(from.query(format!("SELECT * FROM {table}"), ())).unwrap();
             while let Some(row) = block_on(rows.next()).unwrap() {
-                if columns == 4 {
-                    execute(
-                        &to,
-                        "INSERT INTO records VALUES(?,?,?,?)",
-                        params![
-                            row.get::<i64>(0).unwrap(),
-                            row.get::<Option<i64>>(1).unwrap(),
-                            row.get::<Option<i64>>(2).unwrap(),
-                            row.get::<String>(3).unwrap()
-                        ],
-                    )
-                    .unwrap();
-                } else {
-                    execute(
-                        &to,
-                        "INSERT INTO sequence VALUES(?,?)",
-                        params![row.get::<i64>(0).unwrap(), row.get::<i64>(1).unwrap()],
-                    )
-                    .unwrap();
-                }
+                let values: Vec<turso::Value> =
+                    (0..columns).map(|i| row.get_value(i).unwrap()).collect();
+                execute(&to, &insert, values).unwrap();
             }
         }
         execute(&to, "COMMIT", ()).unwrap();

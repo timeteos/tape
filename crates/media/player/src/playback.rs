@@ -3,7 +3,8 @@
 //!
 //! One per open library, for the library's whole life. The platform's player
 //! is made lazily, on the first command that starts or queues tracks, and
-//! again if it died; a transport command with no live player does nothing.
+//! again if it died; a transport command with no live player does nothing,
+//! but a seek moves where Play starts the current entry.
 //! The player is given a window of a few items and moves through it by
 //! itself. The tracklist follows what is heard: when the player reports an
 //! entry started, the tracklist is put on it, whatever the app did to the
@@ -35,6 +36,9 @@ use crate::{
 const NEXT: usize = 2;
 /// "Previous" restarts the current track if it has played more than this.
 const RESTART_AFTER_MS: u64 = 3000;
+/// How often the position is saved while playing, for a restart to go on
+/// near it if the app is killed. Pausing, seeking and closing save it too.
+const SAVE_POSITION_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// An entry of the tracklist: a track, and the id of this occurrence of it
 /// (a list holding a track twice has two occurrences, with different ids).
@@ -169,9 +173,23 @@ struct Core {
     /// revision that advances whenever `tracklist.current()` changes.
     last_occurrence: Option<u64>,
     occurrence_revision: u64,
+    /// Where the current entry was left before a restart, or seeked to
+    /// while stopped: Play goes on from there. Any other start forgets it.
+    resume: Option<(Occurrence, u64)>,
+    /// The position is saved once published: paused or interrupted, the
+    /// player has just been read.
+    save_published: bool,
 }
 
 impl Core {
+    /// Where the current entry starts from, if it goes on from before a
+    /// restart.
+    fn resumed(&self) -> Option<u64> {
+        self.resume
+            .filter(|(occurrence, _)| self.tracklist.current() == Some(*occurrence))
+            .map(|(_, ms)| ms)
+    }
+
     /// Synchronizes `last_occurrence` and `occurrence_revision` with
     /// `tracklist.current()`, returning the current revision if an occurrence
     /// is loaded.
@@ -232,7 +250,7 @@ fn starts_or_queues(command: &Command) -> bool {
 fn edits_only(command: &Command) -> bool {
     matches!(
         command,
-        Command::Swap(..)
+        Command::Move { .. }
             | Command::Remove(_)
             | Command::ClearQueue
             | Command::Clear
@@ -274,11 +292,20 @@ impl Playback {
     ) -> Self {
         let initial_occurrence = tracklist.current().map(|o| o.id);
         let initial_revision = u64::from(initial_occurrence.is_some());
+        let resume = tracklist
+            .saved_position()
+            .filter(|ms| *ms > 0)
+            .zip(tracklist.current())
+            .map(|(ms, occurrence)| (occurrence, ms));
         let initial = PlaybackState {
             current: tracklist.current().map(|o| o.track),
             current_occurrence: initial_occurrence.map(|_| initial_revision),
             version: tracklist.version(),
             repeat: tracklist.repeat(),
+            position: Position {
+                ms: resume.map_or(0, |(_, ms)| ms),
+                ..Position::default()
+            },
             ..PlaybackState::default()
         };
         let inner = Arc::new(Inner {
@@ -299,6 +326,8 @@ impl Playback {
                 pending_position: None,
                 last_occurrence: initial_occurrence,
                 occurrence_revision: initial_revision,
+                resume,
+                save_published: false,
             }),
             state: watch::channel(initial).0,
             events: std::sync::Mutex::new(Some(broadcast::channel(64).0)),
@@ -377,6 +406,7 @@ impl Playback {
                     core.player_id += 1;
                     let id = core.player_id;
                     tokio::spawn(follow(Arc::downgrade(&self.inner), events, id));
+                    tokio::spawn(keep_position(Arc::downgrade(&self.inner), id));
                 }
                 Err(reason) => {
                     self.inner.emit(PlaybackEvent::Error(reason));
@@ -443,6 +473,39 @@ impl Playback {
     }
 }
 
+/// Saves the position every `SAVE_POSITION_EVERY` while one player plays,
+/// asleep while nothing moves, until `Playback` is gone, closes or another
+/// player replaced it.
+async fn keep_position(inner: Weak<Inner>, player_id: u64) {
+    let Some((mut state, mut closing)) = inner
+        .upgrade()
+        .map(|inner| (inner.state.subscribe(), inner.closing.subscribe()))
+    else {
+        return;
+    };
+    loop {
+        while !state.borrow_and_update().position.moving {
+            tokio::select! {
+                changed = state.changed() => if changed.is_err() { return },
+                _ = closing.wait_for(|closed| *closed) => return,
+            }
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(SAVE_POSITION_EVERY) => {},
+            _ = closing.wait_for(|closed| *closed) => return,
+        }
+        let Some(inner) = inner.upgrade() else { return };
+        let core = inner.core.lock().await;
+        if core.closed || core.player_id != player_id || core.player.is_none() {
+            return;
+        }
+        inner.save_position(&core);
+        if let Some(error) = core.tracklist.take_error() {
+            inner.emit(PlaybackEvent::Error(error));
+        }
+    }
+}
+
 /// Reads one player's events until its channel closes, `Playback` is
 /// gone, or another player replaced it. The events waiting are handled one
 /// by one, and the window is refilled once for all of them: if the app was
@@ -494,8 +557,27 @@ async fn follow(
 }
 
 impl Inner {
+    /// Saves where the current entry is now, from the last published
+    /// position: the player's own reading may lag behind a move or a seek
+    /// it was just sent. Stopped, nothing is saved: a list played to its
+    /// end saved 0.
+    fn save_position(&self, core: &Core) {
+        if core.status == PlayerState::Stopped {
+            return;
+        }
+        let state = self.state.borrow();
+        let published = state.current_occurrence == Some(core.occurrence_revision)
+            && core.last_occurrence == core.tracklist.current().map(|o| o.id);
+        let ms = state.position.now();
+        drop(state);
+        if published {
+            core.tracklist.save_position(ms);
+        }
+    }
+
     fn close_core(&self, core: &mut Core) {
         if !core.closed {
+            self.save_position(core);
             self.stop_player(core);
             core.player = None;
             core.closed = true;
@@ -508,6 +590,7 @@ impl Inner {
         let position_ms = core
             .pending_position
             .take()
+            .or_else(|| core.resumed())
             .or_else(|| core.player.as_ref().map(|player| player.position_ms()));
         let current_occurrence = core.sync_occurrence_revision();
         let new = PlaybackState {
@@ -523,6 +606,12 @@ impl Inner {
                 moving: core.status == PlayerState::Playing && !core.interrupted,
             },
         };
+        if std::mem::take(&mut core.save_published)
+            && new.status != PlayerState::Stopped
+            && new.current_occurrence.is_some()
+        {
+            core.tracklist.save_position(new.position.ms);
+        }
         if let Some(error) = core.tracklist.take_error() {
             self.emit(PlaybackEvent::Error(error));
         }
@@ -620,6 +709,7 @@ impl Inner {
             | PlayerEvent::Failed { .. }
             | PlayerEvent::Ended { .. } => false,
             PlayerEvent::Interrupted(interrupted) => {
+                core.save_published |= interrupted;
                 self.set_interrupted(core, interrupted);
                 false
             }
@@ -701,6 +791,8 @@ impl Inner {
         if core.tracklist.repeat() == Repeat::One || core.tracklist.next().is_some() {
             self.window(core, false).await;
         } else {
+            // Played to its end: a restart does not go back into it.
+            core.tracklist.save_position(0);
             self.set_status(core, PlayerState::Stopped);
             return;
         }
@@ -913,9 +1005,11 @@ impl Inner {
     }
 
     /// A move to a new current track: set the window, and play if asked
-    /// (from a stopped player, from the beginning).
-    async fn start(&self, core: &mut Core, play: bool) {
+    /// (from a stopped player, from the beginning, or from `resume` if it is
+    /// still the current entry's).
+    async fn start(&self, core: &mut Core, play: bool, resume: Option<(Occurrence, u64)>) {
         core.fails = 0;
+        core.resume = None;
         if play && (core.playing.is_none() || core.status == PlayerState::Stopped) {
             if let Some(player) = core.player.as_mut() {
                 player.stop();
@@ -924,8 +1018,21 @@ impl Inner {
         }
         let before = core.playing;
         self.window(core, false).await;
+        // Checked after the window: a missing file moves the current entry.
+        let resumed = resume
+            .filter(|(occurrence, _)| core.tracklist.current() == Some(*occurrence))
+            .map(|(_, ms)| ms);
+        if core.playing.is_some() {
+            if let Some(ms) = resumed {
+                // Where it was stopped, or left before a restart.
+                Self::seek(core, ms);
+            } else if core.playing != before {
+                // Another entry: from its beginning, after a restart too.
+                core.tracklist.save_position(0);
+            }
+        }
         if play && core.playing.is_some() {
-            if core.playing == before {
+            if core.playing == before && resumed.is_none() {
                 // The same entry (a jump to the head): start it over.
                 Self::seek(core, 0);
                 self.emit_restart(core);
@@ -943,6 +1050,7 @@ impl Inner {
         if let Some(player) = core.player.as_mut() {
             player.seek(position_ms);
             core.pending_position = Some(position_ms);
+            core.tracklist.save_position(position_ms);
         }
     }
 
@@ -990,7 +1098,19 @@ impl Inner {
     }
 
     async fn run(&self, core: &mut Core, command: Command) {
-        if core.closed || (core.player.is_none() && !edits_only(&command)) {
+        if core.closed {
+            return;
+        }
+        if let Command::Seek(ms) = command
+            && (core.playing.is_none() || core.status == PlayerState::Stopped)
+            && let Some(current) = core.tracklist.current()
+        {
+            // Stopped: Play starts the current entry there.
+            core.resume = Some((current, ms));
+            core.tracklist.save_position(ms);
+            return;
+        }
+        if core.player.is_none() && !edits_only(&command) {
             return;
         }
         match command {
@@ -1005,7 +1125,7 @@ impl Inner {
                         .is_some()
                 });
                 if created && !*self.closing.borrow() {
-                    self.start(core, true).await;
+                    self.start(core, true, None).await;
                 }
             }
             Command::QueueSource { source, next } => {
@@ -1029,33 +1149,40 @@ impl Inner {
                         .is_some()
                 });
                 if created && !*self.closing.borrow() {
-                    self.start(core, true).await;
+                    self.start(core, true, None).await;
                 }
             }
             Command::PlayTrack(track) => {
                 let id = Self::fresh_id(core);
                 core.tracklist.play_record(id, Occurrence { track, id });
-                self.start(core, true).await;
+                self.start(core, true, None).await;
             }
             Command::Jump { position, play } => {
                 if core.tracklist.jump(position).is_some() {
-                    self.start(core, play).await;
+                    self.start(core, play, None).await;
                 }
             }
             Command::Next => {
                 if core.tracklist.next().is_some() {
-                    self.start(core, false).await;
+                    self.start(core, false, None).await;
                 } else {
                     self.stop_player(core);
                 }
             }
             Command::Previous => {
+                // Stopped somewhere (before a restart): it counts as played.
+                let resumed = core.resumed();
+                core.resume = None;
+                if resumed.is_some_and(|ms| ms > RESTART_AFTER_MS) {
+                    self.start(core, false, None).await;
+                    return;
+                }
                 let position = core.player.as_ref().map(|p| p.position_ms()).unwrap_or(0);
                 if position > RESTART_AFTER_MS {
                     Self::seek(core, 0);
                     self.emit_restart(core);
                 } else if core.tracklist.previous().is_some() {
-                    self.start(core, false).await;
+                    self.start(core, false, None).await;
                 } else {
                     Self::seek(core, 0);
                     self.emit_restart(core);
@@ -1063,8 +1190,8 @@ impl Inner {
             }
             Command::PlayNext(tracks) => self.queue(core, &tracks, true).await,
             Command::AddToQueue(tracks) => self.queue(core, &tracks, false).await,
-            Command::Swap(a, b) => {
-                core.tracklist.swap(a, b);
+            Command::Move { from, to, queued } => {
+                core.tracklist.move_entry(from, to, queued);
                 self.refresh(core).await;
             }
             Command::Remove(position) => {
@@ -1094,10 +1221,12 @@ impl Inner {
                     }
                     self.set_status(core, PlayerState::Playing);
                 } else if core.tracklist.current().is_some() {
-                    self.start(core, true).await;
+                    let resume = core.resume.take();
+                    self.start(core, true, resume).await;
                 }
             }
             Command::Pause => {
+                core.save_published = true;
                 if let Some(player) = core.player.as_mut() {
                     player.pause();
                 }
@@ -1115,6 +1244,8 @@ impl Inner {
                 Box::pin(self.run(core, next)).await;
             }
             Command::Seek(position_ms) => Self::seek(core, position_ms),
+            // Play starts over; the saved position is left as it was (a
+            // paused list the system stops goes on there after a restart).
             Command::Stop => self.stop_player(core),
         }
     }

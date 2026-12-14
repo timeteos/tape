@@ -526,13 +526,23 @@ async fn edits_ahead_do_not_interrupt_the_current_track() {
     rig.advance(500).await;
     rig.track_events();
 
-    rig.command(Command::Swap(1, 2)).await;
+    rig.command(Command::Move {
+        from: 1,
+        to: 2,
+        queued: false,
+    })
+    .await;
     assert_eq!(rig.last_window(), (vec![t(1), t(3), t(2)], 0));
     rig.command(Command::PlayNext(vec![t(21)])).await;
     assert_eq!(rig.last_window(), (vec![t(1), t(21), t(3)], 0));
     rig.command(Command::AddToQueue(vec![t(22)])).await;
     assert_eq!(rig.last_window(), (vec![t(1), t(21), t(22)], 0));
-    rig.command(Command::Swap(1, 2)).await;
+    rig.command(Command::Move {
+        from: 1,
+        to: 2,
+        queued: true,
+    })
+    .await;
     assert_eq!(rig.last_window(), (vec![t(1), t(22), t(21)], 0));
     rig.command(Command::Remove(1)).await;
     assert_eq!(rig.last_window(), (vec![t(1), t(21), t(3)], 0));
@@ -661,7 +671,11 @@ async fn an_explicit_play_of_the_playing_track_starts_it_over() {
 
     rig.advance(400).await;
     let head = rig.playback.tracklist(|l| l.head().unwrap()).await;
-    rig.command(Command::Jump { position: head, play: true }).await;
+    rig.command(Command::Jump {
+        position: head,
+        play: true,
+    })
+    .await;
     assert_eq!(rig.sim.position_ms(), 0);
 
     // Next does not restart: it moves.
@@ -761,9 +775,17 @@ async fn an_edit_racing_with_the_player_loses() {
     let rig = started(8).await;
     rig.files.gate.send_replace(false);
     let playback = rig.playback.clone();
-    let edit = tokio::spawn(async move { playback.command(Command::Swap(1, 2)).await });
+    let edit = tokio::spawn(async move {
+        playback
+            .command(Command::Move {
+                from: 1,
+                to: 2,
+                queued: false,
+            })
+            .await
+    });
     rig.settle().await;
-    // The swap is made in the tracklist, its window waits; the player goes
+    // The move is made in the tracklist, its window waits; the player goes
     // on to track 2 (the old order).
     rig.sim.advance(1000);
     rig.files.gate.send_replace(true);
@@ -1341,7 +1363,11 @@ async fn starting_the_playing_track_over_says_started_again() {
 
     // A jump to the head (a click on the entry playing).
     let head = rig.playback.tracklist(|l| l.head().unwrap()).await;
-    rig.command(Command::Jump { position: head, play: true }).await;
+    rig.command(Command::Jump {
+        position: head,
+        play: true,
+    })
+    .await;
     assert_eq!(
         rig.track_events(),
         vec![PlaybackEvent::Started {
@@ -1710,9 +1736,7 @@ async fn clearing_a_restored_tracklist_does_not_create_a_native_player() {
     assert!(players.handles.lock().unwrap().is_empty());
     assert_eq!(playback.state().borrow().status, PlayerState::Stopped);
     assert_eq!(
-        playback
-            .tracklist(|l| tracks_of(l.read(0..l.len())))
-            .await,
+        playback.tracklist(|l| tracks_of(l.read(0..l.len()))).await,
         ts(1..=2)
     );
     assert!(playback.tracklist(|l| l.upcoming(1).is_empty()).await);
@@ -1730,9 +1754,21 @@ async fn editing_a_restored_tracklist_does_not_create_a_native_player() {
         queueing: AtomicBool::new(false),
     });
     let playback = Playback::with_tracklist(players.clone(), rig.files.clone(), tracklist);
-    playback.command(Command::Swap(2, 3)).await;
+    playback
+        .command(Command::Move {
+            from: 2,
+            to: 3,
+            queued: true,
+        })
+        .await;
     playback.command(Command::Remove(3)).await;
-    playback.command(Command::Swap(4, 5)).await;
+    playback
+        .command(Command::Move {
+            from: 4,
+            to: 5,
+            queued: false,
+        })
+        .await;
     assert!(players.handles.lock().unwrap().is_empty());
     assert_eq!(playback.state().borrow().status, PlayerState::Stopped);
     assert_eq!(
@@ -1742,11 +1778,202 @@ async fn editing_a_restored_tracklist_does_not_create_a_native_player() {
         vec![t(22)]
     );
     assert_eq!(
-        playback
-            .tracklist(|l| tracks_of(l.read(0..l.len())))
-            .await,
+        playback.tracklist(|l| tracks_of(l.read(0..l.len()))).await,
         vec![t(1), t(2), t(22), t(3), t(5), t(4)]
     );
+}
+
+/// What reopening the library makes of the rig's tracklist: a `Playback`
+/// on it, with no player yet.
+fn restored(
+    rig: &Rig,
+    tracklist: tape_player::Tracklist<Occurrence>,
+) -> (Playback, Arc<TestPlayers>) {
+    let players = Arc::new(TestPlayers {
+        handles: Mutex::default(),
+        queueing: AtomicBool::new(false),
+    });
+    let playback = Playback::with_tracklist(players.clone(), rig.files.clone(), tracklist);
+    (playback, players)
+}
+
+fn last_player(players: &TestPlayers) -> SimHandle {
+    players
+        .handles
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("a player was made")
+}
+
+#[tokio::test]
+async fn a_restored_tracklist_goes_on_where_it_was_paused() {
+    let rig = rig();
+    rig.play_list(ts(1..=5), 1).await;
+    rig.advance(400).await;
+    rig.command(Command::Pause).await;
+    let tracklist = rig.playback.tracklist(|l| l.clone()).await;
+
+    let (playback, players) = restored(&rig, tracklist);
+    let state = playback.state().borrow().clone();
+    assert_eq!(
+        (state.current, state.status),
+        (Some(t(2)), PlayerState::Stopped)
+    );
+    assert_eq!(state.position.ms, 400);
+    playback.command(Command::Play).await;
+    rig.settle().await;
+    let player = last_player(&players);
+    assert_eq!(player.current(), Some(t(2)));
+    assert_eq!(player.state(), PlayerState::Playing);
+    assert_eq!(player.position_ms(), 400);
+
+    // Only the first start goes on: the same entry played again starts over.
+    playback
+        .command(Command::Jump {
+            position: 1,
+            play: true,
+        })
+        .await;
+    rig.settle().await;
+    assert_eq!(last_player(&players).position_ms(), 0);
+}
+
+#[tokio::test]
+async fn a_restored_position_is_for_its_entry_only() {
+    let rig = rig();
+    rig.play_list(ts(1..=5), 1).await;
+    rig.advance(400).await;
+    rig.command(Command::Pause).await;
+    let tracklist = rig.playback.tracklist(|l| l.clone()).await;
+
+    let (playback, players) = restored(&rig, tracklist);
+    playback.command(Command::Next).await;
+    rig.settle().await;
+    let state = playback.state().borrow().clone();
+    assert_eq!((state.current, state.position.ms), (Some(t(3)), 0));
+    assert_eq!(last_player(&players).position_ms(), 0);
+}
+
+#[tokio::test]
+async fn a_seek_before_the_restored_entry_plays_moves_where_it_starts() {
+    let rig = rig();
+    rig.play_list(ts(1..=5), 1).await;
+    rig.advance(400).await;
+    rig.command(Command::Pause).await;
+    let tracklist = rig.playback.tracklist(|l| l.clone()).await;
+
+    let (playback, players) = restored(&rig, tracklist);
+    playback.command(Command::Seek(700)).await;
+    assert!(players.handles.lock().unwrap().is_empty());
+    assert_eq!(playback.state().borrow().position.ms, 700);
+    // Saved: reopened again, it would be there.
+    assert_eq!(playback.tracklist(|l| l.saved_position()).await, Some(700));
+    playback.command(Command::Play).await;
+    rig.settle().await;
+    assert_eq!(last_player(&players).position_ms(), 700);
+}
+
+#[tokio::test]
+async fn a_tracklist_played_to_its_end_restores_at_the_beginning() {
+    let rig = rig();
+    rig.play_list(ts(1..=2), 1).await;
+    rig.advance(400).await;
+    rig.command(Command::Seek(500)).await;
+    rig.command(Command::Play).await;
+    rig.advance(1000).await;
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Stopped);
+    let tracklist = rig.playback.tracklist(|l| l.clone()).await;
+
+    let (playback, _) = restored(&rig, tracklist);
+    assert_eq!(playback.state().borrow().position.ms, 0);
+}
+
+#[tokio::test]
+async fn closing_saves_the_position_as_published() {
+    let rig = rig();
+    rig.play_list(ts(1..=5), 1).await;
+    // Published at 300, and moving on since, by the clock.
+    rig.command(Command::Seek(300)).await;
+    rig.playback.close().await;
+    let tracklist = rig.playback.tracklist(|l| l.clone()).await;
+
+    let (playback, _) = restored(&rig, tracklist);
+    let ms = playback.state().borrow().position.ms;
+    assert!((300..400).contains(&ms), "{ms}");
+}
+
+#[tokio::test]
+async fn a_list_played_to_its_end_and_closed_restores_at_the_beginning() {
+    let rig = rig();
+    rig.play_list(ts(1..=2), 1).await;
+    rig.advance(1500).await;
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Stopped);
+    rig.command(Command::Pause).await;
+    rig.playback.close().await;
+    let tracklist = rig.playback.tracklist(|l| l.clone()).await;
+
+    let (playback, _) = restored(&rig, tracklist);
+    assert_eq!(playback.state().borrow().position.ms, 0);
+}
+
+#[tokio::test]
+async fn a_restored_entry_resumes_on_play_only() {
+    let rig = rig();
+    rig.play_list(ts(1..=5), 1).await;
+    rig.advance(400).await;
+    rig.command(Command::Pause).await;
+    let tracklist = rig.playback.tracklist(|l| l.clone()).await;
+
+    // Clicking the current row starts it over.
+    let (playback, players) = restored(&rig, tracklist.clone());
+    playback
+        .command(Command::Jump {
+            position: 1,
+            play: true,
+        })
+        .await;
+    rig.settle().await;
+    assert_eq!(last_player(&players).position_ms(), 0);
+
+    // Its file gone, the next entry plays from its beginning.
+    rig.files.remove(2);
+    let (playback, players) = restored(&rig, tracklist);
+    playback.command(Command::Play).await;
+    rig.settle().await;
+    let player = last_player(&players);
+    assert_eq!(player.current(), Some(t(3)));
+    assert_eq!(player.position_ms(), 0);
+}
+
+#[tokio::test]
+async fn a_seek_while_stopped_moves_where_play_starts() {
+    let rig = rig();
+    rig.play_list(ts(1..=5), 1).await;
+    rig.command(Command::Stop).await;
+    rig.command(Command::Seek(600)).await;
+    assert_eq!(rig.playback.state().borrow().position.ms, 600);
+    rig.command(Command::Play).await;
+    assert_eq!(rig.sim.current(), Some(t(2)));
+    assert_eq!(rig.sim.position_ms(), 600);
+}
+
+#[tokio::test]
+async fn clearing_the_tracklist_forgets_the_position() {
+    let rig = rig();
+    rig.play_list(ts(1..=5), 1).await;
+    rig.command(Command::Seek(600)).await;
+    let mut tracklist = rig.playback.tracklist(|l| l.clone()).await;
+    assert_eq!(tracklist.saved_position(), Some(600));
+    tracklist.clear();
+    assert_eq!(tracklist.take_error(), None);
+    let mut source = tracklist.source();
+    source
+        .push_with(|id| Occurrence { track: t(2), id })
+        .unwrap();
+    tracklist.create(source.finish().unwrap(), 0, None);
+    assert_eq!(tracklist.saved_position(), None);
 }
 
 #[tokio::test]

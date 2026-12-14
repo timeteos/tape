@@ -16,6 +16,11 @@ use std::{
 };
 use turso::{Connection, IntoParams, Value, params};
 
+/// The rows of the `state` table: the tracklist's scalar state, and where
+/// in the current entry playback was left.
+pub(crate) const STATE: i64 = 1;
+pub(crate) const POSITION: i64 = 2;
+
 /// Records a `SourceBuilder` keeps before writing them in one transaction.
 const SOURCE_BATCH: usize = 4096;
 
@@ -70,19 +75,20 @@ impl Storage {
             _directory: directory,
         }))
     }
-    /// Call under the native connection lock, including during edits.
-    pub fn saved_state(&self) -> Result<Option<String>> {
+    /// The saved value `id` (`STATE`, `POSITION`). Call under the native
+    /// connection lock, including during edits.
+    pub fn saved(&self, id: i64) -> Result<Option<String>> {
         Ok(block_on(
-            SavedState::filter_by_id(1)
+            SavedState::filter_by_id(id)
                 .first()
                 .exec(&mut self.db.clone()),
         )?
         .map(|row| row.value))
     }
 
-    pub fn save_state(&self, value: String) -> Result<()> {
+    pub fn save(&self, id: i64, value: String) -> Result<()> {
         block_on(
-            SavedState::upsert_by_id(1)
+            SavedState::upsert_by_id(id)
                 .value(value)
                 .exec(&mut self.db.clone()),
         )?;

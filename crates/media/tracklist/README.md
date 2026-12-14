@@ -19,14 +19,19 @@ a source immediately after `head` (`play_next`) or at `queue_end` (`add_to_queue
 
 Navigation (`next`, `previous`, `jump`) moves only `head` and never changes the order of
 the tracklist. Use `read(range)` or the section readers for bounded reads. `upcoming(n)`
-is exactly what `n` calls to `next()` return. `swap(a, b)` exchanges any two non-current
-entries (`queue_end` stays put, so swapping across it moves an entry into or out of
-Queue). `clear_upcoming()` removes all upcoming entries while retaining history and
+is exactly what `n` calls to `next()` return. `move_entry(from, to, queued)` moves any
+non-current entry to any place: into History before the current entry, or after it into
+the Queue (`queued`) or Next up, so a move can start a Queue or cross the Queue / Next up
+boundary in place. `clear_upcoming()` removes all upcoming entries while retaining history and
 current; `clear_queue()` removes only the Queue slice; `clear()` resets everything.
+
+`save_position(ms)` keeps how far into the current entry playback is, outside the edits
+(the version stays); `saved_position()` returns it only while that entry is current.
+`clear()` forgets it: ids start over.
 
 Structural changes and the head are committed atomically. `take_error()` reports a failed
 operation; failed transactions leave the previous state intact. Only requested output
 pages and a bounded database cache are resident.
 
 Tests cover navigation and edits, 3,000 random sequences of 60 operations against a vector
-model, large paged sources, cross-section swaps and reopening persisted state.
+model, large paged sources, cross-section moves and reopening persisted state.

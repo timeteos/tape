@@ -138,14 +138,15 @@ impl PlaybackRequest {
                     command: Command::Jump { position, play },
                 });
             }
-            PlaybackCommand::SwapTracklistEntries {
+            PlaybackCommand::MoveTracklistEntry {
                 version,
-                first,
-                second,
+                from,
+                to,
+                queued,
             } => {
                 return Some(Self::TracklistCommand {
                     version,
-                    command: Command::Swap(first, second),
+                    command: Command::Move { from, to, queued },
                 });
             }
             PlaybackCommand::RemoveTracklistEntry { version, position } => {
@@ -269,7 +270,8 @@ pub(crate) async fn handle(state: &AppState, request: PlaybackRequest) -> Result
             let Some(expected) = state.tracklist_versions.raw_for(version) else {
                 return Ok(());
             };
-            let cancels_confirmation = matches!(command, Command::Swap(..) | Command::Remove(..));
+            let cancels_confirmation =
+                matches!(command, Command::Move { .. } | Command::Remove(..));
             if state.playback.command_at_version(expected, command).await && cancels_confirmation {
                 cancel_confirmation(state);
             }
@@ -405,7 +407,7 @@ async fn queue_source(state: &AppState, source: QueueSource, next: bool) -> Resu
         QueueSource::Tag(id) => vec![
             TrackQuery::new()
                 .filter(TrackFilter::has_tag(id))
-                .sort([TrackSort::Title]),
+                .sort([TrackSort::TagOrder]),
         ],
     };
     let (source, _) = prepare_source(state, queries, None).await?;
@@ -658,7 +660,7 @@ async fn tracklist_view_model(
     state: &AppState,
     tape_page: Option<usize>,
 ) -> Result<Option<(u64, TracklistViewModel)>, AppError> {
-    let (raw_version, total_count, head, start, ids, queue_len, repeat) = state
+    let (raw_version, total_count, head, start, entries, queue_len, repeat) = state
         .playback
         .tracklist(|tracklist| {
             let start = tape_page
@@ -670,17 +672,12 @@ async fn tracklist_view_model(
                 tracklist.head().unwrap_or(0) + TRACKLIST_ROWS + 1
             }
             .min(tracklist.len());
-            let ids: Vec<TrackId> = tracklist
-                .read(start..end)
-                .into_iter()
-                .map(|entry| TrackId::from(entry.track))
-                .collect();
             (
                 tracklist.version(),
                 tracklist.len(),
                 tracklist.head(),
                 start,
-                ids,
+                tracklist.read(start..end),
                 tracklist.queue_len(),
                 tracklist.repeat(),
             )
@@ -689,6 +686,7 @@ async fn tracklist_view_model(
     let Some(version) = state.tracklist_versions.version_for_monotonic(raw_version) else {
         return Ok(None);
     };
+    let ids: Vec<TrackId> = entries.iter().map(|entry| TrackId::from(entry.track)).collect();
     let rows = track_rows_for_queue(state, &ids).await?;
     Ok(Some((
         raw_version,
@@ -698,6 +696,7 @@ async fn tracklist_view_model(
             total_count,
             visible_range: start..start + rows.len(),
             rows,
+            entries: entries.into_iter().map(|entry| entry.id).collect(),
             head,
             queue_len,
             repeat,

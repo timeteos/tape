@@ -3168,7 +3168,7 @@ fn albums_and_tags_can_be_queued_independently_of_the_current_view() {
             tag,
         ))),
     );
-    let expected: Vec<_> = [all[0].id.clone(), all[2].id.clone()]
+    let expected: Vec<_> = [all[2].id.clone(), all[0].id.clone()]
         .into_iter()
         .chain(album_ids)
         .collect();
@@ -3430,10 +3430,11 @@ fn upcoming_tracklist_entries_can_be_swapped() {
     // The current track does not move.
     view.commands
         .dispatch(crate::AppCommand::Playback(
-            crate::PlaybackCommand::SwapTracklistEntries {
+            crate::PlaybackCommand::MoveTracklistEntry {
                 version: tracklist.version,
-                first: 0,
-                second: 2,
+                from: 0,
+                to: 2,
+                queued: false,
             },
         ))
         .unwrap();
@@ -3443,10 +3444,11 @@ fn upcoming_tracklist_entries_can_be_swapped() {
     // Two upcoming entries do, and the view is republished.
     view.commands
         .dispatch(crate::AppCommand::Playback(
-            crate::PlaybackCommand::SwapTracklistEntries {
+            crate::PlaybackCommand::MoveTracklistEntry {
                 version: tracklist_version(&view),
-                first: 1,
-                second: 2,
+                from: 1,
+                to: 2,
+                queued: false,
             },
         ))
         .unwrap();
@@ -3577,7 +3579,7 @@ fn activating_a_queued_entry_moves_head_without_reordering() {
 }
 
 #[test]
-fn queued_entries_can_be_swapped_removed_and_cleared() {
+fn queued_entries_can_be_moved_removed_and_cleared() {
     let dir = tempfile::tempdir().unwrap();
     let (_app, view, players) = app_with_players(dir.path());
     let (_all, expected) = play_with_a_queue(&view, &players);
@@ -3585,10 +3587,11 @@ fn queued_entries_can_be_swapped_removed_and_cleared() {
     // Queue occupies positions 1..4 (head = 0).
     dispatch(
         &view,
-        crate::AppCommand::Playback(crate::PlaybackCommand::SwapTracklistEntries {
+        crate::AppCommand::Playback(crate::PlaybackCommand::MoveTracklistEntry {
             version: tracklist_version(&view),
-            first: 1,
-            second: 3,
+            from: 3,
+            to: 1,
+            queued: true,
         }),
     );
     let swapped = wait_for(view.views.tracklist.updates.clone(), |tracklist| {
@@ -3598,18 +3601,19 @@ fn queued_entries_can_be_swapped_removed_and_cleared() {
         queued_ids(&view),
         vec![
             expected[2].clone(),
-            expected[1].clone(),
-            expected[0].clone()
+            expected[0].clone(),
+            expected[1].clone()
         ]
     );
 
     // Out of range: nothing changes (and version does not bump).
     dispatch(
         &view,
-        crate::AppCommand::Playback(crate::PlaybackCommand::SwapTracklistEntries {
+        crate::AppCommand::Playback(crate::PlaybackCommand::MoveTracklistEntry {
             version: swapped.version,
-            first: 1,
-            second: 9,
+            from: 1,
+            to: 9,
+            queued: true,
         }),
     );
     dispatch(
@@ -3624,7 +3628,7 @@ fn queued_entries_can_be_swapped_removed_and_cleared() {
     });
     assert_eq!(
         queued_ids(&view),
-        vec![expected[2].clone(), expected[0].clone()]
+        vec![expected[2].clone(), expected[1].clone()]
     );
 
     dispatch(

@@ -40,6 +40,7 @@ fn tracklist_pages_serialize_rows_with_metadata_and_absolute_positions() {
         total_count: 25,
         visible_range: 9..12,
         rows: vec![row; 3],
+        entries: vec![4, 7, 2],
         head: Some(10),
         queue_len: 5,
         repeat: tape_app::Repeat::All,
@@ -59,8 +60,12 @@ fn tracklist_pages_serialize_rows_with_metadata_and_absolute_positions() {
         json["rows"][2],
         serde_json::json!({
             "id": "track",
+            "entry": "2",
             "title": "Song",
             "artist": "Artist",
+            "album": "",
+            "albumId": null,
+            "artists": [],
             "artwork": {
                 "thumbnails": [[64, "/cache/cover.jpg"]],
                 "original": "/files/cover.jpg",

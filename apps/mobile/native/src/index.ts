@@ -183,13 +183,17 @@ export async function activateTracklistEntry(
   await dispatchPlayback({ kind: "activateTracklistEntry", version, position, play });
 }
 
-/** Exchange two non-current entries at `version`. */
-export async function swapTracklistEntries(
+/**
+ * Move a non-current entry at `version` so that it ends at `to` (counted
+ * after the move), in the Queue when `queued`.
+ */
+export async function moveTracklistEntry(
   version: TracklistVersion,
-  first: number,
-  second: number,
+  from: number,
+  to: number,
+  queued: boolean,
 ): Promise<void> {
-  await dispatchPlayback({ kind: "swapTracklistEntries", version, first, second });
+  await dispatchPlayback({ kind: "moveTracklistEntry", version, from, to, queued });
 }
 
 /** Remove a non-current entry at `position` at `version` (including history). */
