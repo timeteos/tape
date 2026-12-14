@@ -42,4 +42,10 @@ pub trait Importer: Send + Sync {
     /// (not decodable, silent), `Err` if the file could not be read (no
     /// verdict). Blocking, and slow: a whole decode.
     fn measure_loudness(&self, path: &Path) -> std::io::Result<Option<tape_core::Loudness>>;
+
+    /// How loud the audio file at `path` is along its length: `bars` values
+    /// from its start to its end, 255 for its loudest. `Ok(None)` if it
+    /// cannot be decoded, `Err` if the file could not be read. Blocking, and
+    /// slow: a whole decode.
+    fn waveform(&self, path: &Path, bars: usize) -> std::io::Result<Option<Vec<u8>>>;
 }

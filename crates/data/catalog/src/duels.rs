@@ -11,13 +11,11 @@ use crate::util::{
 };
 use crate::{Catalog, CatalogError};
 
-/// What a duel's pair is picked by: a track's rating and how well the user
-/// knows it.
+/// What a duel's pair is picked by: a track's rating.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DuelCandidate {
     pub id: TrackId,
     pub elo: Option<Elo>,
-    pub listens: u64,
 }
 
 /// A track as a duel or the ranking shows it.
@@ -87,14 +85,13 @@ impl Catalog {
         let mut rows = self
             .inner
             .readers
-            .query("SELECT id, elo, elo_duels, listens FROM tracks", ())
+            .query("SELECT id, elo, elo_duels FROM tracks", ())
             .await?;
         let mut candidates = Vec::new();
         while let Some(row) = rows.next().await? {
             candidates.push(DuelCandidate {
                 id: TrackId(row.get(0)?),
                 elo: read_elo(&row, 1)?,
-                listens: row.get::<i64>(3)?.max(0) as u64,
             });
         }
         Ok(candidates)

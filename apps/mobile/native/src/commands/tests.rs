@@ -238,6 +238,10 @@ impl tape_app::Importer for TestImporter {
     ) -> std::io::Result<Option<tape_core::Loudness>> {
         Ok(None)
     }
+
+    fn waveform(&self, _: &std::path::Path, _: usize) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
 }
 
 fn import_large_artist(dir: &std::path::Path) -> MobileBridge {

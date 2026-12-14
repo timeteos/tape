@@ -87,6 +87,7 @@ pub(crate) fn start_imports(
     let Some(service) = service else {
         return;
     };
+    let _ = state.decoder.set(Arc::clone(&service.importer));
     state.spawn_session_task(
         runtime,
         crate::files::loudness::measure_tracks(state.clone(), Arc::clone(&service.importer)),

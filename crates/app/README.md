@@ -136,8 +136,7 @@ the `RANKING_ROWS` best-rated tracks, once per request (`src/ranking/`).
 (`Catalog::decide_duel`) and shows the next duel; it is ignored unless that
 duel is still the one shown, so a double click decides once. The pair is
 picked to teach the ranking the most: a track with few duels, against one
-rated close to it, among the tracks listened to three times out of four,
-and not the tracks of the last six duels. Like the statistics, it does not
+rated close to it, and not the tracks of the last six duels. Like the statistics, it does not
 refresh on data changes; a duel writes nothing any listing shows, so it
 does not refresh them either.
 `CatalogCommand::PreviewDuelTrack { track, at }` plays a track of the duel

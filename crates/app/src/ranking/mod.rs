@@ -6,17 +6,20 @@
 //! - the first track is one the ranking knows least (fewest duels);
 //! - the second is one rated close to it: the outcome of a duel between
 //!   tracks rated far apart is known in advance, so it teaches little;
-//! - tracks the user has listened to come first (three duels out of four
-//!   when there are any): one cannot prefer a track one does not know;
 //! - the tracks of the last few duels wait, so the same ones do not come
 //!   back at once.
 //!
 //! The two tracks of a duel can be listened to before choosing
-//! ([`preview`]).
+//! ([`preview`]), along their waveform: it tells where each gets loud or
+//! quiet. A device with an importer decodes the two files for it once the
+//! duel is shown, every time: a whole decode takes a fraction of a second,
+//! and nothing is kept.
 
 pub(crate) mod preview;
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use tape_catalog::{DuelCandidate, RatedTrack};
 pub use tape_core::DuelOutcome;
@@ -27,11 +30,10 @@ use crate::{AppResult, Artwork, Position, duration_ms};
 
 /// How many of the best-rated tracks the ranking shows.
 pub const RANKING_ROWS: u32 = 100;
+/// How many values a duel track's waveform has.
+pub const WAVEFORM_BARS: usize = 64;
 /// The tracks of this many last duels wait before dueling again.
 const RECENT_TRACKS: usize = 12;
-/// How often the pair is taken among the tracks listened to, when at least
-/// two were.
-const LISTENED_SHARE: f64 = 0.75;
 /// The rating gap at which an opponent is `1/e` times as likely as one
 /// rated the same.
 const RATING_SPREAD: f64 = 150.0;
@@ -77,6 +79,9 @@ pub struct RankedTrackViewModel {
     pub duration_ms: u64,
     /// Where its preview is, moving while it plays; only in a duel.
     pub preview: Position,
+    /// How loud it is along its length, [`WAVEFORM_BARS`] values, 255 for
+    /// its loudest; only in a duel, once decoded.
+    pub waveform: Option<Arc<[u8]>>,
 }
 
 /// A new duel, and the ranking.
@@ -99,9 +104,9 @@ pub(crate) async fn show(state: &AppState) -> AppResult<()> {
         }
         pair
     };
-    let duel = match pair {
-        Some((left, right)) => duel(state, left, right).await?,
-        None => None,
+    let (duel, files) = match pair {
+        Some((left, right)) => duel(state, left, right).await?.unzip(),
+        None => (None, None),
     };
     let ranking = state.library.catalog.ranking(RANKING_ROWS).await?;
     state.ranking.publish(RankingViewModel {
@@ -115,7 +120,41 @@ pub(crate) async fn show(state: &AppState) -> AppResult<()> {
         rated: ranking.rated,
         duels: ranking.duels,
     });
+    if let (Some(files), Some(decoder)) = (files, state.decoder.get()) {
+        for (track, path) in files {
+            state.spawn_session_task(
+                &tokio::runtime::Handle::current(),
+                waveform(state.clone(), Arc::clone(decoder), track, path),
+            );
+        }
+    }
     Ok(())
+}
+
+/// Decodes the file of a duel's track, and shows its waveform if the track
+/// is still in the duel shown.
+async fn waveform(
+    state: AppState,
+    decoder: Arc<dyn crate::files::importer::Importer>,
+    track: TrackId,
+    path: PathBuf,
+) {
+    let decoded = tokio::task::spawn_blocking(move || decoder.waveform(&path, WAVEFORM_BARS)).await;
+    let waveform: Arc<[u8]> = match decoded {
+        Ok(Ok(Some(waveform))) => waveform.into(),
+        Ok(Ok(None)) => return,
+        Ok(Err(error)) => return log::debug!("waveform: {error}"),
+        Err(error) => return log::warn!("waveform: {error}"),
+    };
+    state.ranking.update(|view| {
+        if let Some(duel) = &mut view.duel {
+            for shown in [&mut duel.left, &mut duel.right] {
+                if shown.id == track {
+                    shown.waveform = Some(Arc::clone(&waveform));
+                }
+            }
+        }
+    });
 }
 
 /// The user decided the duel between `left` and `right`: rates them, then
@@ -143,8 +182,13 @@ pub(crate) async fn decide(
     show(state).await
 }
 
-/// The two tracks with their covers; `None` if one was deleted meanwhile.
-async fn duel(state: &AppState, left: TrackId, right: TrackId) -> AppResult<Option<Duel>> {
+/// The two tracks with their covers, and the audio files of those on this
+/// device; `None` if one was deleted meanwhile.
+async fn duel(
+    state: &AppState,
+    left: TrackId,
+    right: TrackId,
+) -> AppResult<Option<(Duel, Vec<(TrackId, PathBuf)>)>> {
     let library = &state.library;
     let mut tracks = library.catalog.rated_tracks(&[left, right]).await?;
     if tracks.len() != 2 {
@@ -157,6 +201,10 @@ async fn duel(state: &AppState, left: TrackId, right: TrackId) -> AppResult<Opti
         .collect();
     let local = library.local_files(&files).await?;
     let mut lookup = library.artwork_lookup();
+    let files: Vec<(TrackId, PathBuf)> = tracks
+        .iter()
+        .filter_map(|track| Some((track.id.clone(), local.path(Some(&track.blob_id))?)))
+        .collect();
     let right = tracks.pop().expect("two tracks");
     let left = tracks.pop().expect("two tracks");
     let [left, right] = [left, right].map(|track| {
@@ -164,7 +212,7 @@ async fn duel(state: &AppState, left: TrackId, right: TrackId) -> AppResult<Opti
         let on_device = local.path(Some(&track.blob_id)).is_some();
         ranked(track, artwork, on_device)
     });
-    Ok(Some(Duel { left, right }))
+    Ok(Some((Duel { left, right }, files)))
 }
 
 fn ranked(track: RatedTrack, artwork: Option<Artwork>, local: bool) -> RankedTrackViewModel {
@@ -180,6 +228,7 @@ fn ranked(track: RatedTrack, artwork: Option<Artwork>, local: bool) -> RankedTra
         duels: Elo::duels_of(track.elo),
         duration_ms: duration_ms(track.duration_seconds),
         preview: Position::default(),
+        waveform: None,
     }
 }
 
@@ -202,21 +251,11 @@ fn pick_duel(
     if fresh.len() < 2 {
         return None;
     }
-    let listened: Vec<&DuelCandidate> = fresh
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.listens > 0)
-        .collect();
-    let pool = if listened.len() >= 2 && random() < LISTENED_SHARE {
-        listened
-    } else {
-        fresh
-    };
-    let anchor = weighted(&pool, &mut random, |candidate| {
+    let anchor = weighted(&fresh, &mut random, |candidate| {
         1.0 / (1.0 + f64::from(Elo::duels_of(candidate.elo)))
     })?;
     let rating = f64::from(Elo::rating_of(anchor.elo));
-    let opponents: Vec<&DuelCandidate> = pool
+    let opponents: Vec<&DuelCandidate> = fresh
         .iter()
         .copied()
         .filter(|candidate| candidate.id != anchor.id)
@@ -255,11 +294,10 @@ fn weighted<'a, T>(
 mod tests {
     use super::*;
 
-    fn candidate(id: &str, rating: Option<u16>, duels: u32, listens: u64) -> DuelCandidate {
+    fn candidate(id: &str, rating: Option<u16>, duels: u32) -> DuelCandidate {
         DuelCandidate {
             id: TrackId(id.into()),
             elo: rating.map(|rating| Elo { rating, duels }),
-            listens,
         }
     }
 
@@ -292,14 +330,14 @@ mod tests {
 
     #[test]
     fn no_duel_without_two_tracks() {
-        let one = [candidate("a", None, 0, 0)];
+        let one = [candidate("a", None, 0)];
         assert_eq!(pick_duel(&[], &VecDeque::new(), sequence(1)), None);
         assert_eq!(pick_duel(&one, &VecDeque::new(), sequence(1)), None);
     }
 
     #[test]
     fn a_track_never_duels_itself_and_two_tracks_always_duel() {
-        let two = [candidate("a", None, 0, 0), candidate("b", None, 0, 0)];
+        let two = [candidate("a", None, 0), candidate("b", None, 0)];
         let recent: VecDeque<TrackId> = [TrackId("a".into())].into();
         let mut random = sequence(3);
         for _ in 0..100 {
@@ -313,9 +351,9 @@ mod tests {
         // 200 points between a and b, and between b and c; 400 between a
         // and c.
         let candidates = [
-            candidate("a", Some(1500), 20, 1),
-            candidate("b", Some(1700), 20, 1),
-            candidate("c", Some(1900), 20, 1),
+            candidate("a", Some(1500), 20),
+            candidate("b", Some(1700), 20),
+            candidate("c", Some(1900), 20),
         ];
         let counts = counts(&candidates, &VecDeque::new());
         let close = counts[&("a".into(), "b".into())];
@@ -326,9 +364,9 @@ mod tests {
     #[test]
     fn unrated_tracks_duel_more_than_settled_ones() {
         let candidates = [
-            candidate("new", None, 0, 1),
-            candidate("old1", Some(1500), 60, 1),
-            candidate("old2", Some(1500), 60, 1),
+            candidate("new", None, 0),
+            candidate("old1", Some(1500), 60),
+            candidate("old2", Some(1500), 60),
         ];
         let counts = counts(&candidates, &VecDeque::new());
         let settled = counts[&("old1".into(), "old2".into())];
@@ -336,25 +374,12 @@ mod tests {
     }
 
     #[test]
-    fn listened_tracks_come_first() {
-        let candidates = [
-            candidate("heard1", None, 0, 5),
-            candidate("heard2", None, 0, 1),
-            candidate("never1", None, 0, 0),
-            candidate("never2", None, 0, 0),
-        ];
-        let counts = counts(&candidates, &VecDeque::new());
-        let heard = counts[&("heard1".into(), "heard2".into())];
-        assert!(heard > 4000 * 7 / 10, "{counts:?}");
-    }
-
-    #[test]
     fn recent_tracks_wait() {
         let candidates = [
-            candidate("a", None, 0, 0),
-            candidate("b", None, 0, 0),
-            candidate("c", None, 0, 0),
-            candidate("d", None, 0, 0),
+            candidate("a", None, 0),
+            candidate("b", None, 0),
+            candidate("c", None, 0),
+            candidate("d", None, 0),
         ];
         let recent: VecDeque<TrackId> = [TrackId("a".into()), TrackId("b".into())].into();
         let counts = counts(&candidates, &recent);

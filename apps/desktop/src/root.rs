@@ -119,6 +119,8 @@ pub(crate) struct TapeRoot {
     pub(crate) ranking_view: tape_app::RankingViewModel,
     /// The Ranking section's list: only its visible rows are drawn.
     pub(crate) ranking_list: gpui::ListState,
+    /// Where the pointer is over a duel track's waveform.
+    pub(crate) duel_pointer: Option<crate::components::ranking::DuelPointer>,
     pub(crate) library_section: usize,
     pub(crate) downloads_view: DownloadsViewModel,
     /// The modals and menus shown over the window, bottom to top.
@@ -368,6 +370,7 @@ impl TapeRoot {
             stats_period: Default::default(),
             ranking_view: Default::default(),
             ranking_list: gpui::ListState::new(1, gpui::ListAlignment::Top, px(400.)),
+            duel_pointer: None,
             library_section: 0,
             overlays: Vec::new(),
             leave_armed_at: None,

@@ -958,6 +958,10 @@ impl crate::Importer for TestImporter {
     fn measure_loudness(&self, path: &Path) -> std::io::Result<Option<tape_core::Loudness>> {
         tape_import_export::measure(path)
     }
+
+    fn waveform(&self, path: &Path, bars: usize) -> std::io::Result<Option<Vec<u8>>> {
+        tape_import_export::waveform(path, bars)
+    }
 }
 
 fn storage_services(dir: &Path, importer: Option<Arc<TestImporter>>) -> TapeAppServices {
@@ -2956,6 +2960,26 @@ fn the_tracks_of_a_duel_play_side_by_side_and_keep_their_place() {
         .duel
         .unwrap();
     let (left, right) = (duel.left.id.clone(), duel.right.id.clone());
+    // Their files are decoded for their waveforms: a steady sine, loud
+    // from start to end.
+    let shown = wait_for(view.views.ranking.updates.clone(), |v| {
+        let duel = v.duel.as_ref().unwrap();
+        duel.left.waveform.is_some() && duel.right.waveform.is_some()
+    });
+    for track in [
+        &shown.duel.as_ref().unwrap().left,
+        &shown.duel.as_ref().unwrap().right,
+    ] {
+        let waveform = track.waveform.as_ref().unwrap();
+        assert_eq!(waveform.len(), crate::WAVEFORM_BARS);
+        assert_eq!(waveform.iter().max(), Some(&255));
+        assert!(
+            waveform[..crate::WAVEFORM_BARS - 1]
+                .iter()
+                .all(|bar| *bar > 200),
+            "{waveform:?}"
+        );
+    }
     let previews = |view: &crate::RankingViewModel| {
         let duel = view.duel.as_ref().unwrap();
         (duel.left.preview, duel.right.preview)

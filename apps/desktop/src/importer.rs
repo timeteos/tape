@@ -35,4 +35,8 @@ impl Importer for DesktopImporter {
     fn measure_loudness(&self, path: &Path) -> std::io::Result<Option<tape_core::Loudness>> {
         tape_import_export::measure(path)
     }
+
+    fn waveform(&self, path: &Path, bars: usize) -> std::io::Result<Option<Vec<u8>>> {
+        tape_import_export::waveform(path, bars)
+    }
 }

@@ -6,23 +6,29 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Bounds, Context, MouseButton, MouseDownEvent, ObjectFit, Pixels, SharedString, canvas, div,
-    list, px, relative, rems,
+    Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
+    SharedString, canvas, div, list, px, rems,
 };
 use tape_app::{AppCommand, CatalogCommand, Duel, DuelOutcome, RANKING_ROWS, RankedTrackViewModel};
 use tape_core::TrackId;
 
 use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{
-    artwork, card_caption, h_flex, icon, mono, muted_text, picture_card, secondary_button, v_flex,
+    artwork, h_flex, icon, mono, muted_text, picture_card, secondary_button, v_flex,
 };
 use crate::helpers::format_millis;
 use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
-/// The side of a duel's cover.
-const DUEL_COVER: f32 = 190.;
+/// The width of the column the section is centered in.
+const COLUMN: f32 = 440.;
+/// The side of a duel's cover, and the width of its player.
+const DUEL_COVER: f32 = 200.;
+/// The height of a duel track's waveform, its loudest bar.
+const WAVEFORM_HEIGHT: f32 = 36.;
+/// The width of the time shown over the waveform.
+const TIP_WIDTH: f32 = 40.;
 
 impl TapeRoot {
     /// Read a new duel and the ranking.
@@ -66,40 +72,37 @@ impl TapeRoot {
     }
 
     /// The items of the section's list: the duel, the ranking's title, its
-    /// rows, then how many more there are.
+    /// rows, then how many more there are. All in one column, centered.
     fn render_ranking_item(&self, item: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let view = &self.ranking_view;
-        let section = v_flex().px(px(10.)).gap_2();
-        if item == 0 {
-            let section = section.child(Self::modal_section_title("Duel", None));
+        let t = theme();
+        let section = v_flex().w_full().max_w(px(COLUMN)).gap_2();
+        let content = if item == 0 {
             if !view.loaded {
-                return section
+                section
+                    .items_center()
+                    .py_4()
                     .child(muted_text("ranking-loading", "Loading…"))
-                    .into_any_element();
+            } else {
+                match &view.duel {
+                    Some(duel) => section.child(self.render_duel(duel, cx)),
+                    None => section.items_center().py_4().child(muted_text(
+                        "duel-none",
+                        "A duel needs at least two tracks in the library.",
+                    )),
+                }
             }
-            return match &view.duel {
-                Some(duel) => section
-                    .child(muted_text(
-                        "duel-help",
-                        "Which do you prefer? Each choice moves both tracks in the ranking.",
-                    ))
-                    .child(self.render_duel(duel, cx)),
-                None => section.child(muted_text(
-                    "duel-none",
-                    "A duel needs at least two tracks in the library.",
-                )),
-            }
-            .into_any_element();
-        }
-        if item == 1 {
+        } else if item == 1 {
             let totals = format!(
                 "{} rated · {} {}",
                 view.rated,
                 view.duels,
                 if view.duels == 1 { "duel" } else { "duels" }
             );
-            return section
-                .pt_2()
+            section
+                .pt_3()
+                .border_t_1()
+                .border_color(t.border_modal)
                 .child(Self::modal_section_title(
                     "Ranking",
                     Some(muted_text("ranking-totals", totals).into_any_element()),
@@ -110,58 +113,30 @@ impl TapeRoot {
                         "No track is rated yet: decide a duel to start the ranking.",
                     ))
                 })
-                .into_any_element();
-        }
-        match view.ranking.get(item - 2) {
-            Some(track) => section.child(ranking_row((item - 2, track))),
-            None => section.pt_2().pb_1().child(muted_text(
-                "ranking-more",
-                format!("The {RANKING_ROWS} best of {} rated tracks.", view.rated),
-            )),
-        }
-        .into_any_element()
+        } else {
+            match view.ranking.get(item - 2) {
+                Some(track) => section.child(ranking_row((item - 2, track))),
+                None => section.pt_2().pb_3().child(muted_text(
+                    "ranking-more",
+                    format!("The {RANKING_ROWS} best of {} rated tracks.", view.rated),
+                )),
+            }
+        };
+        h_flex()
+            .w_full()
+            .px(px(10.))
+            .justify_center()
+            .child(content)
+            .into_any_element()
     }
 
-    /// The two tracks side by side, each chosen by a click on its card and
-    /// listened to with the button on its cover, and the draw.
+    /// The question, the two tracks side by side, each chosen by a click on
+    /// its card and listened to with the player under it, and the draw.
     fn render_duel(&self, duel: &Duel, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let side = |track: &RankedTrackViewModel, outcome: DuelOutcome, cx: &mut Context<Self>| {
             let chosen = duel.clone();
             let playing = track.preview.moving;
-            let id = track.id.clone();
-            let play = track.local.then(|| {
-                div()
-                    .id(SharedString::from(format!("duel-play-{outcome:?}")))
-                    .absolute()
-                    .left(px(8.))
-                    .bottom(px(8.))
-                    .size(px(34.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .bg(if playing { t.accent } else { t.bg_panel })
-                    .hover(|style| style.bg(if playing { t.accent_hover } else { t.bg_active }))
-                    .child(icon(
-                        if playing {
-                            Icon::PlayerPause
-                        } else {
-                            Icon::PlayerPlay
-                        },
-                        14.,
-                        if playing { t.accent_on_fill } else { t.icon },
-                    ))
-                    // Listening is not choosing: the card must not see the
-                    // press either, or a release beside the button chooses.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.preview_duel_track(id.clone(), None);
-                        cx.notify();
-                    }))
-            });
             let cover = div()
                 .relative()
                 .size(px(DUEL_COVER))
@@ -181,37 +156,91 @@ impl TapeRoot {
                             .border_2()
                             .border_color(t.accent),
                     )
-                })
-                .children(play);
-            v_flex()
+                });
+            let caption = v_flex()
+                .w_full()
+                .pt(px(10.))
+                .pb(px(6.))
                 .items_center()
-                .gap_1()
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(rems(14. / 16.))
+                        .line_height(px(19.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child(track.title.clone()),
+                )
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(rems(13. / 16.))
+                        .line_height(px(18.))
+                        .text_color(t.text_secondary)
+                        .child(track.artist.clone()),
+                )
+                .child(
+                    mono(div())
+                        .text_size(rems(11. / 16.))
+                        .line_height(px(17.))
+                        .text_color(t.text_faint)
+                        .child(rating_label(track)),
+                );
+            v_flex()
+                .w(px(DUEL_COVER))
+                .flex_none()
                 .child(
                     picture_card(SharedString::from(format!("duel-{outcome:?}")), false)
                         .w(px(DUEL_COVER))
                         .child(cover)
-                        .child(card_caption(
-                            track.title.clone(),
-                            None,
-                            track.artist.clone(),
-                            Some(rating_label(track)),
-                        ))
+                        .child(caption)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.decide_duel(&chosen, outcome);
                             cx.notify();
                         })),
                 )
-                .child(self.render_preview_progress(track, outcome, cx))
+                .child(self.render_duel_player(track, outcome, cx))
         };
         let both = duel.clone();
+        let key = |arrow: &'static str, what: &'static str| {
+            h_flex()
+                .gap(px(6.))
+                .items_baseline()
+                .child(
+                    div()
+                        .text_size(rems(14. / 16.))
+                        .text_color(t.text_secondary)
+                        .child(arrow),
+                )
+                .child(what)
+        };
         v_flex()
+            .w_full()
             .items_center()
-            .gap_3()
-            .py(px(4.))
+            .pt(px(8.))
+            .child(
+                div()
+                    .text_size(rems(15. / 16.))
+                    .line_height(px(20.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.text_primary)
+                    .child("Which do you prefer?"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .line_height(px(18.))
+                    .text_color(t.text_muted)
+                    .child("Each choice moves both tracks in the ranking."),
+            )
             .child(
                 h_flex()
+                    .w_full()
+                    .mt(px(16.))
                     .items_start()
-                    .gap_4()
+                    .justify_between()
                     .child(side(&duel.left, DuelOutcome::Left, cx))
                     .child(
                         div()
@@ -224,19 +253,29 @@ impl TapeRoot {
                     )
                     .child(side(&duel.right, DuelOutcome::Right, cx)),
             )
-            .child(secondary_button(
-                "duel-draw",
-                "Can't decide",
-                Some(Box::new(cx.listener(move |this, _, _, cx| {
-                    this.decide_duel(&both, DuelOutcome::Draw);
-                    cx.notify();
-                }))),
-            ))
             .child(
-                mono(div())
-                    .text_size(rems(11. / 16.))
-                    .text_color(t.text_faint)
-                    .child("← left · → right · ↓ can't decide · space listen"),
+                v_flex()
+                    .items_center()
+                    .gap_2()
+                    .mt(px(18.))
+                    .mb(px(20.))
+                    .child(secondary_button(
+                        "duel-draw",
+                        "Can't decide",
+                        Some(Box::new(cx.listener(move |this, _, _, cx| {
+                            this.decide_duel(&both, DuelOutcome::Draw);
+                            cx.notify();
+                        }))),
+                    ))
+                    .child(
+                        h_flex()
+                            .gap(px(24.))
+                            .text_xs()
+                            .text_color(t.text_faint)
+                            .child(key("←", "left"))
+                            .child(key("↓", "can't decide"))
+                            .child(key("→", "right")),
+                    ),
             )
             .into_any_element()
     }
@@ -290,9 +329,10 @@ impl TapeRoot {
         true
     }
 
-    /// Under a duel's card: how far its preview is, a click on the bar
-    /// playing it from there, or why there is none.
-    fn render_preview_progress(
+    /// Under a duel's card: its waveform, lit as far as its preview is, a
+    /// press on it playing the track from there; then its play button
+    /// between the time it is at and its length. Or why there is none.
+    fn render_duel_player(
         &self,
         track: &RankedTrackViewModel,
         side: DuelOutcome,
@@ -300,9 +340,12 @@ impl TapeRoot {
     ) -> gpui::AnyElement {
         let t = theme();
         if !track.local {
-            return div()
-                .w(px(DUEL_COVER))
-                .text_size(rems(11. / 16.))
+            return h_flex()
+                .w_full()
+                .h(px(WAVEFORM_HEIGHT))
+                .mt(px(10.))
+                .justify_center()
+                .text_xs()
                 .text_color(t.text_faint)
                 .child("Not on this device")
                 .into_any_element();
@@ -314,70 +357,219 @@ impl TapeRoot {
         } else {
             at as f32 / duration as f32
         };
-        // Where the bar was drawn, for the click to know where it fell.
+        let playing = track.preview.moving;
+        let pointer = self.duel_pointer.filter(|pointer| pointer.side == side);
+        let lit = if playing { t.accent } else { t.text_secondary };
+        let unlit = gpui::Rgba {
+            a: 0.45,
+            ..t.text_faint
+        };
+        let values: Vec<u8> = match &track.waveform {
+            Some(waveform) => waveform.to_vec(),
+            // A flat line until it is decoded.
+            None => vec![0; tape_app::WAVEFORM_BARS],
+        };
+        let count = values.len().max(1) as f32;
+        let bars = values.iter().enumerate().map(|(index, value)| {
+            let height = (f32::from(*value) / 255. * WAVEFORM_HEIGHT).max(3.);
+            div()
+                .w(px(2.))
+                .h(px(height))
+                .flex_none()
+                .rounded(px(1.))
+                .bg(if (index as f32 + 0.5) / count <= ratio {
+                    lit
+                } else {
+                    unlit
+                })
+        });
+        // Where the waveform was drawn, for the pointer to know where it is.
         let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
-        let group = SharedString::from(format!("duel-bar-{side:?}"));
+        let ratio_at = {
+            let bounds = bounds.clone();
+            move |x: Pixels| {
+                bounds
+                    .get()
+                    .map(|bounds| ((x - bounds.origin.x) / bounds.size.width).clamp(0., 1.))
+            }
+        };
         let id = track.id.clone();
-        let bar = h_flex()
-            .id(group.clone())
-            .group(group.clone())
+        let waveform = h_flex()
+            .id(SharedString::from(format!("duel-waveform-{side:?}")))
+            .relative()
             .w_full()
-            .h(px(12.))
+            .h(px(WAVEFORM_HEIGHT))
+            .mt(px(10.))
+            .items_center()
+            .justify_between()
             .cursor_pointer()
-            .child(
-                div()
-                    .w_full()
-                    .h(px(3.))
-                    .group_hover(group, |bar| bar.h(px(5.)))
-                    .rounded_full()
-                    .bg(t.border_modal)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(ratio))
-                            .rounded_full()
-                            .bg(t.accent),
-                    ),
-            )
+            .children(bars)
             .child({
                 let bounds = bounds.clone();
                 canvas(move |drawn, _, _| bounds.set(Some(drawn)), |_, _, _, _| {})
                     .absolute()
                     .size_full()
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    let Some(bounds) = bounds.get() else {
+            .when_some(pointer, |waveform, pointer| {
+                let x = pointer.ratio * DUEL_COVER;
+                let time = (duration as f64 * f64::from(pointer.ratio)) as u64;
+                waveform
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-2.))
+                            .bottom(px(-2.))
+                            .left(px(x))
+                            .w(px(1.))
+                            .bg(t.text_primary),
+                    )
+                    .child(
+                        mono(div())
+                            .absolute()
+                            .top(px(-22.))
+                            .left(px((x - TIP_WIDTH / 2.).clamp(0., DUEL_COVER - TIP_WIDTH)))
+                            .w(px(TIP_WIDTH))
+                            .py(px(1.))
+                            .rounded_sm()
+                            .bg(t.bg_muted)
+                            .flex()
+                            .justify_center()
+                            .text_size(rems(11. / 16.))
+                            .text_color(t.text_primary)
+                            .child(format_millis(time)),
+                    )
+            })
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if !*hovered
+                    && this
+                        .duel_pointer
+                        .is_some_and(|pointer| pointer.side == side)
+                {
+                    this.duel_pointer = None;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move({
+                let ratio_at = ratio_at.clone();
+                cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                    let Some(ratio) = ratio_at(event.position.x) else {
                         return;
                     };
-                    let ratio =
-                        ((event.position.x - bounds.origin.x) / bounds.size.width).clamp(0., 1.);
-                    let at = (duration as f64 * f64::from(ratio)) as u64;
-                    this.preview_duel_track(id.clone(), Some(at));
+                    let pressed = this
+                        .duel_pointer
+                        .filter(|pointer| pointer.side == side && event.dragging())
+                        .and_then(|pointer| pointer.pressed);
+                    this.duel_pointer = Some(DuelPointer {
+                        side,
+                        ratio,
+                        pressed,
+                    });
+                    cx.notify();
+                })
+            })
+            .on_mouse_down(MouseButton::Left, {
+                let (ratio_at, id) = (ratio_at.clone(), id.clone());
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let Some(ratio) = ratio_at(event.position.x) else {
+                        return;
+                    };
+                    this.duel_pointer = Some(DuelPointer {
+                        side,
+                        ratio,
+                        pressed: Some(ratio),
+                    });
+                    this.preview_duel_track(id.clone(), Some(ratio_ms(duration, ratio)));
+                    cx.notify();
+                })
+            })
+            // Dragged along it: plays from where it is let go.
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                    let Some(ratio) = ratio_at(event.position.x) else {
+                        return;
+                    };
+                    let Some(pointer) = this.duel_pointer.as_mut() else {
+                        return;
+                    };
+                    let pressed = pointer.pressed.take();
+                    if pointer.side == side
+                        && pressed.is_some_and(|pressed| (pressed - ratio).abs() > 0.01)
+                    {
+                        this.preview_duel_track(id.clone(), Some(ratio_ms(duration, ratio)));
+                    }
                     cx.notify();
                 }),
             );
+        let id = track.id.clone();
+        let play = div()
+            .id(SharedString::from(format!("duel-play-{side:?}")))
+            .size(px(30.))
+            .flex_none()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .border_1()
+            .border_color(if playing { t.accent } else { t.border_modal })
+            .bg(if playing { t.accent } else { t.bg_surface })
+            .hover(|style| {
+                style.bg(if playing {
+                    t.accent_hover
+                } else {
+                    t.ghost_hover
+                })
+            })
+            .child(icon(
+                if playing {
+                    Icon::PlayerPause
+                } else {
+                    Icon::PlayerPlay
+                },
+                12.,
+                if playing { t.accent_on_fill } else { t.icon },
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.preview_duel_track(id.clone(), None);
+                cx.notify();
+            }));
+        let time = |text: String| {
+            mono(div())
+                .flex_1()
+                .text_size(rems(11. / 16.))
+                .text_color(if playing { t.text_muted } else { t.text_faint })
+                .child(text)
+        };
         v_flex()
-            .w(px(DUEL_COVER))
-            .child(bar)
+            .w_full()
+            .child(waveform)
             .child(
-                mono(div())
-                    .whitespace_nowrap()
-                    .text_size(rems(11. / 16.))
-                    .text_color(if track.preview.moving {
-                        t.text_muted
-                    } else {
-                        t.text_faint
-                    })
-                    .child(format!(
-                        "{} / {}",
-                        format_millis(at),
-                        format_millis(duration)
-                    )),
+                h_flex()
+                    .w_full()
+                    .mt(px(6.))
+                    .items_center()
+                    .child(time(format_millis(at)))
+                    .child(play)
+                    .child(time(format_millis(duration)).flex().justify_end()),
             )
             .into_any_element()
     }
+}
+
+/// Where the pointer is over a duel track's waveform.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DuelPointer {
+    side: DuelOutcome,
+    /// Its share of the waveform's width.
+    ratio: f32,
+    /// Where it was pressed, while it is dragged.
+    pressed: Option<f32>,
+}
+
+/// The time `ratio` of the way through a track `duration` (ms) long.
+fn ratio_ms(duration: u64, ratio: f32) -> u64 {
+    (duration as f64 * f64::from(ratio)) as u64
 }
 
 /// The duel, then the ranking's title, its rows and the note of the others.

@@ -22,6 +22,9 @@ desktop only: the desktop app adapts these functions to the app's
   symphonia's decoding), for the app's background measuring: `Ok(None)` for
   damaged audio and silence, `Err` when
   the file cannot be opened or read.
+- `waveform(path, bars)`: how loud an audio file is along its length, in
+  `bars` values from 0 to 255 (the loudest 50 ms window of each stretch,
+  255 for the loudest of the file), for the duels' players.
 - `export(folder, tracks, playlists, artists, layout, progress)`: writes a catalog snapshot into
   artist/album folders, tags copies of the stored audio, and creates M3U8
   playlists. With the structured layout, `artists` photos are copied as

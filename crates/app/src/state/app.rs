@@ -53,6 +53,9 @@ pub(crate) struct LibrarySession {
     /// dueling again.
     pub(crate) recent_duels: Mutex<std::collections::VecDeque<tape_core::TrackId>>,
     pub(crate) duel_preview: crate::ranking::preview::DuelPreview,
+    /// The importer, once the imports start: it decodes the duels' tracks
+    /// for their waveforms. Never set on a device without one.
+    pub(crate) decoder: std::sync::OnceLock<Arc<dyn crate::files::importer::Importer>>,
     pub(crate) library: Library,
     pub(crate) playback: tape_player::Playback,
     pub(crate) tracklist_versions: crate::version::VersionMap<crate::Tracklist>,
@@ -167,6 +170,7 @@ impl AppState {
             ranking: RuntimeNode::named("app.ranking", crate::RankingViewModel::default()),
             recent_duels: Default::default(),
             duel_preview,
+            decoder: std::sync::OnceLock::new(),
             downloads: RuntimeNode::named("app.downloads", DownloadsViewModel::default()),
             session_tasks: Arc::new(SessionTasks::default()),
             accounting_done: watch::channel(true).0,

@@ -6,6 +6,7 @@
 //! Desktop only: the desktop app adapts these functions to the app's
 //! `Importer` trait. Nothing here touches a database or the network.
 
+mod decode;
 mod export;
 mod formats;
 mod list;
@@ -13,6 +14,7 @@ mod loudness;
 mod playlists;
 mod prepare;
 mod tags;
+mod waveform;
 
 pub use export::export;
 pub use formats::Format;
@@ -20,6 +22,7 @@ pub(crate) use list::list;
 pub use loudness::measure;
 pub use playlists::{read_playlist, scan};
 pub use prepare::prepare;
+pub use waveform::waveform;
 
 /// Read technical properties by probing the contents, including extensionless blobs.
 pub fn audio_properties(path: &std::path::Path) -> Option<tape_core::import::AudioProperties> {
