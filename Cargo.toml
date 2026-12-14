@@ -113,6 +113,7 @@ hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 if-addrs = "0.15"
 libc = "0.2"
+libm = "0.2"
 # Free disk space; already used by tantivy.
 fs4 = "0.13"
 notify = "8"

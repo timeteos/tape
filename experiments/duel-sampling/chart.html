@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Duel sampling experiment</title>
+<style>
+body{font:14px/1.5 var(--font-sans,system-ui);margin:0 auto;max-width:900px;color:var(--foreground,CanvasText);color-scheme:light dark}
+h2{font-size:18px;margin:6px 0}p{margin:5px 0 12px}small,label{opacity:.82}
+nav{display:flex;flex-wrap:wrap;gap:8px}select{font:inherit;color:inherit;background:var(--card,Canvas);padding:4px;border:1px solid var(--border,GrayText);border-radius:5px;display:block}
+svg{display:block;width:100%;height:238px;overflow:visible}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:13px}
+th,td{text-align:right;border-bottom:1px solid var(--border,#8885);padding:5px 2px}
+th:first-child,td:first-child{text-align:left}th{font-weight:500;opacity:.85}
+b{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+@media(max-width:500px){table{font-size:11px}select{font-size:12px}}
+</style>
+<h2>How much do we know at each rank?</h2>
+<p>7,000 tracks · SEED_COUNT paired libraries · Lower uncertainty is better when intervals stay calibrated.</p>
+<nav>
+<label>Duels<select id="budget"><option>100</option><option>500</option><option>1000</option><option>5000</option><option selected>10000</option></select></label>
+<label>Group by<select id="axis"><option value="true">True rank</option><option value="estimated">Estimated rank</option></select></label>
+<label>Measure<select id="metric">
+<option value="sd">Rating uncertainty (SD)</option><option value="rmse">Rating error (RMSE)</option>
+<option value="width">90% rank interval width</option><option value="mae">Absolute rank error</option>
+<option value="coverage">95% rating coverage (%)</option><option value="rankCov">90% rank coverage (%)</option>
+<option value="duels">Duels per track</option><option value="seen">Tracks seen (%)</option></select></label>
+<label>Decisions<select id="scenario"><option value="base">Baseline</option><option value="stress">More draws + logistic noise</option></select></label>
+</nav>
+<svg id="plot" role="img" aria-label="Average across libraries by rank band"></svg>
+<small>Each point represents one rank band, labeled by its last rank. Bands widen toward the right.</small>
+<div id="summary"></div>
+<p><small>Top 100 and top 10% show the share recovered. Order counts correctly ordered pairs within the true top 100. Seen covers the whole library. All use the same rating model.</small></p>
+<p id="note"></p>
+<script>
+const data=/*DATA*/;
+const $=id=>document.getElementById(id);
+const policies=['uniform','discovery','focused','weighted','utility'];
+const names=['Random','Original','Focused','Weighted','Exponential'];
+const colors=['var(--muted-foreground,#888888)','var(--chart-4,#bd7b12)','var(--chart-3,#db5873)','var(--chart-2,#0ba985)','var(--chart-1,#667fe5)'];
+function draw(){
+ const budget=$('budget').value, axis=$('axis').value, metric=$('metric').value;
+ const keys=policies.map(p=>[$('scenario').value,p,budget].join('-'));
+ const rows=keys.map(k=>data[k+'-'+axis]), ends=Object.keys(rows[0]);
+ const lines=rows.map(row=>ends.map(e=>row[e][metric]));
+ const max=Math.max(...lines.flat());
+ const cap=metric==='sd'?1:metric==='width'?7000:['coverage','rankCov','seen'].includes(metric)?100:Math.ceil(max*10)/10;
+ const w=$('plot').clientWidth, x=i=>42+(w-62)*i/(ends.length-1), y=v=>207-185*v/cap;
+ let html='';
+ for(let i=0;i<=4;i++){
+   let v=i*cap/4;
+   html+='<path d="M42 '+y(v)+' H'+(w-20)+'" stroke="currentColor" opacity=".14"/><text x="35" y="'+(y(v)+4)+'" text-anchor="end">'+Number(v.toFixed(cap>10?0:2))+'</text>';
+ }
+ ends.forEach((v,i)=>{if(w>490||i%2===0)html+='<text x="'+x(i)+'" y="226" text-anchor="middle">'+v+'</text>'});
+ lines.forEach((line,j)=>{
+   html+='<polyline fill="none" stroke="'+colors[j]+'" stroke-width="'+(j===3?3:2)+'" points="'+line.map((v,i)=>x(i)+','+y(v)).join(' ')+'"/>';
+   line.forEach((v,i)=>html+='<circle cx="'+x(i)+'" cy="'+y(v)+'" r="3" fill="'+colors[j]+'"><title>'+names[j]+' · ranks '+(i?Number(ends[i-1])+1:1)+'–'+ends[i]+' · '+v.toFixed(2)+'</title></circle>');
+ });
+ $('plot').innerHTML='<g font-size="11" fill="currentColor">'+html+'</g>';
+ $('summary').innerHTML='<table><tr><th>Picker</th><th>Top 100</th><th>Top 10%</th><th>Order</th><th>Seen</th></tr>'+keys.map((k,j)=>'<tr><td><b style="background:'+colors[j]+'"></b>'+names[j]+'</td>'+['hits','decile','order','seen'].map(m=>'<td>'+data[k][m].toFixed(1)+'%</td>').join('')+'</tr>').join('')+'</table>';
+ $('note').textContent=({sd:'One unit is the initial rating SD. Every track starts at 1.',rmse:'Error against the hidden preference, in units of initial rating SD.',width:'The span between the fifth and 95th sampled ranks, in places.',mae:'Mean distance from the true rank, in places.',coverage:'Compare with 95% by estimated rank. Conditioning on true extremes selects unusually large errors.',rankCov:'Compare with 90% by estimated rank. True-rank groups reveal missed favorites.',duels:'Average number of appearances per track.',seen:'Share of tracks with at least one duel.'})[metric];
+}
+document.querySelectorAll('select').forEach(el=>el.onchange=draw);
+window.onresize=draw;draw();
+</script></html>

@@ -16,7 +16,7 @@ pub(crate) fn device_from_sql(value: i64) -> DeviceId {
     DeviceId(value as u64)
 }
 
-fn decode_row(row: &turso::Row) -> Result<Operation, CatalogError> {
+pub(crate) fn decode_row(row: &turso::Row) -> Result<Operation, CatalogError> {
     let device = device_from_sql(row.get(0)?);
     let sequence = u32::try_from(row.get::<i64>(1)?)
         .map_err(|_| CatalogError::Corrupt("stored operation: sequence out of range".into()))?;

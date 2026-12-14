@@ -339,6 +339,9 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
 /// [`kind_code`] of `Observed`.
 pub const OBSERVED_KIND: u8 = kind::OBSERVED;
 
+/// [`kind_code`] of `SetTrackField`.
+pub const SET_TRACK_FIELD_KIND: u8 = kind::SET_TRACK_FIELD;
+
 fn field_tag(field: TrackField) -> u8 {
     match field {
         TrackField::Title => 0,

@@ -134,11 +134,14 @@ hours and days across DST are approximate.
 the `RANKING_ROWS` best-rated tracks, once per request (`src/ranking/`).
 `CatalogCommand::DecideDuel { left, right, outcome }` rates both tracks
 (`Catalog::decide_duel`) and shows the next duel; it is ignored unless that
-duel is still the one shown, so a double click decides once. The pair is
-picked to teach the ranking the most: a track with few duels, against one
-rated close to it, and not the tracks of the last six duels. Like the statistics, it does not
-refresh on data changes; a duel writes nothing any listing shows, so it
-does not refresh them either.
+duel is still the one shown, so a double click decides once.
+
+[How Tape chooses track duels](RANKING.md) explains the displayed Elo
+scores, how the app learns from wins, losses and draws, and how it picks
+pairs to reduce uncertainty near the top of the ranking.
+
+Like the statistics, the ranking does not refresh on data changes. A duel
+writes nothing any listing shows, so it does not refresh them either.
 `CatalogCommand::PreviewDuelTrack { track, at }` plays a track of the duel
 shown from `at` (a click on its bar), or from where it was left, or pauses
 it, on a player of its own, not `Playback` (`src/ranking/preview.rs`): each

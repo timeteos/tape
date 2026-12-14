@@ -3,7 +3,7 @@
 
 mod catalog;
 mod duels;
-pub use duels::{DuelCandidate, Ranking, RatedTrack};
+pub use duels::{DuelHistory, Ranking, RatedTrack};
 mod error;
 mod files;
 mod grouping;

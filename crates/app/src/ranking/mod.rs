@@ -2,12 +2,8 @@
 //! ratings the duels give (ADR 0001, `SetTrackField`). Read once on
 //! request, and again after each duel, like the listening statistics.
 //!
-//! A duel's pair is picked to teach the ranking the most:
-//! - the first track is one the ranking knows least (fewest duels);
-//! - the second is one rated close to it: the outcome of a duel between
-//!   tracks rated far apart is known in advance, so it teaches little;
-//! - the tracks of the last few duels wait, so the same ones do not come
-//!   back at once.
+//! [`sampling`] picks the pair expected to reduce uncertainty most,
+//! emphasizing potential favorites. Recently shown tracks wait.
 //!
 //! The two tracks of a duel can be listened to before choosing
 //! ([`preview`]), along their waveform: it tells where each gets loud or
@@ -16,17 +12,19 @@
 //! session cache keyed by immutable `BlobId`.
 
 pub(crate) mod preview;
+mod sampling;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use tape_catalog::{DuelCandidate, RatedTrack, artist_links};
+use tape_catalog::{RatedTrack, artist_links};
 pub use tape_core::DuelOutcome;
 use tape_core::{AlbumId, ArtistLink, BlobId, Elo, TrackId};
 
 use crate::state::app::AppState;
 use crate::{AppResult, Artwork, Position, duration_ms};
+use sampling::Candidate;
 
 /// How many of the best-rated tracks the ranking shows.
 pub const RANKING_ROWS: u32 = 100;
@@ -38,12 +36,6 @@ const RECENT_TRACKS: usize = 12;
 const PREFETCH_DUELS: usize = 2;
 /// Bounded cache of decoded waveforms keyed by `BlobId` (~64 B each).
 const WAVEFORM_CACHE_MAX: usize = 64;
-/// The rating gap at which an opponent is `1/e` times as likely as one
-/// rated the same.
-const RATING_SPREAD: f64 = 150.0;
-/// What an opponent rated very far off still weighs, so that any pair can
-/// come.
-const FAR_OPPONENT: f64 = 0.02;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RankingViewModel {
@@ -94,6 +86,7 @@ pub struct RankedTrackViewModel {
 /// small cache of decoded waveforms keyed by immutable `BlobId`.
 pub(crate) struct DuelState {
     inner: Mutex<DuelInner>,
+    model: tokio::sync::Mutex<sampling::Model>,
     /// Bounds concurrent waveform decodes so background prefetching never
     /// crowds out playback or the UI.
     permits: Arc<tokio::sync::Semaphore>,
@@ -103,6 +96,7 @@ impl Default for DuelState {
     fn default() -> Self {
         Self {
             inner: Mutex::default(),
+            model: Default::default(),
             permits: Arc::new(tokio::sync::Semaphore::new(2)),
         }
     }
@@ -127,7 +121,13 @@ impl DuelState {
 /// A new duel, and the ranking.
 pub(crate) async fn show(state: &AppState) -> AppResult<()> {
     preview::stop(state).await;
-    let candidates = state.library.catalog.duel_candidates().await?;
+    let candidates = state
+        .duels
+        .model
+        .lock()
+        .await
+        .candidates(&state.library.catalog)
+        .await?;
     let pair = {
         let valid: HashSet<&TrackId> = candidates.iter().map(|c| &c.id).collect();
         let mut inner = state.duels.lock();
@@ -414,11 +414,11 @@ fn ranked(track: RatedTrack, artwork: Option<Artwork>, local: bool) -> RankedTra
 /// The pair of the next duel, in the order shown; `None` with fewer than two
 /// tracks. `random` returns numbers in `[0, 1)`.
 fn pick_duel(
-    candidates: &[DuelCandidate],
+    candidates: &[Candidate],
     recent: &VecDeque<TrackId>,
     mut random: impl FnMut() -> f64,
 ) -> Option<(TrackId, TrackId)> {
-    let fresh: Vec<&DuelCandidate> = candidates
+    let fresh: Vec<&Candidate> = candidates
         .iter()
         .filter(|candidate| !recent.contains(&candidate.id))
         .collect();
@@ -427,78 +427,29 @@ fn pick_duel(
     } else {
         candidates.iter().collect()
     };
-    pick_from_pool(&pool, &mut random)
+    sampling::pick(&pool, candidates.len(), &mut random)
 }
 
 /// Like [`pick_duel`], without falling back to `excluded` tracks: used to
 /// choose disjoint upcoming pairs for prefetching.
 fn pick_fresh_duel(
-    candidates: &[DuelCandidate],
+    candidates: &[Candidate],
     excluded: &HashSet<TrackId>,
     mut random: impl FnMut() -> f64,
 ) -> Option<(TrackId, TrackId)> {
-    let fresh: Vec<&DuelCandidate> = candidates
+    let fresh: Vec<&Candidate> = candidates
         .iter()
         .filter(|candidate| !excluded.contains(&candidate.id))
         .collect();
-    pick_from_pool(&fresh, &mut random)
-}
-
-fn pick_from_pool(
-    pool: &[&DuelCandidate],
-    random: &mut impl FnMut() -> f64,
-) -> Option<(TrackId, TrackId)> {
-    if pool.len() < 2 {
-        return None;
-    }
-    let anchor = weighted(pool, random, |candidate| {
-        1.0 / (1.0 + f64::from(Elo::duels_of(candidate.elo)))
-    })?;
-    let rating = f64::from(Elo::rating_of(anchor.elo));
-    let opponents: Vec<&DuelCandidate> = pool
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.id != anchor.id)
-        .collect();
-    let opponent = weighted(&opponents, random, |candidate| {
-        let gap = (f64::from(Elo::rating_of(candidate.elo)) - rating) / RATING_SPREAD;
-        ((-gap * gap).exp() + FAR_OPPONENT) / (1.0 + f64::from(Elo::duels_of(candidate.elo))).sqrt()
-    })?;
-    let (left, right) = (anchor.id.clone(), opponent.id.clone());
-    Some(if random() < 0.5 {
-        (left, right)
-    } else {
-        (right, left)
-    })
-}
-
-/// One of `items`, each as likely as its weight (all positive).
-fn weighted<'a, T>(
-    items: &[&'a T],
-    random: &mut impl FnMut() -> f64,
-    weight: impl Fn(&T) -> f64,
-) -> Option<&'a T> {
-    let weights: Vec<f64> = items.iter().map(|item| weight(item)).collect();
-    let mut left = random() * weights.iter().sum::<f64>();
-    for (item, weight) in items.iter().zip(weights) {
-        if left < weight {
-            return Some(item);
-        }
-        left -= weight;
-    }
-    // Rounding can leave a sliver past the last weight.
-    items.last().copied()
+    sampling::pick(&fresh, candidates.len(), &mut random)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn candidate(id: &str, rating: Option<u16>, duels: u32) -> DuelCandidate {
-        DuelCandidate {
-            id: TrackId(id.into()),
-            elo: rating.map(|rating| Elo { rating, duels }),
-        }
+    fn candidate(id: &str) -> Candidate {
+        Candidate::unrated(TrackId(id.into()))
     }
 
     /// A deterministic sequence in `[0, 1)`.
@@ -513,7 +464,7 @@ mod tests {
     }
 
     fn counts(
-        candidates: &[DuelCandidate],
+        candidates: &[Candidate],
         recent: &VecDeque<TrackId>,
     ) -> std::collections::HashMap<(String, String), usize> {
         let mut counts = std::collections::HashMap::new();
@@ -530,14 +481,14 @@ mod tests {
 
     #[test]
     fn no_duel_without_two_tracks() {
-        let one = [candidate("a", None, 0)];
+        let one = [candidate("a")];
         assert_eq!(pick_duel(&[], &VecDeque::new(), sequence(1)), None);
         assert_eq!(pick_duel(&one, &VecDeque::new(), sequence(1)), None);
     }
 
     #[test]
     fn a_track_never_duels_itself_and_two_tracks_always_duel() {
-        let two = [candidate("a", None, 0), candidate("b", None, 0)];
+        let two = [candidate("a"), candidate("b")];
         let recent: VecDeque<TrackId> = [TrackId("a".into())].into();
         let mut random = sequence(3);
         for _ in 0..100 {
@@ -547,39 +498,12 @@ mod tests {
     }
 
     #[test]
-    fn close_ratings_duel_more_than_far_ones() {
-        // 200 points between a and b, and between b and c; 400 between a
-        // and c.
-        let candidates = [
-            candidate("a", Some(1500), 20),
-            candidate("b", Some(1700), 20),
-            candidate("c", Some(1900), 20),
-        ];
-        let counts = counts(&candidates, &VecDeque::new());
-        let close = counts[&("a".into(), "b".into())];
-        let far = counts.get(&("a".into(), "c".into())).copied().unwrap_or(0);
-        assert!(close > 5 * far, "{counts:?}");
-    }
-
-    #[test]
-    fn unrated_tracks_duel_more_than_settled_ones() {
-        let candidates = [
-            candidate("new", None, 0),
-            candidate("old1", Some(1500), 60),
-            candidate("old2", Some(1500), 60),
-        ];
-        let counts = counts(&candidates, &VecDeque::new());
-        let settled = counts[&("old1".into(), "old2".into())];
-        assert!(settled * 3 < 4000, "{counts:?}");
-    }
-
-    #[test]
     fn recent_tracks_wait() {
         let candidates = [
-            candidate("a", None, 0),
-            candidate("b", None, 0),
-            candidate("c", None, 0),
-            candidate("d", None, 0),
+            candidate("a"),
+            candidate("b"),
+            candidate("c"),
+            candidate("d"),
         ];
         let recent: VecDeque<TrackId> = [TrackId("a".into()), TrackId("b".into())].into();
         let counts = counts(&candidates, &recent);

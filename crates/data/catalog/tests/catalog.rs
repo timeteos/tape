@@ -5483,6 +5483,26 @@ async fn a_duel_rates_both_tracks_and_ranks_them() {
     );
     assert_eq!((ranking.rated, ranking.duels), (3, 2));
     assert_eq!(catalog.ranking(1).await.unwrap().tracks.len(), 1);
+    let mut history = tape_catalog::DuelHistory::default();
+    let decisions = catalog.read_duels(&mut history).await.unwrap();
+    assert_eq!(
+        decisions,
+        [
+            (ids[0].clone(), ids[1].clone(), tape_core::DuelOutcome::Right),
+            (ids[2].clone(), ids[1].clone(), tape_core::DuelOutcome::Draw),
+        ]
+    );
+    assert!(catalog.read_duels(&mut history).await.unwrap().is_empty());
+
+    // A sync page can end between the two rating writes.
+    let peer = empty_catalog(PHONE).await;
+    let mut ops = catalog.operations().await.unwrap();
+    let last = ops.pop().unwrap();
+    peer.append(ops).await.unwrap();
+    let mut cursor = tape_catalog::DuelHistory::default();
+    assert_eq!(peer.read_duels(&mut cursor).await.unwrap(), decisions[..1]);
+    peer.append(vec![last]).await.unwrap();
+    assert_eq!(peer.read_duels(&mut cursor).await.unwrap(), decisions[1..]);
     let candidates = catalog.duel_candidates().await.unwrap();
     assert_eq!(candidates.len(), 3);
 
