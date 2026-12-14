@@ -1,35 +1,70 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Icon {
-    FolderOpen,
-    Menu,
-    PanelSearch,
-    PanelTags,
-    PanelTracklist,
-    PlayerNext,
-    PlayerPause,
-    PlayerPlay,
-    PlayerPrevious,
-
-    WindowClose,
-    WindowMaximize,
-    WindowMinimize,
-}
-
-impl Icon {
-    pub(crate) const fn asset_path(self) -> &'static str {
-        match self {
-            Self::FolderOpen => "icons/folder-open.svg",
-            Self::Menu => "icons/menu.svg",
-            Self::PanelSearch => "icons/panel-search.svg",
-            Self::PanelTags => "icons/panel-tags.svg",
-            Self::PanelTracklist => "icons/panel-tracklist.svg",
-            Self::PlayerNext => "icons/player-next.svg",
-            Self::PlayerPause => "icons/player-pause.svg",
-            Self::PlayerPlay => "icons/player-play.svg",
-            Self::PlayerPrevious => "icons/player-previous.svg",
-            Self::WindowClose => "icons/window-close.svg",
-            Self::WindowMaximize => "icons/window-maximize.svg",
-            Self::WindowMinimize => "icons/window-minimize.svg",
+/// Declares the icons: each variant is drawn by the shared `assets/icons/<file>.svg` at the workspace root,
+/// where `<file>` is the variant name in snake_case.
+macro_rules! icons {
+    ($($variant:ident => $file:literal,)*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum Icon {
+            $($variant,)*
         }
-    }
+
+        impl Icon {
+            #[cfg(test)]
+            const ALL: &[Icon] = &[$(Self::$variant,)*];
+
+            pub(crate) const fn asset_path(self) -> &'static str {
+                match self {
+                    $(Self::$variant => concat!("icons/", $file, ".svg"),)*
+                }
+            }
+        }
+    };
 }
+
+icons! {
+    ArrowDown => "arrow_down",
+    AudioOn => "audio_on",
+    ChartBar => "chart_bar",
+    Check => "check",
+    ChevronDown => "chevron_down",
+    ChevronLeft => "chevron_left",
+    ChevronRight => "chevron_right",
+    CircleAlert => "circle_alert",
+    Close => "close",
+    Disconnected => "disconnected",
+    Ellipsis => "ellipsis",
+    FolderOpen => "folder_open",
+    FolderPlus => "folder_plus",
+    GenericClose => "generic_close",
+    GenericMaximize => "generic_maximize",
+    GenericMinimize => "generic_minimize",
+    GenericRestore => "generic_restore",
+    Hash => "hash",
+    Home => "home",
+    ListPlay => "list_play",
+    LogOut => "log_out",
+    MagnifyingGlass => "magnifying_glass",
+    MessageLines => "message_lines",
+    MonitorSmartphone => "monitor_smartphone",
+    OsAndroid => "os_android",
+    OsApple => "os_apple",
+    OsLinux => "os_linux",
+    OsWindows => "os_windows",
+    Person => "person",
+    PlayerNext => "player_next",
+    PlayerPause => "player_pause",
+    PlayerPlay => "player_play",
+    PlayerPrevious => "player_previous",
+    Plus => "plus",
+    RecordStack => "record_stack",
+    Repeat => "repeat",
+    RepeatOne => "repeat_one",
+    Settings => "settings",
+    Shuffle => "shuffle",
+    TrayDown => "tray_down",
+    Trophy => "trophy",
+    Warning => "warning",
+    Waveform => "waveform",
+}
+
+#[cfg(test)]
+mod tests;

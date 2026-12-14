@@ -1,0 +1,53 @@
+[package]
+name = "tape-network"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+# The real network (TLS over TCP, pairing). Without it, only the trait and
+# the simulation, so protocol crates and their tests stay light.
+lan = [
+    "dep:bytes",
+    "dep:http",
+    "dep:http-body-util",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:if-addrs",
+    "dep:libc",
+    "dep:mdns-sd",
+    "dep:rand",
+    "dep:rcgen",
+    "dep:ring",
+    "dep:rustls",
+    "dep:webpki",
+    "dep:spake2",
+    "dep:tokio-rustls",
+]
+
+[dependencies]
+blake3.workspace = true
+log.workspace = true
+bytes = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
+if-addrs = { workspace = true, optional = true }
+mdns-sd = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
+rcgen = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+webpki = { workspace = true, optional = true }
+spake2 = { workspace = true, optional = true }
+tape-core.workspace = true
+tokio = { workspace = true, features = ["fs"] }
+tokio-rustls = { workspace = true, optional = true }
+
+# Bonjour (`dns_sd`, part of libSystem) needs `poll` and socket address types.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+libc = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "test-util"] }

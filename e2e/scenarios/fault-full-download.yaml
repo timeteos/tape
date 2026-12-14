@@ -1,0 +1,21 @@
+devices: [a, b]
+max_steps: 40
+goals:
+  - create
+  - import
+  - pair
+  - verify_b
+  - device: b
+    disk: full
+    task: >
+      Download Dive on B. The media volume is full. Verify a storage error or
+      insufficient space warning appears. Report a bug if Dive is marked local.
+  - device: b
+    task: Switch to Only show local data and verify no tracks appear.
+  - device: b
+    disk: normal
+    task: >
+      Space is available. Show all library and retry downloading Dive.
+      Allow 30 seconds. Verify the local-only list contains just Dive.
+  - device: a
+    task: Verify Tracks still contains two local tracks and no duplicate.

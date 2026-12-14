@@ -1,0 +1,10 @@
+devices: [a]
+goals:
+  - create
+  - import
+  - device: a
+    task: Open Artists and open Björk. Verify Hyper-Ballad appears and Dive is absent.
+  - device: a
+    task: Open Albums and open Dive. Verify the track Dive by Pale Blue appears and Hyper-Ballad is absent.
+  - device: a
+    task: Return to Tracks and verify Hyper-Ballad and Dive both appear once.

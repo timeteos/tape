@@ -1,6 +1,7 @@
 [package]
 name = "tape"
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 
 [lib]
@@ -11,11 +12,40 @@ path = "src/lib.rs"
 name = "tape"
 path = "src/main.rs"
 
+[features]
+default = ["frame-overlay"]
+# gpui's built-in debug frame-time overlay (Zed's `dev::ToggleFpsOverlay`).
+frame-overlay = ["gpui/profiler"]
+
 [dependencies]
+chrono.workspace = true
 clap.workspace = true
-directories.workspace = true
 gpui.workspace = true
+gpui_platform.workspace = true
+log.workspace = true
+pollster.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 smallvec = "1"
-tape-app = { path = "../../crates/tape-app" }
-tape-core = { path = "../../crates/tape-core" }
-tape-playback = { path = "../../crates/tape-playback" }
+tempfile.workspace = true
+tape-app = { workspace = true, features = ["online-lookup"] }
+tape-notifications = { workspace = true, features = ["native"] }
+tape-core.workspace = true
+tape-import-export.workspace = true
+tape-network.workspace = true
+tape-player = { workspace = true, features = ["desktop"] }
+tokio.workspace = true
+unicode-normalization.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+url = "2"
+zbus.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSGeometry", "NSObject", "NSString", "NSValue"] }
+objc2-media-player = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "MPMediaItem", "MPNowPlayingInfoCenter", "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent"] }

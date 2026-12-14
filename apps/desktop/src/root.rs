@@ -1,29 +1,49 @@
-use std::ops::Range;
+//! The desktop view and its overlay stack, including focus-scoped reading text.
+
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, CursorStyle, FocusHandle, Focusable, HitboxBehavior, KeyDownEvent,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, ResizeEdge, ScrollStrategy,
-    SharedString, Tiling, UniformListScrollHandle, Window, canvas, div, point, px, relative,
-    transparent_black,
+    App, Bounds, Context, CursorStyle, ExternalPaths, FocusHandle, Focusable, HitboxBehavior,
+    MouseButton, NavigationDirection, Pixels, Render, ResizeEdge, Subscription, Task, Tiling,
+    UniformListScrollHandle, Window, canvas, div, point, px, relative, transparent_black,
 };
 use tape_app::{
-    AppCommand, AppMode, AppState, HomeState, LibraryData, LibraryGroupBy, LibraryInfoViewModel,
-    LibraryViewModel, PeerStatus, PlayerViewModel, ReplicationViewModel, SearchBarViewModel,
-    SetupState, StatusViewModel, TagsViewModel, TapeApp, TrackAvailability, TrackSortAttribute,
-    TracklistViewModel,
+    AppCommand, CatalogViewModel, CollectionFiles, CommandSender, DeviceSettings, DownloadPlan,
+    DownloadsViewModel, JoiningViewModel, LibraryInfoViewModel, OnboardingCommand, Page,
+    PlayerViewModel, RemovalPlan, RequestType, SearchPaletteViewModel, StatusViewModel,
+    TagViewModel, TagsViewModel, TapeApp, TapeMode, TrackTagsViewModel, TracklistViewModel,
 };
-use tape_core::TrackId;
 
-use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
+use crate::components::metadata_editor::EditorOrigin;
+use crate::components::side_panel::SidePanel;
+use tape_core::{AlbumId, ArtistLink, TrackId};
+
+use crate::components::rail::Rails;
+use crate::components::scrollbar::ScrollbarState;
+use crate::components::ui::{WindowCorners, v_flex};
 
 use crate::theme::theme;
-use crate::{ClearSearch, OpenSearch, ToggleFilters, TogglePlayback, ToggleTracklist};
+use crate::{EditMetadata, ImportMusic, Minimize, OpenSettings, ReportProblem, Zoom};
 
-// TODO(ui-maint): split this monolithic root view into smaller modules once the surface
-// stabilizes. It currently owns window chrome, player controls, library list and modal state.
+pub(crate) mod catalog;
+mod commands;
+mod input;
+pub(crate) mod overlays;
+mod progress;
+pub(crate) mod scroll;
+mod search;
+mod selection;
+mod subscriptions;
+pub(crate) mod surfaces;
+pub(crate) mod tags;
+
+pub(crate) use overlays::Overlay;
+pub(crate) use selection::{Collections, Selection, count_text};
+pub(crate) use surfaces::{Surface, Surfaces};
 
 /// Size of the invisible resize border around the window when using client-side
 /// decorations. The user can grab this area to resize the window. Matches the
@@ -65,1137 +85,456 @@ fn resize_edge(
     };
     Some(edge)
 }
-pub(crate) struct TagMenuState {
-    pub(crate) track_id: TrackId,
-    pub(crate) position: gpui::Point<gpui::Pixels>,
-}
-
 pub(crate) struct TapeRoot {
     pub(crate) app_shell: TapeApp,
-    pub(crate) app_mode: AppMode,
+    pub(crate) app_mode: TapeMode,
+    pub(crate) app_commands: Option<CommandSender<AppCommand>>,
+    pub(crate) onboarding_commands: Option<CommandSender<OnboardingCommand>>,
+    /// Joining a library, in onboarding: pairing, then the first sync.
+    pub(crate) joining: JoiningViewModel,
+    /// The screen of the onboarding flow shown while a library syncs.
+    pub(crate) onboarding_step: crate::components::onboarding::OnboardingStep,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) player_view: Option<PlayerViewModel>,
-    pub(crate) library_view: LibraryViewModel,
+    pub(crate) catalog_view: CatalogViewModel,
     pub(crate) tracklist_view: TracklistViewModel,
-    pub(crate) search_view: SearchBarViewModel,
+    pub(crate) search_palette_view: SearchPaletteViewModel,
     pub(crate) tags_view: TagsViewModel,
+    pending_request: Option<RequestType>,
+    pending_local_only: Option<bool>,
+    /// The tags of the track a tag menu shows: valid for it only when the
+    /// `track_id` is the menu's.
+    pub(crate) track_tags: TrackTagsViewModel,
     pub(crate) status_view: StatusViewModel,
-    pub(crate) replication_view: ReplicationViewModel,
+    pub(crate) settings: DeviceSettings,
+    pub(crate) files_dir: crate::files_dir::FilesDirConfig,
+    /// Where this device plays; chosen in the player bar.
+    pub(crate) outputs: tape_player::desktop::OutputSelection,
+    /// The AirPlay speakers on the network; `None` if discovery could not start.
+    pub(crate) speakers: Option<tape_player::desktop::AirPlaySpeakers>,
+    pub(crate) files_dir_error: Option<String>,
     pub(crate) library_info_view: LibraryInfoViewModel,
-    pub(crate) search_query: String,
-    pub(crate) search_draft: String,
-    pub(crate) is_search_modal_open: bool,
-    pub(crate) is_settings_modal_open: bool,
-    pub(crate) is_library_info_modal_open: bool,
-    pub(crate) library_setup_modal: Option<LibrarySetupModal>,
-    pub(crate) download_prompt: Option<DownloadPrompt>,
-    pub(crate) new_tag_modal: Option<NewTagContext>,
-    pub(crate) new_tag_draft: String,
-    pub(crate) tag_menu: Option<TagMenuState>,
-    pub(crate) connect_library_key: String,
+    pub(crate) listening_stats_view: tape_app::ListeningStatsViewModel,
+    pub(crate) stats_period: tape_app::StatsPeriod,
+    pub(crate) ranking_view: tape_app::RankingViewModel,
+    /// The Ranking section's list: only its visible rows are drawn.
+    pub(crate) ranking_list: gpui::ListState,
+    /// Where the pointer is over a duel track's waveform.
+    pub(crate) duel_pointer: Option<crate::components::ranking::DuelPointer>,
+    pub(crate) library_section: usize,
+    pub(crate) downloads_view: DownloadsViewModel,
+    /// The modals and menus shown over the window, bottom to top.
+    pub(crate) overlays: Vec<Overlay>,
+    /// When "Leave library" was first clicked: a second click counts only
+    /// after a short delay, and the warning shows until then.
+    pub(crate) leave_armed_at: Option<std::time::Instant>,
+    /// Leaving was dispatched; the last sync can take a few seconds.
+    pub(crate) is_leaving_library: bool,
+    /// The library export: running, or what came of the last one.
+    pub(crate) export: Option<crate::components::library_export::Export>,
+    pub(crate) tag_header: Option<crate::root::tags::TagHeader>,
+    /// The visible tag header's fold state.
+    pub(crate) tag_header_fold: Cell<Option<crate::components::content::HeaderFold>>,
+    /// The open tag header's last measured height.
+    pub(crate) tag_header_open_height: Cell<f32>,
+    /// Bumped by every opening of the editor, Library care or a cover
+    /// search, and by a session change: an async answer counts only if its
+    /// generation is still shown.
+    pub(crate) ui_generation: u64,
+    /// Bumped by every overlay opened and every Escape: an editor asked
+    /// for albums or artists opens only if it is still the last thing
+    /// asked (`edit_collections`).
+    pub(crate) last_request: u64,
+    /// The tracks, albums or artists selected in the rows shown;
+    /// `root/selection.rs`.
+    pub(crate) selection: selection::Selection,
     pub(crate) is_filter_panel_open: bool,
+    pub(crate) is_library_section_collapsed: bool,
+    pub(crate) is_tags_section_collapsed: bool,
     pub(crate) is_tracklist_panel_open: bool,
-    pub(crate) shuffle_enabled: bool,
+    pub(crate) side_panel: SidePanel,
 
     pub(crate) import_state: ImportState,
 
     pub(crate) progress_interaction: ProgressInteractionState,
     pub(crate) progress_bar_bounds: Option<Bounds<Pixels>>,
+    /// The pointer is over the progress bar, which then grows.
+    pub(crate) progress_hovered: bool,
+    /// The sidebar's width as last dragged, ahead of the saved setting.
+    pub(crate) sidebar_width: Option<Pixels>,
+    /// While its edge is dragged: the pointer's x and the width at the press.
+    pub(crate) sidebar_resize: Option<(Pixels, Pixels)>,
+    /// Sidebar navigation target pressed on mouse-down, matched on mouse-up
+    /// without GPUI's `.on_click` `window.refresh()` cache invalidation.
+    pub(crate) pressed_sidebar_request: Option<RequestType>,
+    /// A command that could not be sent; the toast shows it until closed.
     pub(crate) local_error: Option<String>,
-    pub(crate) track_scroll_handle: UniformListScrollHandle,
-    pub(crate) scrollbar_drag: ScrollbarDrag,
-    pub(crate) last_library_track_request: Option<Range<usize>>,
+    /// The latest error or warning shown in the corner.
+    pub(crate) toast: Option<crate::components::toast::Toast>,
+    /// Toasts shown so far: each one's id.
+    pub(crate) toasts_shown: u64,
+    pub(crate) scroll: scroll::ListingScroll,
+    /// The rows of the listing last asked for while scrolling, until they
+    /// arrive: not asked again while the visible rows are in them. Forgotten
+    /// when the listing changes, when the library changes, and after
+    /// `PendingRows::PATIENCE`.
+    pub(crate) requested_rows: Option<crate::components::track_list::PendingRows>,
+    /// Debounced row request while scrubbing the rail: fires once the visible
+    /// range stays still long enough to mean the user paused on a tick.
+    pub(crate) scrub_settle: Option<crate::components::track_list::ScrubSettle>,
+    /// How fast the listing shown scrolls, to ask for the rows it reaches
+    /// before it reaches them.
+    pub(crate) row_motion: crate::components::track_list::ScrollMotion,
+    /// How long the app takes to answer a window of rows, per listing.
+    pub(crate) row_load_times: crate::components::track_list::LoadTimes,
+    pub(crate) tracklist_scroll_handle: UniformListScrollHandle,
+    /// Last tracklist page start requested while infinite-scrolling; cleared when a new page arrives.
+    pub(crate) requested_tracklist_page: Option<Option<usize>>,
+    /// The app sends the tracklist's rows around the current track (the
+    /// last page asked for was `None`), not a page scrolled to.
+    pub(crate) tracklist_follows_head: bool,
+    /// The current row is on screen in the tracklist panel, as last drawn:
+    /// if not, the panel's header offers Current.
+    pub(crate) tracklist_shows_current: bool,
+    pub(crate) rails: Rails,
+    /// The scrollbar of the playback queue.
+    pub(crate) tracklist_scrollbar: ScrollbarState,
+    /// Pointer-tracked drag-and-drop state of the tracklist panel.
+    pub(crate) tracklist_drag: crate::components::tracklist_panel::TracklistDragState,
+    /// Subscriptions bound to the current core session; replaced (and thereby
+    /// cancelled) on every session change.
+    session_tasks: Vec<Task<()>>,
+    /// Release update status, checked once at startup and on demand in Settings.
+    pub(crate) update_state: crate::updater::UpdateState,
+    /// Running update check or download/install task.
+    update_task: Option<Task<()>>,
+    /// Filled right before `cx.quit()` when restarting into an updated binary.
+    restart_target: Arc<Mutex<Option<PathBuf>>>,
+    /// The cached views of the window's regions; `root/surfaces.rs`.
+    pub(crate) surfaces: Surfaces,
+    /// Draws every surface again when the root is notified.
+    _refresh_surfaces: Subscription,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LibrarySetupModal {
+pub(crate) enum LibraryOnboardingModal {
+    CreateLibrary,
+    JoinLibrary,
     ImportMusic,
-    ConnectLibrary,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) enum DownloadPrompt {
-    MainNodeUnavailable {
-        track_title: String,
-    },
-    ConfirmDownload {
-        track_id: tape_core::TrackId,
-        track_title: String,
-    },
+/// What the tag picker acts on.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TagTarget {
+    /// The tags of one track: a click toggles one.
+    Track(TrackId),
+    /// A click adds these tracks to a tag.
+    Tracks(Vec<TrackId>),
+    /// A click adds the tracks of these albums or artists to a tag.
+    Collections(Collections),
 }
 
+/// The menu that lists the tags for `target`.
 #[derive(Debug, Clone)]
-pub(crate) struct NewTagContext {
-    pub(crate) track_id: Option<TrackId>,
+pub(crate) struct TagPicker {
+    pub(crate) target: TagTarget,
+    pub(crate) position: gpui::Point<Pixels>,
+}
+
+/// The context menu of a track row (right-click).
+#[derive(Debug, Clone)]
+pub(crate) struct TrackContextMenuContext {
+    pub(crate) track_id: TrackId,
+    pub(crate) row_page: Option<Page>,
+    pub(crate) album_id: Option<AlbumId>,
+    /// The names the pages opened from the menu are given until they load.
+    pub(crate) album_name: String,
+    /// The track's artists, one "Go to" entry each.
+    pub(crate) artists: Vec<ArtistLink>,
+    pub(crate) track_title: String,
+    /// What downloading and removing act on: the selection, if the row is
+    /// in it, else the track.
+    pub(crate) tracks: Vec<TrackId>,
+    /// Whether the track's file is on this device: only then can it be queued.
+    pub(crate) playable: bool,
+    pub(crate) position: gpui::Point<Pixels>,
+    /// What downloading and removing `tracks` would do, once counted.
+    pub(crate) download: Option<DownloadPlan>,
+    pub(crate) removal: Option<RemovalPlan>,
+    /// Opened on a tracklist entry: the track is queued already.
+    pub(crate) tracklist: Option<TracklistMenuEntry>,
+}
+
+/// The tracklist entry a track menu was opened on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TracklistMenuEntry {
+    pub(crate) version: tape_app::TracklistVersion,
+    pub(crate) position: usize,
+    /// It is not the current entry: it can be removed.
+    pub(crate) removable: bool,
+}
+
+/// The context menu of an album card or an artist row (right-click): of
+/// it, or of the selection it is part of.
+#[derive(Debug, Clone)]
+pub(crate) struct CollectionContextMenu {
+    pub(crate) collections: Collections,
+    /// How a title names them: `"Title"`, `3 albums`.
+    pub(crate) name: String,
+    /// The name of the one album or artist, as it is; none for a selection.
+    pub(crate) title: Option<String>,
+    /// The files of the one album or artist; none for a selection, whose
+    /// rows may not all be loaded.
+    pub(crate) files: Option<CollectionFiles>,
+    pub(crate) position: gpui::Point<Pixels>,
+}
+
+/// The context menu of a tag in the sidebar (right-click).
+#[derive(Debug, Clone)]
+pub(crate) struct TagContextMenu {
+    pub(crate) tag: TagViewModel,
+    pub(crate) position: gpui::Point<Pixels>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum ImportState {
-    /// Waiting for the user to pick a path.
+    /// Waiting for the user to pick or drop paths.
     Idle,
     /// The system file picker is open.
     PickingPath,
-    /// Scanning the selected path to build a preview.
-    Scanning { path: PathBuf },
+    /// Listing the files of the selected paths, for a preview.
+    Scanning { paths: Vec<PathBuf> },
     /// Preview of what will be imported.
     Preview {
-        path: PathBuf,
+        paths: Vec<PathBuf>,
         audio_files: usize,
-        ignored_files: usize,
+        playlists: usize,
+        tag_images: usize,
+        problems: usize,
+        /// Audio files that will not be imported, by format: its name and
+        /// how many, the most first.
+        unsupported: Vec<(&'static str, usize)>,
     },
-    /// Import is running.
-    Importing { path: PathBuf },
+    /// The import runs, or has ended: the modal shows its progress, then
+    /// what came of it. Closing the modal does not stop it.
+    Importing { paths: Vec<PathBuf> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ProgressInteractionState {
     Idle,
-    Dragging { ratio: f32 },
-}
-
-fn initial_views(
-    state: &AppState,
-) -> (
-    AppMode,
-    Option<PlayerViewModel>,
-    LibraryViewModel,
-    TracklistViewModel,
-    SearchBarViewModel,
-    TagsViewModel,
-    StatusViewModel,
-    ReplicationViewModel,
-    LibraryInfoViewModel,
-) {
-    match state {
-        AppState::Error(status) => (
-            AppMode::Error,
-            None,
-            LibraryViewModel::default(),
-            TracklistViewModel::default(),
-            SearchBarViewModel::default(),
-            TagsViewModel::default(),
-            status.view.clone(),
-            ReplicationViewModel::default(),
-            LibraryInfoViewModel::default(),
-        ),
-        AppState::Setup(setup) => (
-            AppMode::Setup,
-            None,
-            LibraryViewModel::default(),
-            TracklistViewModel::default(),
-            SearchBarViewModel::default(),
-            TagsViewModel::default(),
-            setup.status.view.clone(),
-            setup.replication.view.clone(),
-            LibraryInfoViewModel::default(),
-        ),
-        AppState::Home(home) => (
-            AppMode::Home,
-            home.player.view.clone(),
-            home.library.view.clone(),
-            home.tracklist.view.clone(),
-            home.search.view.clone(),
-            home.tags.view.clone(),
-            home.status.view.clone(),
-            home.replication.view.clone(),
-            home.library_info.view.clone(),
-        ),
-    }
+    Dragging {
+        version: tape_app::PlayerVersion,
+        ratio: f32,
+    },
 }
 
 impl TapeRoot {
-    pub(crate) fn new(app_shell: TapeApp, cx: &mut Context<Self>) -> Self {
-        let state = app_shell.state();
-        let (
-            app_mode,
-            player_view,
-            library_view,
-            tracklist_view,
-            search_view,
-            tags_view,
-            status_view,
-            replication_view,
-            library_info_view,
-        ) = initial_views(&state);
-        let mode_node = app_shell.mode();
-        let mut mode_updates = mode_node.updates;
-        let this = Self {
+    pub(crate) fn new(
+        app_shell: TapeApp,
+        files_dir: crate::files_dir::FilesDirConfig,
+        outputs: tape_player::desktop::OutputSelection,
+        speakers: Option<tape_player::desktop::AirPlaySpeakers>,
+        check_updates: bool,
+        restart_target: Arc<Mutex<Option<PathBuf>>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Subscribe before reading the initial state so no transition is missed.
+        let sessions = app_shell.watch_session();
+        let state = app_shell.view_state();
+        let mut this = Self {
             app_shell,
-            app_mode,
+            app_mode: TapeMode::Loading,
+            app_commands: None,
+            onboarding_commands: None,
+            joining: JoiningViewModel::Idle,
+            onboarding_step: Default::default(),
             focus_handle: cx.focus_handle(),
-            player_view,
-            library_view,
-            tracklist_view,
-            search_query: search_view.query.clone(),
-            search_draft: search_view.query.clone(),
-            search_view,
-            tags_view,
-            status_view,
-            replication_view,
-            library_info_view,
-            is_search_modal_open: false,
-            is_settings_modal_open: false,
-            is_library_info_modal_open: false,
-            library_setup_modal: None,
-            download_prompt: None,
-            new_tag_modal: None,
-            new_tag_draft: String::new(),
-            tag_menu: None,
-            connect_library_key: String::new(),
-            is_filter_panel_open: false,
+            player_view: None,
+            catalog_view: Default::default(),
+            tracklist_view: Default::default(),
+            search_palette_view: Default::default(),
+            tags_view: Default::default(),
+            pending_request: None,
+            pending_local_only: None,
+            track_tags: TrackTagsViewModel::default(),
+            status_view: Default::default(),
+            settings: Default::default(),
+            files_dir_error: files_dir.error.clone(),
+            files_dir,
+            outputs,
+            speakers,
+            library_info_view: Default::default(),
+            downloads_view: Default::default(),
+            listening_stats_view: Default::default(),
+            stats_period: Default::default(),
+            ranking_view: Default::default(),
+            ranking_list: gpui::ListState::new(1, gpui::ListAlignment::Top, px(400.)),
+            duel_pointer: None,
+            library_section: 0,
+            overlays: Vec::new(),
+            leave_armed_at: None,
+            is_leaving_library: false,
+            export: None,
+            tag_header: None,
+            tag_header_fold: Cell::new(None),
+            tag_header_open_height: Cell::new(0.),
+            ui_generation: 0,
+            last_request: 0,
+            selection: selection::Selection::default(),
+            is_filter_panel_open: true,
+            is_library_section_collapsed: false,
+            is_tags_section_collapsed: false,
             is_tracklist_panel_open: false,
-            shuffle_enabled: false,
+            side_panel: SidePanel::default(),
             import_state: ImportState::Idle,
             progress_interaction: ProgressInteractionState::Idle,
             progress_bar_bounds: None,
+            progress_hovered: false,
+            sidebar_width: None,
+            sidebar_resize: None,
+            pressed_sidebar_request: None,
             local_error: None,
-            track_scroll_handle: UniformListScrollHandle::default(),
-            scrollbar_drag: new_scrollbar_drag(),
-            last_library_track_request: None,
+            toast: None,
+            toasts_shown: 0,
+            scroll: Default::default(),
+            requested_rows: None,
+            scrub_settle: None,
+            row_motion: Default::default(),
+            row_load_times: Default::default(),
+            tracklist_scroll_handle: UniformListScrollHandle::default(),
+            requested_tracklist_page: None,
+            tracklist_follows_head: true,
+            tracklist_shows_current: true,
+            rails: Rails::default(),
+            tracklist_scrollbar: ScrollbarState::default(),
+            tracklist_drag: Default::default(),
+            session_tasks: Vec::new(),
+            update_state: crate::updater::UpdateState::Idle,
+            update_task: None,
+            restart_target,
+            surfaces: Surfaces::new(cx),
+            _refresh_surfaces: cx.observe_self(|this, cx| this.surfaces.notify_all(cx)),
         };
 
+        this.apply_state_snapshot(&state);
         this.spawn_state_subscriptions(state, cx);
-
-        cx.spawn(async move |this, cx| {
-            loop {
-                if mode_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let _ = this.update(cx, |this, cx| {
-                    let state = this.app_shell.state();
-                    this.apply_state_snapshot(&state);
-                    this.spawn_state_subscriptions(state, cx);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        Self::spawn_session_watch(sessions, cx);
+        if crate::updater::should_check_on_startup(check_updates) {
+            this.check_for_updates(true, cx);
+        }
 
         this
     }
 
-    fn spawn_state_subscriptions(&self, state: AppState, cx: &mut Context<Self>) {
-        match state {
-            AppState::Error(status) => {
-                let mut status_updates = status.updates;
-                cx.spawn(async move |this, cx| {
-                    loop {
-                        if status_updates.changed().await.is_err() {
-                            break;
-                        }
-                        let next_view = status_updates.borrow().clone();
-                        let _ = this.update(cx, |this, cx| {
-                            this.status_view = next_view;
-                            this.local_error = None;
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
-            }
-            AppState::Setup(setup) => self.spawn_setup_subscriptions(setup, cx),
-            AppState::Home(home) => self.spawn_home_subscriptions(home, cx),
-        }
-    }
-
-    fn spawn_setup_subscriptions(&self, setup: SetupState, cx: &mut Context<Self>) {
-        let mut status_updates = setup.status.updates;
-        let mut replication_updates = setup.replication.updates;
-
-        cx.spawn(async move |this, cx| {
-            loop {
-                if status_updates.changed().await.is_err() {
-                    break;
-                }
-                let next_view = status_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.status_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-
-        cx.spawn(async move |this, cx| {
-            loop {
-                if replication_updates.changed().await.is_err() {
-                    break;
-                }
-                let next_view = replication_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.replication_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn spawn_home_subscriptions(&self, home: HomeState, cx: &mut Context<Self>) {
-        let mut player_updates = home.player.updates;
-        let mut library_updates = home.library.updates;
-        let mut tracklist_updates = home.tracklist.updates;
-        let mut search_updates = home.search.updates;
-        let mut tags_updates = home.tags.updates;
-        let mut status_updates = home.status.updates;
-        let mut replication_updates = home.replication.updates;
-        let mut library_info_updates = home.library_info.updates;
-
-        cx.spawn(async move |this, cx| {
-            loop {
-                if player_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = player_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.player_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-
-        cx.spawn(async move |this, cx| {
-            loop {
-                if library_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = library_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    let should_keep_scroll = matches!(
-                        &next_view.data,
-                        LibraryData::Track(data) if data.visible_range.start > 0
-                    );
-                    this.library_view = next_view;
-                    this.local_error = None;
-                    if !should_keep_scroll {
-                        this.track_scroll_handle
-                            .scroll_to_item(0, ScrollStrategy::Top);
-                    }
-
-                    // If an import was in progress, close the modal now that
-                    // the library has been refreshed by the controller.
-                    if matches!(this.import_state, ImportState::Importing { .. }) {
-                        this.import_state = ImportState::Idle;
-                        this.library_setup_modal = None;
-                        this.connect_library_key.clear();
-                    }
-
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-
-        cx.spawn(async move |this, cx| {
-            loop {
-                if tracklist_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = tracklist_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.tracklist_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-
-        cx.spawn(async move |this, cx| {
-            loop {
-                if search_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = search_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.search_query = next_view.query.clone();
-                    if !this.is_search_modal_open {
-                        this.search_draft = next_view.query.clone();
-                    }
-                    this.search_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-
-        cx.spawn(async move |this, cx| {
-            loop {
-                if tags_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = tags_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.tags_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-
-        cx.spawn(async move |this, cx| {
-            loop {
-                if status_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = status_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.status_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-
-        cx.spawn(async move |this, cx| {
-            loop {
-                if replication_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = replication_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.replication_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-
-        cx.spawn(async move |this, cx| {
-            loop {
-                if library_info_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = library_info_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.library_info_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn apply_state_snapshot(&mut self, state: &AppState) {
-        let (
-            app_mode,
-            player_view,
-            library_view,
-            tracklist_view,
-            search_view,
-            tags_view,
-            status_view,
-            replication_view,
-            library_info_view,
-        ) = initial_views(state);
-
-        self.app_mode = app_mode;
-        self.player_view = player_view;
-        self.library_view = library_view;
-        self.tracklist_view = tracklist_view;
-        self.search_query = search_view.query.clone();
-        if !self.is_search_modal_open {
-            self.search_draft = search_view.query.clone();
-        }
-        self.search_view = search_view;
-        self.tags_view = tags_view;
-        self.status_view = status_view;
-        self.replication_view = replication_view;
-        self.library_info_view = library_info_view;
-        self.is_filter_panel_open = false;
-        self.is_tracklist_panel_open = false;
-        self.download_prompt = None;
-        self.tag_menu = None;
-    }
-
-    pub(crate) fn dispatch(&mut self, command: AppCommand) {
-        if let Err(error) = self.app_shell.dispatch(command) {
-            self.local_error = Some(error.message);
-        }
-    }
-
-    pub(crate) fn activate_track_from_view(&mut self, track_id: impl Into<tape_core::TrackId>) {
-        let track_id = track_id.into();
-
-        if let Some((track_title, availability)) = self.track_download_prompt_data(&track_id) {
-            if availability.can_start_download() {
-                self.download_prompt = Some(if self.main_node_available_for_download() {
-                    DownloadPrompt::ConfirmDownload {
-                        track_id,
-                        track_title,
-                    }
-                } else {
-                    DownloadPrompt::MainNodeUnavailable { track_title }
-                });
-                return;
-            }
-        }
-
-        self.dispatch(AppCommand::ActivateTrackFromView {
-            track_id,
-            shuffling: self.shuffle_enabled,
-        });
-    }
-
-    pub(crate) fn main_node_available_for_download(&self) -> bool {
-        !self.library_info_view.is_main_node
-            && self
-                .replication_view
-                .peers
-                .iter()
-                .any(|peer| peer.status == PeerStatus::Available)
-    }
-
-    pub(crate) fn prompt_or_download_track(
-        &mut self,
-        track_id: tape_core::TrackId,
-        track_title: String,
-    ) {
-        if self.main_node_available_for_download() {
-            self.download_prompt = Some(DownloadPrompt::ConfirmDownload {
-                track_id,
-                track_title,
-            });
-        } else {
-            self.download_prompt = Some(DownloadPrompt::MainNodeUnavailable { track_title });
-        }
-    }
-
-    pub(crate) fn prompt_or_download_tracks(
-        &mut self,
-        track_ids: Vec<tape_core::TrackId>,
-        title: String,
-    ) {
-        if self.main_node_available_for_download() {
-            self.dispatch(AppCommand::DownloadTracks { track_ids });
-        } else {
-            self.download_prompt = Some(DownloadPrompt::MainNodeUnavailable { track_title: title });
-        }
-    }
-
-    fn track_download_prompt_data(
-        &self,
-        track_id: &tape_core::TrackId,
-    ) -> Option<(String, TrackAvailability)> {
-        match &self.library_view.data {
-            LibraryData::Track(data) => data
-                .rows
-                .iter()
-                .find(|track| track.id == *track_id)
-                .map(|track| (track.title.clone(), track.availability)),
-            LibraryData::AlbumDetail(detail) => detail
-                .tracks
-                .iter()
-                .find(|track| track.id == *track_id)
-                .map(|track| (track.title.clone(), track.availability)),
-            LibraryData::ArtistDetail(detail) => detail
-                .sections
-                .loose_tracks
-                .iter()
-                .chain(
-                    detail
-                        .sections
-                        .albums
-                        .iter()
-                        .flat_map(|album| album.tracks.iter()),
-                )
-                .find(|track| track.id == *track_id)
-                .map(|track| (track.title.clone(), track.availability)),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn render_download_prompt(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(prompt) = self.download_prompt.clone() else {
-            return div().into_any_element();
-        };
-
-        let t = theme();
-        let content = match prompt {
-            DownloadPrompt::MainNodeUnavailable { track_title } => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Main node unavailable"),
-                )
-                .child(
-                    div()
-                        .text_color(t.text_muted)
-                        .child(format!(
-                            "\"{track_title}\" is not downloaded locally, and the main node is not currently available for download."
-                        )),
-                )
-                .child(div().flex().justify_end().child(Self::header_button(
-                    "close-download-unavailable",
-                    "OK",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.download_prompt = None;
-                        cx.notify();
-                    }),
-                )))
-                .into_any_element(),
-            DownloadPrompt::ConfirmDownload {
-                track_id,
-                track_title,
-            } => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Download track?"),
-                )
-                .child(
-                    div()
-                        .text_color(t.text_muted)
-                        .child(format!(
-                            "\"{track_title}\" is not downloaded locally. Do you want to download it from the main node?"
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(Self::header_button(
-                            "cancel-download-prompt",
-                            "No",
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.download_prompt = None;
-                                cx.notify();
-                            }),
-                        ))
-                        .child(Self::header_button(
-                            "confirm-download-prompt",
-                            "Yes",
-                            false,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.dispatch(AppCommand::DownloadTrack {
-                                    track_id: track_id.clone(),
-                                });
-                                this.download_prompt = None;
-                                cx.notify();
-                            }),
-                        )),
-                )
-                .into_any_element(),
-        };
-
-        div()
-            .id("download-prompt-modal")
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .bg(t.bg_overlay),
-            )
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .justify_center()
-                    .items_center()
-                    .child(
-                        div()
-                            .w(px(460.))
-                            .px_4()
-                            .py_4()
-                            .bg(t.bg_surface)
-                            .border_1()
-                            .border_color(t.border_modal)
-                            .rounded_xl()
-                            .shadow_lg()
-                            .child(content),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    pub(crate) fn toggle_playback(&mut self) {
-        self.dispatch(AppCommand::TogglePlayback);
-    }
-
-    pub(crate) fn seek_to(&mut self, position_ms: u64) {
-        self.dispatch(AppCommand::Seek(position_ms));
-    }
-
-    pub(crate) fn skip_forward(&mut self) {
-        self.dispatch(AppCommand::Skip);
-    }
-
-    pub(crate) fn previous_track(&mut self) {
-        self.dispatch(AppCommand::Previous);
-    }
-
-    pub(crate) fn clear_tracklist(&mut self) {
-        self.dispatch(AppCommand::ClearTracklist);
-    }
-
-    pub(crate) fn toggle_tracklist_panel(&mut self) {
-        let was_open = self.is_tracklist_panel_open;
-        self.is_tracklist_panel_open = !self.is_tracklist_panel_open;
-
-        if !was_open && self.is_tracklist_panel_open {
-            self.dispatch(AppCommand::SnapTracklistToCurrent);
-        }
-    }
-
-    pub(crate) fn open_search_modal(&mut self) {
-        self.search_draft = self.search_query.clone();
-        self.is_settings_modal_open = false;
-        self.is_library_info_modal_open = false;
-        self.is_search_modal_open = true;
-    }
-
-    pub(crate) fn close_search_modal(&mut self) {
-        self.is_search_modal_open = false;
-    }
-
-    pub(crate) fn open_new_tag_modal(&mut self, track_id: Option<TrackId>) {
-        self.new_tag_modal = Some(NewTagContext { track_id });
-        self.new_tag_draft.clear();
-        self.tag_menu = None;
-        self.is_search_modal_open = false;
-        self.is_settings_modal_open = false;
-        self.is_library_info_modal_open = false;
-    }
-
-    pub(crate) fn close_new_tag_modal(&mut self) {
-        self.new_tag_modal = None;
-        self.new_tag_draft.clear();
-    }
-
-    pub(crate) fn apply_new_tag(&mut self) {
-        let name = self.new_tag_draft.trim().to_owned();
-        if name.is_empty() {
-            self.local_error = Some("Tag name cannot be empty.".to_owned());
-            return;
-        }
-
-        let track_id = self
-            .new_tag_modal
-            .as_ref()
-            .and_then(|context| context.track_id.clone());
-        let command = if let Some(track_id) = track_id {
-            AppCommand::CreateTag {
-                name,
-                track_id: Some(track_id),
-            }
-        } else {
-            AppCommand::CreateTag {
-                name,
-                track_id: None,
-            }
-        };
-        self.dispatch(command);
-        self.close_new_tag_modal();
-    }
-
-    pub(crate) fn apply_search(&mut self) {
-        self.search_query = self.search_draft.trim().to_owned();
-        self.dispatch(AppCommand::SetSearchQuery(self.search_query.clone()));
-        self.close_search_modal();
-    }
-
-    pub(crate) fn update_sort(&mut self, attribute: TrackSortAttribute) {
-        self.dispatch(AppCommand::ToggleSort(attribute));
-    }
-
-    pub(crate) fn progress_ratio(&self) -> f32 {
-        match self.progress_interaction {
-            ProgressInteractionState::Dragging { ratio } => ratio,
-            ProgressInteractionState::Idle => self
-                .player_view
-                .as_ref()
-                .and_then(|player| {
-                    player
-                        .duration_ms
-                        .map(|duration_ms| (player.position_ms, duration_ms))
-                })
-                .map(|duration_ms| {
-                    if duration_ms.1 == 0 {
-                        0.0
-                    } else {
-                        duration_ms.0 as f32 / duration_ms.1 as f32
-                    }
-                })
-                .unwrap_or(0.0)
-                .clamp(0.0, 1.0),
-        }
-    }
-
-    pub(crate) fn progress_display_position_ms(&self) -> u64 {
-        match self.progress_interaction {
-            ProgressInteractionState::Dragging { ratio } => self
-                .player_view
-                .as_ref()
-                .and_then(|player| player.duration_ms)
-                .map(|duration_ms| ((duration_ms as f32) * ratio.clamp(0.0, 1.0)).round() as u64)
-                .unwrap_or_else(|| {
-                    self.player_view
-                        .as_ref()
-                        .map_or(0, |player| player.position_ms)
-                }),
-            ProgressInteractionState::Idle => self
-                .player_view
-                .as_ref()
-                .map_or(0, |player| player.position_ms),
-        }
-    }
-
-    pub(crate) fn progress_ratio_for_position(&self, position: gpui::Point<Pixels>) -> Option<f32> {
-        let bounds = self.progress_bar_bounds?;
-        if bounds.size.width <= px(0.0) {
-            return None;
-        }
-
-        Some(((position.x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0))
-    }
-
-    pub(crate) fn start_progress_drag(&mut self, position: gpui::Point<Pixels>) {
-        if self
-            .player_view
-            .as_ref()
-            .and_then(|player| player.duration_ms)
-            .is_none()
-        {
-            return;
-        }
-
-        if let Some(ratio) = self.progress_ratio_for_position(position) {
-            self.progress_interaction = ProgressInteractionState::Dragging { ratio };
-        }
-    }
-
-    pub(crate) fn update_progress_drag(&mut self, position: gpui::Point<Pixels>) {
-        if !matches!(
-            self.progress_interaction,
-            ProgressInteractionState::Dragging { .. }
-        ) {
-            return;
-        }
-
-        if let Some(ratio) = self.progress_ratio_for_position(position) {
-            self.progress_interaction = ProgressInteractionState::Dragging { ratio };
-        }
-    }
-
-    pub(crate) fn finish_progress_drag(&mut self, position: gpui::Point<Pixels>) {
-        let ProgressInteractionState::Dragging { .. } = self.progress_interaction else {
-            return;
-        };
-
-        let ratio = self.progress_ratio_for_position(position).or_else(|| {
-            match self.progress_interaction {
-                ProgressInteractionState::Dragging { ratio } => Some(ratio),
-                ProgressInteractionState::Idle => None,
-            }
-        });
-
-        self.progress_interaction = ProgressInteractionState::Idle;
-
-        let Some(ratio) = ratio else {
-            return;
-        };
-
-        let Some(duration_ms) = self
-            .player_view
-            .as_ref()
-            .and_then(|player| player.duration_ms)
-        else {
-            return;
-        };
-
-        let target_position_ms = ((duration_ms as f32) * ratio.clamp(0.0, 1.0)).round() as u64;
-        self.seek_to(target_position_ms);
-    }
-
-    pub(crate) fn current_track_title(&self) -> Option<SharedString> {
-        self.player_view
-            .as_ref()
-            .filter(|player| !player.title.is_empty())
-            .map(|player| SharedString::from(player.title.clone()))
-    }
-
-    pub(crate) fn current_track_artist(&self) -> Option<SharedString> {
-        self.player_view
-            .as_ref()
-            .filter(|player| !player.artist.is_empty())
-            .map(|player| SharedString::from(player.artist.clone()))
-    }
-
-    pub(crate) fn current_track_album(&self) -> Option<SharedString> {
-        self.player_view
-            .as_ref()
-            .and_then(|player| player.album.as_ref())
-            .filter(|album| !album.is_empty())
-            .map(|album| SharedString::from(album.clone()))
-    }
-
-    pub(crate) fn library_group_by(&self) -> LibraryGroupBy {
-        match &self.library_view.data {
-            LibraryData::Track(_) => LibraryGroupBy::Track,
-            LibraryData::Album(_) | LibraryData::AlbumDetail(_) => LibraryGroupBy::Album,
-            LibraryData::Artist(_) | LibraryData::ArtistDetail(_) => LibraryGroupBy::Artist,
-        }
-    }
-
-    pub(crate) fn handle_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // TODO(ui-maint): replace this manual text editing with a proper GPUI text input once
-        // we need selection, IME, clipboard and richer search interactions.
-        if self.is_settings_modal_open || self.is_library_info_modal_open {
-            if event.keystroke.key.as_str() == "escape" {
-                self.close_settings_modal();
-                self.close_library_info_modal();
-                cx.stop_propagation();
-                cx.notify();
-            }
-            return;
-        }
-
-        if self.new_tag_modal.is_some() {
-            let key = event.keystroke.key.as_str();
-            match key {
-                "escape" => {
-                    self.close_new_tag_modal();
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-                "enter" => {
-                    self.apply_new_tag();
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-                "backspace" => {
-                    self.new_tag_draft.pop();
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-                _ => {
-                    let modifiers = event.keystroke.modifiers;
-                    let allows_text = !modifiers.control
-                        && !modifiers.alt
-                        && !modifiers.platform
-                        && !modifiers.function;
-
-                    if allows_text {
-                        if let Some(text) = &event.keystroke.key_char {
-                            if !text.chars().any(char::is_control) {
-                                self.new_tag_draft.push_str(text);
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                        }
-                    }
-                }
-            }
-            return;
-        }
-
-        if self.library_setup_modal.is_some() {
-            let consumed = match self.library_setup_modal {
-                Some(LibrarySetupModal::ConnectLibrary) => {
-                    self.handle_connect_library_key_down(event)
-                }
-                Some(LibrarySetupModal::ImportMusic) => {
-                    if event.keystroke.key.as_str() == "escape" {
-                        self.close_library_setup_modal();
-                        true
-                    } else {
-                        false
-                    }
-                }
-                None => false,
-            };
-
-            if consumed {
-                cx.stop_propagation();
-                cx.notify();
-            }
-            return;
-        }
-
-        if !self.is_search_modal_open {
-            return;
-        }
-
-        let key = event.keystroke.key.as_str();
-        match key {
-            "escape" => {
-                self.close_search_modal();
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "enter" => {
-                self.apply_search();
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "backspace" => {
-                self.search_draft.pop();
-                cx.stop_propagation();
-                cx.notify();
-            }
-            _ => {
-                let modifiers = event.keystroke.modifiers;
-                let allows_text = !modifiers.control
-                    && !modifiers.alt
-                    && !modifiers.platform
-                    && !modifiers.function;
-
-                if allows_text {
-                    if let Some(text) = &event.keystroke.key_char {
-                        if !text.chars().any(char::is_control) {
-                            self.search_draft.push_str(text);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    pub(crate) fn toggle_filters_action(
-        &mut self,
-        _: &ToggleFilters,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.app_mode != AppMode::Home {
-            return;
-        }
-        self.is_filter_panel_open = !self.is_filter_panel_open;
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_tracklist_action(
-        &mut self,
-        _: &ToggleTracklist,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.app_mode != AppMode::Home {
-            return;
-        }
-        self.toggle_tracklist_panel();
-        cx.notify();
-    }
-
-    pub(crate) fn open_search_action(
-        &mut self,
-        _: &OpenSearch,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.app_mode != AppMode::Home {
-            return;
-        }
-        self.open_search_modal();
-        cx.notify();
-    }
-
-    pub(crate) fn clear_search_action(
-        &mut self,
-        _: &ClearSearch,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.is_search_modal_open {
-            self.close_search_modal();
-            cx.stop_propagation();
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn toggle_playback_action(
-        &mut self,
-        _: &TogglePlayback,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.app_mode != AppMode::Home {
-            return;
-        }
-        self.toggle_playback();
-        cx.notify();
-    }
-
-    pub(crate) fn handle_global_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !matches!(
-            self.progress_interaction,
-            ProgressInteractionState::Dragging { .. }
-        ) || !event.dragging()
-        {
-            return;
-        }
-
-        self.update_progress_drag(event.position);
-        cx.notify();
-    }
-
-    pub(crate) fn handle_global_mouse_up(
-        &mut self,
-        event: &MouseUpEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if event.button != MouseButton::Left {
-            return;
-        }
+    pub(crate) fn check_for_updates(&mut self, silent: bool, cx: &mut Context<Self>) {
+        use crate::updater::UpdateState;
 
         if matches!(
-            self.progress_interaction,
-            ProgressInteractionState::Dragging { .. }
+            self.update_state,
+            UpdateState::Checking | UpdateState::Installing(_) | UpdateState::ReadyToRestart { .. }
         ) {
-            self.finish_progress_drag(event.position);
-            cx.notify();
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        cx.notify();
+
+        let task = cx.spawn(async move |this, cx| {
+            let result = crate::http::run_on_thread(crate::updater::check_for_update).await;
+            let _ = this.update(cx, |this, cx| {
+                this.update_task = None;
+                match result {
+                    Ok(Some(release)) => {
+                        this.update_state = UpdateState::Available(release);
+                        if silent && crate::updater::can_self_update() {
+                            this.install_available_update(true, cx);
+                            return;
+                        }
+                    }
+                    Ok(None) => {
+                        this.update_state = if silent {
+                            UpdateState::Idle
+                        } else {
+                            UpdateState::UpToDate
+                        };
+                    }
+                    Err(message) => {
+                        if silent {
+                            log::debug!("startup update check failed: {message}");
+                            this.update_state = UpdateState::Idle;
+                        } else {
+                            this.update_state = UpdateState::Failed {
+                                release: None,
+                                message,
+                            };
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.update_task = Some(task);
+    }
+
+    pub(crate) fn install_available_update(&mut self, silent: bool, cx: &mut Context<Self>) {
+        use crate::updater::UpdateState;
+
+        let release = match &self.update_state {
+            UpdateState::Available(release) => release.clone(),
+            UpdateState::Failed {
+                release: Some(release),
+                ..
+            } => release.clone(),
+            _ => return,
+        };
+
+        if !crate::updater::can_self_update() {
+            cx.open_url(&release.release_url);
+            return;
+        }
+
+        self.update_state = UpdateState::Installing(release.clone());
+        cx.notify();
+
+        let release_for_bg = release.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result =
+                crate::http::run_on_thread(move || crate::updater::install_update(release_for_bg))
+                    .await;
+            let _ = this.update(cx, |this, cx| {
+                this.update_task = None;
+                match result {
+                    Ok(installed) => {
+                        let used_rsa_fallback = installed.used_rsa_fallback;
+                        this.update_state = UpdateState::ReadyToRestart {
+                            release,
+                            restart_exe: installed.restart_exe,
+                            used_rsa_fallback,
+                        };
+                    }
+                    Err(message) => {
+                        if silent {
+                            log::warn!("background update install failed: {message}");
+                        }
+                        this.update_state = UpdateState::Failed {
+                            release: Some(release),
+                            message,
+                        };
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.update_task = Some(task);
+    }
+
+    pub(crate) fn restart_for_update(&mut self, cx: &mut Context<Self>) {
+        if let crate::updater::UpdateState::ReadyToRestart { restart_exe, .. } = &self.update_state
+        {
+            if let Ok(mut guard) = self.restart_target.lock() {
+                *guard = Some(restart_exe.clone());
+            }
+            cx.quit();
         }
     }
 }
@@ -1206,14 +545,44 @@ impl Focusable for TapeRoot {
     }
 }
 
+/// Handlers for gpui's frame-time overlay actions (F12 / Shift-F12).
+#[cfg(feature = "frame-overlay")]
+fn frame_overlay_actions<E: InteractiveElement>(element: E, cx: &mut Context<TapeRoot>) -> E {
+    element
+        .on_action(cx.listener(
+            |_: &mut TapeRoot, _: &crate::ToggleFrameOverlay, window, _| {
+                window.cycle_debug_frame_overlay_mode();
+            },
+        ))
+        .on_action(cx.listener(
+            |_: &mut TapeRoot, _: &crate::ResetFrameOverlayStats, window, _| {
+                window.reset_debug_frame_overlay_stats();
+            },
+        ))
+}
+
+#[cfg(not(feature = "frame-overlay"))]
+fn frame_overlay_actions<E: InteractiveElement>(element: E, _: &mut Context<TapeRoot>) -> E {
+    element
+}
+
 impl Render for TapeRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame_start = Instant::now();
-        // TODO(ui-maint): the root view still mixes command dispatch, transient UI state and
-        // service-backed state. Push more of this into `tape-app` as view models/commands.
+        crate::theme::set_theme(self.settings.theme, window.appearance());
+        window.set_rem_size(
+            crate::theme::BASE_REM_SIZE * crate::theme::text_scale(self.settings.text_size),
+        );
         let t = theme();
+        self.sync_tag_header(window, cx);
         let decorations = window.window_decorations();
-        let rounding = px(8.);
+        WindowCorners::publish(window);
+        let corners = WindowCorners::current();
+        // Before the surfaces render, which read them.
+        self.update_side_panel_layout(window);
+        if self.is_side_panel_full_view() || self.app_mode != TapeMode::App {
+            self.tag_header_fold.set(None);
+        }
 
         // The outermost element is a transparent backdrop that provides an
         // invisible resize border around the visible window. When using
@@ -1227,6 +596,7 @@ impl Render for TapeRoot {
         // the tiled sides so there is no dead space against screen edges.
         let backdrop = div()
             .id("window-backdrop")
+            .font_family(crate::assets::FONT_FAMILY)
             .size_full()
             .bg(transparent_black())
             .flex()
@@ -1279,10 +649,7 @@ impl Render for TapeRoot {
                     .when(!tiling.bottom, |d| d.pb(px(RESIZE_BORDER_PX)))
                     .when(!tiling.left, |d| d.pl(px(RESIZE_BORDER_PX)))
                     .when(!tiling.right, |d| d.pr(px(RESIZE_BORDER_PX)))
-                    .when(!(tiling.top || tiling.left), |d| d.rounded_tl(rounding))
-                    .when(!(tiling.top || tiling.right), |d| d.rounded_tr(rounding))
-                    .when(!(tiling.bottom || tiling.left), |d| d.rounded_bl(rounding))
-                    .when(!(tiling.bottom || tiling.right), |d| d.rounded_br(rounding))
+                    .map(|d| corners.round(d))
                     .on_mouse_down(MouseButton::Left, move |e, window, _| {
                         let size = window.window_bounds().get_bounds().size;
                         if let Some(edge) =
@@ -1294,34 +661,27 @@ impl Render for TapeRoot {
                 }
             });
 
-        // The inner content div holds the actual visible window. It gets its
-        // own rounding + overflow_hidden so child elements are clipped to the
-        // rounded shape. The on_mouse_move stops propagation so that the
+        // The inner content div holds the actual visible window. Its
+        // background is rounded, but its children are clipped to a
+        // rectangle: the side panels painted into a corner round it
+        // themselves (`WindowCorners`), and the catalog column keeps its
+        // content out of the corners with its gutters (`catalog_gutters`).
+        // The on_mouse_move stops propagation so that the
         // backdrop's resize cursor doesn't bleed into the content area.
+        let can_drop_on_window = self.app_mode == TapeMode::App
+            && self.status_view.can_import
+            && self.overlays.iter().all(Overlay::is_menu);
         let content = div()
             .id("tape-root")
             .on_mouse_move(|_e, _, cx| cx.stop_propagation())
             .cursor(CursorStyle::Arrow)
-            .map(|d| match decorations {
-                gpui::Decorations::Server => d,
-                gpui::Decorations::Client { tiling } => d
-                    .when(!(tiling.top || tiling.left), |d| d.rounded_tl(rounding))
-                    .when(!(tiling.top || tiling.right), |d| d.rounded_tr(rounding))
-                    .when(!(tiling.bottom || tiling.left), |d| d.rounded_bl(rounding))
-                    .when(!(tiling.bottom || tiling.right), |d| d.rounded_br(rounding)),
-            })
+            .map(|d| corners.round(d))
             .overflow_hidden()
             .key_context(
-                if self.is_search_modal_open
-                    || self.library_setup_modal.is_some()
-                    || self.download_prompt.is_some()
-                    || self.new_tag_modal.is_some()
-                {
-                    "TapeSearch"
-                } else if self.is_settings_modal_open || self.is_library_info_modal_open {
-                    "TapeSearch"
-                } else {
+                if self.overlays.is_empty() && self.tracklist_view.replacement.is_none() {
                     "Tape"
+                } else {
+                    "TapeOverlay"
                 },
             )
             .track_focus(&self.focus_handle)
@@ -1329,9 +689,52 @@ impl Render for TapeRoot {
             .on_action(cx.listener(Self::toggle_tracklist_action))
             .on_action(cx.listener(Self::open_search_action))
             .on_action(cx.listener(Self::toggle_playback_action))
-            .on_action(cx.listener(Self::clear_search_action))
+            .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings_modal(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ReportProblem, window, cx| {
+                this.open_bug_report(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ImportMusic, window, cx| {
+                // As the header's import button: a device that can import,
+                // into an open library.
+                if this.app_mode == TapeMode::App && this.status_view.can_import {
+                    this.open_library_onboarding_modal(
+                        LibraryOnboardingModal::ImportMusic,
+                        window,
+                        cx,
+                    );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EditMetadata, window, cx| {
+                // Edit the selection on the visible surface.
+                if this.app_mode == TapeMode::App && this.is_selection_visible() {
+                    match this.selection.collections() {
+                        Some(collections) => this.edit_collections(collections, window, cx),
+                        None => {
+                            let tracks = this.selection.tracks();
+                            this.open_metadata_editor(tracks, EditorOrigin::Library, window, cx);
+                        }
+                    }
+                }
+            }))
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .map(|this| frame_overlay_actions(this, cx))
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_move(cx.listener(Self::handle_global_mouse_move))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, _, cx| {
+                    if this.app_mode == TapeMode::App
+                        && this.overlays.is_empty()
+                        && this.has_panel_pages()
+                    {
+                        this.panel_back(cx);
+                    }
+                }),
+            )
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_global_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::handle_global_mouse_up))
             .size_full()
@@ -1339,118 +742,117 @@ impl Render for TapeRoot {
             .text_color(t.text_primary)
             .relative()
             .child(
-                div()
+                v_flex()
                     .size_full()
-                    .flex()
-                    .flex_col()
-                    .child(self.render_window_header(window, cx))
-                    .when(
-                        self.app_mode == AppMode::Home && self.player_view.is_some(),
-                        |this| this.child(self.render_top_panel(cx)),
-                    )
-                    .when(self.app_mode != AppMode::Home, |this| {
+                    .child(self.surfaces.player_bar(
+                        t.title_bar_height + self.top_panel_height().unwrap_or_default(),
+                    ))
+                    .when(self.app_mode != TapeMode::App, |this| {
+                        let error = self.local_error.clone().or_else(|| {
+                            self.status_view
+                                .last_error
+                                .as_ref()
+                                .map(ToString::to_string)
+                        });
                         this.child(
-                            div()
+                            v_flex()
                                 .flex_1()
                                 .overflow_hidden()
-                                .p_3()
-                                .flex()
-                                .flex_col()
-                                .when_some(
-                                    self.local_error
-                                        .clone()
-                                        .or_else(|| self.status_view.last_error.clone()),
-                                    |this, error| {
-                                        this.child(
-                                            div().text_sm().text_color(t.text_error).child(error),
-                                        )
-                                    },
-                                )
-                                .child(self.render_empty_library(cx)),
+                                .p(px(12.))
+                                .when(!self.shows_onboarding_flow(), |this| {
+                                    let modal_handles_error = matches!(
+                                        self.overlays.last(),
+                                        Some(Overlay::LibraryOnboarding(
+                                            overlays::LibraryOnboarding::Create(_)
+                                                | overlays::LibraryOnboarding::Join { .. }
+                                        ))
+                                    );
+                                    this.when(!modal_handles_error, |this| {
+                                        let notice = self
+                                            .local_error
+                                            .as_ref()
+                                            .map(|detail| tape_app::ErrorNotice {
+                                                title: "Something went wrong".to_owned(),
+                                                detail: detail.clone(),
+                                                wrong_code: false,
+                                            })
+                                            .or_else(|| {
+                                                self.status_view
+                                                    .last_error
+                                                    .as_ref()
+                                                    .map(tape_app::AppError::onboarding_notice)
+                                            });
+                                        this.when_some(notice, |this, notice| {
+                                            this.child(div().mb_3().child(
+                                                crate::components::library_onboarding_modal::error_note(
+                                                    notice.title,
+                                                    notice.detail,
+                                                ),
+                                            ))
+                                        })
+                                    })
+                                    .child(self.render_empty_library(cx))
+                                })
+                                // It shows the error itself.
+                                .when(self.shows_onboarding_flow(), |this| {
+                                    this.child(self.render_onboarding_flow(error, cx))
+                                }),
                         )
                     })
-                    .when(self.app_mode == AppMode::Home, |this| {
+                    .when(self.app_mode == TapeMode::App, |this| {
                         this.child(
                             div()
                                 .flex_1()
                                 .flex_basis(relative(0.))
+                                .relative()
                                 .overflow_hidden()
-                                .p_3()
                                 .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .overflow_hidden()
-                                        .when(self.is_filter_panel_open, |this| {
-                                            this.child(self.render_filter_panel(cx))
-                                        })
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .flex_basis(relative(0.))
-                                                .overflow_hidden()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_3()
-                                                .child(self.render_content_header(cx))
-                                                .when_some(
-                                                    self.local_error.clone().or_else(|| {
-                                                        self.status_view.last_error.clone()
-                                                    }),
-                                                    |this, error| {
-                                                        this.child(
-                                                            div()
-                                                                .text_sm()
-                                                                .text_color(t.text_error)
-                                                                .child(error),
-                                                        )
-                                                    },
-                                                )
-                                                .child(match &self.library_view.data {
-                                                    LibraryData::Track(data)
-                                                        if data.total_count == 0 =>
-                                                    {
-                                                        self.render_empty_library(cx)
-                                                    }
-                                                    LibraryData::AlbumDetail(_) => {
-                                                        self.render_album_detail(cx)
-                                                    }
-                                                    LibraryData::Album(_) => {
-                                                        self.render_album_grid(cx)
-                                                    }
-                                                    LibraryData::Track(_) => {
-                                                        self.render_track_list(cx)
-                                                    }
-                                                    LibraryData::ArtistDetail(_) => {
-                                                        self.render_artist_detail(cx)
-                                                    }
-                                                    LibraryData::Artist(_) => {
-                                                        self.render_artist_list(cx)
-                                                    }
-                                                }),
-                                        )
-                                        .when(self.is_tracklist_panel_open, |this| {
-                                            this.child(self.render_tracklist_panel(cx))
-                                        }),
-                                ),
+                                .when(self.is_filter_panel_open, |this| {
+                                    this.child(self.surfaces.sidebar(self.sidebar_width()))
+                                })
+                                .child(self.surfaces.catalog())
+                                .when(self.is_tracklist_panel_open, |this| {
+                                    this.child(self.surfaces.tracklist())
+                                }),
                         )
                     }),
             )
-            .child(self.render_search_modal())
-            .child(self.render_track_tag_menu_overlay(cx))
-            .child(self.render_library_setup_modal(cx))
-            .child(self.render_settings_modal(cx))
-            .child(self.render_library_info_modal(cx))
-            .child(self.render_download_prompt(cx))
-            .child(self.render_new_tag_modal(cx));
+            .children(
+                self.overlays
+                    .iter()
+                    .map(|overlay| self.render_overlay(overlay, window, cx)),
+            )
+            .child(self.render_playback_confirmation(cx))
+            // Over everything, menus too: in App mode only, the onboarding
+            // shows its errors in place.
+            .children(
+                (self.app_mode == TapeMode::App)
+                    .then(|| self.render_toast(cx))
+                    .flatten(),
+            )
+            .when(can_drop_on_window, |this| {
+                // Absolute topmost non-occluding layer so hovering external files
+                // highlights the window without shifting layout, and drops land
+                // cleanly even above an open menu backdrop.
+                this.child(
+                    div()
+                        .id("window-drop-indicator")
+                        .absolute()
+                        .inset_0()
+                        .map(|d| corners.round(d))
+                        .drag_over::<ExternalPaths>(|style, _, _, _| {
+                            style.border_2().border_color(theme().accent)
+                        })
+                        .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                            this.import_dropped_paths(paths.paths().to_vec(), window, cx);
+                        })),
+                )
+            });
 
         let frame_elapsed = frame_start.elapsed();
         if frame_elapsed.as_millis() > 2 {
-            eprintln!(
-                "[perf] TapeRoot::render total: {:.2}ms",
+            log::trace!(
+                "TapeRoot::render total: {:.2}ms",
                 frame_elapsed.as_secs_f64() * 1000.0
             );
         }

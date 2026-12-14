@@ -1,0 +1,19 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - tag
+  - tag_dive
+  - device: a
+    task: >
+      From Tracks right-click Dive, choose Delete from library and cancel the confirmation.
+      Verify Fixture Picks still has two tracks.
+  - device: a
+    task: >
+      From Tracks delete Dive from the library and confirm. Verify only Hyper-Ballad remains
+      in Tracks and in Fixture Picks.
+  - device: a
+    task: >
+      Open Albums and verify Post remains and Dive is gone. Check Artists also no longer lists
+      Pale Blue.

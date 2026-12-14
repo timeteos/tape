@@ -1,0 +1,38 @@
+devices: [a]
+fixtures: testdata
+max_steps: 25
+goals:
+  - create
+  - device: a
+    fixture: full_albums
+    task: >
+      Import the full_albums folder from Tape fixtures. Wait for the import to finish,
+      confirm 32 tracks imported with no failed or unsupported files, and click Done to close
+      the import dialog. Open Albums and verify This Is Happening, Transsiberian and
+      Can't Buy The Mood appear with covers.
+  - device: a
+    task: >
+      Click Can't Buy The Mood in Albums, then click its album cover in the right detail
+      panel to open the cover viewer. Wait if needed until the full cover image is visibly
+      rendered above the caption, and verify the caption reports 3000 × 3000 px. Leave the
+      cover viewer open.
+  - device: a
+    task: >
+      Press Escape to close the cover viewer, click Transsiberian in Albums, and click its
+      album cover in the right detail panel to open the cover viewer. Wait if needed until
+      the full white-and-blue Transsiberian map cover image is visibly rendered above the
+      caption, and verify the caption reports 3000 × 3000 px. Leave the cover viewer open.
+  - device: a
+    fixture: tags
+    task: >
+      Press Escape to close the cover viewer. Click the folder-plus Import icon in the
+      top-left bar (right next to the gear Settings icon, to the left of Library care) to
+      open Import music, and import the tags folder from Tape fixtures. Wait for the import
+      to finish and confirm the summary reports 253 tracks imported, 3 tag images restored
+      and 35 already in the library. Leave the import dialog open.
+  - device: a
+    task: >
+      Click Done to close the import dialog, then click Library care in the top bar, run a
+      scan if needed, and filter to Duplicates. Verify You Wanted A Hit by LCD Soundsystem
+      appears as a duplicate finding, then click Compare and verify both versions appear
+      side by side.

@@ -1,0 +1,16 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      Search for Hyper-Ballad and open the track result. In the Post detail right-click
+      Hyper-Ballad, edit its title to Polar Lantern and save.
+  - device: a
+    task: >
+      Open search and type Hyper-Ballad. Verify there is no result for the old title. Replace
+      the query with Polar Lantern and verify a track result by Björk.
+  - device: a
+    task: >
+      Open that result and verify Post lists Polar Lantern exactly once.

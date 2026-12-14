@@ -1,0 +1,16 @@
+{
+  "name": "tape-mobile-bridge",
+  "version": "0.0.0",
+  "description": "Tape mobile app Rust entry point and Expo bindings",
+  "main": "src/index.ts",
+  "author": "timo",
+  "files": [
+    "android/build.gradle",
+    "android/src",
+    "ios",
+    "src/index.ts",
+    "expo-module.config.json",
+    "android/consumer-rules.pro",
+    "android/tools"
+  ]
+}

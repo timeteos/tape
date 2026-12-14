@@ -1,0 +1,14 @@
+[package]
+name = "tape-replication"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+tape-core.workspace = true
+tape-network.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tape-network = { workspace = true, features = ["lan"] }
+tokio = { workspace = true, features = ["rt", "macros"] }

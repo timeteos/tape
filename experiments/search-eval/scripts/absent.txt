@@ -1,0 +1,32 @@
+# Artists kept out of the library: searching for them, or for their tracks,
+# should show nothing. Anything shown is a wrong result.
+Alanis Morissette
+Alicia Keys
+Backstreet Boys
+Bee Gees
+Britney Spears
+Cat Stevens
+Christina Aguilera
+Dire Straits
+Duran Duran
+Elton John
+Elvis Presley
+Enya
+Fall Out Boy
+Genesis
+Guns N' Roses
+Hozier
+INXS
+Janis Joplin
+Justin Bieber
+Lana Del Rey
+Maroon 5
+Nickelback
+No Doubt
+Pearl Harbor
+Sade
+Santana
+Simon & Garfunkel
+Sting
+Toto
+Weezer

@@ -1,0 +1,16 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - credits
+  - device: a
+    task: >
+      In Artists right-click Cat Power and edit metadata. Use Add an artist to all in the
+      mixed Artists field to append Lake Choir. Save without replacing the existing lists.
+  - device: a
+    task: >
+      From Tracks verify Duet credits Cat Power, Guest and Lake Choir in order, while Wanderer
+      / Exit credits only Cat Power and Lake Choir. Inspect each in the editor.
+  - device: a
+    task: >
+      Open Lake Choir in Artists and verify it lists all three tracks.

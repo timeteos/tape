@@ -1,0 +1,38 @@
+devices: [a, b]
+max_steps: 35
+goals:
+  - create
+  - import
+  - tag
+  - pair
+  - verify_b
+  - device: b
+    task: Open Fixture Picks on B and verify it contains only Hyper-Ballad.
+  - device: a
+    network: partition
+    task: >
+      Open Fixture Picks on A. Rename the tag to Night Drive in its header and press
+      Enter. Verify the sidebar updates to Night Drive and Hyper-Ballad remains in it.
+  - device: b
+    task: >
+      Verify the tag is still named Fixture Picks on B. Click Add a description in its
+      header, enter Late evening tracks and press Enter. Verify the description appears
+      in the header on B.
+  - device: b
+    network: normal
+    task: >
+      Wait up to 30 seconds for sync, using Sync now if needed. Verify the tag is now
+      named Night Drive, keeps the description Late evening tracks and still contains
+      only Hyper-Ballad.
+  - device: a
+    task: >
+      Allow up to 30 seconds for sync. Open Night Drive on A and verify its description
+      reads Late evening tracks and it contains only Hyper-Ballad.
+  - device: b
+    task: >
+      In Night Drive's header on B, clear the description text and press Enter. Verify
+      the Add a description placeholder returns.
+  - device: a
+    task: >
+      Allow up to 30 seconds for sync. Verify Night Drive on A no longer shows a
+      description and still contains only Hyper-Ballad.

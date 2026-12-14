@@ -1,0 +1,9 @@
+[package]
+name = "tape-generative-art"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+image.workspace = true
+tiny-skia.workspace = true

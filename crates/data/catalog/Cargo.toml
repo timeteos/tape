@@ -1,0 +1,18 @@
+[package]
+name = "tape-catalog"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+turso.workspace = true
+toasty.workspace = true
+tape-db.workspace = true
+tape-core.workspace = true
+tokio.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tape-catalog-model.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }

@@ -1,0 +1,10 @@
+devices: [a]
+goals:
+  - create
+  - device: a
+    task: Choose the simple_track folder from Tape fixtures. Cancel the import at the preview and verify Tracks stays empty.
+  - import
+  - device: a
+    task: Import simple_track again. Check the duplicate summary, then verify Tracks still contains just the two original tracks.
+  - device: a
+    task: Search for Pale Blue. Verify Dive is returned. Clear the query, search for NoSuchTrack9087 and verify no results remain.

@@ -1,0 +1,175 @@
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+group = 'expo.modules.tapemobilebridge'
+version = '0.0.0'
+
+def repoRoot = file("${projectDir}/../../../..")
+def nativeRoot = file("${projectDir}/..")
+def generatedJniLibsDir = file("${buildDir}/generated/rustJniLibs")
+def generatedBindingsDir = file("${buildDir}/generated/uniffi")
+def cargoTargetDir = file("${buildDir}/cargo-target")
+def generatedFontResDir = file("${buildDir}/generated/widgetFontRes")
+
+android {
+  namespace "expo.modules.tapemobilebridge"
+  compileSdkVersion safeExtGet("compileSdkVersion", 35)
+  ndkVersion safeExtGet("ndkVersion", "27.1.12297006")
+
+  defaultConfig {
+    consumerProguardFiles "consumer-rules.pro"
+    minSdkVersion safeExtGet("minSdkVersion", 24)
+    targetSdkVersion safeExtGet("targetSdkVersion", 35)
+  }
+
+  sourceSets {
+    main {
+      jniLibs.srcDirs += generatedJniLibsDir
+      res.srcDirs += generatedFontResDir
+      java.srcDir file("${generatedBindingsDir}/uniffi/tapemobile")
+      java.srcDir file("${generatedBindingsDir}/uniffi/tapenotifications")
+    }
+  }
+
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+
+  kotlinOptions {
+    jvmTarget = "17"
+  }
+}
+
+dependencies {
+  implementation 'net.java.dev.jna:jna:5.19.1@aar'
+  implementation project(':expo-modules-core')
+  implementation 'com.github.bumptech.glide:glide:5.0.5'
+  // React's root view, to cancel the touch JavaScript holds.
+  implementation 'com.facebook.react:react-android'
+  implementation 'androidx.mediarouter:mediarouter:1.9.0'
+  implementation project(':tape-player')
+  implementation project(':tape-downloader')
+  implementation project(':tape-discovery')
+}
+
+def safeExtGet(prop, fallback) {
+  rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback
+}
+
+def rustApiLevel = Math.max(26, android.defaultConfig.minSdkVersion.apiLevel)
+def androidTargets = [
+  [abi: "arm64-v8a", triple: "aarch64-linux-android", linker: "aarch64-linux-android${rustApiLevel}-clang"],
+  [abi: "armeabi-v7a", triple: "armv7-linux-androideabi", linker: "armv7a-linux-androideabi${rustApiLevel}-clang"],
+  [abi: "x86", triple: "i686-linux-android", linker: "i686-linux-android${rustApiLevel}-clang"],
+  [abi: "x86_64", triple: "x86_64-linux-android", linker: "x86_64-linux-android${rustApiLevel}-clang"],
+]
+
+def requestedAbis = providers.gradleProperty("reactNativeArchitectures").orNull
+if (requestedAbis) {
+  def abis = requestedAbis.split(",").collect { it.trim() }
+  if (abis.any { abi -> !androidTargets.any { it.abi == abi } }) {
+    throw new GradleException("Unsupported reactNativeArchitectures: ${requestedAbis}")
+  }
+  androidTargets = androidTargets.findAll { it.abi in abis }
+}
+
+tasks.register("buildRustBridge") {
+  inputs.property("abis", androidTargets.collect { it.abi })
+  inputs.files(fileTree("${repoRoot}/crates") {
+    exclude "**/android/build/**", "**/android/.gradle/**", "**/__pycache__/**"
+  })
+  inputs.files(fileTree(nativeRoot) {
+    exclude "android/build/**", "android/.gradle/**", "**/__pycache__/**"
+  })
+  inputs.file(file("${repoRoot}/Cargo.toml"))
+  inputs.file(file("${repoRoot}/Cargo.lock"))
+  outputs.dir(generatedJniLibsDir)
+  outputs.dir(cargoTargetDir)
+
+  doLast {
+    def hostTag = org.gradle.internal.os.OperatingSystem.current().isMacOsX()
+      ? "darwin-x86_64"
+      : "linux-x86_64"
+    def ndkRoot = android.ndkDirectory
+    def toolchainBin = file("${ndkRoot}/toolchains/llvm/prebuilt/${hostTag}/bin")
+    def llvmAr = file("${toolchainBin}/llvm-ar")
+
+    delete(generatedJniLibsDir)
+    androidTargets.each { target ->
+      def linker = file("${toolchainBin}/${target.linker}")
+      if (!linker.exists()) {
+        throw new GradleException("Android NDK linker not found: ${linker}")
+      }
+
+      // Always optimized, as on iOS: what runs on a phone performs as it
+      // will for real, whatever the app's variant.
+      def processBuilder = new ProcessBuilder(
+        "cargo", "build", "--locked", "--release", "-p", "tape-mobile", "--features", "uniffi", "--target", target.triple
+      )
+      processBuilder.directory(repoRoot)
+      processBuilder.inheritIO()
+      def rustFlags = processBuilder.environment().get("RUSTFLAGS")
+      def reproducibleRustFlags = [
+        "--remap-path-prefix=${repoRoot.absolutePath}=.",
+        "--remap-path-prefix=${cargoTargetDir.absolutePath}=target",
+      ].join(" ")
+      processBuilder.environment().put("RUSTFLAGS", rustFlags ? "${rustFlags} ${reproducibleRustFlags}" : reproducibleRustFlags)
+      processBuilder.environment().put("CARGO_TARGET_DIR", cargoTargetDir.absolutePath)
+      processBuilder.environment().put("CARGO_TARGET_${target.triple.toUpperCase().replace('-', '_')}_LINKER".toString(), linker.absolutePath)
+      processBuilder.environment().put("CARGO_TARGET_${target.triple.toUpperCase().replace('-', '_')}_AR".toString(), llvmAr.absolutePath)
+      processBuilder.environment().put("CC_${target.triple.replace('-', '_')}".toString(), linker.absolutePath)
+      processBuilder.environment().put("AR_${target.triple.replace('-', '_')}".toString(), llvmAr.absolutePath)
+
+      def exitCode = processBuilder.start().waitFor()
+      if (exitCode != 0) {
+        throw new GradleException("cargo build failed for ${target.triple} with exit code ${exitCode}")
+      }
+
+      def outputDir = file("${generatedJniLibsDir}/${target.abi}")
+      outputDir.mkdirs()
+      java.nio.file.Files.copy(
+        file("${cargoTargetDir}/${target.triple}/release/libtape_mobile.so").toPath(),
+        file("${outputDir}/libtape_mobile.so").toPath(),
+        java.nio.file.StandardCopyOption.REPLACE_EXISTING
+      )
+    }
+  }
+}
+
+
+tasks.register("generateUniffiBindings") {
+  dependsOn("buildRustBridge")
+  inputs.dir(cargoTargetDir)
+  inputs.files(file("${repoRoot}/tools/uniffi-bindgen/Cargo.toml"),
+    file("${repoRoot}/tools/uniffi-bindgen/src/main.rs"),
+    // Binding configuration: a change here alone must regenerate the Kotlin.
+    file("${repoRoot}/apps/mobile/native/uniffi.toml"),
+    file("${repoRoot}/crates/media/player/uniffi.toml"),
+    file("${repoRoot}/crates/net/downloader/uniffi.toml"),
+    file("${repoRoot}/crates/platform/notifications/uniffi.toml"))
+  outputs.dir(generatedBindingsDir)
+  doLast {
+    delete(generatedBindingsDir)
+    def library = file("${cargoTargetDir}/${androidTargets.first().triple}/release/libtape_mobile.so")
+    def command = ["cargo", "run", "--locked", "-p", "tape-uniffi-bindgen", "--",
+      "generate", "--library", library.absolutePath, "--language", "kotlin",
+      "--out-dir", generatedBindingsDir.absolutePath]
+    def process = new ProcessBuilder(command).directory(repoRoot).inheritIO().start()
+    if (process.waitFor() != 0) throw new GradleException("UniFFI binding generation failed")
+  }
+}
+
+// The app's font, for the player widget to set its text as the app does.
+tasks.register("copyWidgetFonts", Copy) {
+  from("${repoRoot}/assets/fonts") {
+    include "IBMPlexSans-Regular.ttf", "IBMPlexSans-SemiBold.ttf"
+  }
+  into("${generatedFontResDir}/font")
+  rename { name -> "tape_widget_plex_" + name.replace("IBMPlexSans-", "").replace(".ttf", "").toLowerCase() + ".ttf" }
+}
+
+tasks.matching { it.name == "preBuild" }.configureEach {
+  dependsOn("generateUniffiBindings")
+  dependsOn("copyWidgetFonts")
+}

@@ -1,269 +1,253 @@
-use gpui::prelude::*;
-use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::{AppCommand, ArtistAlbumViewModel, LibraryData, TrackRowViewModel};
+//! Artist detail with selectable artist metadata, clickable album headers,
+//! and album-style numbered track rows.
 
+use gpui::prelude::*;
+use gpui::{Context, MouseButton, ScrollHandle, div, px};
+use tape_app::{AlbumViewModel, ArtistViewModel, DownloadScope, Page};
+
+use crate::components::detail_header::{detail_header, header_image, is_banner, title_text};
+use crate::components::rail::catalog_gutters;
+use crate::components::selectable_text::selectable_text;
+use crate::components::ui::{artwork, h_flex, v_flex};
+use crate::helpers::with_year;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
+const ARTIST_ALBUM_COVER_SIZE: f32 = 112.;
+
 impl TapeRoot {
-    pub(crate) fn render_artist_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// The artist drawn in the side panel, `compact` beside the listing.
+    pub(crate) fn render_artist(
+        &self,
+        artist: &ArtistViewModel,
+        scroll: &ScrollHandle,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let t = theme();
-        let artist_detail = match &self.library_view.data {
-            LibraryData::ArtistDetail(detail) => detail,
-            _ => return div().into_any_element(),
-        };
+        let page = Page::Artist(artist.id.clone());
+        let track_count: usize = artist.albums.iter().map(|album| album.tracks.len()).sum();
 
-        let Some(artist) = &artist_detail.artist else {
-            return div().into_any_element();
-        };
+        let size = artist.artwork().map(|artwork| artwork.size);
+        let banner = is_banner(size);
+        let image = header_image("artist-image", artist.artwork(), size, compact)
+            .on_mouse_down(
+                MouseButton::Right,
+                Self::collection_context_menu_opener(
+                    page.clone(),
+                    &artist.name,
+                    artist.files,
+                    true,
+                    cx.entity(),
+                ),
+            );
 
-        let back_button = div()
-            .id("artist-detail-back")
-            .cursor_pointer()
-            .text_sm()
-            .text_color(t.accent)
-            .hover(|style| style.text_color(theme().text_primary))
-            .child("← Artists")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.dispatch(AppCommand::BackFromArtist);
-                cx.notify();
-            }));
-
-        let artist_header = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_1()
+        let text = v_flex()
             .child(
-                div()
-                    .text_2xl()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(t.text_primary)
-                    .child(artist.artist_name.clone()),
+                v_flex()
+                    .gap(px(2.))
+                    .child(title_text(
+                        "artist-name",
+                        artist.name.clone(),
+                        compact && !banner,
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(t.text_muted)
+                            .child(selectable_text(
+                                "artist-counts",
+                                format!("{} albums · {track_count} tracks", artist.albums.len()),
+                            )),
+                    ),
             )
-            .child(div().text_sm().text_color(t.text_muted).child(format!(
-                "{} albums · {} tracks",
-                artist.album_count, artist.track_count
-            )));
+            .children(self.render_collection_files(
+                "artist-files",
+                DownloadScope::Artists(vec![artist.id.clone()]),
+                format!("\"{}\"", artist.name),
+                &artist.files,
+                cx,
+            ))
+            .child(self.render_detail_actions(
+                "artist-actions",
+                page.clone(),
+                artist.name.clone(),
+                artist.files,
+                cx,
+            ));
 
-        div()
+        v_flex()
             .flex_1()
-            .flex()
-            .flex_col()
             .overflow_hidden()
             .child(
                 div()
                     .id("artist-detail-scroll")
                     .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(scroll)
                     .child(
-                        div()
+                        v_flex()
                             .w_full()
-                            .p_3()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .child(back_button)
-                            .child(artist_header)
-                            .children(
-                                artist_detail.sections.albums.iter().enumerate().map(
-                                    |(index, album)| self.render_artist_album(index, album, cx),
-                                ),
-                            )
-                            .when(!artist_detail.sections.loose_tracks.is_empty(), |this| {
-                                this.child(self.render_artist_loose_tracks(
-                                    &artist_detail.sections.loose_tracks,
-                                    cx,
-                                ))
-                            }),
+                            .when(!compact, catalog_gutters)
+                            .when(compact, |body| body.pb(px(12.)))
+                            .when(!compact, |body| body.py(px(12.)))
+                            .gap_6()
+                            .child(detail_header(compact, banner, image, text))
+                            .children(artist.albums.iter().enumerate().map(|(index, album)| {
+                                let first_row = artist.albums[..index]
+                                    .iter()
+                                    .map(|before| before.tracks.len())
+                                    .sum();
+                                self.render_artist_album(
+                                    index, first_row, album, &page, compact, cx,
+                                )
+                            })),
                     ),
             )
             .into_any_element()
     }
 
+    /// `first_row`: the place in the page of the album's first track row.
+    /// In the panel (`compact`), the album goes to its edges, as the album
+    /// view does: the cover is square-cornered there.
     fn render_artist_album(
         &self,
         index: usize,
-        album: &ArtistAlbumViewModel,
+        first_row: usize,
+        album: &AlbumViewModel,
+        page: &Page,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let artwork = match &album.album.artwork_path {
-            Some(path) => div()
-                .w(px(64.))
-                .h(px(64.))
+        let cover_art = artwork(album.artwork.as_ref(), gpui::ObjectFit::Cover, move || {
+            div()
+                .w(px(ARTIST_ALBUM_COVER_SIZE))
+                .h(px(ARTIST_ALBUM_COVER_SIZE))
                 .flex_none()
-                .overflow_hidden()
-                .rounded_md()
-                .child(
-                    img(path.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .with_fallback(|| {
-                            let t = theme();
-                            div()
-                                .size_full()
-                                .bg(t.artwork_fallback_bg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(t.artwork_fallback_text)
-                                .child("♪")
-                                .into_any_element()
-                        }),
-                )
-                .into_any_element(),
-            None => div()
-                .w(px(64.))
-                .h(px(64.))
-                .flex_none()
-                .rounded_md()
-                .bg(t.artwork_fallback_bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(t.artwork_fallback_text)
-                .child("♪")
-                .into_any_element(),
-        };
+                .when(!compact, |cover| cover.rounded_md())
+        });
 
-        div()
+        let cover_album_id = album.id.clone();
+        let cover_album_name = album.name.clone();
+        let title_album_id = album.id.clone();
+        let title_album_name = album.name.clone();
+
+        let cover_button = div()
+            .id(("artist-album-cover", index))
+            .flex_none()
+            .when(!compact, |cover| cover.rounded_md())
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.82))
+            .child(cover_art)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_detail(Page::Album(cover_album_id.clone()), &cover_album_name, cx);
+            }));
+
+        let title_button = div()
+            .id(("artist-album-title", index))
+            .cursor_pointer()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_base()
+            .text_color(t.text_primary)
+            .hover(|style| style.text_color(theme().accent).underline())
+            .child(album.name.clone())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_detail(Page::Album(title_album_id.clone()), &title_album_name, cx);
+            }));
+
+        v_flex()
             .id(("artist-album", index))
             .w_full()
-            .flex()
-            .flex_col()
-            .gap_2()
+            .gap_3()
             .child(
-                div().flex().gap_3().items_center().child(artwork).child(
-                    div()
-                        .flex()
-                        .flex_col()
+                h_flex().gap_4().items_center().child(cover_button).child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .when(compact, |meta| meta.pr(px(12.)))
                         .gap_1()
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child(album.album.album_title.clone()),
-                        )
+                        .child(h_flex().child(title_button))
                         .child(
                             div()
                                 .text_sm()
                                 .text_color(t.text_muted)
-                                .child(format!("{} tracks", album.album.track_count)),
+                                .child(selectable_text(
+                                    ("artist-album-meta", index),
+                                    with_year(format!("{} tracks", album.tracks.len()), album.year),
+                                )),
                         ),
                 ),
             )
-            .child(Self::download_status_button(
-                ("artist-album-download", index),
-                album.album.download_status,
-                {
-                    let track_ids = album.album.track_ids.clone();
-                    let download_status = album.album.download_status;
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        if download_status.can_start_download() {
-                            this.prompt_or_download_tracks(
-                                track_ids.clone(),
-                                "this artist album".to_owned(),
-                            );
-                        }
-                        cx.notify();
-                    })
-                },
-            ))
-            .child(self.render_artist_track_rows(&album.tracks, cx))
+            .child(self.render_artist_track_rows(first_row, album, page, cx))
             .into_any_element()
     }
 
-    fn render_artist_loose_tracks(
-        &self,
-        tracks: &[TrackRowViewModel],
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let t = theme();
-        div()
-            .id("artist-loose-tracks")
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(t.text_primary)
-                    .child("Loose Tracks"),
-            )
-            .child(self.render_artist_track_rows(tracks, cx))
-            .into_any_element()
-    }
-
+    /// The rows of an album's tracks, the first being row `first_row` of the
+    /// page: the selection counts the rows of all its albums.
     fn render_artist_track_rows(
         &self,
-        tracks: &[TrackRowViewModel],
+        first_row: usize,
+        album: &AlbumViewModel,
+        page: &Page,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        div()
+        v_flex()
             .w_full()
-            .flex()
-            .flex_col()
-            .children(tracks.iter().enumerate().map(|(index, track)| {
-                let track_id = track.id.clone();
-                let bg = if track.is_selected {
-                    t.track_bg_selected
-                } else if track.is_current {
-                    t.track_bg_current
-                } else {
-                    t.track_bg
-                };
-
-                let download_track_id = track.id.clone();
-                let download_track_title = track.title.clone();
-                let availability = track.availability;
-
-                div()
-                    .id(("artist-detail-track", index))
-                    .w_full()
-                    .min_h(px(32.))
-                    .px_3()
-                    .py_1()
-                    .bg(bg)
-                    .hover(|style| style.bg(theme().track_bg_hover))
-                    .border_b_1()
-                    .border_color(t.border)
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_grow().truncate().child(track.title.clone()))
-                    .child(Self::download_status_button(
-                        ("artist-detail-track-download", index),
-                        availability,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            if availability.can_start_download() {
-                                this.prompt_or_download_track(
-                                    download_track_id.clone(),
-                                    download_track_title.clone(),
-                                );
-                            }
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .w(t.duration_column_width)
+            .children(
+                album
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(index, track)| {
+                        let disc_header = album
+                            .discs
+                            .iter()
+                            .position(|disc| disc.tracks.start == index)
+                            .map(|position| artist_disc_header(&album.discs[position], position));
+                        let leading = div()
+                            .w(px(28.))
                             .flex_none()
-                            .truncate()
-                            .text_left()
+                            .text_right()
                             .text_color(t.text_muted)
-                            .child(track.duration_label.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.activate_track_from_view(track_id.clone());
-                        cx.notify();
-                    }))
-            }))
+                            .children(track.track_number.map(|number| number.to_string()))
+                            .into_any_element();
+                        let row = self.detail_track_row(
+                            [
+                                "artist-detail-track",
+                                "artist-detail-file-status",
+                                "artist-detail-track-tags",
+                            ],
+                            first_row + index,
+                            track,
+                            leading,
+                            page,
+                            cx,
+                        );
+                        disc_header.into_iter().chain([row])
+                    })
+                    .collect::<Vec<_>>(),
+            )
             .into_any_element()
     }
+}
+
+fn artist_disc_header(disc: &tape_app::AlbumDiscViewModel, position: usize) -> gpui::AnyElement {
+    let t = theme();
+    let label = match disc.number {
+        Some(number) => format!("Disc {number}"),
+        None => "No disc number".to_owned(),
+    };
+    div()
+        .w_full()
+        .px(px(12.))
+        .pb(px(8.))
+        .when(position > 0, |header| header.mt_4())
+        .border_b_1()
+        .border_color(t.border)
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(t.text_secondary)
+        .child(label)
+        .into_any_element()
 }

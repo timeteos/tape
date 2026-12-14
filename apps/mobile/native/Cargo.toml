@@ -1,0 +1,31 @@
+[package]
+name = "tape-mobile"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[features]
+default = []
+uniffi = ["dep:uniffi", "tape-player/uniffi", "tape-downloader/uniffi", "tape-notifications/uniffi"]
+
+[dependencies]
+uniffi = { workspace = true, optional = true }
+log.workspace = true
+tape-downloader.workspace = true
+tape-notifications = { workspace = true, features = ["native"] }
+serde_json.workspace = true
+serde.workspace = true
+tape-app.workspace = true
+tape-core.workspace = true
+tape-network.workspace = true
+tape-player.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
+
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true
+ts-rs = "12.0.1"

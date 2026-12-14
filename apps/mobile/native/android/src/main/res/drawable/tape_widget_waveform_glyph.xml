@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- assets/icons/waveform.svg -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="16dp"
+  android:height="16dp"
+  android:viewportWidth="16"
+  android:viewportHeight="16">
+  <path
+    android:strokeColor="@color/tape_widget_faint"
+    android:strokeWidth="1.2"
+    android:pathData="M2.6,6.6V9.4M5.3,4V12M8,2V14M10.7,5V11M13.4,6.6V9.4" />
+</vector>

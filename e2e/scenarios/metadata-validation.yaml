@@ -1,0 +1,13 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      Right-click Dive and edit metadata. Change the title to High Tide and enter 0 for Track.
+      Verify the positive-number error prevents saving and the edited title remains.
+  - device: a
+    task: >
+      Correct Track to 7 and save. Reopen High Tide's metadata and verify Track is 7, Album is
+      Dive and the artist is Pale Blue.

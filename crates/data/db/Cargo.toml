@@ -1,0 +1,12 @@
+[package]
+name = "tape-db"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+toasty.workspace = true
+toasty-core.workspace = true
+toasty-sql.workspace = true
+turso.workspace = true

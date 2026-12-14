@@ -1,0 +1,15 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - tag
+  - device: a
+    task: >
+      Edit the Fixture Picks header name to Temporary and press Escape. Verify Fixture Picks
+      is restored. Rename it to Morning Set and press Enter.
+  - device: a
+    task: >
+      In Add a description type First, four spaces, then light. Press
+      Enter. Leave for Tracks and reopen Morning Set. Verify the description reads 'First
+      light' with one space and only Hyper-Ballad is listed.

@@ -1,0 +1,33 @@
+devices: [a, b]
+max_steps: 40
+goals:
+  - create
+  - device: a
+    fixture: catalog
+    task: >
+      Import the catalog folder from Tape fixtures on A. Verify the completed import
+      counts 80 tracks.
+  - device: a
+    network: slow
+    task: >
+      From Probe Library's device settings on A, generate an invitation. Switch to B,
+      join with that invitation (type the complete hyphenated code in one action) and
+      finish onboarding. Close A's invitation dialog and finish on B.
+  - device: b
+    task: >
+      While the connection is slow, open Tracks on B (use Show all library if shown)
+      and allow up to 30 seconds for sync. Verify 80 tracks appear. Sort Tracks by
+      Title descending and verify Track 080 is first.
+  - device: b
+    task: >
+      While still on the slow link, open Albums on B, scroll to Album 075, open it and
+      download Track 075. Verify Album 075 shows 1/1 local on B.
+  - device: b
+    network: normal
+    task: >
+      In Tracks on B, edit Track 080's metadata to rename its title to Track 080 Synced
+      and save.
+  - device: a
+    task: >
+      Allow up to 30 seconds for sync. Sort Tracks by Title descending on A and verify
+      Track 080 Synced is first while Tracks still lists 80 entries.

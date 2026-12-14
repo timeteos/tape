@@ -1,0 +1,13 @@
+[package]
+name = "tape-person-name"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+blake3.workspace = true
+unicode-normalization.workspace = true
+
+[build-dependencies]
+blake3.workspace = true
+unicode-normalization.workspace = true

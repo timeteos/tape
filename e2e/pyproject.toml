@@ -1,0 +1,32 @@
+[project]
+name = "e2e"
+version = "0.0.0"
+description = "Headless desktop UI scenarios for Tape"
+readme = "README.md"
+authors = [
+    { email = "timothee@obrecht.xyz" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "httpx>=0.29.0",
+    "pillow>=13.0.0",
+    "pydantic>=2.14.4",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.4",
+]
+
+[project.scripts]
+e2e = "e2e.cli:main"
+e2e-test = "e2e.cli:test"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "ty>=1.1.0",
+]
+
+[tool.ruff]
+line-length = 100

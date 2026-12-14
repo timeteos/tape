@@ -1,0 +1,29 @@
+[package]
+name = "tape-downloader"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+uniffi = ["dep:uniffi"]
+
+[dependencies]
+uniffi = { workspace = true, optional = true }
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+log.workspace = true
+rustls.workspace = true
+tape-core.workspace = true
+tokio = { workspace = true, features = ["fs"] }
+tokio-rustls.workspace = true
+
+
+[dev-dependencies]
+serde_json.workspace = true
+blake3.workspace = true
+tape-network = { workspace = true, features = ["lan"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }

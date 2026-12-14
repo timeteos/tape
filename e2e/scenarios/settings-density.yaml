@@ -1,0 +1,18 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - device: a
+    fixture: catalog
+    task: >
+      Import the entire catalog folder from Tape fixtures. Finish the import once and verify
+      Tracks contains 80 tracks.
+  - device: a
+    task: >
+      Set row density to Comfortable in Settings. Close Settings, open Tracks, sort by title
+      ascending and scroll until Track 040 is the first fully visible row.
+  - device: a
+    task: >
+      In Settings switch row density to Compact. Close Settings without scrolling Tracks. Check
+      Track 040 is still at or near the top and the title sort is still ascending. Reopen Settings and
+      verify Compact remains selected.

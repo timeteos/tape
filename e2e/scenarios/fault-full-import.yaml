@@ -1,0 +1,17 @@
+devices: [a]
+goals:
+  - create
+  - device: a
+    fixture: simple_track
+    disk: full
+    task: >
+      Using Import music, choose the simple_track folder from Tape fixtures. Confirm the
+      import once. The media disk is full. Verify an actionable failure is shown for
+      both files. Report a bug if this looks like success or indicates a duplicate.
+  - device: a
+    task: Close the import dialog. Open Tracks and verify zero tracks were added.
+  - device: a
+    disk: normal
+    task: >
+      Space has been freed. Import the simple_track folder from Tape fixtures again.
+      Verify the preview allows both files, finish once and verify two tracks in Tracks.

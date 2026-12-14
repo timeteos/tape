@@ -1,0 +1,13 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      Edit Hyper-Ballad from its context menu. Change Album to Wrong Album and Year to 1995.
+      Use Revert for Album only. Verify Post returns while Year still reads 1995.
+  - device: a
+    task: >
+      Save and reopen the editor. Verify Post and 1995 persisted together. In Albums verify
+      Wrong Album was never created.

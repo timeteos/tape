@@ -1,0 +1,16 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      Search for Pale Blue and open the artist result. Search for Post and open the album
+      result. Verify Post contains Hyper-Ballad.
+  - device: a
+    task: >
+      Open search with an empty query. Verify Recent lists Post ahead of Pale Blue. Use Clear,
+      close search and reopen it. Verify neither entry remains.
+  - device: a
+    task: >
+      Search for Post again and verify the album is still searchable.

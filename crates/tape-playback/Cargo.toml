@@ -1,9 +1,0 @@
-[package]
-name = "tape-playback"
-edition.workspace = true
-version.workspace = true
-
-[dependencies]
-rodio.workspace = true
-tape-core = { path = "../tape-core" }
-tokio.workspace = true

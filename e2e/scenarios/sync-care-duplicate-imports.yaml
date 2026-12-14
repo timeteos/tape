@@ -1,0 +1,38 @@
+devices: [a, b]
+max_steps: 40
+goals:
+  - create
+  - pair
+  - device: b
+    task: Verify Probe Library opens on B and shows an empty library.
+  - device: a
+    network: partition
+    fixture: simple_track
+    task: >
+      Import the simple_track folder from Tape fixtures on A. Open Tracks and verify
+      Hyper-Ballad and Dive each appear once.
+  - device: b
+    fixture: simple_track
+    task: >
+      While still partitioned, import the simple_track folder from Tape fixtures on B.
+      Open Tracks and verify Hyper-Ballad and Dive each appear once on B.
+  - device: a
+    network: normal
+    task: >
+      Wait up to 30 seconds for sync, using Sync now if needed. Verify Tracks on A now
+      lists four entries (two Hyper-Ballad and two Dive).
+  - device: a
+    task: >
+      Open Library care on A and filter to Duplicates. Verify two exact duplicate
+      findings marked Same file appear for Hyper-Ballad and Dive. Click Compare on one
+      finding, verify Track A and Track B appear side by side, click Keep both and
+      close Library care.
+  - device: a
+    task: >
+      In Tracks on A, delete one duplicate Hyper-Ballad and one duplicate Dive from the
+      library (Delete from library and confirm Delete). Verify Tracks shows exactly one
+      Hyper-Ballad and one Dive.
+  - device: b
+    task: >
+      Allow up to 30 seconds for sync. Verify Tracks on B shows exactly one Hyper-Ballad
+      and one Dive, and Library care under Duplicates has nothing to look at.

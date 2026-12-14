@@ -1,0 +1,80 @@
+//! Which operations of a received page can be appended.
+//!
+//! The readiness rule itself is in [`tape_core::ops::readiness`]: an
+//! operation is ready once its author's previous operation is applied, and an
+//! `Observed` once its clock is covered.
+
+use tape_core::ops::{
+    Clock, OpId, Operation, OperationKind, Readiness, Timestamp, is_from_the_future, readiness,
+};
+
+/// The result of [`select_ready`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Selection {
+    /// Operations to append, in order. Each is ready once the previous ones
+    /// are appended.
+    pub ready: Vec<Operation>,
+    /// Operations held back: dated too far in the future (their author's
+    /// clock or ours is wrong), or depending on one that is. They are
+    /// treated as not received; this clock lists the latest held back from
+    /// each device, so that the rest of the sync can skip them.
+    pub held: Clock,
+    /// The first operation that could not be appended for another reason
+    /// (missing dependencies, invalid), if any. Selection stops there:
+    /// later operations may depend on it.
+    pub stopped_at: Option<OpId>,
+}
+
+/// Walk `operations` in order and keep those that can be appended on top of
+/// `applied`, skipping duplicates and holding back operations dated more
+/// than a day after `now` (this device's clock) with what depends on them.
+/// `held` lists what was already held back earlier in the same sync.
+pub fn select_ready(
+    applied: &Clock,
+    held: Clock,
+    operations: Vec<Operation>,
+    now: Timestamp,
+) -> Selection {
+    let mut clock = applied.clone();
+    let mut selection = Selection {
+        held,
+        ..Selection::default()
+    };
+    for operation in operations {
+        match readiness(&clock, &operation) {
+            Readiness::Duplicate => {}
+            Readiness::Ready if is_from_the_future(&operation, now) => {
+                selection.held.observe(operation.id);
+            }
+            Readiness::Ready => {
+                clock.observe(operation.id);
+                selection.ready.push(operation);
+            }
+            Readiness::Missing if ready_once_held_are(&clock, &selection.held, &operation) => {
+                selection.held.observe(operation.id);
+            }
+            Readiness::Missing | Readiness::Invalid(_) => {
+                selection.stopped_at = Some(operation.id);
+                break;
+            }
+        }
+    }
+    selection
+}
+
+/// The operation would be ready if the held-back operations were applied.
+fn ready_once_held_are(applied: &Clock, held: &Clock, operation: &Operation) -> bool {
+    let known = |device| applied.get(device).max(held.get(device));
+    if known(operation.author()) + 1 != operation.id.sequence {
+        return false;
+    }
+    match &operation.kind {
+        OperationKind::Observed { clock } => clock
+            .iter()
+            .all(|(device, sequence)| sequence <= known(device)),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,30 @@
+devices: [a, b]
+max_steps: 40
+goals:
+  - create
+  - import
+  - pair
+  - verify_b
+  - device: a
+    network: partition
+    fixture: credits
+    task: >
+      Import the credits folder from Tape fixtures on A. Open Tracks and verify five
+      tracks now appear, including Woman (feat. Lana Del Rey), Wanderer / Exit and Duet.
+  - device: b
+    fixture: volumes
+    task: >
+      While still partitioned, import the entire volumes folder from Tape fixtures on B.
+      Confirm 24 tracks are imported. Open Tracks (showing all library) and verify 26
+      tracks appear while Wanderer tracks remain absent.
+  - device: a
+    network: normal
+    task: >
+      Wait up to 30 seconds for sync, using Sync now if needed. Verify Tracks on A now
+      shows 29 tracks. Open Albums, open Volume 3 by Écho Quartz and download all eight
+      tracks from B. Verify Volume 3 reaches 8/8 local on A.
+  - device: b
+    task: >
+      Allow up to 30 seconds for sync. Verify Tracks on B shows 29 tracks. Open Albums,
+      open Wanderer by Cat Power and download all three tracks from A. Verify Wanderer
+      reaches 3/3 local on B.

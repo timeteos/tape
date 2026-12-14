@@ -1,0 +1,17 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - device: a
+    fixture: volumes
+    task: >
+      Import the entire volumes folder from Tape fixtures. Finish the import once and verify
+      Tracks contains 24 tracks.
+  - device: a
+    task: >
+      Create an empty tag called Signals. In Albums right-click Volume 1 and use Add to tag to
+      add it to Signals. Verify Signals has eight tracks.
+  - device: a
+    task: >
+      Repeat Add to tag for Volume 1 and Signals. Open Signals and verify the count remains
+      eight, with Signal 1 through Signal 8 each appearing once.

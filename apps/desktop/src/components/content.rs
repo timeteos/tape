@@ -1,174 +1,555 @@
 use gpui::prelude::*;
-use gpui::{Context, div, px, relative};
-use tape_app::{AppCommand, LibraryData, LibraryGroupBy, TrackSortAttribute};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
+use gpui::{Context, Focusable, Window, div, ease_in_out, px, rems};
+
+use tape_app::{
+    AppCommand, CatalogViewModel, Order, Page, TagCommand, TracksViewModel, clicked_sort,
+};
+use tape_core::{TrackSort, TrackSortOrder};
+
+use crate::components::detail_header::IMAGE_SIZE;
+use crate::components::home::empty_picture;
+use crate::components::rail::{HIT_WIDTH, catalog_gutters};
+use crate::components::sort_header::{
+    SortMark, TrackColumnsForFrame, sort_header_cell, sort_mark, track_sort_header,
+};
+use crate::components::tooltip::Tooltip;
+use crate::components::ui::{
+    Key, OnClick, StripForm, artwork_img, ghost_icon_button, h_flex, key_strip, mono, v_flex,
+};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
+use crate::root::scroll::ScrollAnchor;
+use crate::root::tags::{DESCRIPTION_LIMIT, collapsed};
 use crate::theme::theme;
 
+/// How long a tag's header takes to fold or open.
+const FOLD_DURATION: Duration = Duration::from_millis(360);
+/// The folded header's height.
+const FOLDED_HEIGHT: f32 = 48.;
+
+/// The tag header at the last render, including any fold or opening in progress.
+#[derive(Clone, Copy)]
+pub(crate) struct HeaderFold {
+    /// A hash of the tags listed: another listing's header shows with it.
+    tags: u64,
+    folded: bool,
+    started: Option<Instant>,
+}
+
 impl TapeRoot {
-    pub(crate) fn render_content_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// A compact library header or an album-style tag header above the sort row.
+    pub(crate) fn render_content_header(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let Some(listing) = self.catalog_view.listing() else {
+            // No tag's header shows: the next one shows with its view.
+            self.tag_header_fold.set(None);
+            return None;
+        };
+        let totals = listing.totals;
+        let selected = self.listed_tags();
+        let title = match selected {
+            None => "All music".to_owned(),
+            Some([]) => "Untagged".to_owned(),
+            Some(selected) => self
+                .tags_view
+                .tags
+                .iter()
+                .filter(|tag| selected.contains(&tag.id))
+                .map(|tag| tag.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" & "),
+        };
+        let t = theme();
+        let tag = selected
+            .filter(|selected| selected.len() == 1)
+            .and_then(|selected| self.tags_view.tags.iter().find(|tag| tag.id == selected[0]));
+        // Inside the gutters, padded as the sort row under it, with no line
+        // between them.
+        let heading = |large| {
+            div()
+                .min_w_0()
+                .truncate()
+                .when(large, |title| title.text_2xl())
+                .when(!large, |title| title.text_size(rems(15. / 16.)))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(t.text_primary)
+                .child(title.clone())
+        };
+        let row = || h_flex().w_full().flex_none().px(px(12.));
+        let play = |cx: &mut Context<Self>| {
+            self.render_play_buttons("content-play", totals.downloaded_bytes > 0, None, cx)
+        };
+        let compact_row = |folded, cx: &mut Context<Self>| {
+            row()
+                .h(px(if folded { FOLDED_HEIGHT } else { 40. }))
+                .gap_3()
+                .when(folded, |row| {
+                    row.children(tag.map(|tag| self.render_tag_thumbnail(tag)))
+                })
+                .child(heading(false))
+                .children(self.render_listing_summary())
+                .child(div().flex_1())
+                .child(play(cx))
+        };
+        let open_row = |cx: &mut Context<Self>| {
+            let row = row().py(px(12.)).gap_4();
+            let play = play(cx);
+            if let Some((tag, header)) = tag.zip(self.tag_header.as_ref()) {
+                let size = self.tag_artwork_size(window);
+                row.child(self.render_tag_artwork(tag, size, cx))
+                    .child(self.render_tag_header_edit(header, play, window, cx))
+            } else {
+                row.child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .child(heading(true))
+                        .children(self.render_listing_summary())
+                        .child(play),
+                )
+            }
+        };
+        let measured_open_row = |cx: &mut Context<Self>| {
+            let root = cx.entity();
+            div()
+                .on_children_prepainted(move |bounds, _, cx| {
+                    root.read(cx)
+                        .tag_header_open_height
+                        .set(bounds[0].size.height.as_f32());
+                })
+                .id("tag-header-open")
+                .w_full()
+                .child(open_row(cx))
+        };
+        let folded_row = |cx: &mut Context<Self>| {
+            div()
+                .id("tag-header-folded")
+                .w_full()
+                .child(compact_row(true, cx))
+        };
+        let folded = selected.is_some() && self.content_header_minimized(window, cx);
+        // A fold or an opening animates; a header that shows with its view
+        // (another tag's included) does not.
+        let fold = selected.map(|selected| {
+            let tags = {
+                let mut hasher = DefaultHasher::new();
+                selected.hash(&mut hasher);
+                hasher.finish()
+            };
+            HeaderFold {
+                tags,
+                folded,
+                started: match self.tag_header_fold.get() {
+                    Some(last) if last.tags == tags && !cx.reduce_motion() => {
+                        if last.folded != folded {
+                            Some(Instant::now())
+                        } else {
+                            last.started.filter(|start| start.elapsed() < FOLD_DURATION)
+                        }
+                    }
+                    _ => {
+                        self.tag_header_open_height.set(FOLDED_HEIGHT);
+                        None
+                    }
+                },
+            }
+        });
+        self.tag_header_fold.set(fold);
+        let row = if let Some(start) = fold.and_then(|fold| fold.started) {
+            window.request_animation_frame();
+            let progress =
+                ease_in_out((start.elapsed().as_secs_f32() / FOLD_DURATION.as_secs_f32()).min(1.));
+            let compactness = if folded { progress } else { 1. - progress };
+            let open_height = self.tag_header_open_height.get();
+            let height = open_height + (FOLDED_HEIGHT - open_height) * compactness;
+            let open_opacity = (1. - 2. * compactness).max(0.);
+            let folded_opacity = (2. * compactness - 1.).max(0.);
+            div()
+                .relative()
+                .w_full()
+                .h(px(height))
+                .overflow_hidden()
+                .child(
+                    measured_open_row(cx)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .opacity(open_opacity)
+                        .when(open_opacity == 0., |row| row.hidden()),
+                )
+                .child(
+                    folded_row(cx)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .opacity(folded_opacity)
+                        .when(folded_opacity == 0., |row| row.hidden()),
+                )
+                .into_any_element()
+        } else if selected.is_none() {
+            compact_row(false, cx).into_any_element()
+        } else if folded {
+            folded_row(cx).into_any_element()
+        } else {
+            measured_open_row(cx).into_any_element()
+        };
+        Some(
+            catalog_gutters(div().w_full().flex_none())
+                .child(row)
+                .into_any_element(),
+        )
+    }
+
+    /// Whether the tracks under a tag's header are scrolled past their top,
+    /// with neither of the tag's fields being edited: its header is then one
+    /// line (title, summary, Play buttons).
+    fn content_header_minimized(&self, window: &Window, cx: &Context<Self>) -> bool {
+        const OPEN_WITHIN: f32 = 8.;
+        if !matches!(self.catalog_view, CatalogViewModel::Tracks(_)) {
+            return false;
+        }
+        let editing = self.tag_header.as_ref().is_some_and(|header| {
+            header.name.read(cx).focus_handle(cx).is_focused(window)
+                || header
+                    .description
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+        });
+        let scrolled = match self.scroll.tracks.current_anchor() {
+            ScrollAnchor::Top(y) => y > px(OPEN_WITHIN),
+            ScrollAnchor::Item { .. } => true,
+        };
+        scrolled && !editing
+    }
+
+    /// The tag's picture in the minimized header: small, and not editable.
+    fn render_tag_thumbnail(&self, tag: &tape_app::TagViewModel) -> gpui::AnyElement {
+        let t = theme();
+        let picture = match &tag.artwork {
+            Some(cover) => artwork_img(cover, |image| image.object_fit(gpui::ObjectFit::Cover)),
+            None => empty_picture(
+                div().size_full(),
+                mono(div())
+                    .text_color(t.text_faint)
+                    .child("#")
+                    .into_any_element(),
+            ),
+        };
         div()
-            .w_full()
-            .h(px(36.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(Self::icon_button(
-                        "toggle-tags",
-                        Icon::PanelTags,
-                        self.is_filter_panel_open,
-                        cx.listener(|this, _, _, cx| {
-                            this.is_filter_panel_open = !this.is_filter_panel_open;
-                            cx.notify();
-                        }),
-                    ))
-                    .children(
-                        // TODO(ui-maint): `group_by` is still mostly presentational. Once album
-                        // and artist views exist, route this through typed view models instead of
-                        // keeping display-specific branching in the root view.
-                        [
-                            LibraryGroupBy::Track,
-                            LibraryGroupBy::Album,
-                            LibraryGroupBy::Artist,
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, group_by)| {
-                            let t = theme();
-                            let is_selected = self.library_group_by() == group_by;
-                            div()
-                                .id(("group-by", index))
-                                .cursor_pointer()
-                                .text_color(if is_selected {
-                                    t.text_primary
-                                } else {
-                                    t.text_muted
-                                })
-                                .font_weight(if is_selected {
-                                    gpui::FontWeight::SEMIBOLD
-                                } else {
-                                    gpui::FontWeight::NORMAL
-                                })
-                                .child(group_by.label())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.dispatch(AppCommand::SetGroupBy(group_by));
-                                    cx.notify();
-                                }))
-                        }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when(!self.search_view.query.is_empty(), |this| {
-                        let t = theme();
-                        this.child(
-                            div()
-                                .px_2()
-                                .py_1()
-                                .bg(t.bg_muted)
-                                .rounded_md()
-                                .text_sm()
-                                .child(format!("\"{}\"", self.search_view.query)),
-                        )
-                    })
-                    .when(!self.search_view.query.is_empty(), |this| {
-                        this.child(Self::header_button(
-                            "clear-search",
-                            "Clear",
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                this.search_query.clear();
-                                this.search_draft.clear();
-                                this.dispatch(AppCommand::SetSearchQuery(String::new()));
-                                cx.notify();
-                            }),
-                        ))
-                    })
-                    .child(Self::icon_button(
-                        "open-search",
-                        Icon::PanelSearch,
-                        self.is_search_modal_open,
-                        cx.listener(|this, _, _, cx| {
-                            this.open_search_modal();
-                            cx.notify();
-                        }),
-                    )),
-            )
+            .flex_none()
+            .size(px(32.))
+            .rounded_sm()
+            .overflow_hidden()
+            .child(picture)
             .into_any_element()
     }
 
-    pub(crate) fn render_sort_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn tag_artwork_size(&self, window: &Window) -> f32 {
+        let width = self.catalog_width(window) - self.side_panel_width(window).unwrap_or(px(0.));
+        // Leave room for the pinned header's controls and for the tracks below it.
+        IMAGE_SIZE
+            .min((width.as_f32() - 250.).max(96.))
+            .min((window.viewport_size().height.as_f32() - 520.).max(96.))
+    }
+
+    fn render_tag_artwork(
+        &self,
+        tag: &tape_app::TagViewModel,
+        size: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let t = theme();
-        let (sort_attribute, sort_ascending) = match &self.library_view.data {
-            LibraryData::Track(data) => (data.sort_attribute, data.sort_ascending),
-            _ => (TrackSortAttribute::Artist, true),
+        let tag_id = tag.id.clone();
+        let random_id = tag.id.clone();
+        let picture = match &tag.artwork {
+            Some(cover) => artwork_img(cover, |image| image.object_fit(gpui::ObjectFit::Cover)),
+            None => empty_picture(
+                div().size_full(),
+                mono(div())
+                    .text_xl()
+                    .text_color(t.text_faint)
+                    .child("#")
+                    .into_any_element(),
+            ),
         };
         div()
-            .w_full()
-            .h(px(28.))
-            .flex()
-            .items_center()
-            .text_sm()
-            .text_color(t.text_secondary)
-            .children(
-                [
-                    (TrackSortAttribute::Title, 0.38_f32),
-                    (TrackSortAttribute::Album, 0.28_f32),
-                    (TrackSortAttribute::Artist, 0.24_f32),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(index, (attribute, basis))| {
-                    let suffix = if sort_attribute == attribute {
-                        if sort_ascending { " ↑" } else { " ↓" }
-                    } else {
-                        ""
-                    };
-
-                    div()
-                        .id(("sort", index))
-                        .flex_grow()
-                        .flex_basis(relative(basis))
-                        .truncate()
-                        .text_left()
-                        .cursor_pointer()
-                        .child(format!("{}{}", attribute.label(), suffix))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.update_sort(attribute);
-                            cx.notify();
-                        }))
-                }),
-            )
+            .id("tag-header-image")
+            .group("tag-header-image")
+            .relative()
+            .flex_none()
+            .size(px(size))
+            .rounded_lg()
+            .overflow_hidden()
+            .cursor_pointer()
+            .tooltip(Tooltip::builder("Change image".into(), Vec::new()))
+            .child(picture)
             .child(
                 div()
-                    .id(("sort", 999usize))
-                    .w(t.duration_column_width)
-                    .flex_none()
-                    .truncate()
-                    .text_left()
-                    .cursor_pointer()
-                    .child(format!(
-                        "Duration{}",
-                        if sort_attribute == TrackSortAttribute::Duration {
-                            if sort_ascending { " ↑" } else { " ↓" }
-                        } else {
-                            ""
-                        }
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.update_sort(TrackSortAttribute::Duration);
-                        cx.notify();
-                    })),
+                    .id("tag-header-image-random")
+                    .absolute()
+                    // Inset: a button against the picture's edges looks cut.
+                    .top(px(6.))
+                    .right(px(6.))
+                    .rounded_md()
+                    .bg(t.bg_surface)
+                    .invisible()
+                    .group_hover("tag-header-image", |style| style.visible())
+                    .tooltip(Tooltip::builder("New random image".into(), Vec::new()))
+                    .child(ghost_icon_button(
+                        "tag-header-image-new",
+                        Icon::Shuffle,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.dispatch(AppCommand::Tags(TagCommand::SetImage {
+                                tag_id: random_id.clone(),
+                                image: None,
+                            }));
+                        }),
+                    )),
             )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let tag_id = tag_id.clone();
+                this.choose_image(cx, move |this, path, _| {
+                    this.dispatch(AppCommand::Tags(TagCommand::SetImage {
+                        tag_id,
+                        image: Some(path),
+                    }));
+                });
+            }))
             .into_any_element()
+    }
+
+    /// The editable title and description beside the tag artwork.
+    fn render_tag_header_edit(
+        &self,
+        header: &crate::root::tags::TagHeader,
+        play: gpui::AnyElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        let count = collapsed(header.description.read(cx).text())
+            .chars()
+            .count();
+        let description_focused = header
+            .description
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let description = if description_focused {
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(header.description.clone()))
+                .child(
+                    mono(div())
+                        .flex_none()
+                        .text_size(rems(11. / 16.))
+                        .text_color(if count > DESCRIPTION_LIMIT {
+                            t.text_error
+                        } else {
+                            t.text_muted
+                        })
+                        .child(format!("{count} / {DESCRIPTION_LIMIT}")),
+                )
+                .into_any_element()
+        } else {
+            let text = header.description.read(cx).text().to_owned();
+            let focus = header.description.read(cx).focus_handle(cx);
+            div()
+                .id("tag-header-description")
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .px(px(8.))
+                .py(px(4.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .rounded_sm()
+                .cursor_text()
+                .hover(|style| style.bg(t.bg_input).border_color(t.border_input))
+                .text_sm()
+                .map(|text_div| {
+                    if text.is_empty() {
+                        text_div.text_color(t.text_faint).child("Add a description")
+                    } else {
+                        text_div.text_color(t.text_faint).child(text)
+                    }
+                })
+                .on_click(move |_, window, cx| focus.focus(window, cx))
+                .into_any_element()
+        };
+        v_flex()
+            .key_context("TapeTagHeader")
+            .on_action(cx.listener(Self::save_tag_header))
+            .on_action(cx.listener(Self::cancel_tag_header))
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(
+                h_flex()
+                    .max_w(px(420.))
+                    .gap_2()
+                    .child(
+                        mono(div())
+                            .flex_none()
+                            .text_2xl()
+                            .text_color(t.text_faint)
+                            .child("#"),
+                    )
+                    .child(div().flex_1().min_w_0().child(header.name.clone())),
+            )
+            .children(self.render_listing_summary())
+            .child(div().max_w(px(480.)).child(description))
+            .child(play)
+            .into_any_element()
+    }
+
+    /// The size of what is listed, in the header row: "185 albums · 141 h ·
+    /// 32.7 GB".
+    fn render_listing_summary(&self) -> Option<gpui::AnyElement> {
+        let parts = self.listing_summary()?;
+        Some(
+            mono(div())
+                .flex_none()
+                .text_size(rems(11. / 16.))
+                .text_color(theme().text_faint)
+                .child(parts.join(" · "))
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn render_sort_header(
+        &self,
+        data: &TracksViewModel,
+        columns: Rc<TrackColumnsForFrame>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let sort = data.sort;
+        let version = data.window.metadata.version;
+        // A column of the sort: its click builds the sort it asks for.
+        let column = |index: usize, key: TrackSort| {
+            let next = clicked_sort(&sort, key);
+            sort_header_cell(
+                ("sort", index),
+                track_sort_label(key),
+                sort_mark(&sort, key),
+                cx.listener(move |this, _, _, cx| {
+                    this.update_sort(version, next);
+                    cx.notify();
+                }),
+            )
+            .w_full()
+            .truncate()
+            .into_any_element()
+        };
+
+        // A tag's own order is available for a selection of one tag. It has
+        // no direction, and a click while it sorts first changes nothing.
+        let leading = self
+            .listed_tags()
+            .is_some_and(|tags| tags.len() == 1)
+            .then(|| {
+                let mark = sort_mark(&sort, TrackSort::TagOrder).map(|mark| SortMark {
+                    ascending: None,
+                    ..mark
+                });
+                let first = mark.is_some_and(|mark| mark.rank == 1);
+                sort_header_cell(
+                    "sort-tag-order",
+                    "#",
+                    mark,
+                    cx.listener(move |this, _, _, cx| {
+                        if !first {
+                            this.update_sort(
+                                version,
+                                TrackSortOrder::new(TrackSort::TagOrder, true),
+                            );
+                            cx.notify();
+                        }
+                    }),
+                )
+                .into_any_element()
+            });
+        let visible = self.settings.columns;
+        let text = [
+            Some(column(0, TrackSort::Title)),
+            visible.album.then(|| column(1, TrackSort::Album)),
+            visible.artist.then(|| column(2, TrackSort::Artist)),
+            visible
+                .year
+                .then(|| column(3, TrackSort::year_column(&sort))),
+            visible.number.then(|| column(4, TrackSort::TrackNumber)),
+            visible.listens.then(|| column(5, TrackSort::Listens)),
+            visible.duration.then(|| column(6, TrackSort::Duration)),
+        ];
+        track_sort_header(columns, HIT_WIDTH, leading, text).into_any_element()
+    }
+
+    /// The Play and Shuffle buttons of the view shown, for a place that has
+    /// the unique `id_prefix`; both disabled unless `enabled`.
+    pub(crate) fn render_play_buttons(
+        &self,
+        id_prefix: &'static str,
+        enabled: bool,
+        panel_page: Option<&Page>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let version = self.catalog_view.version();
+        key_strip(
+            StripForm::Bordered,
+            [
+                (false, Icon::PlayerPlay, "Play"),
+                (true, Icon::Shuffle, "Shuffle"),
+            ]
+            .map(|(random, icon, label)| {
+                let panel_page = panel_page.cloned();
+                let key = Key::new(
+                    (id_prefix, random as usize),
+                    enabled.then(|| -> OnClick {
+                        Box::new(cx.listener(move |this, _, _, cx| {
+                            let order = if random {
+                                Order::Random
+                            } else {
+                                Order::Canonic
+                            };
+                            this.play(order, panel_page.as_ref(), version);
+                            cx.notify();
+                        }))
+                    }),
+                )
+                .icon(icon)
+                .label(label)
+                .grow();
+                if random { key } else { key.primary() }
+            }),
+        )
+        // Two keys of the same width.
+        .w(px(172.))
+        .into_any_element()
+    }
+}
+
+fn track_sort_label(key: TrackSort) -> &'static str {
+    match key {
+        TrackSort::TagOrder => "Order",
+        TrackSort::Title => "Title",
+        TrackSort::Album => "Album",
+        TrackSort::Year => "Year",
+        TrackSort::AlbumYear => "Album year",
+        TrackSort::Artist => "Artist",
+        TrackSort::TrackNumber => "#",
+        TrackSort::Listens => "Listens",
+        TrackSort::Duration => "Duration",
     }
 }

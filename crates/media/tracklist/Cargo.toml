@@ -1,0 +1,18 @@
+[package]
+name = "tape-tracklist"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+turso.workspace = true
+toasty.workspace = true
+tape-db.workspace = true
+pollster.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+rand.workspace = true

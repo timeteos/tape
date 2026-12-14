@@ -1,0 +1,14 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      Press Ctrl+F and type Dive. Wait for both Album and Track results. With the first row
+      highlighted, press Up and verify the highlight wraps to the last row. Press Down and
+      verify it returns to the first.
+  - device: a
+    task: >
+      Use the arrow keys to highlight the Track result for Dive and press Enter. Verify search
+      closes and the Dive album opens with Dive by Pale Blue.

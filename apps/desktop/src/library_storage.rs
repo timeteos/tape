@@ -1,0 +1,84 @@
+use std::path::{Path, PathBuf};
+
+use tape_app::{ArtworkThumbnailSpec, LibraryStorageService};
+use tape_core::BlobId;
+
+pub(crate) struct DesktopLibraryStorageService {
+    files_root: PathBuf,
+}
+
+impl DesktopLibraryStorageService {
+    pub(crate) fn new(files_root: impl Into<PathBuf>) -> Self {
+        Self {
+            files_root: files_root.into(),
+        }
+    }
+
+    fn audio_root(&self) -> PathBuf {
+        self.files_root.join("audio")
+    }
+
+    fn artwork_original_root(&self) -> PathBuf {
+        self.files_root.join("artwork").join("original")
+    }
+
+    fn artwork_thumbnail_root(&self) -> PathBuf {
+        self.files_root.join("artwork").join("thumbs")
+    }
+}
+
+impl LibraryStorageService for DesktopLibraryStorageService {
+    fn audio_path(&self, blob_id: &BlobId, file_extension: Option<&str>) -> PathBuf {
+        blob_path(&self.audio_root(), blob_id, file_extension)
+    }
+
+    fn artwork_original_path(&self, blob_id: &BlobId, file_extension: Option<&str>) -> PathBuf {
+        blob_path(&self.artwork_original_root(), blob_id, file_extension)
+    }
+
+    /// Its files are in a folder the user can open: they may be deleted.
+    fn watched_folders(&self) -> Vec<PathBuf> {
+        vec![self.files_root.clone()]
+    }
+
+    fn artwork_thumbnail_path(&self, blob_id: &BlobId, spec: ArtworkThumbnailSpec) -> PathBuf {
+        let stem = blob_stem(blob_id);
+        let name = format!("{stem}.{}", spec.format.extension());
+        self.artwork_thumbnail_root()
+            .join(spec.edge_px.to_string())
+            .join(prefix_dir(&stem))
+            .join(name)
+    }
+}
+
+fn blob_path(root: &Path, blob_id: &BlobId, file_extension: Option<&str>) -> PathBuf {
+    let stem = blob_stem(blob_id);
+    let name = match clean_extension(file_extension) {
+        Some(extension) => format!("{stem}.{extension}"),
+        None => stem.clone(),
+    };
+    root.join(prefix_dir(&stem)).join(name)
+}
+
+fn blob_stem(blob_id: &BlobId) -> String {
+    blob_id.to_string()
+}
+
+fn prefix_dir(stem: &str) -> String {
+    stem.chars().take(2).collect::<String>()
+}
+
+fn clean_extension(extension: Option<&str>) -> Option<String> {
+    let extension = extension?.trim().trim_start_matches('.');
+    if extension.is_empty() {
+        return None;
+    }
+
+    Some(
+        extension
+            .chars()
+            .filter(|character| character.is_ascii_alphanumeric())
+            .collect(),
+    )
+    .filter(|extension: &String| !extension.is_empty())
+}

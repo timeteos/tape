@@ -1,0 +1,25 @@
+devices: [a, b]
+max_steps: 35
+goals:
+  - create
+  - import
+  - pair
+  - verify_b
+  - device: a
+    task: >
+      In Tracks on A, right-click Dive and open Edit metadata. Change Title to Deep Dive
+      and Year to 2024, then leave the editor open without saving.
+  - device: b
+    task: >
+      In Tracks on B, right-click Dive and open Edit metadata. Change Title to Night Dive
+      and save. Wait five seconds for the change to reach A.
+  - device: a
+    task: >
+      In the open metadata editor on A, click Save. Verify saving is blocked with a
+      conflict notice saying Title changed on another device, Title updates to Night Dive
+      and Year still reads 2024. Click Save again and verify the editor closes and Tracks
+      shows Night Dive.
+  - device: b
+    task: >
+      Allow up to 30 seconds for sync. Open Edit metadata on Night Dive on B and verify
+      Title is Night Dive and Year is 2024.

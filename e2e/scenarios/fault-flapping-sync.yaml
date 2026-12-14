@@ -1,0 +1,26 @@
+devices: [a, b]
+max_steps: 40
+goals:
+  - create
+  - import
+  - tag
+  - pair
+  - verify_b
+  - device: a
+    network: partition
+    task: Rename Fixture Picks to Round One in the tag header. Verify the new name.
+  - device: b
+    network: unreliable
+    task: Add Dive to the existing tag, whatever its current name. Check it contains both tracks.
+  - device: a
+    network: partition
+    task: Rename Round One to Round Two and verify that name in the sidebar.
+  - device: b
+    network: slow
+    task: Allow up to 45 seconds. Verify Round Two appears exactly once with both tracks.
+  - device: b
+    network: partition
+    task: Untag Hyper-Ballad from Round Two. Verify only Dive remains in that tag.
+  - device: a
+    network: normal
+    task: Allow 30 seconds for sync. Verify Round Two contains only Dive and no earlier tag names remain.

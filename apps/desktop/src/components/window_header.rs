@@ -1,14 +1,21 @@
 use gpui::prelude::*;
-use gpui::{Context, Decorations, MouseButton, Window, WindowControlArea, div, px};
-use tape_app::PeerStatus;
+use gpui::{
+    Context, Div, MouseButton, Pixels, Point, SharedString, Stateful, Window, WindowControlArea,
+    div, px, rems,
+};
+use tape_app::TapeMode;
 
+use crate::components::tooltip::Tooltip;
+use crate::components::ui::{
+    WindowCorners, ghost_icon_button, h_flex, icon, link_button, v_flex, window_button,
+};
 use crate::icons::Icon;
-use crate::root::TapeRoot;
+use crate::root::{LibraryOnboardingModal, Overlay, TapeRoot};
 use crate::theme::theme;
 
-/// Corner radius shared with the root element so both halves of the window
-/// chrome agree on the same curvature (top corners here, bottom in root.rs).
-const APP_ROUNDING: gpui::Pixels = px(8.0);
+/// Room for the macOS window buttons drawn over the left of the header
+/// (positioned in lib.rs). Same value as Zed on macOS 26.
+const TRAFFIC_LIGHT_PADDING: gpui::Pixels = px(78.0);
 
 impl TapeRoot {
     pub(crate) fn render_window_header(
@@ -17,65 +24,51 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let decorations = window.window_decorations();
-        let library_name = self.library_info_view.library_name.clone();
-        let status = self.header_library_status();
-        let connected_to_main_node = self.connected_to_main_node();
+        // macOS draws its window buttons on the left (hidden in full screen),
+        // so the header actions sit at the right end there, and at the left
+        // end elsewhere.
+        let macos = cfg!(target_os = "macos");
+        let traffic_lights = macos && !window.is_fullscreen();
+        let actions = self.render_header_actions(cx);
+        let (leading_actions, trailing_actions) = if macos {
+            (None, Some(actions))
+        } else {
+            (Some(actions), None)
+        };
 
         // The header is the topmost visual band of the window. Because we use
         // client-side decorations, it is responsible for:
         //   1. Rounding its top corners to match the window shape.
         //   2. Providing a drag area so the user can move the window.
-        //   3. Hosting the window control buttons (minimize / maximize / close)
-        //      on non-macOS platforms.
+        //   3. Hosting the app/library actions (render_header_actions).
+        //   4. Hosting the window control buttons (minimize / maximize / close)
+        //      on non-macOS platforms, and leaving room for the native ones
+        //      on macOS.
         //
-        // Top-corner rounding is tiling-aware: when the window is tiled or
-        // maximised, the compositor sets `tiling` flags and the corresponding
-        // corners become square so the header sits flush against the screen
-        // edge.  The bottom corners are handled by the root element.
-        div()
+        // Top-corner rounding is tiling-aware (`WindowCorners`): a corner
+        // against a tiled screen edge stays square.
+        h_flex()
             .id("window-header")
             .w_full()
-            .h(px(36.))
-            .px_3()
-            .bg(t.bg_header)
+            .h(t.title_bar_height)
+            .map(|d| {
+                if traffic_lights {
+                    d.pl(TRAFFIC_LIGHT_PADDING)
+                } else {
+                    d.pl(px(8.))
+                }
+            })
+            .when(macos, |d| d.pr(px(8.)))
+            .bg(t.bg_title_bar)
             .border_b_1()
             .border_color(t.border)
-            .map(|d| match decorations {
-                Decorations::Server => d,
-                Decorations::Client { tiling } => d
-                    .when(!(tiling.top || tiling.left), |d| d.rounded_tl(APP_ROUNDING))
-                    .when(!(tiling.top || tiling.right), |d| {
-                        d.rounded_tr(APP_ROUNDING)
-                    }),
-            })
-            .flex()
-            .items_center()
+            .map(|d| WindowCorners::current().top().round(d))
+            .children(leading_actions)
             .child(
-                div()
-                    .id("settings-menu-button")
-                    .flex_none()
-                    .w(px(32.))
-                    .h(px(32.))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .hover(|style| style.bg(theme().bg_muted))
-                    .child(Self::icon_image(Icon::Menu, 20.))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_settings_modal();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
+                h_flex()
                     .id("window-drag-area")
                     .flex_1()
                     .h_full()
-                    .flex()
-                    .items_center()
                     // Make the drag area behave like a native titlebar: single
                     // click-and-drag moves the window, double-click toggles
                     // maximise.  `WindowControlArea::Drag` tells the compositor
@@ -93,64 +86,34 @@ impl TapeRoot {
                     })
                     .child(div()),
             )
-            .child(
-                div()
-                    .id("library-header-info")
-                    .flex_none()
-                    .h(px(30.))
-                    .px_3()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .hover(|style| style.bg(theme().bg_muted))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_library_info_modal();
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.text_primary)
-                            .child(library_name),
-                    )
-                    .child(
-                        div()
-                            .id("main-node-connection-dot")
-                            .w(px(8.))
-                            .h(px(8.))
-                            .rounded_full()
-                            .bg(if connected_to_main_node {
-                                gpui::rgb(0x4ade80)
-                            } else {
-                                t.text_error
-                            }),
-                    )
-                    .child(div().text_sm().text_color(t.text_muted).child(status)),
-            )
+            .children(trailing_actions)
             .when(cfg!(not(target_os = "macos")), |this| {
+                let maximize_icon = if window.is_maximized() {
+                    Icon::GenericRestore
+                } else {
+                    Icon::GenericMaximize
+                };
                 this.child(
-                    div()
+                    h_flex()
                         .flex_none()
                         .h_full()
-                        .flex()
-                        .items_center()
-                        .child(Self::window_button(
+                        .px(px(12.))
+                        .gap_3()
+                        .child(window_button(
                             "window-minimize",
-                            Icon::WindowMinimize,
+                            Icon::GenericMinimize,
                             WindowControlArea::Min,
                             |_, window, _| window.minimize_window(),
                         ))
-                        .child(Self::window_button(
+                        .child(window_button(
                             "window-maximize",
-                            Icon::WindowMaximize,
+                            maximize_icon,
                             WindowControlArea::Max,
                             |_, window, _| window.zoom_window(),
                         ))
-                        .child(Self::window_button(
+                        .child(window_button(
                             "window-close",
-                            Icon::WindowClose,
+                            Icon::GenericClose,
                             WindowControlArea::Close,
                             |_, window, _| window.remove_window(),
                         )),
@@ -159,41 +122,222 @@ impl TapeRoot {
             .into_any_element()
     }
 
-    fn header_library_status(&self) -> String {
-        if self.library_info_view.last_error.is_some()
-            || self.library_info_view.replication.last_error.is_some()
-        {
-            return "Needs attention".to_owned();
-        }
+    /// App settings, music import, library care and the library: the same order on every
+    /// platform, whichever end of the header they sit at.
+    fn render_header_actions(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = theme();
+        // The library actions need an open library: none in onboarding.
+        let library_open = self.app_mode == TapeMode::App;
+        // Only a device with an importer can import (ADR 0006).
+        let can_import = library_open && self.status_view.can_import;
+        let downloads = self.downloads_view.active;
+        let importing = self.shows_import_button();
+        let macos = cfg!(target_os = "macos");
 
-        if !self.library_info_view.replication.active_tasks.is_empty() {
-            return "Working".to_owned();
-        }
-
-        if self
-            .library_info_view
-            .replication
-            .peers
-            .iter()
-            .any(|peer| peer.status == PeerStatus::Available)
-        {
-            return "Connected".to_owned();
-        }
-
-        if !self.library_info_view.replication.peers.is_empty() {
-            return "Offline".to_owned();
-        }
-
-        "Local".to_owned()
+        h_flex()
+            .id("header-actions")
+            .flex_none()
+            .gap_1()
+            // On the outer side of the actions (right-aligned on macOS, left
+            // elsewhere), so that its coming and going moves no other button.
+            .when(downloads && macos, |d| {
+                d.child(self.render_downloads_button(cx))
+            })
+            .when(importing && macos, |d| {
+                d.child(self.render_import_button(cx))
+            })
+            .when(
+                matches!(self.app_mode, TapeMode::App | TapeMode::Onboarding),
+                |d| {
+                    d.child(ghost_icon_button(
+                        "header-app-settings",
+                        Icon::Settings,
+                        cx.listener(|this, _, window, cx| this.open_settings_modal(window, cx)),
+                    ))
+                },
+            )
+            .when(can_import, |d| {
+                d.child(ghost_icon_button(
+                    "header-import-music",
+                    Icon::FolderPlus,
+                    cx.listener(|this, _, window, cx| {
+                        this.open_library_onboarding_modal(
+                            LibraryOnboardingModal::ImportMusic,
+                            window,
+                            cx,
+                        );
+                    }),
+                ))
+            })
+            .when(library_open, |d| {
+                d.child(link_button(
+                    "header-library-care",
+                    "Library care",
+                    Some(Box::new(cx.listener(|this, _, window, cx| {
+                        this.open_library_care(window, cx);
+                    }))),
+                ))
+            })
+            // The library name with a chevron, so it reads as a button that
+            // opens the library settings.
+            .when(library_open, |d| {
+                d.child(
+                    h_flex()
+                        .id("header-library-settings")
+                        .flex_none()
+                        .h(px(22.))
+                        .pl(px(6.))
+                        .pr(px(4.))
+                        .gap(px(6.))
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(t.text_primary)
+                        .hover(|style| style.bg(theme().ghost_hover))
+                        .active(|style| style.bg(theme().ghost_selected))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_library_info_modal(window, cx);
+                        }))
+                        .child(icon(Icon::RecordStack, 14., t.icon))
+                        .child(self.library_info_view.library_name.clone())
+                        .child(icon(Icon::ChevronDown, 12., t.icon)),
+                )
+            })
+            .when(importing && !macos, |d| {
+                d.child(self.render_import_button(cx))
+            })
+            .when(downloads && !macos, |d| {
+                d.child(self.render_downloads_button(cx))
+            })
+            .children(self.render_update_header_button(cx))
+            .into_any_element()
     }
 
-    fn connected_to_main_node(&self) -> bool {
-        !self.library_info_view.is_main_node
-            && self
-                .library_info_view
-                .replication
-                .peers
-                .iter()
-                .any(|peer| peer.status == PeerStatus::Available)
+    fn render_update_header_button(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let crate::updater::UpdateState::ReadyToRestart {
+            release,
+            used_rsa_fallback,
+            ..
+        } = &self.update_state
+        else {
+            return None;
+        };
+
+        let mut lines: Vec<SharedString> = vec!["Click to restart and apply the update".into()];
+        if *used_rsa_fallback {
+            lines.push("Verified with RSA-8192 fallback (OpenSSL < 3.5)".into());
+        }
+        let title: SharedString = format!("Tape {} ready", release.tag).into();
+        let t = theme();
+
+        Some(
+            h_flex()
+                .id("header-restart-update")
+                .flex_none()
+                .h(px(22.))
+                .px(px(8.))
+                .gap(px(5.))
+                .rounded_sm()
+                .cursor_pointer()
+                .text_xs()
+                .text_color(t.accent)
+                .bg(t.ghost_selected)
+                .hover(|style| style.bg(theme().ghost_hover))
+                .tooltip(Tooltip::builder(title, lines))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.restart_for_update(cx);
+                }))
+                .child(icon(Icon::ArrowDown, 12., t.accent))
+                .child("Restart to update")
+                .into_any_element(),
+        )
     }
+}
+
+/// A header button showing how far something is, the downloads or the
+/// import: `ring` around `glyph`, a tooltip of a title and lines. It opens
+/// `popover` centered under it, below the header (the menu snaps inside the
+/// window near its edges), or closes it if `open`.
+pub(crate) fn header_progress_button(
+    id: &'static str,
+    ring: gpui::AnyElement,
+    glyph: impl IntoElement,
+    tooltip: (&'static str, Vec<SharedString>),
+    open: bool,
+    popover: fn(Point<Pixels>) -> Overlay,
+    cx: &mut Context<TapeRoot>,
+) -> Stateful<Div> {
+    let t = theme();
+    h_flex()
+        .id(id)
+        .flex_none()
+        .w(px(22.))
+        .h(px(22.))
+        .relative()
+        .rounded_sm()
+        .cursor_pointer()
+        .justify_center()
+        .when(open, |this| this.bg(t.ghost_selected))
+        .hover(|style| style.bg(theme().ghost_hover))
+        .active(|style| style.bg(theme().ghost_selected))
+        .child(ring)
+        .child(
+            h_flex()
+                .absolute()
+                .size_full()
+                .justify_center()
+                .child(glyph),
+        )
+        .tooltip(Tooltip::builder(tooltip.0.into(), tooltip.1))
+        .on_click(
+            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if open {
+                    this.close_overlay(window, cx);
+                    return;
+                }
+                let position = gpui::point(
+                    event.position().x - px(POPOVER_WIDTH / 2.),
+                    theme().title_bar_height + px(4.),
+                );
+                this.open_overlay(popover(position), window, cx);
+            }),
+        )
+}
+
+/// The width of a header button's popover.
+const POPOVER_WIDTH: f32 = 280.;
+
+/// The card of a header button's popover, a little less padded at the
+/// bottom when its last row is a [`header_popover_footer`].
+pub(crate) fn header_popover(id: &'static str, footer: bool) -> Stateful<Div> {
+    let t = theme();
+    v_flex()
+        .id(id)
+        .w(px(POPOVER_WIDTH))
+        .px(px(12.))
+        .pt(px(10.))
+        .pb(px(if footer { 4. } else { 10. }))
+        .gap(px(12.))
+        .bg(t.bg_surface)
+        .border_1()
+        .border_color(t.border_modal)
+        .rounded_lg()
+        .shadow_lg()
+        .text_size(rems(13. / 16.))
+        .text_color(t.text_primary)
+}
+
+/// The last row of a header button's popover: its links, at the right,
+/// under a divider.
+pub(crate) fn header_popover_footer(links: impl IntoElement) -> Div {
+    h_flex()
+        .justify_end()
+        .pt(px(6.))
+        .mr(px(-6.))
+        .border_t_1()
+        .border_color(theme().divider)
+        .child(links)
 }

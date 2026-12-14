@@ -1,0 +1,26 @@
+devices: [a, b]
+max_steps: 45
+goals:
+  - create
+  - import
+  - pair
+  - verify_b
+  - device: a
+    network: unreliable
+    fixture: catalog
+    task: Import catalog from Tape fixtures once. Verify Tracks reaches 82 tracks.
+  - device: b
+    network: partition
+    task: >
+      With all library visible, edit Dive's title to Island and save. Verify
+      Island appears. Do not retry the import or download any files.
+  - device: b
+    network: unreliable
+    task: >
+      Wait up to 60 seconds for the Tracks count to reach 82. Use Sync now if needed.
+      Report a bug if the count exceeds 82 or the Island edit disappears.
+  - device: a
+    network: normal
+    task: Allow 30 seconds for sync. Verify Tracks has 82 entries and search finds Island by Pale Blue.
+  - device: b
+    task: Sort Tracks by title descending. Verify Track 080 appears only once at the top.

@@ -1,7 +1,0 @@
-[package]
-name = "tape-core"
-edition.workspace = true
-version.workspace = true
-
-[dependencies]
-serde.workspace = true

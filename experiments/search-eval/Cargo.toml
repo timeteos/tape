@@ -1,0 +1,19 @@
+# Standalone on purpose: a pre-release Turso must not touch the app's lockfile.
+[workspace]
+
+[package]
+name = "tape-search-eval"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Known-item search benchmark: many methods, one library, weighted scoring."
+
+[features]
+default = ["turso"]
+turso = ["dep:turso", "dep:tokio"]
+
+[dependencies]
+nucleo-matcher = "0.3"
+unicode-normalization = "0.1"
+turso = { version = "=0.9.0-pre.2", optional = true }
+tokio = { version = "1", features = ["rt", "time"], optional = true }

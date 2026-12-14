@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tape — Your personal music library</title>
+  <meta name="description" content="Organize your music on your computer, sync over your local network and choose what to keep on your phone.">
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="cassette.svg" type="image/svg+xml">
+</head>
+<body>
+  <header>
+    <a class="wordmark" href="./" aria-label="Tape home"><span aria-hidden="true">◉</span> Tape</a>
+    <nav aria-label="Main">
+      <a href="#how">How it works</a>
+      <a href="#screens">Screenshots</a>
+      <a href="https://gitlab.com/timete_OS/tape">GitLab ↗</a>
+    </nav>
+  </header>
+  <main>
+    <section class="intro">
+      <div>
+        <p class="label"><span></span> In development</p>
+        <h1>Your music,<br>on <em>your</em> terms.</h1>
+        <p class="lead">Tape is a personal music player. Keep your collection on your computer and take your favourite tracks with you, even offline.</p>
+        <a class="button" href="#builds">Try Tape <span>↓</span></a>
+      </div>
+      <div class="showcase">
+        <a class="screen" href="screenshots/home.png">
+          <img src="previews/home.avif" width="1800" height="1092" fetchpriority="high"
+               alt="Tape Home on desktop, with recently played albums and Pink Floyd’s Animals open">
+        </a>
+        <a class="screen phone" href="screenshots/mobile_player.PNG">
+          <img src="previews/mobile_player.avif" width="750" height="1624"
+               alt="Tape playing Atoms for Peace by Four Tet on a phone">
+        </a>
+      </div>
+    </section>
+    <section id="how">
+      <h2>One library, wherever you listen.</h2>
+      <div class="steps">
+        <article><small>01 / Import</small><h3>Start with your files</h3><p>Pick a music folder on your computer. Tape makes its own copies and leaves your originals alone.</p></article>
+        <article><small>02 / Pair</small><h3>Connect over Wi-Fi</h3><p>Enter a pairing code on your phone. Your devices share track details and tags directly over your local network.</p></article>
+        <article><small>03 / Listen</small><h3>Pack a mixtape</h3><p>Tag your favourite albums, then tell your phone to keep that tag downloaded. Add a song and it joins the mix on the next sync.</p></article>
+      </div>
+    </section>
+    <section id="screens" aria-labelledby="gallery-title">
+      <small>Screenshots</small>
+      <h2 id="gallery-title">A closer look at Tape.</h2>
+      <div class="gallery">
+        <figure>
+          <a class="screen" href="screenshots/album_catalog_view.png">
+            <img src="previews/album_catalog_view.avif" width="1800" height="1092" loading="lazy"
+                 alt="Desktop album grid with Massive Attack’s 100th Window open beside the play queue">
+          </a>
+          <figcaption>Browse albums while keeping your queue in view.</figcaption>
+        </figure>
+        <figure>
+          <a class="screen" href="screenshots/tag.png">
+            <img src="previews/tag.avif" width="1800" height="1200" loading="lazy"
+                 alt="The lendemain tag on desktop with its cover, description and tracks">
+          </a>
+          <figcaption>Give a tag its own cover, description and track order.</figcaption>
+        </figure>
+        <figure class="library">
+          <a class="screen phone" href="screenshots/mobile_library.PNG">
+            <img src="previews/mobile_library.avif" width="750" height="1624" loading="lazy"
+                 alt="Mobile library showing the same lendemain cover alongside the amis tag">
+          </a>
+          <figcaption>Find the same tags on your phone.</figcaption>
+        </figure>
+      </div>
+    </section>
+    <section id="builds">
+      <div><h2>Try a development build</h2><p>Start on a Linux computer running Wayland, then pair your phone. The Android APK uses a development key. Try these builds with a copy of your music, since some updates can require a fresh library.</p></div>
+      <div class="links">
+        <a href="https://gitlab.com/timete_OS/tape/-/releases/permalink/latest/downloads/tape-linux-x86_64.tar.gz">Linux · x86-64 ↓</a>
+        <a href="https://gitlab.com/timete_OS/tape/-/releases/permalink/latest/downloads/tape-android-arm64.apk">Android · ARM64 APK ↓</a>
+        <a href="https://testflight.apple.com/join/x7BkBg4X">iOS · TestFlight ↗</a>
+        <a href="https://gitlab.com/timete_OS/tape/-/blob/main/README.md">Build from source ↗</a>
+      </div>
+    </section>
+  </main>
+  <footer><span>Tape</span><a href="https://gitlab.com/timete_OS/tape/-/issues">Report an issue ↗</a></footer>
+</body>
+</html>

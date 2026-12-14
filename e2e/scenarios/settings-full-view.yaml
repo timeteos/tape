@@ -1,0 +1,14 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      Turn off Albums and artists in a side panel under Browsing in Settings. Close Settings
+      and open Post from Albums. Verify the detail replaces the album grid and lists
+      Hyper-Ballad.
+  - device: a
+    task: >
+      Choose Artists in the sidebar. Verify the list replaces Post. Open Pale Blue in full
+      view, then use Back to recover the artist list.

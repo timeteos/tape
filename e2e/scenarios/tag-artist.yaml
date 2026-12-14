@@ -1,0 +1,17 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - device: a
+    fixture: volumes
+    task: >
+      Import the entire volumes folder from Tape fixtures. Finish the import once and verify
+      Tracks contains 24 tracks.
+  - device: a
+    task: >
+      Create an empty tag called Tram Set. In Artists right-click Violet Tram and use Add to
+      tag to add that artist to Tram Set.
+  - device: a
+    task: >
+      Open Tram Set. Verify 16 tracks by Violet Tram across Volume 1 and Volume 2 with no Écho
+      Quartz. Return to Tracks and verify the full count is 24.

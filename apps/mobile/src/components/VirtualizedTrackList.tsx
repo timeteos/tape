@@ -3,337 +3,363 @@ import React, {
   useCallback,
   useContext,
   useMemo,
-  useRef,
+  useState,
 } from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
-import Svg, { Path } from "react-native-svg";
-import { FlashList } from "@shopify/flash-list";
-import type { TrackDataDto, TrackRowDto } from "@/src/tape/types";
+import { Platform, Pressable, StyleSheet, View } from "react-native";
+import { Image } from "expo-image";
+import { Text } from "./Text";
+import { TrackSwipe } from "./SwipeRow";
+import SharedIcon from "./SharedIcon";
+import type { SharedValue } from "react-native-reanimated";
+import type { ScrollMemory } from "./scrollMemory";
+import type { MenuPress } from "./CatalogMenu";
+import TrackPages, { type TrackTouch } from "./TrackPages";
+import CatalogViewport from "./CatalogViewport";
+import { railPadding, RAIL_WIDTH } from "./Rail";
+import { act, fileLabel, fileMark, TrackFileIcon, useCompleting } from "@/src/components/Downloads";
+import { pressFile } from "@/src/tape/downloads";
+import { artworkUri, sameArtwork } from "@/src/tape/artwork";
+import { useRailSide } from "@/src/tape/useAppSnapshot";
+import type { RailRowDto, RailSideDto, TrackDataDto, TrackRowDto } from "@/src/tape/types";
+import { fonts, makeStyles, useColors } from "./theme";
+import { pickRowAccessibility, PickSlot, usePicking, type PickItem } from "./pick";
+import { RemoveButton, useRemoval } from "./TagEdit";
 
 const TRACK_ROW_HEIGHT = 64;
 
-type PlaceholderItem = {
-  id: string;
-  placeholder: true;
-  index: number;
-};
+/** A row's cover, in dp (as the native page draws it: `TrackPage.kt`). */
+const ARTWORK_SIZE = 44;
 
-type ListItem = TrackRowDto | PlaceholderItem;
+function pressTrack(track: TrackRowDto, onPlay: (track: TrackRowDto) => void) {
+  if (track.file === "local") onPlay(track);
+  else act(() => pressFile(track));
+}
 
 type VirtualizedTrackListProps = {
   trackData: TrackDataDto;
-  pendingAction: string | null;
+  /** Whether only what is on this phone is listed: it changes the empty text, and the core starts the listing anew. */
+  localOnly: boolean;
+  currentTrackId: string | null;
   onPlay: (track: TrackRowDto) => void;
-  onDownload: (track: TrackRowDto) => void;
-  onSelect: (trackId: string) => void;
+  /** A long press: the track's menu opens where it was. */
+  onLongPress: (track: TrackRowDto, event: MenuPress) => void;
+  /** Under the rows: what an edited tag adds. */
+  footer?: React.ReactElement | null;
+  /** A new value scrolls the list to its top: a tag's edit starts with its fields in sight. */
+  scrollToTop?: number;
   onVisibleRangeChange: (start: number, end: number) => void;
+  /** The listing shown, and the offsets kept for the ones seen. */
+  scrollKey: string;
+  scrollMemory: ScrollMemory;
+  /** What the top of the Library covers: the list starts under it. */
+  topInset: number;
+  /** Receives the list's scroll offset. */
+  scrollY: SharedValue<number>;
 };
 
-function isPlaceholder(item: ListItem): item is PlaceholderItem {
-  return "placeholder" in item && item.placeholder === true;
-}
-
-// --- Track list context (refs to avoid re-renders) ---
+// --- Track list context: the rows' actions (stable callbacks) ---
 type TrackListContextValue = {
-  pendingActionRef: React.RefObject<string | null>;
-  onPlayRef: React.RefObject<(track: TrackRowDto) => void>;
-  onDownloadRef: React.RefObject<(track: TrackRowDto) => void>;
-  onSelectRef: React.RefObject<(trackId: string) => void>;
+  onPlay: (track: TrackRowDto) => void;
+  onLongPress: (track: TrackRowDto, event: MenuPress) => void;
 };
 
 const TrackListContext = createContext<TrackListContextValue | null>(null);
 
 // --- PlaceholderRow ---
-const PlaceholderRow = React.memo<{ index: number }>(({ index }) => (
-  <View style={styles.placeholderRow}>
-    <Text style={styles.placeholderText}>Loading #{index}...</Text>
-  </View>
-));
+const PlaceholderRow = React.memo<{ index: number }>(({ index }) => {
+  const styles = useStyles();
+  return (
+    <View style={[styles.trackRow, styles.placeholderRow]}>
+      <View style={styles.artwork} />
+      <View style={styles.trackInfo}>
+        <View style={[styles.skeleton, { width: `${45 + ((index * 37) % 35)}%` }]} />
+        <View style={[styles.skeleton, styles.skeletonShort]} />
+      </View>
+    </View>
+  );
+});
 PlaceholderRow.displayName = "PlaceholderRow";
 
-// --- MemoizedTrackRow ---
-const MemoizedTrackRow = React.memo<{ track: TrackRowDto }>(
-  ({ track }) => {
-    const ctx = useContext(TrackListContext)!;
-    const isCurrent = track.isCurrent;
-    const isSelected = track.isSelected;
-    const isPending = ctx.pendingActionRef.current === track.id;
-
-    const rowStyle = [
-      styles.trackRow,
-      isSelected && styles.trackRowSelected,
-      isCurrent && styles.trackRowCurrent,
-    ];
-
+// --- ScrubTrackRow: what a rail drag shows, its props changing in place ---
+const ScrubTrackRow = React.memo<{ track: RailRowDto | undefined; index: number; railSide: RailSideDto; live?: TrackRowDto }>(
+  ({ track, index, railSide, live }) => {
+    const styles = useStyles();
+    if (track === undefined) return <PlaceholderRow index={index} />;
+    const uri = artworkUri(track.artwork, ARTWORK_SIZE);
+    const status = <View style={styles.fileIcon}>{live ? <TrackFileIcon track={live} />
+      : <Text style={styles.trackSubtitle}>{track.file && fileMark[track.file]}</Text>}</View>;
     return (
+      <View style={[styles.trackRow, railPadding[railSide]]}>
+        {railSide === "right" && status}
+        <View style={styles.rowBody}>
+          <View style={styles.artwork}>
+            <Image
+              source={uri ? { uri } : null}
+              cachePolicy="memory-disk"
+              recyclingKey={uri ?? undefined}
+              transition={0}
+              style={styles.artworkImage}
+            />
+          </View>
+          <View style={styles.trackInfo}>
+            <Text style={[styles.trackTitle, track.file !== "local" && styles.remoteText]} numberOfLines={1}>
+              {track.title || "Unknown Title"}
+            </Text>
+            <Text style={styles.trackSubtitle} numberOfLines={1}>
+              {track.subtitle || "Unknown Artist"}
+            </Text>
+          </View>
+          <Text style={styles.trackDuration}>{track.detail}</Text>
+        </View>
+        {railSide === "left" && status}
+      </View>
+    );
+  },
+);
+ScrubTrackRow.displayName = "ScrubTrackRow";
+
+// --- MemoizedTrackRow ---
+const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; railSide: RailSideDto }>(
+  ({ track, current, railSide }) => {
+    const styles = useStyles();
+    const colors = useColors();
+    const ctx = useContext(TrackListContext)!;
+    const picking = usePicking();
+    const removal = useRemoval();
+    const nativePage = Platform.OS === "android" && picking == null && removal == null;
+    const [displayedCover, setDisplayedCover] = useState<string | null>(null);
+    const uri = artworkUri(track.artwork, ARTWORK_SIZE);
+    const coverReady = nativePage && uri != null ? () => setDisplayedCover(uri) : undefined;
+    const removed = removal?.removed.has(track.id) ?? false;
+    const local = track.file === "local";
+    const pick = trackPick(track);
+    const pickA11y = picking != null ? pickRowAccessibility(picking.picks, pick) : null;
+    const completing = useCompleting(track);
+    // Picking, the slot marks the track; editing a tag, it shows the file.
+    const fileSlot = picking != null ? <PickSlot item={pick} /> : (
+      <View style={styles.fileIcon}>
+        <TrackFileIcon track={track} completing={completing} />
+      </View>
+    );
+
+    const row = (
+      <TrackSwipe trackId={track.id} enabled={picking == null && removal == null && local}>
       <Pressable
-        style={rowStyle}
-        onPress={() => ctx.onPlayRef.current(track)}
-        onLongPress={() => ctx.onSelectRef.current(track.id)}
+        style={[styles.trackRow, railPadding[railSide], current && styles.trackRowCurrent]}
+        // What is on this phone plays; a tap on another row acts on its file.
+        // Picking, a tap marks it; editing a tag, it does nothing.
+        {...pickA11y}
+        accessibilityLabel={pickA11y != null ? pickA11y.accessibilityLabel
+          : removal != null ? (removed ? `Keep ${track.title} in the tag` : `Remove ${track.title} from the tag`)
+          : `${track.title}. ${local ? "Play" : fileLabel(track)}`}
+        onPress={() => picking != null ? picking.toggle(pick)
+          : removal != null ? removal.toggle(track.id)
+          : pressTrack(track, ctx.onPlay)}
+        onLongPress={picking != null || removal != null ? undefined : (event) => ctx.onLongPress(track, event)}
       >
-        <View style={styles.playButton}>
-          {isCurrent ? (
-            <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-              <Path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="#4ADE80" />
-            </Svg>
-          ) : (
-            <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-              <Path d="M5 3l14 9-14 9V3Z" fill="#8A9B8E" />
-            </Svg>
-          )}
+        {railSide === "right" && fileSlot}
+        {removal != null ? (
+          <View style={styles.removeSlot}>
+            <RemoveButton
+              label={removed ? `Keep ${track.title}` : `Remove ${track.title} from the tag`}
+              removed={removed}
+              onPress={() => removal.toggle(track.id)}
+            />
+          </View>
+        ) : null}
+        <View style={[styles.rowBody, removed && styles.removed]}>
+        <View style={styles.artwork}>
+          {/* As the rail's rows show it: no fade, so a cover they loaded shows at once. */}
+          <Image
+            source={uri ? { uri } : null}
+            onDisplay={coverReady}
+            onError={coverReady}
+            cachePolicy="memory-disk"
+            recyclingKey={uri ?? undefined}
+            transition={0}
+            style={styles.artworkImage}
+          />
+          {current ? (
+            <View style={styles.artworkOverlay}>
+              <SharedIcon name="pause" size={16} color={colors.accent} />
+            </View>
+          ) : null}
         </View>
 
         <View style={styles.trackInfo}>
-          <Text style={styles.trackTitle} numberOfLines={1}>
+          <Text
+            style={[
+              styles.trackTitle,
+              !local && styles.remoteText,
+              current && styles.currentText,
+            ]}
+            numberOfLines={1}
+          >
             {track.title ?? "Unknown Title"}
           </Text>
           <Text style={styles.trackSubtitle} numberOfLines={1}>
-            {[track.artist, track.album].filter(Boolean).join(" - ") ||
+            {[track.artist, track.album].filter(Boolean).join(" · ") ||
               "Unknown Artist"}
           </Text>
         </View>
 
-        <View style={styles.trackRight}>
-          <Text style={styles.trackDuration}>{track.durationLabel}</Text>
-          {isPending ? (
-            <ActivityIndicator size="small" color={styles.mutedText.color} />
-          ) : track.availability === "readyLocal" ? (
-            <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-              <Path
-                d="M5 12l5 5L20 7"
-                stroke="#4ADE80"
-                strokeWidth={2.5}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </Svg>
-          ) : (
-            <Pressable
-              style={styles.downloadButton}
-              onPress={() => ctx.onDownloadRef.current(track)}
-            >
-              <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
-                <Path
-                  d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"
-                  stroke="#F4F7F5"
-                  strokeWidth={2}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </Svg>
-            </Pressable>
-          )}
+        <Text style={styles.trackDuration}>{track.durationLabel}</Text>
         </View>
+        {railSide === "left" && fileSlot}
       </Pressable>
+      </TrackSwipe>
     );
+    if (!nativePage) return row;
+    // Keep the native page visible while the interactive row decodes its cover.
+    return <View style={[styles.rowBacking, uri !== null && displayedCover !== uri && styles.awaitingCover]}>{row}</View>;
+
   },
   (prev, next) =>
+    prev.current === next.current &&
+    prev.railSide === next.railSide &&
     prev.track.id === next.track.id &&
     prev.track.title === next.track.title &&
     prev.track.artist === next.track.artist &&
     prev.track.album === next.track.album &&
+    prev.track.albumId === next.track.albumId &&
+    prev.track.artists.map((artist) => artist.id).join() === next.track.artists.map((artist) => artist.id).join() &&
+    sameArtwork(prev.track.artwork, next.track.artwork) &&
     prev.track.durationLabel === next.track.durationLabel &&
-    prev.track.availability === next.track.availability &&
-    prev.track.isCurrent === next.track.isCurrent &&
-    prev.track.isSelected === next.track.isSelected,
+    prev.track.blob === next.track.blob &&
+    prev.track.file === next.track.file &&
+    prev.track.failure === next.track.failure &&
+    prev.track.reportedOn.join() === next.track.reportedOn.join(),
 );
 MemoizedTrackRow.displayName = "MemoizedTrackRow";
+
+/** A track as the Add music sheet marks it. */
+export function trackPick(track: TrackRowDto): PickItem {
+  return {
+    kind: "track",
+    id: track.id,
+    title: track.title,
+    subtitle: [track.artist, track.album].filter(Boolean).join(" · "),
+    artwork: track.artwork,
+    albumId: track.albumId,
+    artistIds: track.artists.map((artist) => artist.id),
+  };
+}
 
 // --- VirtualizedTrackList ---
 function VirtualizedTrackList({
   trackData,
-  pendingAction,
+  localOnly,
+  currentTrackId,
   onPlay,
-  onDownload,
-  onSelect,
+  onLongPress,
+  footer,
+  scrollToTop,
   onVisibleRangeChange,
+  scrollKey,
+  scrollMemory,
+  topInset,
+  scrollY,
 }: VirtualizedTrackListProps) {
-  const onVisibleRangeChangeRef = useRef(onVisibleRangeChange);
-  onVisibleRangeChangeRef.current = onVisibleRangeChange;
+  const styles = useStyles();
+  const railSide = useRailSide();
+  const picking = usePicking();
+  const removal = useRemoval();
+  const showTrackPages = Platform.OS === "android" && picking == null && removal == null;
+  const handleTrackTouch = useCallback(({ nativeEvent }: TrackTouch) => {
+    const track = trackData.rows.find(row => row.id === nativeEvent.id);
+    if (!track) return;
+    if (nativeEvent.longPress) onLongPress(track, { nativeEvent });
+    else pressTrack(track, onPlay);
+  }, [trackData.rows, onLongPress, onPlay]);
+  const contextValue = useMemo(() => ({ onPlay, onLongPress }), [onPlay, onLongPress]);
+  const renderRow = useCallback((track: TrackRowDto | undefined, index: number) => (
+    track === undefined ? <PlaceholderRow index={index} /> :
+      <MemoizedTrackRow track={track} current={track.id === currentTrackId} railSide={railSide} />
+  ), [currentTrackId, railSide]);
+  const renderScrubRow = useCallback((track: RailRowDto | undefined, index: number) => (
+    <ScrubTrackRow track={track} index={index} railSide={railSide} />
+  ), [railSide]);
 
-  // Build flat data array: real rows + placeholders for out-of-window indices
-  const listData: ListItem[] = useMemo(() => {
-    const items: ListItem[] = new Array(trackData.totalCount);
-    for (let i = 0; i < trackData.totalCount; i++) {
-      if (i >= trackData.visibleStart && i < trackData.visibleEnd) {
-        items[i] = trackData.rows[i - trackData.visibleStart];
-      } else {
-        items[i] = { id: `placeholder-${i}`, placeholder: true, index: i };
-      }
-    }
-    return items;
-  }, [trackData]);
-
-  const renderItem = useCallback(({ item }: { item: ListItem }) => {
-    if (isPlaceholder(item)) {
-      return <PlaceholderRow index={item.index} />;
-    }
-    return <MemoizedTrackRow track={item} />;
-  }, []);
-
-  const keyExtractor = useCallback((item: ListItem) => item.id, []);
-
-  const lastViewableReport = useRef(0);
-  const onViewableItemsChanged = useCallback(
-    ({ viewableItems }: { viewableItems: Array<{ index: number | null }> }) => {
-      const now = Date.now();
-      if (viewableItems.length === 0) return;
-      const indices = viewableItems
-        .map((v) => v.index)
-        .filter((i): i is number => i != null);
-      if (indices.length === 0) return;
-      const first = Math.min(...indices);
-      const last = Math.max(...indices);
-
-      // Log viewport position and timing between callbacks
-      const dt = now - lastViewableReport.current;
-      lastViewableReport.current = now;
-      console.log(
-        `[Perf] viewable ${first}-${last} (${indices.length} items) dt=${dt}ms`,
-      );
-
-      const overscan = 200;
-      const start = Math.max(0, first - overscan);
-      const end = last + overscan;
-      onVisibleRangeChangeRef.current(start, end);
-    },
-    [],
-  );
-
-  const contextValue = useRef<TrackListContextValue>({
-    pendingActionRef: { current: pendingAction },
-    onPlayRef: { current: onPlay },
-    onDownloadRef: { current: onDownload },
-    onSelectRef: { current: onSelect },
-  }).current;
-
-  contextValue.pendingActionRef.current = pendingAction;
-  contextValue.onPlayRef.current = onPlay;
-  contextValue.onDownloadRef.current = onDownload;
-  contextValue.onSelectRef.current = onSelect;
-
-  const overrideItemLayout = useCallback(
-    (layout: { size?: number; span?: number }) => {
-      layout.size = TRACK_ROW_HEIGHT;
-    },
-    [],
-  );
+  const renderSettledScrubRow = useCallback((track: RailRowDto | undefined, index: number) => (
+    <ScrubTrackRow track={track} index={index} railSide={railSide} live={trackData.rows[index - trackData.visibleStart]} />
+  ), [railSide, trackData.rows, trackData.visibleStart]);
 
   return (
     <TrackListContext.Provider value={contextValue}>
-      <FlashList<ListItem>
-        data={listData}
-        renderItem={renderItem}
-        keyExtractor={keyExtractor}
-        overrideItemLayout={overrideItemLayout}
-        drawDistance={TRACK_ROW_HEIGHT * 16}
-        // drawDistance=3000
-        onViewableItemsChanged={onViewableItemsChanged}
-        viewabilityConfig={{
-          minimumViewTime: 200,
-          itemVisiblePercentThreshold: 50,
-        }}
+      <CatalogViewport
+        key={scrollKey}
+        total={trackData.totalCount}
+        window={trackData}
+        rail={trackData.rail}
+        renderRow={renderRow}
+        backdrop={showTrackPages ? (
+          <TrackPages statusOnLeft={railSide === "right"} data={trackData} rowHeight={TRACK_ROW_HEIGHT} currentId={currentTrackId} onTrackTouch={handleTrackTouch} />
+        ) : undefined}
+        renderScrubRow={renderScrubRow}
+        renderSettledScrubRow={renderSettledScrubRow}
+        rowHeight={TRACK_ROW_HEIGHT}
+        scrollKey={scrollKey}
+        scrollMemory={scrollMemory}
+        scrollY={scrollY}
+        topInset={topInset}
+        scrollToTop={scrollToTop}
+        onVisibleRangeChange={onVisibleRangeChange}
+        footer={footer}
+        empty={<Text style={styles.empty}>
+          {localOnly ? "Nothing on this phone yet." : "No songs match this selection."}
+        </Text>}
       />
     </TrackListContext.Provider>
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   trackRow: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: TRACK_ROW_HEIGHT,
     height: TRACK_ROW_HEIGHT,
-    paddingHorizontal: 12,
-    backgroundColor: "#1A1D1B",
   },
-  trackRowSelected: {
-    backgroundColor: "#2A3A2E",
+  placeholderRow: { paddingHorizontal: RAIL_WIDTH },
+  rowBacking: { backgroundColor: colors.background },
+  awaitingCover: { opacity: 0 },
+  trackRowCurrent: { backgroundColor: colors.accentTint },
+  artwork: {
+    width: ARTWORK_SIZE,
+    height: ARTWORK_SIZE,
+    borderRadius: 6,
+    overflow: "hidden",
+    backgroundColor: colors.surface,
   },
-  trackRowCurrent: {
-    backgroundColor: "#1E2E22",
-  },
-  playButton: {
-    width: 32,
-    height: 32,
+  artworkImage: { width: "100%", height: "100%" },
+  artworkOverlay: {
+    ...StyleSheet.absoluteFill,
     justifyContent: "center",
     alignItems: "center",
+    backgroundColor: "rgba(0, 0, 0, 0.55)",
   },
-  playButtonText: {
-    color: "#F4F7F5",
-    fontSize: 16,
-    fontWeight: "bold",
-  },
-  trackInfo: {
-    flex: 1,
-    marginLeft: 8,
-    justifyContent: "center",
-  },
-  trackTitle: {
-    color: "#F4F7F5",
-    fontSize: 14,
-    fontWeight: "500",
-  },
-  trackSubtitle: {
-    color: "#8A9B8E",
-    fontSize: 12,
-    marginTop: 2,
-  },
-  trackRight: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
+  rowBody: { alignItems: "center", flex: 1, flexDirection: "row", minWidth: 0 },
+  removed: { opacity: 0.35 },
+  removeSlot: { alignItems: "center", marginRight: 12 },
+  trackInfo: { flex: 1, minWidth: 0, marginLeft: 12, justifyContent: "center" },
+  trackTitle: { color: colors.text, fontSize: 15, fontWeight: "500" },
+  currentText: { color: colors.accent },
+  trackSubtitle: { color: colors.muted, fontSize: 12, marginTop: 2 },
   trackDuration: {
-    color: "#8A9B8E",
+    marginLeft: 12,
+    color: colors.muted,
     fontSize: 12,
+    fontFamily: fonts.mono,
+    fontVariant: ["tabular-nums"],
   },
-  downloadButton: {
-    backgroundColor: "#3A5A3E",
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    justifyContent: "center",
-    alignItems: "center",
+  remoteText: { color: colors.muted },
+  fileIcon: { width: RAIL_WIDTH, alignItems: "center" },
+  skeleton: {
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: colors.surface,
   },
-  downloadButtonText: {
-    color: "#F4F7F5",
-    fontSize: 14,
-  },
-  mutedText: {
-    color: "#8A9B8E",
-  },
-  placeholderRow: {
-    height: TRACK_ROW_HEIGHT,
-    backgroundColor: "#2A1A1A",
-    justifyContent: "center" as const,
-    paddingHorizontal: 12,
-  },
-  placeholderText: {
-    color: "#FF6666",
-    fontSize: 12,
-    fontWeight: "bold" as const,
-  },
-  separator: {
-    height: 1,
-    backgroundColor: "#2A2D2B",
-  },
-  emptyContainer: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    paddingVertical: 40,
-  },
-  emptyText: {
-    color: "#8A9B8E",
-    fontSize: 14,
-  },
-});
+  empty: { color: colors.secondary, paddingVertical: 24, textAlign: "center" },
+  skeletonShort: { width: "30%", marginTop: 8 },
+}));
 
 export default VirtualizedTrackList;

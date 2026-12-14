@@ -1,236 +1,198 @@
-use gpui::prelude::*;
-use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::{AppCommand, LibraryData};
+//! Album detail with selectable header metadata.
 
+use gpui::prelude::*;
+use gpui::{Context, MouseButton, ScrollHandle, div, px};
+use tape_app::{AlbumViewModel, DownloadScope, Page};
+
+use crate::components::detail_header::{detail_header, header_image, title_text};
+use crate::components::rail::catalog_gutters;
+use crate::components::selectable_text::selectable_text;
+use crate::components::tooltip::Tooltip;
+use crate::components::ui::{h_flex, v_flex};
+use crate::helpers::{format_total_duration, tracks_text};
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
 impl TapeRoot {
-    pub(crate) fn render_album_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// The album drawn in the side panel, `compact` beside the listing.
+    pub(crate) fn render_album(
+        &self,
+        album: &AlbumViewModel,
+        scroll: &ScrollHandle,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let t = theme();
+        let page = Page::Album(album.id.clone());
 
-        let album_detail = match &self.library_view.data {
-            LibraryData::AlbumDetail(detail) => detail,
-            _ => return div().into_any_element(),
-        };
+        let image = header_image("album-cover", album.artwork.as_ref(), None, compact)
+            .on_mouse_down(
+                MouseButton::Right,
+                Self::collection_context_menu_opener(
+                    page.clone(),
+                    &album.name,
+                    album.files,
+                    true,
+                    cx.entity(),
+                ),
+            )
+            .when_some(album.cover, |cover, blob| {
+                // The viewer shows the most there is until it has the original.
+                let thumbnail = album
+                    .artwork
+                    .as_ref()
+                    .and_then(|artwork| artwork.path(u32::MAX))
+                    .map(std::path::Path::to_path_buf);
+                cover
+                    .cursor_pointer()
+                    .tooltip(Tooltip::builder("View cover".into(), Vec::new()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_cover_viewer(blob, thumbnail.clone(), window, cx);
+                    }))
+            });
 
-        let Some(album) = &album_detail.album else {
-            return div().into_any_element();
-        };
+        let duration_ms: u64 = album
+            .tracks
+            .iter()
+            .filter_map(|track| track.duration_ms)
+            .sum();
+        let mut meta = Vec::with_capacity(3);
+        meta.extend(album.year.map(|year| year.to_string()));
+        meta.push(tracks_text(album.tracks.len()));
+        if duration_ms > 0 {
+            meta.push(format_total_duration(duration_ms / 1_000));
+        }
 
-        // -- Back button --
-        let back_button = div()
-            .id("album-detail-back")
-            .cursor_pointer()
-            .text_sm()
-            .text_color(t.accent)
-            .hover(|style| style.text_color(theme().text_primary))
-            .child("← Albums")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.dispatch(AppCommand::BackFromAlbum);
-                cx.notify();
-            }));
-
-        // -- Album artwork (200×200) --
-        let artwork_element = match &album.artwork_path {
-            Some(path) => div()
-                .w(px(200.))
-                .h(px(200.))
-                .flex_none()
-                .overflow_hidden()
-                .rounded_lg()
+        let artist = match album.artist_id.clone() {
+            Some(artist_id) => h_flex()
                 .child(
-                    img(path.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .with_fallback(|| {
-                            let t = theme();
-                            div()
-                                .size_full()
-                                .bg(t.artwork_fallback_bg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(t.artwork_fallback_text)
-                                .text_xl()
-                                .child("♪")
-                                .into_any_element()
+                    div()
+                        .id("album-artist-link")
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(theme().accent).underline())
+                        .child(album.artist_name.clone())
+                        .on_click({
+                            let name = album.artist_name.clone();
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_detail(Page::Artist(artist_id.clone()), &name, cx);
+                            })
                         }),
                 )
                 .into_any_element(),
-            None => div()
-                .w(px(200.))
-                .h(px(200.))
-                .flex_none()
-                .rounded_lg()
-                .bg(t.artwork_fallback_bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(t.artwork_fallback_text)
-                .text_xl()
-                .child("♪")
-                .into_any_element(),
+            None => selectable_text("album-artist", album.artist_name.clone()).into_any_element(),
         };
 
-        // -- Album metadata --
-        let track_label = if album.track_count == 1 {
-            "1 track".to_string()
-        } else {
-            format!("{} tracks", album.track_count)
-        };
-
-        let album_track_ids = album.track_ids.clone();
-        let album_download_status = album.download_status;
-        let album_info = div()
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap_2()
+        let text = v_flex()
             .child(
-                div()
-                    .text_2xl()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(t.text_primary)
-                    .child(album.album_title.clone()),
+                v_flex()
+                    .gap(px(2.))
+                    .child(title_text("album-title", album.name.clone(), compact))
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(t.text_primary)
+                            .child(artist),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(t.text_muted)
+                            .child(selectable_text("album-meta", meta.join(" · "))),
+                    ),
             )
-            .child(
-                div()
-                    .text_base()
-                    .text_color(t.text_secondary)
-                    .child(album.artist_name.clone()),
-            )
-            .child(div().text_sm().text_color(t.text_muted).child(track_label))
-            .child(Self::download_status_button(
-                "album-detail-download",
-                album_download_status,
-                cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    if album_download_status.can_start_download() {
-                        this.prompt_or_download_tracks(
-                            album_track_ids.clone(),
-                            "this album".to_owned(),
-                        );
-                    }
-                    cx.notify();
-                }),
+            .children(self.render_collection_files(
+                "album-files",
+                DownloadScope::Albums(vec![album.id.clone()]),
+                format!("\"{}\"", album.name),
+                &album.files,
+                cx,
+            ))
+            .child(self.render_detail_actions(
+                "album-actions",
+                page.clone(),
+                album.name.clone(),
+                album.files,
+                cx,
             ));
+        let album_header = detail_header(compact, false, image, text);
 
-        // -- Album header row --
-        let album_header = div()
-            .w_full()
-            .flex()
-            .gap_4()
-            .child(artwork_element)
-            .child(album_info);
-
-        // -- Track list --
-        let track_rows =
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .children(
-                    album_detail
-                        .tracks
+        let tracks = v_flex().w_full().children(
+            album
+                .tracks
+                .iter()
+                .enumerate()
+                .flat_map(|(index, track)| {
+                    let disc_header = album
+                        .discs
                         .iter()
-                        .enumerate()
-                        .map(|(index, track)| {
-                            let is_current = track.is_current;
-                            let is_selected = track.is_selected;
+                        .position(|disc| disc.tracks.start == index)
+                        .map(|position| disc_header(&album.discs[position], position));
+                    let leading = div()
+                        .w(px(28.))
+                        .flex_none()
+                        .text_right()
+                        .text_color(t.text_muted)
+                        .children(track.track_number.map(|number| number.to_string()))
+                        .into_any_element();
+                    let row = self.detail_track_row(
+                        [
+                            "album-detail-track",
+                            "album-detail-file-status",
+                            "album-detail-track-tags",
+                        ],
+                        index,
+                        track,
+                        leading,
+                        &page,
+                        cx,
+                    );
+                    disc_header.into_iter().chain([row])
+                })
+                .collect::<Vec<_>>(),
+        );
 
-                            let bg = if is_selected {
-                                t.track_bg_selected
-                            } else if is_current {
-                                t.track_bg_current
-                            } else {
-                                t.track_bg
-                            };
-
-                            let track_id = track.id.clone();
-                            let download_track_id = track.id.clone();
-                            let download_track_title = track.title.clone();
-                            let availability = track.availability;
-
-                            div()
-                                .id(("album-detail-track", index))
-                                .w_full()
-                                .min_h(px(32.))
-                                .px_3()
-                                .py_1()
-                                .bg(bg)
-                                .hover(|style| style.bg(theme().track_bg_hover))
-                                .border_b_1()
-                                .border_color(t.border)
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_grow()
-                                        .truncate()
-                                        .text_left()
-                                        .font_weight(if is_current {
-                                            gpui::FontWeight::SEMIBOLD
-                                        } else {
-                                            gpui::FontWeight::NORMAL
-                                        })
-                                        .child(track.title.clone()),
-                                )
-                                .child(Self::download_status_button(
-                                    ("album-detail-track-download", index),
-                                    availability,
-                                    cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        if availability.can_start_download() {
-                                            this.prompt_or_download_track(
-                                                download_track_id.clone(),
-                                                download_track_title.clone(),
-                                            );
-                                        }
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(
-                                    div()
-                                        .w(t.duration_column_width)
-                                        .flex_none()
-                                        .truncate()
-                                        .text_left()
-                                        .text_color(t.text_muted)
-                                        .child(track.duration_label.clone()),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.activate_track_from_view(track_id.clone());
-                                    cx.notify();
-                                }))
-                        }),
-                );
-
-        // -- Assemble the full scrollable view --
-        div()
+        v_flex()
             .flex_1()
-            .flex()
-            .flex_col()
             .overflow_hidden()
             .child(
                 div()
                     .id("album-detail-scroll")
                     .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(scroll)
                     .child(
-                        div()
+                        v_flex()
                             .w_full()
-                            .p_3()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .child(back_button)
+                            .when(!compact, |body| catalog_gutters(body).py(px(12.)))
+                            // In the panel, the tracks start right under the cover.
+                            .when(compact, |body| body.pb(px(12.)))
+                            .when(!compact, |body| body.gap_4())
                             .child(album_header)
-                            .child(track_rows),
+                            .child(tracks),
                     ),
             )
             .into_any_element()
     }
+}
+
+/// The header before a disc's tracks. `position` is the disc's place in
+/// the album.
+fn disc_header(disc: &tape_app::AlbumDiscViewModel, position: usize) -> gpui::AnyElement {
+    let t = theme();
+    let label = match disc.number {
+        Some(number) => format!("Disc {number}"),
+        None => "No disc number".to_owned(),
+    };
+    div()
+        .w_full()
+        .px(px(12.))
+        .pb(px(8.))
+        .when(position > 0, |header| header.mt_6())
+        .border_b_1()
+        .border_color(t.border)
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(t.text_secondary)
+        .child(label)
+        .into_any_element()
 }

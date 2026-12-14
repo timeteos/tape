@@ -36,89 +36,140 @@ Interface actuelle concrète :
 
 Lancement depuis la racine :
 - `cargo run tape`
-- `cargo run tape --device_id desktop --db ./catalog.db`
+- `cargo run tape --db ./device.db` (each device database is its own device: two `--db` give two devices on one machine)
+- `cargo run tape --offline` (pas de synchronisation avec les autres appareils ; il n'y a pas d'option de port : le réseau demande son port à l'OS)
 
 ## Dépendances
 
-- `tape-app`
+- `tape-app`, `tape-core`, `tape-import-export`, `tape-network`, `tape-notifications`, `tape-player`
 
-Découpage interne visé :
-- `library`
-- `search`
-- `player_controls`
-- `downloads`
-- `sync_status`
-- `settings`
-- `debug_tools`
+## How the UI code is written
 
-Inspirations concrètes retenues du repo observé :
-- surface de recherche distincte de la bibliothèque ;
-- surfaces de debug réelles pour voir l'état du player et de la sync ;
-- branchement séparé des contrôles système et des vues de lecture ;
-- possibilité d'avoir plus tard une command palette ou des raccourcis globaux sans polluer le métier.
+Read this before changing the UI. `tests/conventions.rs` checks the rules a
+compiler cannot.
+
+Where things are:
+- `src/main.rs`: arguments, `TapeApp` assembled with its services;
+  `src/lib.rs`: window, actions, key bindings.
+- `src/root.rs`, `src/root/*.rs`: `TapeRoot`, the view that holds the state.
+  It holds the view models of `tape-app` (one field each, replaced whole by
+  `root/subscriptions.rs`) and the state that is the UI's alone: selection,
+  scroll positions, overlays. It draws the overlays and lays out the
+  window's regions, each drawn by a thin cached view (`root/surfaces.rs`:
+  sidebar, header and player bar, catalog with the side panel, tracklist)
+  that renders `TapeRoot`'s `render_*` of its region. GPUI draws a cached
+  view again only when it is notified or its bounds change: `cx.notify()`
+  on the root draws every region again, so a state change is never missed;
+  what changes often (scroll, hover, rail, resize drags, the player's
+  clock) notifies only its region, with `self.surfaces.notify(Surface::…)`
+  or `self.surfaces.id(…)` as a `notify_id`.
+- `src/components/<surface>.rs`: one surface per file, as
+  `impl TapeRoot { fn render_<surface>(&self, cx) -> AnyElement }` and its
+  handlers.
+- `src/components/ui.rs`: the presentational pieces (buttons, `icon`,
+  `h_flex`/`v_flex`, dialog `card`, `modal_layer`, badges). No app state.
+- `src/theme.rs`: every colour and reused size.
+
+Rules:
+1. Data and business rules belong to `tape-app`. The UI shows view models
+   and sends commands with `self.dispatch(AppCommand::…)`. A UI that has to
+   compute something from several rows is missing a view-model field.
+2. Build from `ui.rs`: a button, dialog card, backdrop or icon is never
+   rebuilt from `div()` in a component. Add a piece to `ui.rs` when a second
+   place needs it, not before.
+3. Colours come from `theme()`; a new colour is a new token in `theme.rs`.
+4. A modal or menu is a variant of `Overlay` (`root/overlays.rs`), drawn by
+   `render_overlay`, its state inside the variant; never a flag on
+   `TapeRoot`. The stack gives Escape and focus.
+5. A new view model: one `self.watch(…)` in `root/subscriptions.rs` and its
+   reset in `apply_state_snapshot`.
+6. An answer to an async request applies only if `ui_generation` has not
+   changed since it was asked.
+7. A track row goes through `track_row_behaviour` (selection, playback,
+   menu, drag); clicks on a track are not wired again elsewhere.
+8. Less code: reuse before adding, delete what is no longer used (no
+   `allow(dead_code)`), split a file that passes 1,000 lines by surface.
+9. Before finishing: `cargo fmt`, `cargo clippy -p tape --all-targets -- -D
+   warnings`, `cargo test -p tape`, each with its own `CARGO_TARGET_DIR`.
 
 État actuel :
-- cette crate ouvre maintenant une fenêtre native `GPUI` ;
-- elle affiche un header de contenu avec tags, groupement et recherche ;
-- elle ouvre un modal de recherche centré ;
-- elle affiche les vues pistes, albums, détail album, artistes et détail artiste ;
-- elle liste les morceaux présents dans le catalogue local, avec statut et bouton de téléchargement quand un main node est disponible ;
-- elle consomme maintenant des subscriptions séparées par surface (`player`, `library`, `library_info`, `tracklist`, `search`, `tags`, `status`, `replication`) au lieu d'un snapshot applicatif unique ;
-- le header de fenêtre expose maintenant un bouton settings à gauche, et le nom/statut de bibliothèque à droite ;
-- le clic sur le nom de bibliothèque ouvre un modal d'information avec rôle main-node, taille locale, chemins DB/fichiers et génération de code pour ajouter un device ;
-- elle affiche un écran de démarrage dédié quand la bibliothèque est vide, avec les entrées `import music` et `connect to an existing library` ;
-- le modal `connect to an existing library` lit maintenant les états de scan, pairing, sync et échec depuis `ReplicationViewModel` ;
-- la clé de pairing tapée reste locale à la UI, mais sa validation et sa soumission passent par `TapeApp::dispatch(AppCommand::SubmitPairingCode(...))` ;
-- elle lance la lecture au clic avec une logique de tracklist dérivée de la vue courante ;
-- si une tracklist existe déjà, le clic change le morceau courant sans la réécrire ;
-- le panneau tracklist ne reçoit qu'une fenêtre limitée de cette file ;
-- à l'ouverture du panneau, cette fenêtre est recentrée une seule fois sur le morceau courant ;
-- une fois le panneau ouvert, cette fenêtre ne saute plus automatiquement quand le morceau change ;
-- elle affiche la piste courante, la position et quelques erreurs utilisateur simples ;
-- elle permet maintenant de scrubber la barre de progression à la souris avec `seek` au relâchement ;
-- le panneau tracklist affiche maintenant la file applicative réelle ;
-- le panneau tracklist expose aussi une action pour la vider ;
-- le panneau tags liste les tags connus avec leurs compteurs et expose une action `New tag` ;
+- cette crate ouvre une fenêtre native `GPUI` ;
+- `TapeApp::open` rend la main tout de suite : la fenêtre affiche « Opening… » tant que l'état est `Loading` ;
+- elle consomme des subscriptions séparées par surface (`player`, `catalog`, `tracklist`, `search_palette`, `tags`, `track_tags`, `status`, `library_info`, `listening_stats`, `ranking`, `downloads`) au lieu d'un snapshot applicatif unique ;
+
+Le nom de bibliothèque ouvre une fenêtre avec les sections Devices (par défaut),
+Listening, Ranking, Files et Leave library (en bas, en rouge). Les onglets ont l'aspect des lignes du panneau de gauche (`sidebar_row`). Listening affiche les statistiques de toute
+la bibliothèque par semaine, mois, année ou depuis le début. La période choisie
+reste en mémoire pendant l'exécution ; les données sont relues à l'ouverture et
+au changement de période, sans rafraîchissement continu.
+Ranking (`src/components/ranking.rs`) montre un duel entre deux pistes : un clic
+sur une carte (pochette, titre, artiste, note Elo) la préfère, `Can't decide`
+compte un match nul. Le bouton rond sur la pochette d'une piste présente sur
+l'appareil l'écoute sans toucher à la tracklist (`PreviewDuelTrack`) : la
+lecture principale se met en pause, l'autre piste aussi et garde sa position,
+affichée sous la carte avec la durée ; un clic sur cette barre l'écoute
+depuis cet endroit. Le duel et le classement forment une liste (`ListState`)
+qui ne dessine que les lignes visibles. Au clavier : ← et → choisissent, ↓ fait
+match nul, Espace écoute la piste de gauche puis passe à l'autre. Quitter la
+section ou la fenêtre arrête l'écoute (`StopDuelPreview`).
+Dessous, le classement des 100 meilleures pistes par note Elo, avec le nombre
+de pistes notées et de duels. Ouvrir la section tire un nouveau duel.
+- la bibliothèque s'ouvre sur l'accueil (`opens_on_home`). La ligne « Home » du panneau de gauche sélectionne cet état du catalogue avec `CatalogCommand::Show(RequestType::Home)`. L'accueil couvre toute la bibliothèque, sans sélection de tags et indépendamment de « Only show local data ». Les changements de données, les écoutes et les intentions de lecture rafraîchissent ses sections `RECENTLY PLAYED`, `RECENTLY IMPORTED`, `NOT PLAYED IN A WHILE` et `RECENTLY UPDATED TAGS`. Chaque section non vide affiche des lignes entières sur toute la largeur (2 lignes, 1 pour `NOT PLAYED IN A WHILE`, colonnes d'au moins 180 px ou 210 px pour les tags, dans `components/home.rs`). Un album ou un artiste ouvert depuis l'accueil y revient à la fermeture. Les albums peuvent être déposés sur un tag. Les tags filtrent le catalogue et reçoivent les dépôts. Les albums et les tags ont un menu contextuel.
+- elle affiche les vues accueil, pistes, albums et artistes (commandes `Show(RequestType)`, `SetLocalOnly(bool)`) ; un album ou un artiste s'ouvre dans le panneau de détail (ci-dessous), jamais en page du catalogue ;
+- les albums et les artistes s'ouvrent toujours dans le panneau de détail, un seul mécanisme (ADR 0016). Le panneau est la pile `StackId::Desktop`, tenue par le cœur et montrée (`ShowStack(Desktop)`) au début de chaque session de bibliothèque : `Push { version, stack, route, title, track }` empile (sans copie si la même route est déjà en haut : elle garde son titre), `Close { stack, entry }` retire une entrée et celles au-dessus, `CloseAll(stack)` vide la pile ; `Push` porte la `NavigationVersion` de la pile Desktop dernière publiée (`SidePanel::version`) et le cœur l'ignore si les entrées de la pile ont changé depuis ; `Close` nomme son entrée, donc un second Retour pour la même page ne fait rien ; toute ouverture (carte ou ligne du listing, album d'un artiste, lecteur, recherche, « Go to album / artist » d'un menu, artiste cité sous le titre d'un album) passe par `TapeRoot::open_detail(page, titre)`, avec le nom que l'écran montre. Le cœur publie toutes les piles (`AppView::navigation`) et le détail de l'entrée du haut (`AppView::detail`, `Detail { entry, item }`) ; il suit le renommage d'un album (même `EntryId`) et retire une entrée sans piste ; une entrée impossible à charger reste, avec l'erreur, et le détail est effacé, sauf si c'était le sien. Le bureau garde la pile Desktop publiée et, pour chaque `EntryId` dont le détail est arrivé (`SidePanel::scrolls`, créé une fois), son défilement (`ScrollHandle`) : revenir en arrière retrouve le détail dessous tel qu'il était. Le panneau dessine un seul détail, le dernier publié (`SidePanel::drawn`), et tout suit son entrée : le contenu, le défilement, le contrôle Retour, son libellé et l'entrée que Retour ferme (celle du haut si aucun détail n'est dessiné : une page en chargement, ou dont le chargement a échoué ; un second Retour pendant que l'entrée découverte se charge vise la page déjà fermée et ne fait rien). Il est dessiné tant que cette entrée est dans la pile Desktop ou vient d'être fermée par Retour (son détail et son défilement restent jusqu'à l'arrivée du détail de l'entrée découverte) ; jamais après `CloseAll`, pour qu'une nouvelle page n'affiche pas l'ancienne un instant. La carte ou la ligne en évidence est celle de ce détail, et aucune quand la pile est vide. Dans Settings → Display, « Open albums and artists in a side panel » (par défaut, actif) choisit où le panneau se dessine : à droite du contenu, à gauche de la file de lecture quand elle est visible, ou, réglage coupé, en pleine vue à la place du listing (et de son en-tête), le mode « page ». Choisir un listing (`show_catalog`, le seul point d'envoi de `Show`) ferme alors le panneau (`CloseAll(Desktop)`) car il couvre le listing ; avec le panneau à côté, il reste d'un listing à l'autre. À côté du listing, Retour (chevron, infobulle « Back to <titre de l'entrée dessous> », seulement si une entrée est sous celle dessinée ; il envoie `Close` pour l'entrée dessinée) et la croix (`CloseAll(Desktop)`, infobulle « Close ») flottent ensemble en haut à droite, sur le détail, pour laisser à la pochette le coin en haut à gauche ; le titre garde de la place à droite pour eux. En pleine vue, une barre montre à gauche « ← <titre de l'entrée dessous> » (« ← Back » s'il n'y a rien dessous, où il ferme le panneau) et à droite la croix ; elle est là même sans détail (page en chargement, ou dont le chargement a échoué). Échap efface d'abord une sélection de pistes visible, puis fait comme Retour (`Close`) ; le bouton Retour de la souris fait de même. Le panneau conserve sa largeur et affiche le détail précédent jusqu'à l'arrivée du nouveau, puis revient en haut. Un fond neutre signale la carte ou la ligne dont le détail est affiché. Le bord gauche permet de le redimensionner. Quand la fenêtre ne laisse pas 300 px au panneau (la place restante une fois que le listing a la largeur de deux colonnes d'albums, `listing_space`), il se dessine aussi en pleine vue, avec la mise en page d'une page. C'est un choix de rendu (`SidePanel::full_view`, décidé une fois par image dans `update_side_panel_layout`, d'après la place de la fenêtre et la pile Desktop non vide, pas l'arrivée du détail : une page en chargement couvre déjà le listing, et `uncover_listing` la ferme) : le cœur garde « listing + panneau », le listing n'est ni modifié ni dessiné, et la sélection, les menus, le glisser, la lecture et l'éditeur restent ceux du panneau. La pleine vue due à la largeur ne se quitte qu'à 340 px de place pour le panneau (`is_full_view`, hystérésis) ; la sélection du listing, masquée en pleine vue, ne compte pas pour Échap. Le réglage et la largeur sont propres à l'appareil ;
+- l'en-tête d'un album ou d'un artiste (`src/components/detail_header.rs`) a la même structure : une image (la pochette de l'album, cliquable pour la voir en grand ; pour l’artiste, une photo choisie via Deezer ou depuis un fichier local) à côté du texte, qui passe dessous dans le panneau étroit. Sous le texte : `Play` | `Shuffle`, puis `Add to queue` (icône, seulement si la file n'est pas vide, actif quand l'élément a des fichiers locaux), puis `⋯` (« More », où se trouve `Play next`). `⋯` et le clic droit sur l'image ouvrent le menu de cet album ou de cet artiste seul (`open_collections_menu`), jamais fusionné avec la sélection du listing, contrairement au clic droit d'une carte ou d'une ligne (`open_collection_menu`) ; celui d'un seul artiste, hors Unknown artist, contient `Rename artist…` après `Edit metadata…`. L'artiste d'un album est un lien qui l'ouvre ;
+- le panneau de gauche contient la recherche (Ctrl-P / ⌘P), les entrées All Music (Tracks / Albums / Artists), la liste des tags et, en bas, un texte qui nomme le mode qu'un clic affiche, « Only show local data » ou « Show all library », avec le point des tags allumé tant que seules les données locales sont montrées ; Ctrl-B / ⌘B le masque, comme l'onglet en bas de la gouttière gauche du contenu, sous la barre de défilement et loin des contrôles de l'en-tête : une boîte du trait du panneau, sans trait à gauche (le bord du panneau, ou de la fenêtre quand il est masqué, en tient lieu), centrée sur le trait au-dessus du texte du bas (22 px de haut), des 4/5 de la gouttière, avec un chevron vers où le panneau va ; l'en-tête du contenu et la ligne de tri sous lui ne sont pas séparés par un trait ; son bord droit se glisse pour le redimensionner entre 180 et 400 px, largeur gardée dans les réglages de l'appareil (`sidebar_width`) ; un nom de tag a au plus 64 caractères (`MAX_TAG_NAME_CHARS`, vérifié par les opérations et par la table `tags`), et les champs de nom n'en acceptent pas plus ; chaque vue de tags liste des pistes et les entrées All Music ramènent à la bibliothèque entière ; l'en-tête du contenu affiche le nombre, la durée et la taille sur l'appareil de ce qui est listé ;
+- la vue pistes est virtualisée et ses colonnes de métadonnées sont configurables, avec statut du fichier (local, distant, téléchargement), titre, album, artiste, année, numéro de piste et durée ; chaque colonne de l'en-tête se clique (`SortBy::clicked`), montre sa flèche et son rang dans le tri (`Artist ↑1`, `Album ↑2`), la première clé en gras ; la grille d'albums a les mêmes clés de tri (titre, artiste, année), dans une ligne à la place de l'en-tête des colonnes (`sort_row`), et ses cartes affichent l'artiste et l'année, la page album `Artiste · année` (`src/components/sort_header.rs`, qui porte aussi les largeurs de colonnes partagées par l'en-tête et les lignes) ; elle charge les pistes par fenêtres de 1024 lignes et ne redemande pas une fenêtre tant que les lignes visibles sont dans celle déjà demandée et qu'aucune vue n'est arrivée (sinon l'app abandonne chaque réponse pour la demande suivante) ;
+- la racine possède la position de défilement de chaque vue (`TapeRoot::scroll`, `src/root/scroll.rs` : pistes, albums, artistes, accueil), pour qu'elle survive au remplacement de l'élément par une page : elle suit la vue qui arrive, jamais la commande envoyée (rien au `dispatch`) : chaque listing garde un ancre logique (`ScrollAnchor` : item visible en tête + fraction de ligne, ou position dans la marge haute) projeté en pixels au `prepaint` selon la géométrie courante (colonnes, hauteur de ligne, marge haute), de sorte que redimensionner la fenêtre, glisser le panneau latéral ou changer la densité / taille du texte laisse le même item en place sans dérive ni clignotement ; les positions sont indexées localement par la vue, son tri complet et le filtre `local_only`, indépendamment du `CatalogVersion` (ADR 0015) ; changer de vue garde l'ancre de celle quittée et rend à la nouvelle la sienne si sa vue, son tri et son filtre correspondent (pendant que `tape-app` recharge directement la fenêtre mémorisée), ou le haut sinon ; les pages détail s'ouvrent en haut ;
+- les listes pistes, albums et artistes ont un rail (`src/components/rail.rs`, un état `RailState` par rail dans `TapeRoot::rails`) : du côté choisi dans Settings, au bord de la zone qui défile, centré sur 80 % de sa hauteur, sans pouce, absent tant que le contenu ne défile pas. Un trait par entrée de `rail.ticks` (le trait `i` est la ligne `i * step`, placé à sa part de `total_count`) ; celui du premier élément visible lu sur `AnchoredScrollHandle` est plus grand. Le pointeur sur le rail agrandit les traits voisins (courbe en cosinus, nulle à 3 traits) et affiche une carte vers le contenu avec l'étiquette du trait le plus proche (aucune pour une valeur `None`) ; un clic saute à l'ancre de sa ligne, et glisser le long du rail enchaîne les sauts jusqu'au relâchement. Le panneau tracklist n'est pas une liste du catalogue : il a une barre de défilement simple (`src/components/scrollbar.rs`, pouce et clic) ;
+- un titre de contenu apparaît quand une sélection de tags est active ;
+- le modal de recherche, dont le haut reste là où serait celui d'une carte pleine hauteur (500 px) centrée, de sorte que le champ ne bouge pas en tapant, affiche une liste unique classée par pertinence (artistes, albums et pistes) quand un texte est saisi, et les 10 derniers éléments cliqués sur cet appareil (« Recent » / « Clear ») quand le champ est vide ; un artiste ou un album ouvre sa page, une piste ouvre son album, chaque ouverture l'enregistre dans l'historique, et le clic du milieu sur une piste la met en `Play next` ;
+- le header de fenêtre expose le bouton settings, le bouton d'import (si l'appareil sait importer), le nom de la bibliothèque avec un chevron et, pendant un téléchargement, un bouton `Downloads` ; ils sont à gauche, et à droite sous macOS ;
+- le modal Settings, accessible depuis le bouton du header, Ctrl-, / ⌘-, ou le menu Tape sur macOS, regroupe l'apparence, l'affichage et les notifications de cet appareil ;
+- le clic sur le nom de bibliothèque ouvre un modal d'information : appareils de la bibliothèque en première section (une ligne par appareil : icône du système, nom, plateforme et statut de synchronisation, date/heure « Last synced: YYYY-MM-DD HH:MM » ou « Last synced: Never », ou « Unknown device » tant que l'appareil ne s'est pas décrit ; `Remove` sur les autres), `Sync now` pour lancer une synchronisation manuelle, bouton principal `Add a device` qui génère un code d'invitation, chemin des fichiers avec téléchargement ou suppression de toute la bibliothèque, et `Leave library` (deux clics) ;
+- tous les modals ont la même carte : bornée à la fenêtre (marge de 16 px), en-tête (`dialog_header`) et pied (`dialog_footer`, boutons `secondary_button` / `primary_button` à droite) fixes, seul le milieu défile ;
+- l'import (`Import music`) n'a qu'un pied : `Cancel` avant le choix, `Pick another…` et `Import` sur l'aperçu, `Stop importing` pendant, `Done` à la fin ;
+- le modal `Downloads` liste les téléchargements en cours, avec `Cancel`, `Cancel all` et `Retry` ; un modal `Not enough space` apparaît quand un téléchargement ne tient pas sur le disque ;
+- elle affiche un écran de démarrage dédié quand il n'y a pas de bibliothèque, avec `Create library` et `Join a library`, et un écran « Your library is empty » avec `Import music` quand elle est vide ;
+- le code d'invitation tapé reste local à la UI ; sa soumission passe par `OnboardingCommand::JoinLibrary { code }`, et une erreur revient par le statut de l'écran de démarrage ;
+- un clic sur une piste locale l’insère juste après la piste en cours et la lance immédiatement, sans dialogue de remplacement ni changement de la file (`PlaybackCommand::PlayTrackNow`) ; les pistes absentes de l'appareil ne se lancent pas ;
+- les boutons `Play` et `Shuffle` (en-tête des listings, détails album et artiste) lancent la vue affichée (`Order::Canonic` ou `Order::Random`) et sont inactifs sans piste sur l'appareil ;
+- Ctrl/⌘-clic et Shift-clic sélectionnent plusieurs éléments d'un même genre : des pistes, dans la liste des pistes comme dans les détails album et artiste du panneau, des cartes de la grille des albums, des lignes de la liste des artistes ; pas l'accueil, qui mélange les genres (une seule règle, `src/root/selection.rs` : un clic simple joue la piste ou ouvre l'album ou l'artiste et vide la sélection, Ctrl/⌘ bascule une ligne, Shift étend depuis l'ancre dans les lignes affichées ; sur la page artiste les lignes se comptent à travers les albums) ; la sélection garde chaque élément à sa ligne dans le listing, de sorte qu'elle reste dans l'ordre du listing même à travers plusieurs fenêtres chargées ; elle est vidée quand arrive une autre vue, ou la même dans un autre ordre (`ListingScroll::show`, pas à l'envoi d'une commande), et par Escape ou après une édition de métadonnées depuis un menu ;
+- le clic droit sur une piste ouvre un menu qui agit sur la sélection si la ligne en fait partie (une piste : `Play next`, `Add to queue`, `Tags…`, `Edit metadata…`, `Download`, `Remove from this device`, `Export…`, `Delete from library…` ; plusieurs : `Add to tag…`, `Edit N tracks…`, `Download`, `Remove from this device`, `Export…`, `Delete from library…`) ; celui d'une carte d'album ou d'une ligne d'artiste, pour la sélection si elle en fait partie (`Play next`, `Add to queue`, `Add to tag…`, `Edit metadata…` ou `Edit N albums…`, qui édite toutes leurs pistes, `Download`, `Remove from this device`, `Export…`, `Delete from library…`) ; un glisser d'albums ou d'artistes sur un tag y ajoute leurs pistes ; celui d'un tag du panneau ou de l'accueil (`Play next`, `Add to queue`, `Download tag`, `Remove from this device`, `Export tag…`, `Delete tag…`). Une suppression n'existe que dans ces menus, en dernière entrée après un séparateur, et passe par une confirmation (`src/components/confirmation.rs`, carte partagée avec `Remove from this device`) : le texte annonce le nombre de pistes supprimées de la bibliothèque sur tous les appareils (`CatalogCommand::DeleteTracks`) ou le tag supprimé (`TagCommand::DeleteTag`) ; Escape et `Cancel` la ferment, rien ne confirme au clavier ;
+- le sélecteur de tags (`Tags…`, `Add to tag…`, bouton tag d'une ligne) a une cible : une piste (les tags se cochent et se décochent, `New` crée un tag pour elle), plusieurs pistes, des albums ou des artistes (un clic ajoute à ce tag et ferme le menu ; pas de `New`) ;
+- glisser-déposer (`src/components/drag.rs`) : toute ligne de piste (liste, détail album ou artiste du panneau) se glisse, avec la sélection si elle en fait partie, ainsi qu'une carte d'album, une ligne d'artiste ou un tag (panneau ou accueil) ; une ligne de tag s'allume au survol et reçoit le dépôt (`AddTracksToTag`, `AddAlbumsToTag`, `AddArtistsToTag`). Dans le listing ordonné d'un tag, déposer sur une autre ligne réordonne toujours. Glisser des pistes, albums, artistes ou un tag hors de la fenêtre les exporte dans un dossier temporaire (`ExportScope`, jusqu'à 50 pistes / 256 Mo ; pour les sélections plus grandes, un toast oriente vers `Export…` du menu contextuel) ; l'export d'un tag inclut ses pistes, son `.m3u8` et son image `tag_*.jpg`. Déposer des fichiers ou dossiers externes sur la fenêtre ou dans le modal `Import music` ouvre l'aperçu d'import (en ignorant les chemins internes au dossier de fichiers de Tape). GPUI ne commence un glisser qu'une fois le pointeur déplacé et ne délivre pas le clic qui le termine : un clic reste un clic ;
+- elle affiche la piste courante, la position et quelques erreurs utilisateur simples ; la position avance par repaint toutes les 500 ms pendant la lecture, à partir de la position portée par l'état du player ;
+- la touche de sortie audio de la barre du lecteur (avant la répétition, allumée quand des enceintes AirPlay sont choisies) ouvre un menu : « This computer », puis une entrée par enceinte AirPlay trouvée sur le réseau, les enceintes choisies cochées, ou grisées « (unavailable) » si elles ont disparu. Le choix vaut pour la session et déplace la lecture en gardant la position ;
+- elle permet de scrubber la barre de progression à la souris avec `seek` au relâchement ;
+- le panneau tracklist (Ctrl-Alt-B / ⌘-Alt-B) affiche la file applicative réelle (déjà jouées, à venir, file d'attente), se centre sur le morceau courant à l'ouverture et expose une action `Clear` ;
+- le panneau tags liste les tags connus avec leurs compteurs ; un clic filtre, `Reset` annule le filtre, le bouton `+` ouvre le modal `New tag` et le clic droit ouvre le menu du tag (voir plus haut) ;
 - la vue pistes expose un bouton tag par piste, avec un menu scrollable qui place les tags déjà assignés en tête et permet d'ajouter/retirer un tag ;
-- le menu tag de piste et le panneau tags peuvent ouvrir le modal `New tag` ;
-- les icônes passent maintenant par un `AssetSource` GPUI dédié et un module `icons` ;
-- les SVG restent éditables directement dans `assets/icons/*.svg` et utilisent `currentColor` ;
-- le modal d'import affiche maintenant une barre de progression (statique) et un message pendant l'import ; le modal se ferme automatiquement et la vue bibliothèque se rafraîchit quand l'import est terminé ;
-- le modal "connect to an existing library" passe maintenant par un téléchargement du fichier .db du pair distant au lieu d'un échange d'opérations ;
-- les vues album/artiste affichent les pochettes locales ou téléchargées depuis le main node, avec fallback visuel ;
-- les boutons de téléchargement existent sur les pistes, albums et sections artiste ; ils appellent les commandes peer-free de `tape-app` ;
+- le menu tag de piste peut ouvrir le modal `New tag` ;
+- les icônes passent par un `AssetSource` GPUI dédié et un module `icons` ;
+- la police de l'interface, IBM Plex Sans (Regular, Medium, SemiBold, Bold), et celle des compteurs (durées, années, numéros, effectifs : `ui::mono`), IBM Plex Mono (Regular, Medium, SemiBold), sont embarquées dans le binaire (`assets/fonts`, chargée par `assets.rs`) et nommée sur l'élément racine, ainsi que sur les infobulles et les aperçus de glisser-déposer que GPUI place hors de lui : le texte ne dépend pas des polices du système (seulement pour les glyphes qu'elle n'a pas, comme le japonais) ;
+- les SVG restent éditables directement dans `../../assets/icons/*.svg` et se dessinent en `black` (GPUI les utilise comme masque, voir `../../assets/icons/README.md`) ;
+- le modal d'import (`560 px`) offre une zone de dépôt glisser-déposer et deux boutons (`Choose files…` et `Choose folders…`, sélection multiple), compte les fichiers audio, playlists et images de tag, puis affiche une barre de progression et un message par phase pendant l'import ; `Stop importing` l'interrompt ;
+- le modal `Join a library` saisit le code affiché par l'autre appareil ;
+- les vues album/artiste et la liste des pistes affichent les pochettes locales, avec fallback visuel ;
+- les boutons de téléchargement existent sur les pistes, albums, artistes et tags ; ils appellent les commandes de `tape-app` ;
+- l'éditeur de métadonnées s'ouvre par `Edit metadata…` (une piste), `Edit N tracks…` (sélection), `Edit metadata…` ou `Edit N albums…` / `Edit N artists…` d'un album ou d'un artiste (toutes leurs pistes), Ctrl-I / ⌘I (sélection) : chaque champ (titre, artiste, artiste d'album, album, piste, disque, année, pochette) est Keep / Set / Clear, un champ dont les pistes diffèrent affiche « Mixed » et reste Keep tant qu'on n'y tape rien ; titre et artiste sont requis, les nombres sont des entiers positifs ;
+- `Save` écrit seulement ce qui diffère, en une transaction comparée aux valeurs chargées (`TapeApp::edit_tracks`) : si un champ a changé ailleurs, rien n'est écrit, le modal reste ouvert et montre la nouvelle valeur ; Escape avec des changements demande un second Escape ;
+- le bouton `Edit` posé sur la pochette ouvre l'écran « Cover » (`src/components/cover_search.rs`, partagé avec Library care) : il lance dès son ouverture une recherche MusicBrainz / Cover Art Archive, montre la taille de chaque pochette proposée, et sa première tuile choisit un fichier local ; l'image est préparée par `TapeApp::prepare_cover` au moment du `Save` ;
+- `Library care` (barre supérieure) lance un scan local avec `TapeApp::scan_library`. Les constats forment une liste défilante filtrable (`src/components/library_care.rs`) : chaque carte montre la raison, un champ texte prérempli quand la correction porte sur une valeur (nom de tri, nom d’artiste, album, année), `Not a problem` (masqué pour la session) et un bouton principal qui nomme l’action (`Set sort name`, `Rename artist for 16 tracks`) ; les constats sans correction ouvrent un écran dédié. Les numéros de piste manquants ouvrent un écran dédié par piste (`src/components/track_order.rs`) avec champs Disque et Piste éditables par ligne et suggestion optionnelle sur clic depuis MusicBrainz (appariement local des titres, désambiguïsation des éditions et multi-disques avant sauvegarde atomique), les pochettes (écran « Cover », recherche lancée à l'ouverture) peuvent être choisies par fichier ou recherche en ligne et les doublons sont comparés côte à côte ; ces écrans ont l'en-tête « ← Library care / titre » (✕ ferme tout).
+- Pour une année manquante, la revue cherche automatiquement la première parution dans MusicBrainz à l’ouverture du défaut. L’année peut aussi être saisie à la main, puis validée avec `Save`.
+- `Rename artist…`, dans le menu d'un artiste ou dans un résultat `Artist names`, met à jour en une transaction les crédits d’artiste et d’artiste d’album qui portent ce nom.
+- `src/components/text_input.rs` est un vrai champ texte (IME, sélection, presse-papiers, Tab), porté de l'exemple `input.rs` de GPUI ; l'éditeur, la recherche, `New tag`, le nom de bibliothèque et le code d'invitation l'utilisent ;
+- les champs texte suivent les raccourcis du système pour les mots, les extrémités de ligne et le presse-papiers. Ils gardent 100 étapes d’annulation et de rétablissement, en regroupant la frappe jusqu’au mot suivant ou au déplacement du curseur, et chaque composition IME. Sous Linux, le clic du milieu colle la sélection primaire ;
+- les textes à lire se sélectionnent à la souris et se copient avec Ctrl-C ou ⌘C. La sélection appartient à l’élément qui a le focus, dans les dialogues, les pages de détail, les statistiques et les messages ;
+- les modals et menus forment une pile (`TapeRoot::overlays`, `src/root/overlays.rs`) : seul le dernier prend les touches. Un menu au sommet est retiré avant toute ouverture ; l'éditeur ouvert depuis Library care se pose au-dessus d'elle ; tout autre modal remplace la pile. Escape (action `Dismiss`, contexte `Tape` ou `TapeOverlay`) ferme le sommet : l'éditeur et Library care gardent leurs deux temps (second Escape, retour à la liste) ; la confirmation de remplacement de la tracklist, hors pile, répond « non » d'abord ;
 
 TODO proche :
-- ajouter les filtres tags, le renommage et les interactions de téléchargement par tag ;
-- enrichir le modal settings, actuellement volontairement vide ;
-- affiner le retour visuel du transfert de base lors du pairing (barre de progression réelle basée sur les bytes transférés) ;
+- renommer un tag ;
 - travailler la navigation, l'input de recherche et les surfaces avant de discuter polish visuel sérieux.
-
-Dette technique actuelle :
-- la crate est encore très concentrée dans `src/lib.rs` ;
-- le root view mélange encore chrome de fenêtre, player bar, liste de bibliothèque et modals locales ;
-- le wiring des subscriptions par surface vit encore au root view au lieu d'être encapsulé dans une couche dédiée ;
-- la recherche repose encore sur un input texte manuel ;
-- la liste de morceaux n'est pas virtualisée ;
-- le scrub player reste encore codé en dur dans le root view au lieu d'un composant dédié ;
-- la logique de clic sur morceau dépend encore d'un état de bibliothèque simplifié qu'il faudra enrichir quand les vrais filtres tags arriveront ;
-- les inputs texte de recherche et création de tag reposent encore sur une édition clavier manuelle.
-- la couche de style reste codée en dur dans les vues ;
-- les assets SVG demandent encore un redémarrage de l'app pour être repris proprement.
-
-Découpage à viser rapidement :
-- `window_header`
-- `player_bar`
-- `library_view`
-- `search_modal`
-- `tags_panel`
-- `download_prompt`
-- `theme`
-- `icons`
 
 Flux icônes actuel :
 - le code UI référence des `Icon` logiques, pas des noms de fichiers dispersés ;
-- `assets.rs` branche `GPUI::AssetSource` sur `assets/` ;
+- `assets.rs` branche `GPUI::AssetSource` sur `../../assets/` (partagé avec mobile) ;
 - `icons.rs` mappe chaque icône logique vers `icons/*.svg` ;
 - le rendu passe par `svg().path(...)` avec `text_color(...)`, donc la couleur vient du style plutôt que du fichier SVG.
 
@@ -127,3 +178,12 @@ Flux icônes actuel :
 - accéder directement au stockage ;
 - réimplémenter le modèle métier ;
 - parler au réseau sans passer par la couche applicative.
+
+Le remplacement d'une tracklist avec des pistes encore à jouer demande confirmation
+(Cancel / Erase and play). Les clics dans la tracklist déplacent la tête sans confirmation.
+Les flèches du panneau et de Queue parcourent les pages ; le glisser-déposer échange les
+pistes entre historique, pistes à venir et ajouts, sauf la piste courante.
+
+The single-track metadata editor shows read-only file size, format, bitrate (kb/s)
+and sample rate (Hz). Technical audio properties are probed from the local file
+on a blocking worker; unavailable properties are labeled “Unavailable”.

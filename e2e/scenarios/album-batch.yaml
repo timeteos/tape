@@ -1,0 +1,20 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - device: a
+    fixture: volumes
+    task: >
+      Import the entire volumes folder from Tape fixtures. Finish the import once and verify
+      Tracks contains 24 tracks.
+  - device: a
+    task: >
+      In Albums, right-click Volume 2 and edit its metadata. Set Year to 2012 without editing
+      other fields. Save and verify the Volume 2 card shows 2012.
+  - device: a
+    task: >
+      Open Volume 2. Inspect metadata for Signal 1 and Signal 8 in turn. Verify both years are
+      2012 and their track numbers are still 1 and 8 respectively.
+  - device: a
+    task: >
+      Inspect Signal 1 on Volume 1. Verify its year is still empty.

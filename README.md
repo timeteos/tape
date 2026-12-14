@@ -1,32 +1,49 @@
 # Tape
 
-Tape est un lecteur de musique personnel multi-plateforme, centré sur une bibliothèque locale que je possède réellement et que je peux synchroniser entre mes appareils.
+**English** · [Français](README.fr.md)
 
-Le problème à résoudre n'est pas le streaming grand public. Le but est plus simple et plus précis :
-- importer mes fichiers audio une seule fois ;
-- retrouver ma bibliothèque sur plusieurs appareils ;
-- choisir quels morceaux télécharger sur chaque appareil ;
-- garder une interface rapide, simple et propre.
+Tape is a personal, cross-platform music player built around a local library I actually own and can sync across my devices.
 
-## Histoire
+I’m building Tape for a simpler purpose than a mass-market streaming service. I want to
 
-J'ai commencé à écouter de la musique sur un vieil iPod de mon père. Un iPod shuffle de première génération, 512 Mo de capacité, soit environ 300 morceaux de l'époque. Pour choisir mes morceaux, je devais les synchroniser depuis l'iMac familial. J'avais ma propre playlist, que je mettais à jour au fur et à mesure de mes explorations de la bibliothèque centrale de l'ordinateur.
+- import my audio files once
+- access my library on several devices
+- choose which tracks to download on each device
+- keep the interface fast, simple and clean
 
-Avec les années, mes appareils ont changé, jusqu'à mon premier téléphone. Un Samsung Galaxy Trend Lite, CPU monocœur horrible, 512 Mo de RAM, une purge. Pour continuer à synchroniser ma musique, je suis passé à Google Play Music. Le service était génial : possibilité d'uploader nos propres fichiers audio, et Google nous offrait l'hébergement et donc la possibilité de les retrouver sur tous nos appareils.
+## Try it
 
-Les années passent. Google Play Music décède. J'ai un iPhone, j'utilise à nouveau iTunes pour synchroniser ma musique. J'utilise Linux sur mon ordinateur, je dois donc encore attendre de retrouver l'iMac familial pour ajouter des musiques sur mon téléphone. De plus, iTunes est une daube sans nom pour la synchronisation, tout marche mal et semble mal fichu : on sent bien que ne pas payer Apple Music fait de moi un citoyen de seconde zone.
+- **Linux (x86_64, Wayland)**:
+  ```sh
+  curl -fsSL https://gitlab.com/timete_OS/tape/-/raw/main/website/install.sh | sh
+  ```
+- **iOS**: [TestFlight beta](https://testflight.apple.com/join/x7BkBg4X)
 
-## Produit
+## The story
 
-Tape repose sur quelques principes simples :
-- la bibliothèque appartient à l'utilisateur ;
-- les métadonnées se synchronisent entre les appareils ;
-- les fichiers audio peuvent être téléchargés de manière sélective selon les besoins de chaque appareil ;
-- l'organisation de la musique repose uniquement sur des tags.
+I started listening to music on an old iPod of my dad’s. A first-generation iPod shuffle with 512 MB of storage, enough for about 300 songs back then. To choose what went on it, I had to sync it from the family iMac. I had my own playlist that I kept updating as I explored the computer’s main music library.
 
-Il n'y a pas de notion de playlist comme objet métier distinct. Les playlists sont un sous-ensemble des tags.
+Over the years, I went through a few devices before I got my first phone. A Samsung Galaxy Trend Lite, a horrible single-core CPU, 512 MB of RAM. Pure misery. To keep my music in sync, I switched to Google Play Music. It was brilliant. You could upload your own audio files and Google would host them for free, so you could get to them on all your devices.
 
-Exemples de tags :
+Years go by. Google Play Music dies. I have an iPhone and I’m back to using iTunes to sync my music. I run Linux on my computer, so once again I have to wait until I’m back at the family iMac to add songs to my phone. And iTunes is absolute garbage at syncing. Everything barely works and feels half-baked. You can tell the paid streaming service takes priority.
+
+Years go by and I’m sick of it. Sick of putting up with Apple’s ugly, illegible, inconsistent UI, sick of iTunes bugs and sick of having to use macOS as the platform turns into a permanent circus designed for people who don’t like using a computer.
+
+Years go by and science, venture capital and the nerds on Twitter give us demigods who can tirelessly write better code than I ever will. For €42 a month (Codex + Claude + Antigravity), I can build the software I’ve been missing. The fact that this technology is real fills me with joy and wonder and makes me want to shoot Luddites.
+
+## Product
+
+Tape follows a few simple principles.
+
+- You own your library.
+- Metadata syncs across your devices.
+- You choose which audio files to download on each device.
+- Tags are the only way to organize music.
+
+Playlists are a subset of tags. They have no separate representation in the data model.
+
+### Example tags
+
 - `espada`
 - `❤️ ;)`
 - `^= positively happy`
@@ -34,238 +51,84 @@ Exemples de tags :
 - `♧ promenade au parc`
 - `🥦brocolis`
 
-**problème des tags** : si on introduit une relation d'ordre sur les morceaux dans un tag, impossible d'en avoir une sur une union/intersection de tags
+**The trouble with tags.** If each tag defines its own track order, which order should we use for the union or intersection of several tags?
 
 ## Architecture
 
-Chaque appareil exécute un unique binaire final qui embarque trois composants :
-- l'interface ;
-- le player ;
-- le catalog node.
+Each device runs a single binary containing the interface, the audio player and the `catalog node`.
 
-Le `catalog node` est la couche qui maintient le catalogue musical local, applique les opérations métier, matérialise l'état courant et se réplique sur le réseau quand une connexion utile est disponible.
+The `catalog node` maintains the local music catalog, applies operations, materializes the current state and replicates it over the network when a connection is available.
 
-Le projet est organisé en workspace Rust.
+The project is a Rust workspace. The [architecture decisions](docs/decisions/README.md) cover the [operation log, its SQL projection and the replication protocol](docs/decisions/0001-operation-log-and-replication.md) and the [crate layout](docs/decisions/0002-crate-layout.md).
 
-### Vue d'ensemble
+### Building Tape
 
-```text
-tape/
-  Cargo.toml
-  apps/
-    desktop/
-    mobile/
-  crates/
-    tape-app/
-    tape-catalog/
-    tape-core/
-    tape-import/
-    tape-playback/
-    tape-protocol/
-    tape-replication/
-    tape-storage/
+The Rust toolchain is pinned in `rust-toolchain.toml`. Rustup installs it when you run Cargo. On Ubuntu, install the native dependencies, check the workspace and run the tests.
+
+```sh
+sudo apt-get install build-essential pkg-config libclang-dev libasound2-dev \
+  libxkbcommon-dev libfontconfig-dev libwayland-dev libssl-dev libzstd-dev
+cargo check --workspace --all-targets --locked
+cargo test --workspace --locked
 ```
 
-On a fresh install, to build it I need (on latest ubuntu) :
-- apt install pkg-config
-- apt-get install libasound2-dev
-and even though I don't really target X11 I have to
-- apt-get install libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+Linux requires a Wayland session. GPUI and its platform backend are pinned to the same Zed revision.
 
+See also the instructions for [mobile apps](apps/mobile/README.md), [desktop UI tests](e2e/README.md) and [GitLab builds](ci/README.md).
 
-### `apps/desktop`
+## Roadmap
 
-Le binaire desktop final.
+- [x] Music playback
+- [x] Sync between devices
+- [x] Background downloads on mobile
+- [x] Listening stats
+- [x] Cool scrollbar
+- [x] Good library editing tool
+- [x] AirPlay 1
+- [x] Fast scrolling on the 2014 Galaxy A3 (quad-core Snapdragon 410, 1.2 GHz, 1.5 GB of RAM)
+- [x] Better mobile gestures (still not great)
+- [ ] Make track switching fast on the A3
+- [x] Correct onboarding information
+- [ ] Agent-driven tests
+- [x] Artist images
+- [x] Volume normalization (done per album, which isn’t ideal)
+- [x] (Minimal) Lyrics support
+- [x] Accurate sync indicators (pairing, syncing, last synced, failed)
+- [x] Drag and drop files for both import and export
+- [ ] Distribution (installation and updates)
+- [ ] Basic telemetry and bug reports
+- [ ] Replace the automatic “The” sorting hack with a Library care rule that suggests a real sort name (e.g. `Cure, The` for The Cure), exported like any other metadata
 
-Il embarque :
-- l'adaptateur UI `GPUI` ;
-- le bootstrap desktop ;
-- une instance de `TapeApp`.
+### After release
 
-Il n'y a pas de communication HTTP locale entre ces composants. Ils vivent dans un même process et communiquent par appels directs et flux d'événements internes.
+- [ ] Remote control
+- [ ] better tracklist autoscroll (on both mobile and desktop)
+- [ ] Fix the playing order when we "play next" on a tag (should depend on the view)
+- [ ] add the origin on the tracklist (I get what I mean here)
+- [ ] Explain in the stats panel how counts and listening times are computed
+- [ ] Save playback position in the local database (useful on mobile, where the OS can be a bit quick on the trigger and kill the app after a short pause)
+- [ ] Sort out the mess in Settings
+- [ ] Rework the home screen
+- [ ] Theme customization
+- [ ] Mini-player
+- [ ] Replace JSON serialization between Rust and JS with a JSI bridge
+- [ ] Switch libraries
+- [ ] AirPlay on Android (kind of tricky since it has to run in the background)
+- [ ] Headless version for NAS devices (if GPUI compiles for the web, this should be easy)
+- [ ] Automatic lyrics import (or generation by a tiny neural network?)
+- [ ] Rename the library
+- [ ] Automatically resume downloads when a device comes back by getting its new address and fresh tickets after a restart
+- [ ] Lots of languages
 
-État actuel :
-- le binaire ouvre maintenant une vraie fenêtre native ;
-- il utilise maintenant `GPUI` comme toolkit de rendu ;
-- il sait ouvrir la base locale, importer des fichiers, lister les morceaux par pistes/albums/artistes, rechercher, afficher une tracklist applicative et piloter le player réel ;
-- il expose le setup initial d'un nouvel appareil par découverte mDNS, pairing court et transfert direct du fichier `.db` du main node ;
-- il peut être lancé depuis la racine avec `cargo run tape`, ou avec des flags comme `cargo run tape --device_id desktop --db ./catalog.db`.
+## Things I’ll never do
 
-### `tape-app`
+- [ ] SD card support on Android
+- [ ] “Liquid Glass” UI
 
-Couche d'orchestration interne du binaire final. Elle assemble la UI, le player, le catalog node, le stockage et la réplication.
+## Things I’d like to do but probably never will
 
-État actuel :
-- la crate ouvre maintenant le catalogue local `libsql` ;
-- elle instancie le `catalog` et le `player` ;
-- elle expose maintenant des commandes UI non bloquantes et des subscriptions séparées par surface (`player`, `library`, `tracklist`, `search`, `tags`, `status`, `replication`, `library_info`) ;
-- elle prépare des view models dédiés pour les pistes, albums, artistes, la barre player, la réplication et l'information de bibliothèque ;
-- elle porte maintenant une tracklist applicative explicite, calculée depuis la vue courante au clic ;
-- cette tracklist n'est plus entièrement envoyée à la UI ; seule une fenêtre utile de `64` entrées est projetée ;
-- elle sait télécharger des pistes et albums depuis le main node pairé, avec statut local `Downloaded` / `Downloading` / `Download` ;
-- elle restaure les pairs connus depuis le catalogue et peut lancer le téléchargement de pochettes d'album manquantes en arrière-plan ;
-- elle expose les tags à la UI, permet de créer un tag et d'ajouter/retirer un tag sur une piste ;
-- le suivi de position player y est actuellement rafraîchi toutes les `500ms` ;
-- dette technique actuelle : le filtrage/renommage des tags et le téléchargement par tag ne sont pas encore branchés dans la UI.
-
-### `tape-catalog`
-
-Le cœur métier de la bibliothèque musicale répliquée.
-
-Cette couche :
-- applique les opérations métier ;
-- maintient le journal d'opérations ;
-- matérialise l'état courant du catalogue ;
-- expose recherche, filtrage et navigation ;
-- persiste l'identité de bibliothèque, les appareils connus, les pairs, le cache local des blobs et les projections de lecture dans la base `libsql` ;
-- prépare les changements à répliquer.
-
-Le terme `catalog` remplace ici `library`, trop ambigu en Rust, et `node`, trop centré sur le réseau. Le `node` est une instance embarquée de ce moteur de catalogue plus sa couche de réplication.
-
-L'identité d'une piste importée repose sur son contenu, pas sur son chemin local. Les chemins observés sur un appareil vivent dans le cache local des blobs (`blob_cache`) et restent une préoccupation locale, distincte du journal métier répliqué.
-
-### `tape-import`
-
-Couche dédiée au scan récursif, à la lecture des métadonnées audio et à l'ingestion locale dans le catalogue.
-
-Elle :
-- parcourt les dossiers ;
-- ignore explicitement les fichiers non audio ;
-- extrait les tags utiles ;
-- calcule un identifiant de contenu stable ;
-- détecte les doublons et les renommages locaux ;
-- met à jour le cache local des blobs.
-
-Cette séparation est volontaire : le catalogue reste le moteur métier répliqué, alors que l'import reste un adaptateur local vers le filesystem. Le repo `inspiration/hummingbird` confirme que cette frontière est saine : sa couche `library::scan` est déjà dissociée de la lecture temps réel et de la UI.
-
-### `tape-playback`
-
-Le player ne doit pas recevoir un morceau comme un gros bloc de bytes en mémoire. Il consomme une source audio résolue par le catalogue et le stockage.
-
-Forme actuelle du modèle métier résolu par le catalogue :
-
-```rust
-pub struct Track {
-    pub id: TrackId,
-    pub blob_id: BlobId,
-    pub title: String,
-    pub album_id: Option<AlbumId>,
-    pub album_title: Option<String>,
-    pub artist_id: ArtistId,
-    pub artist_name: String,
-    pub track_number: Option<u32>,
-    pub disc_number: Option<u32>,
-    pub release_year: Option<i32>,
-    pub duration_seconds: Option<u32>,
-    pub tags: Vec<TagId>,
-    pub source: TrackSource,
-    pub cover_art: Option<BlobId>,
-    pub listen_count: u64,
-    pub listening_seconds: u64,
-}
-
-pub enum TrackSource {
-    LocalFile { path: PathBuf },
-    CachedBlob { blob_id: BlobId },
-    RemoteBlob { blob_id: BlobId, node: NodeId },
-    Missing,
-}
-```
-
-Le repo d'inspiration montre aussi qu'il faut séparer nettement :
-- le décodage média ;
-- le pipeline audio/ring buffers ;
-- les devices de sortie ;
-- les contrôleurs système ;
-- la session de playback et la queue.
-
-Pour Tape, cela veut dire que `tape-playback` devra probablement être découpé en sous-modules `session`, `queue`, `engine`, `devices`, `controllers`, et `events`, au lieu d'un gros bloc monolithique.
-
-État actuel :
-- une première session de playback existe ;
-- elle gère queue, `play`, `pause`, `seek`, `skip`, `stop` ;
-- elle publie des événements et un snapshot ;
-- elle enregistre les opérations d'écoute dans le catalogue ;
-- un backend audio natif minimal existe déjà via `rodio` ;
-- un backend `dummy` existe aussi pour les tests et les environnements sans sortie audio ;
-- l'étape suivante consistera à raffiner le moteur audio sans casser cette frontière.
-
-### UI desktop
-
-La UI desktop sur `GPUI`, rangée dans `apps/desktop`.
-
-État actuel :
-- elle affiche les vues pistes, albums, détail album, artistes et détail artiste ;
-- elle propose un onboarding vide avec import local ou connexion à une bibliothèque existante ;
-- elle affiche la recherche, les contrôles player, le panneau tracklist, les statuts de téléchargement et les modaux de pairing/import/download ;
-- elle affiche les tags, permet d'en créer depuis le panneau tags ou depuis une piste, et expose un menu de tags par piste.
-
-### `tape-replication`
-
-La réplication n'intervient qu'entre appareils.
-
-Elle synchronise :
-- le journal d'opérations ;
-- l'état de convergence ;
-- les demandes et statuts de transfert ;
-- les blobs audio explicites ;
-- les pochettes d'album par piste ;
-- le fichier `.db` complet pour le setup initial d'un nouvel appareil.
-
-Elle ne sert pas d'interface locale entre la UI et le catalog node.
-
-Le protocole actuel est volontairement simple. À terme, la couche devra probablement distinguer :
-- signal de réveil / notification ;
-- synchronisation métier par journal d'opérations ;
-- transfert de blobs ;
-- politique locale de téléchargement.
-
-
-## TODO
-
-- Raffiner la base `GPUI` actuelle : input texte plus complet, modaux plus riches, virtualisation de listes si nécessaire, et surfaces additionnelles pour import/tags/sync/download.
-- Enrichir la référence de vue envoyée à `tape-app` quand les vrais filtres tags arriveront, pour que la dérivation de tracklist reste correcte même avec chargement partiel.
-- Remplacer le polling de `sync watch` par un vrai mécanisme de réveil entre nœuds. Le bon modèle visé reste probablement `notify/wakeup + pull`, pas du push aveugle d'opérations.
-- Remplacer le transport TCP JSON actuel par une couche mieux structurée dès que le protocole cesse d'être expérimental. Le format actuel est acceptable pour valider la réplication, pas comme point final.
-- Ajouter une vraie file de transferts de blobs : priorités, reprise après interruption, limite de bande passante, état détaillé par téléchargement.
-- Ajouter des tests réseau déterministes avec `turmoil` pour couvrir partitions, reconnexions, doublons et réordonnancement.
-- Découper davantage le player actuel en couches plus nettes : décodage média, pipeline audio, devices de sortie, contrôleurs système, queue et session.
-- Implémenter l'interaction tags dans `tape-app` et la UI desktop : liste des tags, sélection de filtres, création/renommage, ajout/retrait sur piste, puis intégration à la dérivation de tracklist.
-- Évaluer explicitement les crates externes suivantes pour les prochaines phases :
-  - décodage audio et backend plus fin : `symphonia`
-  - sortie audio bas niveau si `rodio` devient trop limitant : `cpal`
-  - resampling : `rubato`
-  - surveillance filesystem : `notify`
-  - checkpoints binaires légers hors base si nécessaire : `postcard`
-
-
-## TODO sync
-- rendre la synchronisation indépendante du protocole de connection (assume a Trait like .send(), .read() or .pull())
-
-## TODO connection
-- make connection it's own module that can send event to the app/UI to inform about connection status
-- maybe it should handle downloads status too
-
-## TODO UI proche
-
-- Nettoyer l'onboarding visuellement.
-- Vérifier les coins de fenêtre et le blocage des clics quand un modal est ouvert.
-- Rendre les champs texte réellement sélectionnables.
-- Remplacer le placeholder settings par une surface utile.
-- themes
-
-## TODO mobile
-- travailler sur le controle dans la barre de notification + la rendre clickable
-- édition des tags
-
-## TODO
-
-- Tags : renommage, filtres de bibliothèque et téléchargement par tag depuis la UI.
-- ajouter un champ `file_size` pour chaque morceaux, et ainsi pouvoir indiquer à l'utilisateur le total téléchargé
-- Rendre les noms de bibliothèque et d'appareil éditables.
-- Donner une progression réelle aux imports, transferts `.db`, téléchargements de pistes et téléchargements de pochettes.
-- Benchmarker les vues de données avec une bibliothèque volumineuse.
-- Ajouter les contrôles média système côté desktop.
-- Passer la recherche sur une vraie stratégie SQLite FTS.
-- Construire les binaires en CI et ajouter un script d'installation.
-- Évaluer le casting AirPlay/ChromeCast plus tard.
+- [ ] Bandcamp integration
+- [ ] Google Cast? Does it still exist?
+- [ ] Rewrite in Bend
+- [ ] Remove GPUI and compile directly to Xe, gfx and agx
+- [ ] Send tracks to another library (“I made you a playlist. Let me come over so I can connect to your Wi-Fi and send it to you 👉👈”)

@@ -1,0 +1,13 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      From Dive's tag picker in Tracks use New to create Deep Cuts. Do not separately add
+      Dive. Open Deep Cuts and verify Dive is its sole track.
+  - device: a
+    task: >
+      Go to Home. Find Deep Cuts in Recently updated tags and open its card. Verify the header
+      says Deep Cuts and Dive is still the only track.

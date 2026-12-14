@@ -1,0 +1,18 @@
+devices: [a]
+max_steps: 30
+goals:
+  - create
+  - import
+  - device: a
+    task: >
+      In Tracks edit Dive's metadata, clear Track and save. Open Library care and verify the
+      scan reports a missing track number for Dive.
+  - device: a
+    task: >
+      Choose Order tracks for Dive. Enter 4 in the Track column manually, without a
+      MusicBrainz suggestion. Save. Scan again and verify the missing track number finding is
+      gone.
+  - device: a
+    task: >
+      Close Library care and reopen Dive's metadata. Verify Track is 4 and the artist remains
+      Pale Blue.
