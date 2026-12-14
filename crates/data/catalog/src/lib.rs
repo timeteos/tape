@@ -2,6 +2,8 @@
 //! projected from it (ADR 0001).
 
 mod catalog;
+mod duels;
+pub use duels::{DuelCandidate, Ranking, RatedTrack};
 mod error;
 mod files;
 mod grouping;

@@ -24,6 +24,7 @@ fn track(id: u64, title: &str, artist: &str, duration: u32, blob: u8) -> Track {
         cover_art_size_bytes: None,
         listen_count: 0,
         loudness: None,
+        elo: None,
     }
 }
 #[test]

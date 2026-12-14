@@ -61,6 +61,61 @@ fn recorded_listen_is_published_in_requested_statistics() {
     assert_eq!(stats.totals.listens, 0);
 }
 
+#[test]
+fn a_decided_duel_rates_its_tracks_and_shows_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let catalog = library_catalog(&app);
+    app.inner.runtime.block_on(async {
+        catalog
+            .register_tracks((1..=4).map(plain_track).collect())
+            .await
+            .unwrap();
+    });
+    let catalog_command = |command| {
+        view.commands
+            .dispatch(crate::AppCommand::Catalog(command))
+            .unwrap()
+    };
+    let decide = |duel: &crate::Duel| crate::CatalogCommand::DecideDuel {
+        left: duel.left.id.clone(),
+        right: duel.right.id.clone(),
+        outcome: crate::DuelOutcome::Left,
+    };
+    catalog_command(crate::CatalogCommand::ShowRanking);
+    let shown = wait_for(view.views.ranking.updates.clone(), |v| v.loaded);
+    assert!(shown.ranking.is_empty());
+    let first = shown.duel.unwrap();
+    assert_ne!(first.left.id, first.right.id);
+    assert_eq!((first.left.rating, first.right.duels), (None, 0));
+
+    catalog_command(decide(&first));
+    // A second click on the same duel: the next duel, of the two other
+    // tracks (the last duel's wait), is shown by then, so it is ignored.
+    catalog_command(decide(&first));
+    let decided = wait_for(view.views.ranking.updates.clone(), |v| v.duels == 1);
+    let ranked: Vec<_> = decided
+        .ranking
+        .iter()
+        .map(|track| (track.id.clone(), track.rating, track.duels))
+        .collect();
+    assert_eq!(
+        ranked,
+        [
+            (first.left.id.clone(), Some(1520), 1),
+            (first.right.id.clone(), Some(1480), 1),
+        ]
+    );
+    let second = decided.duel.unwrap();
+    for id in [&second.left.id, &second.right.id] {
+        assert!(id != &first.left.id && id != &first.right.id);
+    }
+    catalog_command(decide(&second));
+    let decided = wait_for(view.views.ranking.updates.clone(), |v| v.duels >= 2);
+    assert_eq!((decided.rated, decided.duels), (4, 2));
+}
+
 use crate::{
     ArtworkThumbnailSpec, DeviceSettingsChange, LibraryStorageService, OnboardingCommand,
     StateView, StatusViewModel, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
@@ -2885,6 +2940,97 @@ fn commands_of_one_owner_run_in_the_order_they_were_dispatched() {
 }
 
 #[test]
+fn the_tracks_of_a_duel_play_side_by_side_and_keep_their_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let op = |id: &tape_core::TrackId| tape_core::ops::TrackId::try_from(id).unwrap();
+    let catalog = |command| dispatch(&view, crate::AppCommand::Catalog(command));
+    play(&view, &rows(&view)[0]);
+    until("the main player", || {
+        players.made() == 1 && players.handle(0).state() == tape_player::PlayerState::Playing
+    });
+    let main = players.handle(0);
+
+    catalog(crate::CatalogCommand::ShowRanking);
+    let duel = wait_for(view.views.ranking.updates.clone(), |v| v.loaded)
+        .duel
+        .unwrap();
+    let (left, right) = (duel.left.id.clone(), duel.right.id.clone());
+    let previews = |view: &crate::RankingViewModel| {
+        let duel = view.duel.as_ref().unwrap();
+        (duel.left.preview, duel.right.preview)
+    };
+
+    let preview_of = |track: &tape_core::TrackId, at| crate::CatalogCommand::PreviewDuelTrack {
+        track: track.clone(),
+        at,
+    };
+    catalog(preview_of(&left, None));
+    let shown = wait_for(view.views.ranking.updates.clone(), |v| previews(v).0.moving);
+    assert!(!previews(&shown).1.moving);
+    let preview = players.handle(1);
+    assert_eq!(preview.current(), Some(op(&left)));
+    assert_eq!(main.state(), tape_player::PlayerState::Paused);
+
+    // A click on its bar: it plays from there.
+    catalog(preview_of(&left, Some(400)));
+    wait_for(view.views.ranking.updates.clone(), |v| {
+        previews(v).0.ms == 400
+    });
+    assert_eq!(preview.position_ms(), 400);
+
+    catalog(preview_of(&right, None));
+    let shown = wait_for(view.views.ranking.updates.clone(), |v| previews(v).1.moving);
+    let left_at = previews(&shown).0;
+    assert!(left_at.ms >= 400 && !left_at.moving);
+    assert_eq!(preview.current(), Some(op(&right)));
+    assert_eq!(preview.position_ms(), 0);
+
+    // Back to the first: it goes on from where it was.
+    catalog(preview_of(&left, None));
+    wait_for(view.views.ranking.updates.clone(), |v| previews(v).0.moving);
+    assert_eq!(preview.current(), Some(op(&left)));
+    assert_eq!(preview.position_ms(), left_at.ms);
+
+    // The main player starting pauses the preview.
+    dispatch(
+        &view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::Resume),
+    );
+    wait_for(view.views.ranking.updates.clone(), |v| {
+        !previews(v).0.moving
+    });
+    assert_eq!(preview.state(), tape_player::PlayerState::Paused);
+
+    // The system pausing it (an output gone, the audio focus lost) pauses it.
+    catalog(preview_of(&right, None));
+    wait_for(view.views.ranking.updates.clone(), |v| previews(v).1.moving);
+    preview.press(tape_player::Command::Pause);
+    wait_for(view.views.ranking.updates.clone(), |v| {
+        !previews(v).1.moving
+    });
+
+    // The player dies while playing: it is forgotten, the next preview
+    // makes another.
+    catalog(preview_of(&right, None));
+    wait_for(view.views.ranking.updates.clone(), |v| previews(v).1.moving);
+    preview.close_events();
+    wait_for(view.views.ranking.updates.clone(), |v| {
+        !previews(v).1.moving
+    });
+    catalog(preview_of(&right, None));
+    until("another preview player", || {
+        players.made() == 3 && players.handle(2).current() == Some(op(&right))
+    });
+
+    catalog(crate::CatalogCommand::StopDuelPreview);
+    until("the preview to stop", || {
+        players.handle(2).state() == tape_player::PlayerState::Stopped
+    });
+    assert_eq!(players.made(), 3);
+}
+
+#[test]
 fn a_playback_command_in_flight_does_not_hold_the_controller() {
     let dir = tempfile::tempdir().unwrap();
     let (release, gate) = std::sync::mpsc::channel();
@@ -5410,8 +5556,8 @@ fn a_library_of_another_version_is_not_checked_and_a_warning_says_so() {
         db.connect()
             .unwrap()
             .execute(
-                "UPDATE schema_meta SET value = '1' WHERE key = 'catalog_schema_version'",
-                (),
+                "UPDATE schema_meta SET value = ?1 WHERE key = 'catalog_schema_version'",
+                [(tape_catalog::schema::CATALOG_SCHEMA_VERSION + 1).to_string()],
             )
             .await
             .unwrap();

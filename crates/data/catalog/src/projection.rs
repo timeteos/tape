@@ -442,16 +442,16 @@ async fn register_track(
         // `schema`): that of the other tracks of the file, else whether this
         // device reported having the file. The loudness a tag gave has the
         // registration's version; without one, the empty version: not
-        // measured.
+        // measured. No duel yet: no Elo rating, and its empty version.
         r#"INSERT INTO tracks (
-                   id, blob_id, size, duration_seconds, listens, loudness, loudness_v,
+                   id, blob_id, size, duration_seconds, listens, loudness, loudness_v, elo_v,
                    title, title_v, artists_v, album, album_v, album_artist, album_artist_v,
                    track_number, track_number_v, disc_number, disc_number_v, year, year_v,
                    cover_blob_id, cover_size, cover_v, created_at_ms, album_artist_sort, credit_sort,
                    album_artist_sort_name, album_artist_sort_name_v,
                    album_artist_auto_sort, album_artist_sort_override, on_device,
                    album_id, album_artist_id, lyrics, timed_lyrics, {slot_columns})
-               VALUES (?1, ?2, ?3, ?4, 0, ?21, CASE WHEN ?21 IS NULL THEN X'' ELSE ?10 END,
+               VALUES (?1, ?2, ?3, ?4, 0, ?21, CASE WHEN ?21 IS NULL THEN X'' ELSE ?10 END, X'',
                        ?5, ?10, ?10, ?6, ?10, ?7, ?10, ?8, ?10, ?9, ?10, ?11, ?10,
                        ?17, ?18, ?10, ?12, {album_artist_sort}, COALESCE({album_artist_sort}, ?25),
                        ?15, ?10, ?13, ?16,
@@ -695,6 +695,11 @@ fn field_assignments(field: TrackField) -> (String, usize, &'static str) {
             "cover_v",
         ),
         TrackField::Loudness => ("loudness = ?3, loudness_v = ?1".into(), 1, "loudness_v"),
+        TrackField::Elo => (
+            "elo = ?3, elo_duels = ?4, elo_v = ?1".into(),
+            2,
+            "elo_v",
+        ),
     };
     let (artist, album, album_artist) = match field {
         TrackField::Artists => ("?3", "album", "album_artist"),
@@ -753,6 +758,13 @@ async fn set_field(
             Some(loudness) => Value::Integer(i64::from(loudness.hundredths())),
             None => Value::Null,
         }],
+        TrackValue::Elo(elo) => match elo {
+            Some(elo) => vec![
+                Value::Integer(i64::from(elo.rating)),
+                Value::Integer(i64::from(elo.duels)),
+            ],
+            None => vec![Value::Null, Value::Null],
+        },
     };
     write_field(
         connection,

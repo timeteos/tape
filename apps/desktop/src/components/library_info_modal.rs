@@ -22,6 +22,9 @@ use crate::theme::theme;
 /// so that a double click does not skip the warning.
 const LEAVE_CONFIRM_DELAY: Duration = Duration::from_millis(600);
 
+/// The section of the duel and the ranking.
+pub(crate) const RANKING_SECTION: usize = 2;
+
 impl TapeRoot {
     pub(crate) fn open_library_info_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_overlay(Overlay::LibraryInfo, window, cx);
@@ -68,13 +71,14 @@ impl TapeRoot {
         for (section, (label, glyph)) in [
             ("Devices", Icon::MonitorSmartphone),
             ("Listening", Icon::ChartBar),
+            ("Ranking", Icon::Trophy),
             ("Files", Icon::FolderOpen),
             ("Leave library", Icon::LogOut),
         ]
         .into_iter()
         .enumerate()
         {
-            let leave = section == 3;
+            let leave = section == 4;
             if leave {
                 navigation = navigation.child(div().flex_1());
             }
@@ -87,9 +91,14 @@ impl TapeRoot {
                 .when(leave, |row| row.text_color(t.danger_text))
                 .child(div().min_w_0().truncate().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.library_section == RANKING_SECTION && section != RANKING_SECTION {
+                        this.stop_duel_preview();
+                    }
                     this.library_section = section;
-                    if section == 1 {
-                        this.request_listening_stats(this.stats_period, 0);
+                    match section {
+                        1 => this.request_listening_stats(this.stats_period, 0),
+                        RANKING_SECTION => this.request_ranking(),
+                        _ => {}
                     }
                     cx.notify();
                 })),
@@ -98,7 +107,8 @@ impl TapeRoot {
         let pane = match self.library_section {
             0 => self.render_devices_section(cx),
             1 => self.render_listening_stats(cx),
-            2 => self.render_files_section(cx),
+            RANKING_SECTION => self.render_ranking_section(cx),
+            3 => self.render_files_section(cx),
             _ => self.render_leave_section(cx),
         };
         let card = modal_card(690.)
@@ -122,8 +132,15 @@ impl TapeRoot {
                         .id("library-pane")
                         .flex_1()
                         .min_w_0()
-                        .overflow_y_scroll()
                         .p(px(12.))
+                        // The ranking is a list that scrolls itself.
+                        .map(|pane| {
+                            if self.library_section == RANKING_SECTION {
+                                pane.flex().flex_col()
+                            } else {
+                                pane.overflow_y_scroll()
+                            }
+                        })
                         .child(pane),
                 ),
             );
@@ -139,7 +156,7 @@ impl TapeRoot {
 
     /// A section's title line: the title, and what acts on the section at
     /// its end.
-    fn modal_section_title(
+    pub(crate) fn modal_section_title(
         title: &'static str,
         end_slot: Option<gpui::AnyElement>,
     ) -> gpui::AnyElement {

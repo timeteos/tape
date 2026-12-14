@@ -113,6 +113,7 @@ App mode publishes granular nodes:
 - status
 - library info
 - listening statistics (`listening_stats`)
+- ranking (`ranking`): a duel between two tracks and the Elo ranking
 - home (`home`): `None` while the home page is not shown
 - downloads
 
@@ -128,6 +129,23 @@ It ignores listing filters and does not refresh on data changes.
 publishing a node (the mobile statistics screen reads it so). Calendar and SQL
 grouping use the current local UTC offset for the entire range, so historical
 hours and days across DST are approximate.
+
+`CatalogCommand::ShowRanking` picks a duel and publishes it on `ranking` with
+the `RANKING_ROWS` best-rated tracks, once per request (`src/ranking/`).
+`CatalogCommand::DecideDuel { left, right, outcome }` rates both tracks
+(`Catalog::decide_duel`) and shows the next duel; it is ignored unless that
+duel is still the one shown, so a double click decides once. The pair is
+picked to teach the ranking the most: a track with few duels, against one
+rated close to it, among the tracks listened to three times out of four,
+and not the tracks of the last six duels. Like the statistics, it does not
+refresh on data changes; a duel writes nothing any listing shows, so it
+does not refresh them either.
+`CatalogCommand::PreviewDuelTrack { track, at }` plays a track of the duel
+shown from `at` (a click on its bar), or from where it was left, or pauses
+it, on a player of its own, not `Playback` (`src/ranking/preview.rs`): each
+track keeps its place, the main player pauses when a preview starts and the
+preview pauses when the main player starts. `StopDuelPreview`, or a new duel,
+stops it.
 
 Home is a catalog state requested with `CatalogCommand::Show(RequestType::Home)`.
 It covers the whole library, with no tag selection or listing. The catalog

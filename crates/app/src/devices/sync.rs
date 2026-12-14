@@ -474,11 +474,13 @@ struct Change {
 
 impl Change {
     /// The loudness changes no view and can wait for the next round: it
-    /// neither sends nor shows anything early (ADR 0007). Nor does an
-    /// `Observed`, which only comes before the operation that matters.
+    /// neither sends nor shows anything early (ADR 0007). Nor does an Elo
+    /// rating (no listing shows it), nor an `Observed`, which only comes
+    /// before the operation that matters.
     fn add(&mut self, commit: &CatalogCommit, own: tape_core::ops::DeviceId) {
         for operation in commit.operations.iter() {
             let bookkeeping = operation.kind.is_loudness()
+                || operation.kind.is_elo()
                 || matches!(
                     operation.kind,
                     tape_core::ops::OperationKind::Observed { .. }

@@ -17,6 +17,7 @@ use crate::components::bug_report_modal::BugReportModal;
 use crate::components::confirmation::Confirmation;
 use crate::components::cover_viewer::CoverViewer;
 use crate::components::library_care::LibraryCare;
+use crate::components::library_info_modal::RANKING_SECTION;
 use crate::components::lyrics_modal::LyricsModal;
 use crate::components::metadata_editor::{EditorOrigin, MetadataEditor};
 use crate::components::output_menu::OutputMenu;
@@ -205,7 +206,12 @@ impl TapeRoot {
                 self.dispatch(AppCommand::Files(FileCommand::ClearDownloadFailures));
             }
             Overlay::Settings => self.files_dir_error = None,
-            Overlay::LibraryInfo => self.leave_armed_at = None,
+            Overlay::LibraryInfo => {
+                self.leave_armed_at = None;
+                if self.library_section == RANKING_SECTION {
+                    self.stop_duel_preview();
+                }
+            }
             Overlay::LibraryOnboarding(
                 LibraryOnboarding::Create(_) | LibraryOnboarding::Join { .. },
             ) => {

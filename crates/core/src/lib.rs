@@ -1,5 +1,6 @@
 pub mod album;
 pub mod artist;
+mod elo;
 pub mod import;
 mod loudness;
 pub mod lyrics;
@@ -8,6 +9,7 @@ pub mod query;
 
 pub use album::{Album, AlbumGroup, AlbumSort, AlbumSortOrder};
 pub use artist::{Artist, ArtistLink, ArtistSort};
+pub use elo::{DuelOutcome, Elo, expected_score};
 pub use loudness::Loudness;
 pub use query::{
     AlbumGroupQuery, AlbumQuery, ArtistQuery, Placement, SortOrder, TagQuery, TrackFilter,

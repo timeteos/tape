@@ -29,6 +29,10 @@ from it. See [ADR 0001](../../../docs/decisions/0001-operation-log-and-replicati
 - **Listening statistics** (`listening_stats`): SQL aggregates over `plays` for
   a half-open timestamp range, with a fixed local UTC offset and day/month buckets.
   Includes library size, earliest play, tops, hourly cells and named devices.
+- **Duels** (`duels.rs`): the tracks a duel is picked from
+  (`duel_candidates`), the ranking by Elo rating (`ranking`), and deciding a
+  duel (`decide_duel`: both ratings read and rewritten under the author lock,
+  ADR 0001, `SetTrackField`).
 
 It does not know where files are: `files(filter)` says which blobs a scope
 needs (`covers()`: every cover of the library, each once), and the device storage (`tape-storage`, [ADR 0003](../../../docs/decisions/0003-device-storage.md))

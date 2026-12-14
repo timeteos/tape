@@ -108,6 +108,8 @@ pub struct Track {
     /// Its loudness, from its tags or measured; `None` if neither gave one
     /// (ADR 0007).
     pub loudness: Option<tape_core::Loudness>,
+    /// Its Elo rating; `None` if it never dueled.
+    pub elo: Option<tape_core::Elo>,
 }
 
 /// A track a search found, with its own cover (if it has one).
@@ -340,6 +342,7 @@ impl Track {
                     .map(|(blob, size)| Cover { blob, size }),
             ),
             F::Loudness => V::Loudness(self.loudness),
+            F::Elo => V::Elo(self.elo),
         }
     }
 }

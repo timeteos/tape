@@ -285,6 +285,12 @@ impl Playback {
         Self::with_tracklist(players, tracks, Tracklist::new())
     }
 
+    /// The platform's factory, for a player of another kind of playing (a
+    /// preview) to share it.
+    pub fn players(&self) -> Arc<dyn PlayerFactory> {
+        self.inner.players.clone()
+    }
+
     pub fn with_tracklist(
         players: Arc<dyn PlayerFactory>,
         tracks: Arc<dyn Tracks>,

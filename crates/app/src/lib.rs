@@ -3,6 +3,8 @@ mod catalog;
 mod listening_stats;
 pub use listening_stats::{ListeningStatsViewModel, StatsPeriod};
 pub use tape_catalog::{SearchItem, StatsEntry};
+mod ranking;
+pub use ranking::{Duel, DuelOutcome, RANKING_ROWS, RankedTrackViewModel, RankingViewModel};
 mod commands;
 mod controller;
 mod device;

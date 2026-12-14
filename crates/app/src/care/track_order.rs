@@ -413,6 +413,7 @@ mod tests {
             cover_art_size_bytes: None,
             listen_count: 0,
             loudness: None,
+            elo: None,
         }
     }
 

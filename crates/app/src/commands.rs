@@ -113,6 +113,24 @@ pub enum CatalogCommand {
         period: crate::StatsPeriod,
         back: u32,
     },
+    /// Pick a new duel and read the Elo ranking, once.
+    ShowRanking,
+    /// The user decided the duel shown between `left` and `right`, then a
+    /// new one is shown. Ignored unless that duel is still the one shown.
+    DecideDuel {
+        left: TrackId,
+        right: TrackId,
+        outcome: crate::DuelOutcome,
+    },
+    /// Play this track of the duel shown from `at` (ms), or without `at`
+    /// from where it was left, or pause it if it plays: the other one pauses
+    /// where it is. Not the main player's.
+    PreviewDuelTrack {
+        track: TrackId,
+        at: Option<u64>,
+    },
+    /// Stop listening to the duel's tracks: the user left the duel.
+    StopDuelPreview,
     // search
     /// Search the library for this text: the answer is published on the
     /// search palette node, with the text it answers. It changes no listing.

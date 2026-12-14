@@ -5,7 +5,7 @@ use std::fmt;
 use super::clock::{Clock, Timestamp, Version};
 use super::ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
 use crate::lyrics::{TimedLyrics, valid_lyrics};
-use crate::{AlbumId, ArtistId, Loudness};
+use crate::{AlbumId, ArtistId, Elo, Loudness};
 
 /// A device's operating system. These codes are shared by the log and catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -504,10 +504,13 @@ pub enum TrackField {
     /// The integrated loudness, measured by the app, never edited by a user
     /// (ADR 0007). Set: the loudness. Cleared: measured, and there is none.
     Loudness,
+    /// The Elo rating the user's duels gave, never edited by hand. Cleared:
+    /// as if it never dueled.
+    Elo,
 }
 
 impl TrackField {
-    pub const ALL: [TrackField; 10] = [
+    pub const ALL: [TrackField; 11] = [
         TrackField::Title,
         TrackField::Artists,
         TrackField::Album,
@@ -518,6 +521,7 @@ impl TrackField {
         TrackField::Cover,
         TrackField::AlbumArtistSortName,
         TrackField::Loudness,
+        TrackField::Elo,
     ];
 }
 
@@ -535,6 +539,7 @@ pub enum TrackValue {
     Year(Option<u32>),
     Cover(Option<Cover>),
     Loudness(Option<Loudness>),
+    Elo(Option<Elo>),
 }
 
 impl TrackValue {
@@ -550,6 +555,7 @@ impl TrackValue {
             TrackValue::Year(_) => TrackField::Year,
             TrackValue::Cover(_) => TrackField::Cover,
             TrackValue::Loudness(_) => TrackField::Loudness,
+            TrackValue::Elo(_) => TrackField::Elo,
         }
     }
 }
@@ -562,6 +568,18 @@ impl OperationKind {
             self,
             OperationKind::SetTrackField {
                 value: TrackValue::Loudness(_),
+                ..
+            }
+        )
+    }
+
+    /// A set or clear of a track's Elo rating: no listing, player or
+    /// tracklist shows it.
+    pub fn is_elo(&self) -> bool {
+        matches!(
+            self,
+            OperationKind::SetTrackField {
+                value: TrackValue::Elo(_),
                 ..
             }
         )

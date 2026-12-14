@@ -556,11 +556,13 @@ pub(crate) async fn publish_loop(
 
 /// Whether `operation` changes what the player and tracklist show of a
 /// track. Not its loudness: the gain follows at the next window (ADR 0007).
+/// Nor its Elo rating, which they do not show.
 fn changes_a_track(operation: &ops::Operation) -> bool {
     matches!(
         operation.kind,
         ops::OperationKind::SetTrackField { .. } | ops::OperationKind::DeleteTrack { .. }
     ) && !operation.kind.is_loudness()
+        && !operation.kind.is_elo()
 }
 
 async fn player_view_model(

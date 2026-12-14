@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use tape_core::Loudness;
 use tape_core::ops::{
     ArtistValue, Bases, BlobId, Clock, DeviceId, DeviceKey, DevicePlatform, DiscoverySecret,
     InvalidOperation, OpId, Operation, OperationKind, PlaySource, Position, Readiness, TagId,
     TagValue, TrackArtists, TrackId, TrackValue, Version, readiness,
 };
+use tape_core::{Elo, Loudness};
 
 use crate::snapshot::{self, Snapshot};
 
@@ -49,6 +49,8 @@ pub(crate) struct TrackState {
     pub(crate) cover: Lww<Option<(BlobId, u64)>>,
     /// `None`: never set nor cleared (`loudness_v` empty).
     pub(crate) loudness: Option<Lww<Option<Loudness>>>,
+    /// `None`: never dueled nor cleared (`elo_v` empty).
+    pub(crate) elo: Option<Lww<Option<Elo>>>,
 }
 
 /// One `RecordPlay` operation: one listen, with whole seconds heard.
@@ -337,6 +339,7 @@ impl Library {
                     loudness: new
                         .loudness
                         .map(|loudness| Lww::new(Some(loudness), version)),
+                    elo: None,
                 };
                 self.tracks.insert(TrackId(operation.id), track);
             }
@@ -504,13 +507,16 @@ fn set_field(track: &mut TrackState, value: &TrackValue, version: Version) {
         TrackValue::Cover(cover) => track
             .cover
             .set(cover.map(|cover| (cover.blob, cover.size)), version),
-        TrackValue::Loudness(loudness) => set_loudness(track, *loudness, version),
+        TrackValue::Loudness(loudness) => set_unversioned(&mut track.loudness, *loudness, version),
+        TrackValue::Elo(elo) => set_unversioned(&mut track.elo, *elo, version),
     }
 }
 
-fn set_loudness(track: &mut TrackState, value: Option<Loudness>, version: Version) {
-    match &mut track.loudness {
-        Some(loudness) => loudness.set(value, version),
-        None => track.loudness = Some(Lww::new(value, version)),
+/// A field that has no version until its first value: any version is above
+/// none.
+fn set_unversioned<T>(field: &mut Option<Lww<T>>, value: T, version: Version) {
+    match field {
+        Some(field) => field.set(value, version),
+        None => *field = Some(Lww::new(value, version)),
     }
 }

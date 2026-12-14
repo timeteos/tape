@@ -34,7 +34,7 @@ use super::operation::{
 };
 use super::position::MAX_POSITION_BYTES;
 use crate::lyrics::{LyricCue, LyricTimeUnit, MAX_LYRICS_BYTES, TimedLyrics};
-use crate::{AlbumId, ArtistId, Loudness};
+use crate::{AlbumId, ArtistId, Elo, Loudness};
 
 /// Encode the cue stream shared by the operation payload and catalog BLOB.
 pub fn encode_timed_lyrics(lyrics: &TimedLyrics) -> Result<Vec<u8>, EncodeError> {
@@ -278,7 +278,7 @@ pub const fn max_payload_bytes(code: u8) -> usize {
         }
         // The field tag, then the largest value: the artist list, an optional
         // text (album, album artist, album artist sort name), a required
-        // text, an optional number, an optional cover or an optional loudness.
+        // text, an optional number, an optional cover, loudness or Elo rating.
         kind::SET_TRACK_FIELD => OP_ID + 1 + larger(ARTISTS, larger(OPTION_TEXT, OPTION_COVER)),
         kind::DELETE_TRACK => 2 + MAX_TRACKS_PER_OPERATION * OP_ID,
         kind::RECORD_PLAY => OP_ID + 4,
@@ -351,6 +351,7 @@ fn field_tag(field: TrackField) -> u8 {
         TrackField::Cover => 7,
         TrackField::AlbumArtistSortName => 8,
         TrackField::Loudness => 9,
+        TrackField::Elo => 10,
     }
 }
 
@@ -379,6 +380,10 @@ impl Encoder {
     }
 
     pub fn i16(&mut self, value: i16) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    pub fn u16(&mut self, value: u16) {
         self.bytes.extend_from_slice(&value.to_le_bytes());
     }
 
@@ -470,6 +475,17 @@ impl Encoder {
         }
     }
 
+    fn option_elo(&mut self, elo: Option<Elo>) {
+        match elo {
+            None => self.u8(0),
+            Some(elo) => {
+                self.u8(1);
+                self.u16(elo.rating);
+                self.u32(elo.duels);
+            }
+        }
+    }
+
     fn artists(&mut self, artists: &TrackArtists) -> Result<(), EncodeError> {
         let len = u8::try_from(artists.len()).map_err(|_| EncodeError::ListTooLong {
             what: "artists",
@@ -556,6 +572,7 @@ impl Encoder {
                     | TrackValue::Year(number) => self.option_u32(*number),
                     TrackValue::Cover(cover) => self.option_cover(*cover),
                     TrackValue::Loudness(loudness) => self.option_loudness(*loudness),
+                    TrackValue::Elo(elo) => self.option_elo(*elo),
                 }
             }
             OperationKind::DeleteTrack { tracks } => {
@@ -721,6 +738,10 @@ impl<'a> Decoder<'a> {
         Ok(i16::from_le_bytes(self.take()?))
     }
 
+    pub fn u16(&mut self) -> Result<u16, DecodeError> {
+        Ok(u16::from_le_bytes(self.take()?))
+    }
+
     pub fn u32(&mut self) -> Result<u32, DecodeError> {
         Ok(u32::from_le_bytes(self.take()?))
     }
@@ -883,6 +904,13 @@ impl<'a> Decoder<'a> {
         Ok(Loudness::from_hundredths(self.i16()?))
     }
 
+    fn elo(&mut self) -> Result<Elo, DecodeError> {
+        Ok(Elo {
+            rating: self.u16()?,
+            duels: self.u32()?,
+        })
+    }
+
     fn track(&mut self) -> Result<TrackId, DecodeError> {
         self.op_id().map(TrackId)
     }
@@ -969,6 +997,7 @@ impl<'a> Decoder<'a> {
                     TrackField::Year => TrackValue::Year(self.option(Self::u32)?),
                     TrackField::Cover => TrackValue::Cover(self.option(Self::cover)?),
                     TrackField::Loudness => TrackValue::Loudness(self.option(Self::loudness)?),
+                    TrackField::Elo => TrackValue::Elo(self.option(Self::elo)?),
                 };
                 OperationKind::SetTrackField { track, value }
             }

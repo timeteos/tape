@@ -5437,3 +5437,91 @@ async fn an_album_belongs_to_its_album_artist_else_to_its_first_artist() {
     assert_eq!(one.album_id.0, "First\0Album");
     assert_eq!(two.album_id.0, "Various\0Album");
 }
+
+#[tokio::test]
+async fn a_duel_rates_both_tracks_and_ranks_them() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let ids = catalog
+        .register_tracks(vec![
+            new_track("First", "Album", 1),
+            new_track("Second", "Album", 2),
+            new_track("Third", "Album", 3),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(catalog.ranking(10).await.unwrap(), Default::default());
+    let mut commits = catalog.subscribe_commits();
+    catalog
+        .decide_duel(&ids[0], &ids[1], tape_core::DuelOutcome::Right)
+        .await
+        .unwrap();
+    let commit = commits.try_recv().unwrap();
+    assert!(commit.operations.iter().all(|op| op.kind.is_elo()));
+    assert_eq!(commit.operations.len(), 2);
+    // The second duel starts from what the first gave.
+    catalog
+        .decide_duel(&ids[2], &ids[1], tape_core::DuelOutcome::Draw)
+        .await
+        .unwrap();
+
+    let ranking = catalog.ranking(10).await.unwrap();
+    let rated: Vec<_> = ranking
+        .tracks
+        .iter()
+        .map(|track| (track.title.as_str(), track.elo))
+        .collect();
+    let (_, second) = tape_core::Elo::duel(None, None, tape_core::DuelOutcome::Right);
+    let (third, second) = tape_core::Elo::duel(None, Some(second), tape_core::DuelOutcome::Draw);
+    let elo = |rating, duels| Some(tape_core::Elo { rating, duels });
+    assert_eq!(
+        rated,
+        [
+            ("Second", Some(second)),
+            ("Third", Some(third)),
+            ("First", elo(1480, 1)),
+        ]
+    );
+    assert_eq!((ranking.rated, ranking.duels), (3, 2));
+    assert_eq!(catalog.ranking(1).await.unwrap().tracks.len(), 1);
+    let candidates = catalog.duel_candidates().await.unwrap();
+    assert_eq!(candidates.len(), 3);
+
+    // A track that was deleted duels no more; nothing is written.
+    catalog.delete_track(&ids[0]).await.unwrap();
+    while commits.try_recv().is_ok() {}
+    catalog
+        .decide_duel(&ids[0], &ids[1], tape_core::DuelOutcome::Left)
+        .await
+        .unwrap();
+    assert!(commits.try_recv().is_err());
+    assert!(
+        catalog
+            .decide_duel(&ids[1], &ids[1], tape_core::DuelOutcome::Left)
+            .await
+            .is_err()
+    );
+    // The duel's pair as `rated_tracks` reads it, in the order asked.
+    let pair = catalog
+        .rated_tracks(&[ids[2].clone(), ids[1].clone()])
+        .await
+        .unwrap();
+    assert_eq!(
+        pair.iter()
+            .map(|track| track.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Third", "Second"]
+    );
+    // The Elo rating is not a field one edits.
+    let track = &catalog.tracks(TrackQuery::new()).await.unwrap()[0];
+    assert!(
+        catalog
+            .edit_tracks(vec![tape_catalog::TrackEdit {
+                track: track.id.clone(),
+                field: ops::TrackField::Elo,
+                before: track.field(ops::TrackField::Elo),
+                after: ops::TrackValue::Elo(None),
+            }])
+            .await
+            .is_err()
+    );
+}

@@ -35,6 +35,16 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
         CatalogCommand::ShowListeningStats { period, back } => {
             crate::listening_stats::show(state, period, back).await?
         }
+        CatalogCommand::ShowRanking => crate::ranking::show(state).await?,
+        CatalogCommand::DecideDuel {
+            left,
+            right,
+            outcome,
+        } => crate::ranking::decide(state, left, right, outcome).await?,
+        CatalogCommand::PreviewDuelTrack { track, at } => {
+            crate::ranking::preview::play(state, track, at).await?
+        }
+        CatalogCommand::StopDuelPreview => crate::ranking::preview::stop(state).await,
         CatalogCommand::SearchPalette(text) => state.projections().search(text),
         CatalogCommand::RecordSearchHistory(item) => search::record_history(state, item).await?,
         CatalogCommand::ClearSearchHistory => search::clear_history(state).await?,

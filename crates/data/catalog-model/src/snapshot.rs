@@ -5,7 +5,7 @@ use tape_core::ops::{
     TrackId,
 };
 
-use tape_core::Loudness;
+use tape_core::{Elo, Loudness};
 
 use crate::library::{Library, Play};
 
@@ -58,6 +58,8 @@ pub struct TrackView {
     pub cover: Option<(BlobId, u64)>,
     /// `None`: not measured. `Some(None)`: measured, nothing measurable.
     pub loudness: Option<Option<Loudness>>,
+    /// `None`: never dueled. `Some(None)`: cleared.
+    pub elo: Option<Option<Elo>>,
     pub tags: BTreeSet<TagId>,
 }
 
@@ -109,6 +111,7 @@ pub(crate) fn build(library: &Library) -> Snapshot {
                 year: track.year.value,
                 cover: track.cover.value,
                 loudness: track.loudness.as_ref().map(|loudness| loudness.value),
+                elo: track.elo.as_ref().map(|elo| elo.value),
                 tags: BTreeSet::new(),
             };
             (*id, view)

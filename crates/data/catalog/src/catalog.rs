@@ -63,7 +63,7 @@ pub struct CatalogCommit {
 pub(crate) struct CatalogInner {
     device_id: DeviceId,
     /// Every write goes through this connection, under `author`.
-    connection: Connection,
+    pub(crate) connection: Connection,
     /// Every read goes through one of these: they see what is committed,
     /// never the transaction a write has open on `connection`.
     pub(crate) readers: Readers,
@@ -97,7 +97,7 @@ impl Drop for BulkFillGuard {
     }
 }
 
-fn track_op_id(id: &TrackId) -> Result<ops::TrackId, CatalogError> {
+pub(crate) fn track_op_id(id: &TrackId) -> Result<ops::TrackId, CatalogError> {
     ops::TrackId::try_from(id).map_err(invalid_id)
 }
 
@@ -242,7 +242,7 @@ impl Catalog {
         })
     }
 
-    async fn lock_author(&self) -> MutexGuard<'_, Author> {
+    pub(crate) async fn lock_author(&self) -> MutexGuard<'_, Author> {
         wait_for_bulk_recovery(&self.inner.bulk_recovery).await;
         self.inner.author.lock().await
     }
@@ -381,10 +381,11 @@ impl Catalog {
     ) -> Result<crate::EditResult, CatalogError> {
         let mut seen = HashSet::new();
         for edit in &mut edits {
-            // The app's measure, not a user's field (ADR 0007).
-            if edit.field == TrackField::Loudness {
+            // The app's measure (ADR 0007) and the duels' outcome, not
+            // fields a user types.
+            if matches!(edit.field, TrackField::Loudness | TrackField::Elo) {
                 return Err(CatalogError::InvalidInput(
-                    "The loudness cannot be edited".into(),
+                    "The loudness and the Elo rating cannot be edited".into(),
                 ));
             }
             if !seen.insert((edit.track.clone(), edit.field)) {
@@ -533,7 +534,7 @@ impl Catalog {
     /// [`Catalog::write_at`] with the author already locked, which keeps
     /// out every other write and every received operation: what the caller
     /// read under the lock is still true.
-    async fn write_locked(
+    pub(crate) async fn write_locked(
         &self,
         author: &mut Author,
         wall: Timestamp,
@@ -1309,7 +1310,8 @@ impl Catalog {
                     .get::<Option<i64>>(17)?
                     .and_then(|hundredths| i16::try_from(hundredths).ok())
                     .map(Loudness::from_hundredths),
-                artists: read_track_artists(&row, 18)?,
+                elo: crate::duels::read_elo(&row, 18)?,
+                artists: read_track_artists(&row, 20)?,
             });
         }
         Ok(tracks)

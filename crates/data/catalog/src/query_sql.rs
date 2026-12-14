@@ -51,6 +51,7 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
                tracks.listens,
                tracks.album_artist_sort_name,
                tracks.lyrics, tracks.timed_lyrics, tracks.loudness,
+               tracks.elo, tracks.elo_duels,
                {artists}
         FROM {from}
         "#,

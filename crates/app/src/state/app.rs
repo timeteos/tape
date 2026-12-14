@@ -17,6 +17,8 @@ use tokio::sync::{mpsc, watch};
 pub struct AppView {
     pub settings: ViewNode<crate::DeviceSettings>,
     pub listening_stats: ViewNode<crate::ListeningStatsViewModel>,
+    /// A duel and the Elo ranking, read on request.
+    pub ranking: ViewNode<crate::RankingViewModel>,
     pub player: ViewNode<Option<PlayerViewModel>>,
     pub catalog: ViewNode<CatalogViewModel>,
     /// The stacks and the one shown (ADR 0016).
@@ -46,6 +48,11 @@ impl std::ops::Deref for AppState {
 
 pub(crate) struct LibrarySession {
     pub(crate) listening_stats: RuntimeNode<crate::ListeningStatsViewModel>,
+    pub(crate) ranking: RuntimeNode<crate::RankingViewModel>,
+    /// The tracks of the last duels shown, oldest first: they wait before
+    /// dueling again.
+    pub(crate) recent_duels: Mutex<std::collections::VecDeque<tape_core::TrackId>>,
+    pub(crate) duel_preview: crate::ranking::preview::DuelPreview,
     pub(crate) library: Library,
     pub(crate) playback: tape_player::Playback,
     pub(crate) tracklist_versions: crate::version::VersionMap<crate::Tracklist>,
@@ -123,6 +130,7 @@ impl AppState {
             ..LibraryInfoViewModel::default()
         };
 
+        let duel_preview = crate::ranking::preview::DuelPreview::new(playback.players());
         let (playback_commands, playback_receiver) = mpsc::unbounded_channel();
         let (file_commands, file_receiver) = mpsc::unbounded_channel();
         Self(Arc::new(LibrarySession {
@@ -156,6 +164,9 @@ impl AppState {
                 "app.listening_stats",
                 crate::ListeningStatsViewModel::default(),
             ),
+            ranking: RuntimeNode::named("app.ranking", crate::RankingViewModel::default()),
+            recent_duels: Default::default(),
+            duel_preview,
             downloads: RuntimeNode::named("app.downloads", DownloadsViewModel::default()),
             session_tasks: Arc::new(SessionTasks::default()),
             accounting_done: watch::channel(true).0,
@@ -273,6 +284,7 @@ impl AppState {
         let state = self.clone();
         let mut done = self.accounting_done.subscribe();
         self.session_tasks.start_shutdown(runtime, async move {
+            crate::ranking::preview::close(&state).await;
             state.playback.close().await;
             bounded_drain(deadline, async {
                 let accounted = match done.wait_for(|done| *done).await {
@@ -313,6 +325,7 @@ impl AppState {
             status: self.status.view_node(),
             library_info: self.library_info.view_node(),
             listening_stats: self.listening_stats.view_node(),
+            ranking: self.ranking.view_node(),
             downloads: self.downloads.view_node(),
         }
     }

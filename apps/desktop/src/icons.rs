@@ -61,6 +61,7 @@ icons! {
     Settings => "settings",
     Shuffle => "shuffle",
     TrayDown => "tray_down",
+    Trophy => "trophy",
     Warning => "warning",
     Waveform => "waveform",
 }

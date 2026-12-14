@@ -123,6 +123,15 @@ impl TapeRoot {
         );
 
         self.watch(
+            app.ranking.updates,
+            |this, next, cx| {
+                this.set_ranking_view(next);
+                cx.notify();
+            },
+            cx,
+        );
+
+        self.watch(
             app.player.updates,
             |this, next_view, cx| {
                 this.player_view = next_view;
@@ -134,28 +143,26 @@ impl TapeRoot {
         );
 
         // The position moves between publishes; repaint the player bar, only,
-        // while playing (and the root while synced lyrics follow playback).
+        // while playing (and the root while synced lyrics follow playback, or
+        // a duel's track plays in the library window).
         self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
                     .await;
-                let playing = this
-                    .update(cx, |this, _| {
-                        this.player_view
-                            .as_ref()
-                            .is_some_and(|player| player.position.moving)
-                    })
-                    .unwrap_or(false);
-                if playing {
-                    let _ = this.update(cx, |this, cx| {
-                        if this.lyrics_overlay_follows_playback() {
-                            cx.notify();
-                        } else {
-                            this.surfaces.notify(Surface::PlayerBar, cx);
-                        }
-                    });
-                }
+                let _ = this.update(cx, |this, cx| {
+                    let playing = this
+                        .player_view
+                        .as_ref()
+                        .is_some_and(|player| player.position.moving);
+                    let duel = this.duel_preview_playing()
+                        && matches!(this.overlays.last(), Some(Overlay::LibraryInfo));
+                    if duel || (playing && this.lyrics_overlay_follows_playback()) {
+                        cx.notify();
+                    } else if playing {
+                        this.surfaces.notify(Surface::PlayerBar, cx);
+                    }
+                });
             }
         }));
 
@@ -363,6 +370,7 @@ impl TapeRoot {
         self.status_view = Default::default();
         self.settings = Default::default();
         self.library_info_view = Default::default();
+        self.set_ranking_view(Default::default());
         self.downloads_view = Default::default();
         self.app_commands = None;
         self.onboarding_commands = None;
@@ -390,6 +398,7 @@ impl TapeRoot {
                 self.tags_view = app.views.tags.view.clone();
                 self.status_view = app.views.status.view.clone();
                 self.library_info_view = app.views.library_info.view.clone();
+                self.set_ranking_view(app.views.ranking.view.clone());
                 self.downloads_view = app.views.downloads.view.clone();
                 self.app_commands = Some(app.commands.clone());
                 TapeMode::App

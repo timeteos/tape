@@ -116,6 +116,9 @@ pub(crate) struct TapeRoot {
     pub(crate) library_info_view: LibraryInfoViewModel,
     pub(crate) listening_stats_view: tape_app::ListeningStatsViewModel,
     pub(crate) stats_period: tape_app::StatsPeriod,
+    pub(crate) ranking_view: tape_app::RankingViewModel,
+    /// The Ranking section's list: only its visible rows are drawn.
+    pub(crate) ranking_list: gpui::ListState,
     pub(crate) library_section: usize,
     pub(crate) downloads_view: DownloadsViewModel,
     /// The modals and menus shown over the window, bottom to top.
@@ -363,6 +366,8 @@ impl TapeRoot {
             downloads_view: Default::default(),
             listening_stats_view: Default::default(),
             stats_period: Default::default(),
+            ranking_view: Default::default(),
+            ranking_list: gpui::ListState::new(1, gpui::ListAlignment::Top, px(400.)),
             library_section: 0,
             overlays: Vec::new(),
             leave_armed_at: None,
