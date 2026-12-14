@@ -115,7 +115,7 @@ impl TapeRoot {
                 })
         } else {
             match view.ranking.get(item - 2) {
-                Some(track) => section.child(ranking_row((item - 2, track))),
+                Some(track) => section.child(self.render_ranking_row(item - 2, track, cx)),
                 None => section.pt_2().pb_3().child(muted_text(
                     "ranking-more",
                     format!("The {RANKING_ROWS} best of {} rated tracks.", view.rated),
@@ -188,9 +188,16 @@ impl TapeRoot {
                         .text_color(t.text_faint)
                         .child(rating_label(track)),
                 );
+            let menu_track = track.clone();
             v_flex()
                 .w(px(DUEL_COVER))
                 .flex_none()
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.open_ranked_track_context_menu(&menu_track, event, window, cx);
+                    }),
+                )
                 .child(
                     picture_card(SharedString::from(format!("duel-{outcome:?}")), false)
                         .w(px(DUEL_COVER))
@@ -584,6 +591,78 @@ impl TapeRoot {
             )
             .into_any_element()
     }
+    /// One row of the ranking: its rank, the track, its rating and duels.
+    fn render_ranking_row(
+        &self,
+        index: usize,
+        track: &RankedTrackViewModel,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        let menu_track = track.clone();
+        h_flex()
+            .w_full()
+            .py(px(5.))
+            .gap_2()
+            .text_xs()
+            .when(index > 0, |row| row.border_t_1().border_color(t.border))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.open_ranked_track_context_menu(&menu_track, event, window, cx);
+                }),
+            )
+            .child(
+                mono(div())
+                    .w(px(28.))
+                    .flex_none()
+                    .text_color(t.text_faint)
+                    .child(format!("{}", index + 1)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(t.text_primary)
+                            .child(selectable_text(
+                                ("ranking-title", index),
+                                track.title.clone(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(t.text_muted)
+                            .child(selectable_text(
+                                ("ranking-artist", index),
+                                track.artist.clone(),
+                            )),
+                    ),
+            )
+            .child(
+                mono(div())
+                    .flex_none()
+                    .text_color(t.text_faint)
+                    .child(duels_text(track.duels)),
+            )
+            .child(
+                mono(div())
+                    .w(px(40.))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .text_color(t.text_primary)
+                    .child(
+                        track
+                            .rating
+                            .map_or_else(String::new, |rating| rating.to_string()),
+                    ),
+            )
+            .into_any_element()
+    }
 }
 
 /// Where the pointer is over a duel track's waveform.
@@ -619,65 +698,4 @@ fn rating_label(track: &RankedTrackViewModel) -> String {
 
 fn duels_text(duels: u32) -> String {
     format!("{duels} {}", if duels == 1 { "duel" } else { "duels" })
-}
-
-/// One row of the ranking: its rank, the track, its rating and duels.
-fn ranking_row((index, track): (usize, &RankedTrackViewModel)) -> gpui::AnyElement {
-    let t = theme();
-    h_flex()
-        .w_full()
-        .py(px(5.))
-        .gap_2()
-        .text_xs()
-        .when(index > 0, |row| row.border_t_1().border_color(t.border))
-        .child(
-            mono(div())
-                .w(px(28.))
-                .flex_none()
-                .text_color(t.text_faint)
-                .child(format!("{}", index + 1)),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(t.text_primary)
-                        .child(selectable_text(
-                            ("ranking-title", index),
-                            track.title.clone(),
-                        )),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(t.text_muted)
-                        .child(selectable_text(
-                            ("ranking-artist", index),
-                            track.artist.clone(),
-                        )),
-                ),
-        )
-        .child(
-            mono(div())
-                .flex_none()
-                .text_color(t.text_faint)
-                .child(duels_text(track.duels)),
-        )
-        .child(
-            mono(div())
-                .w(px(40.))
-                .flex_none()
-                .flex()
-                .justify_end()
-                .text_color(t.text_primary)
-                .child(
-                    track
-                        .rating
-                        .map_or_else(String::new, |rating| rating.to_string()),
-                ),
-        )
-        .into_any_element()
 }

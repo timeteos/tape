@@ -21,9 +21,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use tape_catalog::{DuelCandidate, RatedTrack};
+use tape_catalog::{DuelCandidate, RatedTrack, artist_links};
 pub use tape_core::DuelOutcome;
-use tape_core::{AlbumId, BlobId, Elo, TrackId};
+use tape_core::{AlbumId, ArtistLink, BlobId, Elo, TrackId};
 
 use crate::state::app::AppState;
 use crate::{AppResult, Artwork, Position, duration_ms};
@@ -71,6 +71,8 @@ pub struct RankedTrackViewModel {
     pub title: String,
     /// All its artists, as the player shows them.
     pub artist: String,
+    /// Its artist pages, for context-menu navigation.
+    pub artists: Vec<ArtistLink>,
     pub album_id: AlbumId,
     pub album: Option<String>,
     /// Its cover; only in a duel.
@@ -175,7 +177,10 @@ pub(crate) async fn show(state: &AppState) -> AppResult<()> {
             ranking: ranking
                 .tracks
                 .into_iter()
-                .map(|track| ranked(track, None, false))
+                .map(|track| {
+                    let local = track.on_device;
+                    ranked(track, None, local)
+                })
                 .collect(),
             rated: ranking.rated,
             duels: ranking.duels,
@@ -391,6 +396,7 @@ async fn duel(state: &AppState, left: TrackId, right: TrackId) -> AppResult<Opti
 fn ranked(track: RatedTrack, artwork: Option<Artwork>, local: bool) -> RankedTrackViewModel {
     RankedTrackViewModel {
         artist: track.artists.display(),
+        artists: artist_links(&track.artists),
         id: track.id,
         title: track.title,
         album_id: track.album_id,

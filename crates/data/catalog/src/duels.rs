@@ -30,6 +30,7 @@ pub struct RatedTrack {
     /// Its audio file.
     pub blob_id: BlobId,
     pub duration_seconds: u32,
+    pub on_device: bool,
     pub elo: Option<Elo>,
 }
 
@@ -46,7 +47,7 @@ pub struct Ranking {
 /// The columns [`read_rated_track`] reads.
 fn rated_track_columns() -> String {
     format!(
-        "id, title, album_id, album, cover_blob_id, blob_id, elo, elo_duels, duration_seconds, {}",
+        "id, title, album_id, album, cover_blob_id, blob_id, elo, elo_duels, duration_seconds, on_device, {}",
         track_artist_columns("tracks")
     )
 }
@@ -61,7 +62,8 @@ fn read_rated_track(row: &Row) -> Result<RatedTrack, CatalogError> {
         blob_id: BlobId::parse_text(&row.get::<String>(5)?).map_err(invalid_id)?,
         elo: read_elo(row, 6)?,
         duration_seconds: i64_to_u32(row.get(8)?, "duration")?,
-        artists: read_track_artists(row, 9)?,
+        on_device: row.get::<i64>(9)? != 0,
+        artists: read_track_artists(row, 10)?,
     })
 }
 

@@ -4,10 +4,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
 
-if ! command -v docker >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1; then
+if ! command -v docker >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates curl docker.io ffmpeg
+        ca-certificates curl docker.io ffmpeg git
 fi
 
 if ! command -v uv >/dev/null 2>&1; then
