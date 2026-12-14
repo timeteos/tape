@@ -70,6 +70,23 @@ macos:
     paths: [dist/]
     expire_in: 14 days
 
+# Uploads the app to EAS Build, which signs it with the credentials stored on
+# EAS and submits it to TestFlight. Started by hand: each run uses an EAS build.
+ios:
+  stage: build
+  rules:
+    - if: '$EXPO_TOKEN'
+      when: manual
+      allow_failure: true
+  interruptible: false
+  image: node:24
+  script:
+    - npm install --prefix /opt/tape-tools bun@1.4.4
+    - export PATH="/opt/tape-tools/node_modules/.bin:$PATH"
+    - cd apps/mobile
+    - bun install --frozen-lockfile
+    - npx --yes eas-cli@28.3.1 build --platform ios --profile production --auto-submit --non-interactive --no-wait
+
 website:
   stage: build
   image: alpine:3.22

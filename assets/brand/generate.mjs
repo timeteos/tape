@@ -119,8 +119,9 @@ const FILES = [
   // Splash screens: the reel alone, the loose end stopping in view.
   { path: `${images}/splash-icon.png`, size: 1024, svg: svg("0 0 100 100", themed("light", 92, "round")) },
   { path: `${images}/splash-icon-dark.png`, size: 1024, svg: svg("0 0 100 100", themed("dark", 92, "round")) },
-  // Web.
+  // Web: the Expo web build's favicon, and the project website's favicon and header logo.
   { path: `${images}/favicon.png`, size: 48, svg: tile("light", 0) },
+  { path: "website/favicon.svg", svg: tile("light", 0) },
 ];
 
 const chrome = process.env.CHROME

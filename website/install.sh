@@ -7,8 +7,8 @@
 #   Launcher: ~/.local/share/applications/com.timo_obrecht.tape.desktop
 #
 # Usage:
-#   curl -fsSL https://gitlab.com/timete_OS/tape/-/raw/main/website/install.sh | sh
-#   curl -fsSL https://gitlab.com/timete_OS/tape/-/raw/main/website/install.sh | sh -s -- --uninstall
+#   curl -fsSL https://tapeplayer.app/install.sh | sh
+#   curl -fsSL https://tapeplayer.app/install.sh | sh -s -- --uninstall
 #
 # Environment variables:
 #   TAPE_VERSION  Release tag to install (default: latest)

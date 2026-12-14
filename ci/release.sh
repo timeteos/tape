@@ -131,7 +131,7 @@ description="Automated release from \`main\` (\`${CI_COMMIT_SHORT_SHA}\`).
 ### Install on Linux (x86_64)
 
 \`\`\`sh
-curl -fsSL https://gitlab.com/timete_OS/tape/-/raw/main/website/install.sh | sh
+curl -fsSL https://tapeplayer.app/install.sh | sh
 \`\`\`
 
 ### Verify manually

@@ -1,12 +1,24 @@
 {
   "cli": {
-    "appVersionSource": "local"
+    "appVersionSource": "remote"
   },
   "build": {
     "preview": {
       "distribution": "internal",
+      "bun": "1.4.4",
       "ios": {
         "simulator": false
+      }
+    },
+    "production": {
+      "bun": "1.4.4",
+      "autoIncrement": true
+    }
+  },
+  "submit": {
+    "production": {
+      "ios": {
+        "ascAppId": "6834820260"
       }
     }
   }
