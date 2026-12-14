@@ -228,17 +228,53 @@ fn repeat_one_is_the_players_and_next_moves_on() {
 }
 
 #[test]
-fn non_current_entries_can_be_swapped_and_removed() {
+fn non_current_entries_can_be_moved_and_removed() {
     let mut tracklist = Tracklist::new();
     tracklist.create_list(list(5), 1, None);
     tracklist.play_next(&[99]);
     // Tape: [1 (history), 2 (current, head=1), 99 (queue), 3, 4, 5 (next up)]
-    assert!(tracklist.swap(0, 4), "history can be swapped");
-    assert!(tracklist.swap(0, 4));
-    assert!(!tracklist.swap(1, 4), "the current track");
-    assert!(!tracklist.swap(2, 6), "past the end");
-    assert!(tracklist.swap(3, 5));
-    assert_eq!(tracklist.upcoming(5), vec![99, 5, 4, 3]);
+    assert!(!tracklist.move_entry(1, 4, false), "the current track");
+    assert!(!tracklist.move_entry(2, 6, false), "past the end");
+    assert!(!tracklist.move_entry(0, 0, true), "History is not queued");
+    assert!(
+        !tracklist.move_entry(5, 2, false),
+        "Next up starts after the Queue"
+    );
+    assert!(!tracklist.move_entry(5, 4, true), "the Queue ends before");
+    // History into Next up: the current track and the Queue close up behind.
+    assert!(tracklist.move_entry(0, 4, false));
+    assert_eq!(tracklist.read(0..6), [2, 99, 3, 4, 1, 5]);
+    assert_eq!(tracklist.head(), Some(0));
+    assert_eq!(tracklist.read_queue(0..5), [99]);
+    // Back into History, before the current track.
+    assert!(tracklist.move_entry(4, 0, false));
+    assert_eq!(tracklist.read(0..6), [1, 2, 99, 3, 4, 5]);
+    assert_eq!(tracklist.head(), Some(1));
+    // Next up into the Queue, at its end and at its start.
+    assert!(tracklist.move_entry(5, 3, true));
+    assert_eq!(tracklist.read_queue(0..5), [99, 5]);
+    assert!(tracklist.move_entry(4, 2, true));
+    assert_eq!(tracklist.read(0..6), [1, 2, 3, 99, 5, 4]);
+    assert_eq!(tracklist.read_queue(0..5), [3, 99, 5]);
+    // In place, out of the Queue and back in.
+    assert!(tracklist.move_entry(4, 4, false));
+    assert_eq!(tracklist.read_queue(0..5), [3, 99]);
+    assert!(tracklist.move_entry(4, 4, true));
+    assert_eq!(tracklist.read_queue(0..5), [3, 99, 5]);
+    // A Queue moved out is none, then a move starts one again.
+    for _ in 0..3 {
+        assert!(tracklist.move_entry(2, 5, false));
+    }
+    assert_eq!(tracklist.read(0..6), [1, 2, 4, 3, 99, 5]);
+    assert_eq!(tracklist.queue_len(), 0);
+    assert!(tracklist.move_entry(5, 2, true));
+    assert_eq!(tracklist.read_queue(0..5), [5]);
+    assert_eq!(tracklist.upcoming(5), vec![5, 4, 3, 99]);
+    // Back to the tape the rest of the test expects.
+    assert!(tracklist.move_entry(5, 2, true));
+    assert!(tracklist.move_entry(3, 3, false));
+    assert_eq!(tracklist.read(0..6), [1, 2, 99, 5, 4, 3]);
+    assert_eq!(tracklist.read_queue(0..5), [99]);
 
     // Remove from Next up, then from History (head and queue shift left together).
     assert_eq!(tracklist.remove(4), Some(4));
@@ -257,11 +293,13 @@ fn non_current_entries_can_be_swapped_and_removed() {
 }
 
 #[test]
-fn queued_tracks_can_be_swapped_removed_and_cleared() {
+fn queued_tracks_can_be_moved_removed_and_cleared() {
     let mut tracklist = Tracklist::new();
     tracklist.add_to_queue(&[1, 2, 3]);
-    assert!(tracklist.swap(0, 2));
-    assert!(!tracklist.swap(0, 3));
+    assert!(tracklist.move_entry(0, 2, true));
+    assert!(!tracklist.move_entry(0, 3, true));
+    assert_eq!(tracklist.read_queue(0..10), &[2, 3, 1]);
+    assert!(tracklist.move_entry(1, 0, true));
     assert_eq!(tracklist.read_queue(0..10), &[3, 2, 1]);
     assert_eq!(tracklist.remove(1), Some(2));
     assert_eq!(tracklist.remove(5), None);
@@ -409,7 +447,7 @@ fn a_long_source_and_its_history_stay_on_disk() {
     }
     tracklist.create(source.finish().unwrap(), 75_000, None);
     tracklist.next();
-    assert!(tracklist.swap(10, 90_000));
+    assert!(tracklist.move_entry(10, 90_000, false));
     assert_eq!(tracklist.recent(1), [75_000]);
     assert_eq!(tracklist.take_error(), None);
 }

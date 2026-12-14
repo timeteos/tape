@@ -406,8 +406,15 @@ export type StorageDto = {
 export type TracklistEntryDto = {
   /** Catalog track ID. Multiple entries can have the same ID. */
   id: string;
+  /** The entry's own ID, kept as it moves: no two entries share it. */
+  entry: string;
   title: string;
   artist: string;
+  /** For the menu's "Go to album": empty for a track the catalog no longer has. */
+  album: string;
+  albumId: string | null;
+  /** The menu's "Go to" pages. */
+  artists: ArtistLinkDto[];
   artwork: ArtworkDto | null;
   durationMs: number | null;
   file: FileStatusDto;

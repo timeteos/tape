@@ -138,8 +138,16 @@ pub enum Command {
     PlayTrack(TrackId),
     PlayNext(Vec<TrackId>),
     AddToQueue(Vec<TrackId>),
-    Jump { position: usize, play: bool },
-    Swap(usize, usize),
+    Jump {
+        position: usize,
+        play: bool,
+    },
+    /// Move a non-current entry: see `Tracklist::move_entry`.
+    Move {
+        from: usize,
+        to: usize,
+        queued: bool,
+    },
     Remove(usize),
     /// Clear upcoming manually queued entries without changing playback.
     ClearQueue,

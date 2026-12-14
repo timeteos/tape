@@ -151,11 +151,12 @@ pub enum PlaybackBridgeCommand {
         position: u32,
         play: bool,
     },
-    SwapTracklistEntries {
+    MoveTracklistEntry {
         #[cfg_attr(test, ts(type = "TracklistVersion"))]
         version: TracklistVersion,
-        first: u32,
-        second: u32,
+        from: u32,
+        to: u32,
+        queued: bool,
     },
     RemoveTracklistEntry {
         #[cfg_attr(test, ts(type = "TracklistVersion"))]
@@ -357,14 +358,16 @@ impl MobileBridge {
                 position: position as usize,
                 play,
             },
-            SwapTracklistEntries {
+            MoveTracklistEntry {
                 version,
-                first,
-                second,
-            } => PlaybackCommand::SwapTracklistEntries {
+                from,
+                to,
+                queued,
+            } => PlaybackCommand::MoveTracklistEntry {
                 version,
-                first: first as usize,
-                second: second as usize,
+                from: from as usize,
+                to: to as usize,
+                queued,
             },
             RemoveTracklistEntry { version, position } => PlaybackCommand::RemoveTracklistEntry {
                 version,

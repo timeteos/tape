@@ -1,5 +1,6 @@
-//! Pointer-tracked drag-and-drop state, in-place swap animations, and edge
-//! auto-scroll for the desktop tracklist panel.
+//! Pointer-tracked drag-and-drop state, the rows sliding out of the held
+//! row's way, and edge auto-scroll for the desktop tracklist panel. A drop
+//! moves the row (`MoveTracklistEntry`): into History, the Queue or Next up.
 
 use std::time::{Duration, Instant};
 
@@ -7,16 +8,16 @@ use gpui::prelude::*;
 use gpui::{Context, MouseMoveEvent, Pixels, Point, Rgba, Task, div, point, px};
 use tape_app::{AppCommand, PlaybackCommand, TrackRowViewModel, TracklistVersion};
 
-use super::{Layout, REMOVE_BUTTON_WIDTH, ROW_GAP, ROW_HEIGHT, ROW_PAD_X, item_at};
+use super::{Layout, Move, REMOVE_BUTTON_WIDTH, ROW_GAP, ROW_HEIGHT, item_at};
 use crate::root::{Surface, TapeRoot};
 use crate::theme::theme;
 
 const DRAG_THRESHOLD: f32 = 4.;
 const SCROLL_EDGE: f32 = 44.;
 const SCROLL_SPEED: f32 = 420.;
-const SWAP_ANIM_DURATION: Duration = Duration::from_millis(160);
+const SLIDE_DURATION: Duration = Duration::from_millis(160);
 const SETTLE_DURATION: Duration = Duration::from_millis(160);
-const SWAP_WAIT: Duration = Duration::from_millis(3000);
+const MOVE_WAIT: Duration = Duration::from_millis(3000);
 
 fn ease_out_cubic(t: f32) -> f32 {
     let inv = 1. - t.clamp(0., 1.);
@@ -42,48 +43,30 @@ enum Phase {
     },
     Active {
         version: TracklistVersion,
-        from: usize,
-        to: usize,
+        /// Where the held row would be dropped; `from` is the row's place.
+        target: Move,
         entry: TrackRowViewModel,
         grab_offset_y: f32,
         pointer_y: f32,
     },
     Settling {
         version: TracklistVersion,
-        from: usize,
-        to: usize,
+        target: Move,
         entry: TrackRowViewModel,
         start_top: f32,
         started_at: Instant,
-        swapped: bool,
+        moved: bool,
         confirmed: bool,
     },
 }
 
+/// A row sliding from where it showed to where it shows now, by the tape
+/// position of its entry.
 struct DisplacedRow {
     source_pos: usize,
-    target_slot: usize,
     from_y: f32,
     to_y: f32,
     started_at: Instant,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Swap {
-    pub(super) from: usize,
-    pub(super) to: usize,
-}
-
-impl Swap {
-    pub(super) fn shown_position(self, position: usize) -> usize {
-        if position == self.to {
-            self.from
-        } else if position == self.from {
-            self.to
-        } else {
-            position
-        }
-    }
 }
 
 /// Pointer-tracked drag-and-drop state for the tracklist panel.
@@ -105,7 +88,10 @@ impl TracklistDragState {
     }
 
     pub(super) fn is_dragging(&self) -> bool {
-        matches!(self.phase, Some(Phase::Active { .. } | Phase::Settling { .. }))
+        matches!(
+            self.phase,
+            Some(Phase::Active { .. } | Phase::Settling { .. })
+        )
     }
 
     pub(crate) fn on_version_changed(&mut self, version: TracklistVersion, total_count: usize) {
@@ -114,11 +100,11 @@ impl TracklistDragState {
             Some(Phase::Active { version: v, .. }) if *v != version => self.clear(),
             Some(Phase::Settling {
                 version: v,
-                to,
+                target,
                 confirmed,
                 ..
             }) => {
-                if *to >= total_count {
+                if target.to >= total_count {
                     self.clear();
                 } else if *v != version {
                     *confirmed = true;
@@ -130,32 +116,33 @@ impl TracklistDragState {
         }
     }
 
-    pub(super) fn optimistic_swap(&self, view_version: TracklistVersion) -> Option<Swap> {
+    /// The move the list shows while the row is held, and once dropped
+    /// until the app's next version has it.
+    pub(super) fn optimistic_move(&self, view_version: TracklistVersion) -> Option<Move> {
         match &self.phase {
-            Some(Phase::Active { version, from, to, .. }) if *version == view_version => {
-                Some(Swap { from: *from, to: *to })
-            }
+            Some(Phase::Active {
+                version, target, ..
+            }) if *version == view_version => Some(*target),
             Some(Phase::Settling {
                 version,
-                from,
-                to,
-                swapped: true,
+                target,
+                moved: true,
                 confirmed: false,
                 ..
-            }) if *version == view_version => Some(Swap { from: *from, to: *to }),
+            }) if *version == view_version => Some(*target),
             _ => None,
         }
     }
 
-    /// Slot owned by the lifted/landing card, rendered in place as the dashed gap.
+    /// Slot owned by the lifted/landing card, rendered in place as the gap.
     pub(super) fn hidden_slot(&self) -> Option<usize> {
         match &self.phase {
-            Some(Phase::Active { to, .. } | Phase::Settling { to, .. }) => Some(*to),
+            Some(Phase::Active { target, .. } | Phase::Settling { target, .. }) => Some(target.to),
             _ => None,
         }
     }
 
-    /// Opacity for the in-place dashed gap box (1 while dragging, fading out while settling).
+    /// Opacity for the in-place gap (1 while dragging, fading out while settling).
     pub(super) fn gap_opacity(&self, now: Instant, reduce_motion: bool) -> f32 {
         match &self.phase {
             Some(Phase::Active { .. }) => 1.,
@@ -168,14 +155,15 @@ impl TracklistDragState {
         }
     }
 
-    /// Vertical in-place slide offset (px) for a displaced row at `slot`.
-    pub(super) fn displaced_offset_y(&self, slot: usize, now: Instant) -> f32 {
-        let Some(row) = self.displaced.iter().find(|r| r.target_slot == slot) else {
+    /// Vertical in-place slide offset (px) of the row showing the entry at
+    /// tape position `source_pos`.
+    pub(super) fn displaced_offset_y(&self, source_pos: usize, now: Instant) -> f32 {
+        let Some(row) = self.displaced.iter().find(|r| r.source_pos == source_pos) else {
             return 0.;
         };
         let t = ease_out_cubic(
             now.saturating_duration_since(row.started_at).as_secs_f32()
-                / SWAP_ANIM_DURATION.as_secs_f32(),
+                / SLIDE_DURATION.as_secs_f32(),
         );
         (row.from_y - row.to_y) * (1. - t)
     }
@@ -183,28 +171,29 @@ impl TracklistDragState {
     fn push_displaced(
         &mut self,
         source_pos: usize,
-        target_slot: usize,
         mut from_y: f32,
         to_y: f32,
         now: Instant,
         reduce_motion: bool,
     ) {
-        if reduce_motion || (from_y - to_y).abs() < 0.5 {
-            self.displaced.retain(|r| r.target_slot != target_slot);
-            return;
-        }
-        if let Some(pos) = self.displaced.iter().position(|r| r.source_pos == source_pos) {
+        // A row still sliding starts from where it is drawn now.
+        if let Some(pos) = self
+            .displaced
+            .iter()
+            .position(|r| r.source_pos == source_pos)
+        {
             let prev = self.displaced.remove(pos);
             let t = ease_out_cubic(
                 now.saturating_duration_since(prev.started_at).as_secs_f32()
-                    / SWAP_ANIM_DURATION.as_secs_f32(),
+                    / SLIDE_DURATION.as_secs_f32(),
             );
             from_y = prev.from_y + (prev.to_y - prev.from_y) * t;
         }
-        self.displaced.retain(|r| r.target_slot != target_slot);
+        if reduce_motion || (from_y - to_y).abs() < 0.5 {
+            return;
+        }
         self.displaced.push(DisplacedRow {
             source_pos,
-            target_slot,
             from_y,
             to_y,
             started_at: now,
@@ -213,18 +202,18 @@ impl TracklistDragState {
 
     pub(super) fn prune(&mut self, now: Instant, reduce_motion: bool) {
         self.displaced.retain(|r| {
-            !reduce_motion && now.saturating_duration_since(r.started_at) < SWAP_ANIM_DURATION
+            !reduce_motion && now.saturating_duration_since(r.started_at) < SLIDE_DURATION
         });
         if let Some(Phase::Settling {
             started_at,
-            swapped,
+            moved,
             confirmed,
             ..
         }) = &self.phase
         {
             let elapsed = now.saturating_duration_since(*started_at);
             if (reduce_motion || elapsed >= SETTLE_DURATION)
-                && (!swapped || *confirmed || elapsed >= SWAP_WAIT)
+                && (!moved || *confirmed || elapsed >= MOVE_WAIT)
             {
                 self.phase = None;
                 self.confirm_timeout = None;
@@ -302,7 +291,7 @@ impl TapeRoot {
             Some(
                 Phase::Active { .. }
                     | Phase::Settling {
-                        swapped: true,
+                        moved: true,
                         confirmed: false,
                         ..
                     }
@@ -328,12 +317,10 @@ impl TapeRoot {
     }
 
     fn retarget_tracklist_drag(&mut self, reduce_motion: bool) {
-        let layout = Layout::from_view(&self.tracklist_view);
-        let head = self.tracklist_view.head;
+        let base = Layout::from_view(&self.tracklist_view);
         let viewport = self.tracklist_viewport();
         let Some(Phase::Active {
-            from,
-            to,
+            target,
             grab_offset_y,
             pointer_y,
             ..
@@ -342,29 +329,33 @@ impl TapeRoot {
             return;
         };
         let card_top = clamp_card_top(*pointer_y, *grab_offset_y, viewport.height);
-        let Some(candidate) = layout.position_at_y(card_top + ROW_HEIGHT * 0.5 - viewport.offset_y)
-        else {
+        let Some(new) = base.drop_target(target.from, card_top - viewport.offset_y) else {
             return;
         };
-        let (from, old_to) = (*from, *to);
-        let new_to = layout.drop_target(head, from, candidate);
-        if new_to == old_to {
+        let old = *target;
+        if new == old {
             return;
         }
-        *to = new_to;
+        *target = new;
 
+        // The rows loaded slide from where the old place showed them to
+        // where the new one does: past the held row, and past a header that
+        // comes or goes.
+        let (Some(old_layout), Some(new_layout)) = (base.moved(old), base.moved(new)) else {
+            return;
+        };
         let now = Instant::now();
-        if old_to != from
-            && let (Some(from_y), Some(to_y)) = (layout.content_y_of(from), layout.content_y_of(old_to))
-        {
-            self.tracklist_drag
-                .push_displaced(old_to, old_to, from_y, to_y, now, reduce_motion);
-        }
-        if new_to != from
-            && let (Some(from_y), Some(to_y)) = (layout.content_y_of(new_to), layout.content_y_of(from))
-        {
-            self.tracklist_drag
-                .push_displaced(new_to, from, from_y, to_y, now, reduce_motion);
+        for source in self.tracklist_view.visible_range.clone() {
+            if source == new.from {
+                continue;
+            }
+            if let (Some(from_y), Some(to_y)) = (
+                old_layout.content_y_of(old.target_of(source)),
+                new_layout.content_y_of(new.target_of(source)),
+            ) {
+                self.tracklist_drag
+                    .push_displaced(source, from_y, to_y, now, reduce_motion);
+            }
         }
     }
 
@@ -404,8 +395,7 @@ impl TapeRoot {
             self.tracklist_drag.last_autoscroll = None;
             self.tracklist_drag.phase = Some(Phase::Active {
                 version,
-                from: position,
-                to: position,
+                target: Layout::from_view(&self.tracklist_view).staying(position),
                 entry,
                 grab_offset_y,
                 pointer_y: (event.position.y - viewport.top).as_f32(),
@@ -452,8 +442,7 @@ impl TapeRoot {
             }
             Some(Phase::Active {
                 version,
-                from,
-                to,
+                target,
                 entry,
                 grab_offset_y,
                 pointer_y,
@@ -461,31 +450,33 @@ impl TapeRoot {
                 self.tracklist_drag.last_autoscroll = None;
                 let viewport = self.tracklist_viewport();
                 let start_top = clamp_card_top(pointer_y, grab_offset_y, viewport.height);
-                let swapped = to != from && version == self.tracklist_view.version;
-                if swapped {
-                    self.dispatch(AppCommand::Playback(
-                        PlaybackCommand::SwapTracklistEntries {
-                            version,
-                            first: from,
-                            second: to,
-                        },
-                    ));
+                let base = Layout::from_view(&self.tracklist_view);
+                let staying = base.staying(target.from);
+                let moved = target != staying && version == self.tracklist_view.version;
+                if moved {
+                    self.dispatch(AppCommand::Playback(PlaybackCommand::MoveTracklistEntry {
+                        version,
+                        from: target.from,
+                        to: target.to,
+                        queued: target.queued,
+                    }));
                 }
                 self.tracklist_drag.phase = Some(Phase::Settling {
                     version,
-                    from,
-                    to,
+                    // Not sent, the row lands back in its place.
+                    target: if moved { target } else { staying },
                     entry,
                     start_top,
                     started_at: Instant::now(),
-                    swapped,
+                    moved,
                     confirmed: false,
                 });
-                self.tracklist_drag.confirm_timeout = swapped.then(|| {
+                self.tracklist_drag.confirm_timeout = moved.then(|| {
                     cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(SWAP_WAIT).await;
+                        cx.background_executor().timer(MOVE_WAIT).await;
                         let _ = this.update(cx, |this, cx| {
-                            this.tracklist_drag.prune(Instant::now(), cx.reduce_motion());
+                            this.tracklist_drag
+                                .prune(Instant::now(), cx.reduce_motion());
                             this.surfaces.notify(Surface::Tracklist, cx);
                         });
                     })
@@ -526,7 +517,9 @@ impl TapeRoot {
         let dt = self
             .tracklist_drag
             .last_autoscroll
-            .map_or(0.016, |last| now.saturating_duration_since(last).as_secs_f32())
+            .map_or(0.016, |last| {
+                now.saturating_duration_since(last).as_secs_f32()
+            })
             .min(0.05);
         self.tracklist_drag.last_autoscroll = Some(now);
 
@@ -546,26 +539,17 @@ impl TapeRoot {
 
     pub(super) fn render_gap_slot(opacity: f32) -> gpui::AnyElement {
         let t = theme();
+        // The whole row, edge to edge, in a flat tint of the accent.
         let tint = Rgba {
-            a: t.accent.a * 0.10,
+            a: t.accent.a * 0.22,
             ..t.accent
         };
         div()
             .w_full()
             .h(px(ROW_HEIGHT))
-            .px(px(ROW_PAD_X))
-            .py(px(4.))
+            .py(px(1.))
             .when(opacity > 0.01, |this| {
-                this.child(
-                    div()
-                        .size_full()
-                        .rounded_md()
-                        .border_1()
-                        .border_dashed()
-                        .border_color(t.accent)
-                        .bg(tint)
-                        .opacity(opacity),
-                )
+                this.child(div().size_full().bg(tint).opacity(opacity))
             })
             .into_any_element()
     }
@@ -577,28 +561,27 @@ impl TapeRoot {
         now: Instant,
         reduce_motion: bool,
     ) -> Option<gpui::AnyElement> {
-        let (entry, from, top, lift) = match &self.tracklist_drag.phase {
+        let (entry, target, top, lift) = match &self.tracklist_drag.phase {
             Some(Phase::Active {
-                from,
+                target,
                 entry,
                 grab_offset_y,
                 pointer_y,
                 ..
             }) => (
                 entry,
-                *from,
+                *target,
                 clamp_card_top(*pointer_y, *grab_offset_y, viewport.height),
                 1.,
             ),
             Some(Phase::Settling {
-                from,
-                to,
+                target,
                 entry,
                 start_top,
                 started_at,
                 ..
             }) => {
-                let target_top = layout.content_y_of(*to)? + viewport.offset_y;
+                let target_top = layout.content_y_of(target.to)? + viewport.offset_y;
                 let progress = if reduce_motion {
                     1.
                 } else {
@@ -609,7 +592,7 @@ impl TapeRoot {
                 };
                 (
                     entry,
-                    *from,
+                    *target,
                     *start_top + (target_top - *start_top) * progress,
                     1. - progress,
                 )
@@ -618,7 +601,8 @@ impl TapeRoot {
         };
 
         let t = theme();
-        let is_history = self.tracklist_view.head.is_some_and(|h| from < h);
+        // Styled for where it would land.
+        let is_history = layout.head.is_some_and(|head| target.to < head);
         let inset = 4. * lift;
         let border = Rgba {
             a: t.border_modal.a * lift,

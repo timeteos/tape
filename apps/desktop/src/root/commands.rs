@@ -1,6 +1,5 @@
 //! Dispatch of commands to the app core, and the playback and tracklist commands built on it.
 
-use gpui::ScrollStrategy;
 use tape_app::{
     AppCommand, CatalogVersion, OnboardingCommand, Order, Page, PlaybackCommand, PlayerVersion,
     Repeat,
@@ -72,10 +71,6 @@ impl TapeRoot {
         self.dispatch(AppCommand::Playback(PlaybackCommand::Previous));
     }
 
-    pub(crate) fn clear_tracklist(&mut self) {
-        self.dispatch(AppCommand::Playback(PlaybackCommand::ClearTracklist));
-    }
-
     pub(crate) fn cycle_repeat(&mut self) {
         let next = match self.tracklist_view.repeat {
             Repeat::Off => Repeat::All,
@@ -93,18 +88,7 @@ impl TapeRoot {
             self.tracklist_drag.clear();
         }
         if !was_open && self.is_tracklist_panel_open {
-            let head = self.tracklist_view.head.unwrap_or(0);
-            // Follow the current track again, unless its rows are there.
-            if !self.tracklist_follows_head || !self.tracklist_view.visible_range.contains(&head) {
-                self.requested_tracklist_page = None;
-                self.tracklist_follows_head = true;
-                self.dispatch(AppCommand::Playback(PlaybackCommand::ReadTracklistPage {
-                    start: None,
-                }));
-            }
-            // Bring the current track into view.
-            self.tracklist_scroll_handle
-                .scroll_to_item(head, ScrollStrategy::Center);
+            self.scroll_tracklist_to_current();
         }
     }
 }

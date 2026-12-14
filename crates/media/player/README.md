@@ -33,10 +33,16 @@ It publishes the saved current entry while stopped; the first user Play or navig
 creates the native player. `source()` prepares frozen sources with stable occurrence IDs;
 `PlaySource` replaces and `QueueSource` inserts them. The app owns replacement confirmation.
 Closing Playback stops audio without clearing the saved tracklist.
+The position in the current entry is saved with it (`Tracklist::save_position`): as
+published after a pause or an interruption, as published and moved on since at close and
+every 10 s while playing, and at every seek. A move to another entry saves 0, as does a
+list played to its end; Stop leaves it. Restored, the state shows it and Play goes on
+there; a seek while stopped moves it. Another start (a click on the current row, a
+missing file skipped) begins at 0.
 `Command::Clear` removes all upcoming entries, keeping history and the
 current occurrence. Like `ClearQueue`, it only refills the native window and
 preserves playback status and position. Both, and the other commands that only
-edit the tracklist (swaps, removals, forgetting and repeat), also work
+edit the tracklist (moves, removals, forgetting and repeat), also work
 before a restored native player has been created, without creating one.
 
 Each `Item` carries a `gain` (linear, at most 1.0: volume normalization,
@@ -183,8 +189,8 @@ updated on the main looper every 100 ms and on player changes.
 The process owns the engine;
 service destruction only detaches the session. A later user Play from the
 foreground starts the service again and hosts the same session. Background
-starts and resumption after process death are not handled (the tracklist is
-not persisted). Only an exception or explicit Rust release closes the channel.
+starts and media-button resumption after process death are not handled; the
+tracklist and the position are restored on the next start. Only an exception or explicit Rust release closes the channel.
 
 Window edits suppress item events until the final selection is installed.
 They never change `playWhenReady` or call pause/play. A replacement inserts
@@ -257,8 +263,8 @@ item events. Failed files wait for Play before being reported and skipped;
 the last item stays selected at the end. Remote transport commands go back
 through Rust. Now Playing includes metadata, duration, position and artwork.
 Interruption handling preserves user intent, and unplugging headphones pauses.
-A media-services reset closes the broken native session. Queue persistence
-across process death and crossfade are not implemented.
+A media-services reset closes the broken native session. Crossfade is not
+implemented.
 
 After generating iOS bindings with the mobile pod install, run the simulator
 tests from the repository root (Ruby needs CocoaPods' `xcodeproj` gem):

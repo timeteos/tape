@@ -270,11 +270,14 @@ pub enum PlaybackCommand {
         position: usize,
         play: bool,
     },
-    /// Swap two non-current entries on the tracklist.
-    SwapTracklistEntries {
+    /// Move a non-current entry of the tracklist so that it ends at `to`
+    /// (counted after the move), in the Queue when `queued`: into History
+    /// before the current entry, or after it into the Queue or Next up.
+    MoveTracklistEntry {
         version: crate::TracklistVersion,
-        first: usize,
-        second: usize,
+        from: usize,
+        to: usize,
+        queued: bool,
     },
     /// Remove a non-current entry at this position of the tracklist.
     RemoveTracklistEntry {

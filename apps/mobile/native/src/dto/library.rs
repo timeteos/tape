@@ -789,8 +789,15 @@ impl From<RepeatDto> for Repeat {
 #[serde(rename_all = "camelCase")]
 pub struct TracklistEntryDto {
     pub id: String,
+    /// The entry's own id, kept as it moves; a string, as JavaScript reads it.
+    pub entry: String,
     pub title: String,
     pub artist: String,
+    /// For the menu's "Go to album": empty for a track the catalog no longer has.
+    pub album: String,
+    pub album_id: Option<String>,
+    /// The menu's "Go to" pages.
+    pub artists: Vec<ArtistLinkDto>,
     pub artwork: Option<ArtworkDto>,
     pub duration_ms: Option<u64>,
     pub file: FileStatusDto,
@@ -1194,7 +1201,7 @@ impl TryFrom<TracklistViewModel> for TracklistDto {
             total_count: u32::try_from(value.total_count)?,
             visible_start,
             visible_end,
-            rows: tracklist_entries(value.rows, visible_start..visible_end),
+            rows: tracklist_entries(value.rows, value.entries, visible_start..visible_end),
             head: value.head.map(u32::try_from).transpose()?,
             queue_len: u32::try_from(value.queue_len)?,
             repeat: value.repeat.into(),
@@ -1204,14 +1211,20 @@ impl TryFrom<TracklistViewModel> for TracklistDto {
 
 fn tracklist_entries(
     rows: Vec<TrackRowViewModel>,
+    entries: Vec<u64>,
     positions: std::ops::Range<u32>,
 ) -> Vec<TracklistEntryDto> {
     rows.into_iter()
+        .zip(entries)
         .zip(positions)
-        .map(|(track, position)| TracklistEntryDto {
+        .map(|((track, entry), position)| TracklistEntryDto {
             id: track.id.0,
+            entry: entry.to_string(),
             title: track.title,
             artist: track.artist,
+            album: track.album.unwrap_or_default(),
+            album_id: track.album_id.map(|id| id.0),
+            artists: track.artists.into_iter().map(Into::into).collect(),
             artwork: track.artwork.as_ref().map(ArtworkDto::from),
             duration_ms: track.duration_ms,
             file: (&track.file).into(),

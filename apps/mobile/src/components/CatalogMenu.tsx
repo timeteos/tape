@@ -33,6 +33,7 @@ import type {
   RemovalPlanDto,
   SearchTrackDto,
   TagSummaryDto,
+  TracklistEntryDto,
   TrackRowDto,
 } from "@/src/tape/types";
 import { artworkUri } from "@/src/tape/artwork";
@@ -73,8 +74,8 @@ export function menuAt(subject: MenuSubject, event: MenuPress): MenuTarget {
   return { subject, x: event.nativeEvent.pageX, y: event.nativeEvent.pageY };
 }
 
-/** The menu subject of a track row, or of a track found by a search. */
-export function trackSubject(track: TrackRowDto | SearchTrackDto): MenuSubject {
+/** The menu subject of a track row, of a track found by a search, or of a tracklist entry. */
+export function trackSubject(track: TrackRowDto | SearchTrackDto | TracklistEntryDto): MenuSubject {
   return {
     kind: "track",
     id: track.id,
@@ -137,6 +138,12 @@ function isLocal(removal: RemovalPlanDto) {
 type Page = "actions" | "tags" | "newTag";
 
 /**
+ * A menu opened on the tracklist: the track is on it already, so it has no
+ * Play next nor Add to queue; `onRemove` takes it off, `null` for the one playing.
+ */
+export type TracklistMenu = { onRemove: (() => void) | null };
+
+/**
  * The menu of a track or an album, opened by a long press: it comes out of
  * the finger like a right-click menu, with a tap of the haptics, over the app
  * blurred. Play next and Add to queue (while there is a queue), its tags, a track's album and artist;
@@ -147,28 +154,34 @@ type Page = "actions" | "tags" | "newTag";
  *
  * `onOpen` opens an album or artist page; `page` is the page the subject is
  * listed on, whose own "Go to" is left out. `onEditTag` edits a tag on its
- * page: where it is given, a tag's menu has Edit.
+ * page: where it is given, a tag's menu has Edit. `tracklist`: opened on a
+ * tracklist entry.
  */
 export function CatalogMenu({
   target,
   page,
+  tracklist,
   onOpen,
   onEditTag,
   onClose,
 }: {
   target: MenuTarget | null;
   page?: { kind: "album" | "artist"; id: string } | null;
+  tracklist?: TracklistMenu | null;
   onOpen: OpenPage;
   onEditTag?: (tagId: string) => void;
   onClose: () => void;
 }) {
-  // The menu shown: it stays while it fades out after `target` is gone.
+  // The menu shown, with its tracklist entry's actions: they stay while it
+  // fades out after `target` is gone.
   const [shown, setShown] = useState(target);
+  const [shownTracklist, setShownTracklist] = useState(tracklist ?? null);
   // The page of the menu shown; a new menu starts on its actions.
   const [view, setView] = useState<Page>("actions");
-  if (target != null && target !== shown) {
+  if (target != null && (target !== shown || (tracklist ?? null) !== shownTracklist)) {
+    if (target !== shown) setView(target.start ?? "actions");
     setShown(target);
-    setView(target.start ?? "actions");
+    setShownTracklist(tracklist ?? null);
   }
   // The page the menu opened on: back from it closes the menu.
   const first: Page = shown?.start ?? "actions";
@@ -215,7 +228,7 @@ export function CatalogMenu({
       onDismiss={Platform.OS === "ios" ? runAfter : undefined}
     >
       {shown != null ? (
-        <MenuPages target={shown} page={page ?? null} view={view}
+        <MenuPages target={shown} page={page ?? null} tracklist={shownTracklist} view={view}
           onView={setView} choose={choose} onOpen={onOpen} onEditTag={onEditTag} />
       ) : null}
     </PopupMenu>
@@ -225,6 +238,7 @@ export function CatalogMenu({
 function MenuPages({
   target,
   page,
+  tracklist,
   view,
   onView: setView,
   choose,
@@ -233,6 +247,7 @@ function MenuPages({
 }: {
   target: MenuTarget;
   page: { kind: "album" | "artist"; id: string } | null;
+  tracklist: TracklistMenu | null;
   view: Page;
   onView: (view: Page) => void;
   choose: (action: () => void, whenGone?: boolean) => void;
@@ -246,7 +261,7 @@ function MenuPages({
 
   return (
     view === "actions" ? (
-      <Actions subject={subject} app={app} counted={counted} page={page} choose={choose} onOpen={onOpen} onEditTag={onEditTag} onTags={() => {
+      <Actions subject={subject} app={app} counted={counted} page={page} tracklist={tracklist} choose={choose} onOpen={onOpen} onEditTag={onEditTag} onTags={() => {
         setView("tags");
         if (subject.kind === "track") act(() => tapeMobileClient.loadTrackTags(subject.id));
       }} />
@@ -269,6 +284,7 @@ function Actions({
   app,
   counted,
   page,
+  tracklist,
   choose,
   onOpen,
   onEditTag,
@@ -279,6 +295,7 @@ function Actions({
   /** What its files are on this phone, `null` while they are counted. */
   counted: { plans: Plans | null; failure: string | null };
   page: { kind: "album" | "artist"; id: string } | null;
+  tracklist: TracklistMenu | null;
   choose: (action: () => void, whenGone?: boolean) => void;
   onOpen: OpenPage;
   onEditTag?: (tagId: string) => void;
@@ -302,7 +319,9 @@ function Actions({
   const artists = subject.kind === "track"
     ? subject.artists.filter((artist) => !(page?.kind === "artist" && page.id === artist.id))
     : [];
-  const queueKind = subject.kind === "artist" ? null : subject.kind;
+  // On the tracklist, the track is queued already.
+  const queueKind = subject.kind === "artist" || tracklist != null ? null : subject.kind;
+  const removeFromTracklist = tracklist?.onRemove ?? null;
   const queue = (next: boolean) => () => {
     if (queueKind == null) return;
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -341,6 +360,13 @@ function Actions({
           {(app?.tracklist.queueLen ?? 0) > 0 ? (
             <Item icon={<SharedIcon name="queue" size={18} />} text="Add to queue" disabled={!canQueue} onPress={() => choose(queue(false))} />
           ) : null}
+        </>
+      ) : null}
+      {removeFromTracklist != null ? (
+        <>
+          <Separator />
+          <Item icon={<SharedIcon name="close" size={18} />} text="Remove from tracklist"
+            onPress={() => choose(removeFromTracklist)} />
         </>
       ) : null}
       {albumId != null || artists.length > 0 ? <Separator /> : null}

@@ -5,7 +5,7 @@
   part (`tape-player` with a simulated player), the desktop, Android and iOS
   players, and the app's use of them. Database-backed tracklists, restart
   restoration, replacement confirmation on desktop and mobile, and desktop
-  paging/swaps across components are implemented, and the mobile Now playing
+  paging/moves across components are implemented, and the mobile Now playing
   screen shows the tracklist as its second page (paged, with move and remove).
   Native confirmation UI
   has not been validated on devices.
@@ -103,10 +103,11 @@ storage without giving the tracklist or player a dependency on the catalog
 - **Repeat controls**: `Repeat` (`Off`, `All`, `One`) is carried in
   `TracklistViewModel` and toggled from the desktop player bar and the
   mobile Now Playing controls.
-- Swaps (`swap(a, b)`) may cross history, Queue and Next up. The current
-  entry cannot be swapped. Occurrence identity follows the entry through a
-  swap; `queue_end` stays put so swapping across the Queue / Next up
-  boundary moves an entry into or out of Queue.
+- Moves (`move_entry(from, to, queued)`) take any non-current entry to any
+  place: into history before the current entry, or after it into the Queue
+  (`queued`, which may start a Queue) or Next up. The current entry cannot be
+  moved. Occurrence identity follows the entry through a move; a move in
+  place with the other `queued` crosses the Queue / Next up boundary.
 
 The tracklist operations are:
 
@@ -117,7 +118,7 @@ The tracklist operations are:
 | `play_next` / `add_to_queue` / `queue_source` | Insert at `head + 1` or `queue_end.max(head + 1)` and advance `queue_end` |
 | `next()`, `previous()`, `jump(position)` | Move only `head` along `L`; never change tracklist order |
 | `bring_next(position)` | Move an upcoming entry to `head + 1` and make it current (native player catch-up on concurrent edits) |
-| `swap(a, b)` | Exchange any two non-current entries in `L`; `queue_end` stays put |
+| `move_entry(from, to, queued)` | Move a non-current entry to `to` (counted after the move), into history, the Queue (`queued`) or Next up; `head` and `queue_end` follow |
 | `remove(position)` | Remove any non-current entry (`position != head`) |
 | `clear_queue()` | Remove `L[head + 1..queue_end]`; keep history, current and Next up |
 | `clear_upcoming()` (UI Clear) | Remove all upcoming entries (`L[head + 1..]`); keep history, current occurrence and playback position |
@@ -220,7 +221,7 @@ indexed ordinal lookup resolves each requested track; deep SQL offsets are
 not the random-access mechanism. `StartingAt` locates the clicked track's
 ordinal without loading its prefix into memory.
 
-Keep the tracklist's navigation and editing capabilities, including swaps
+Keep the tracklist's navigation and editing capabilities, including moves
 across history, Queue and Next up. Reads must support bounded ranges over
 the unified tape without loading the full sequence into RAM; both desktop
 and mobile tracklists use infinite scroll over the full virtualized list
@@ -233,9 +234,15 @@ unified tape positions `(pos, record)`, and `state` holds `head`,
 `queue_end`, `len`, `repeat` and scalar metadata. Positions are explicit on
 disk in this first implementation; edits may shift a suffix.
 
-Restoration starts stopped; audio starts on an explicit user action. Restoring
-the seek offset and system media-button resumption after process death remain
-open below. Native player
+Restoration starts stopped; audio starts on an explicit user action. The
+position in the current entry is saved in `state` with that entry, outside
+the edits, for a phone's system can end a paused app without warning: on
+pause, seek, interruption and close, and every 10 s while playing against a
+kill mid-track. It is the published position, as the UI shows it: the
+player's own reading lags behind a move or a seek just sent. Play on the
+restored entry seeks to it; any other start begins at 0, and a move to
+another entry saves 0. System media-button resumption after process death remains open
+below. Native player
 windows are rebuilt from the restored tracklist.
 
 Transport commands retain their own rules: Play, Pause, Toggle, Seek, Stop,
@@ -247,8 +254,8 @@ and Repeat One is handled by the player while explicit Next still moves on.
 One `Playback` per open library, for the library's whole life. It holds
 a `PlayerFactory` and makes the platform's player on the first command
 that starts or queues tracks, and again if it died; a transport command
-with no live player does nothing. A creation that fails is reported as an
-event, not returned.
+with no live player does nothing, but a seek moves where Play starts. A
+creation that fails is reported as an event, not returned.
 
 What `Playback` publishes, through a `watch` channel as the downloads do:
 the state (playing, paused, stopped), the current track, the tracklist's
@@ -322,7 +329,7 @@ step:
   counter): a list started gives each of its tracks a fresh occurrence, so
   do the tracks added and played. Two occurrences of a track (a list
   holding it twice) are two entries; an occurrence keeps its id whatever
-  the edits (swaps, removals, shuffles). The window's items carry those
+  the edits (moves, removals, shuffles). The window's items carry those
   ids (the copies under `Repeat::One`, which are not entries of the
   tracklist, get ids of their own), so the player keeps prepared what it
   already has.
@@ -640,10 +647,8 @@ refill.
 
 ## Open questions
 
-- **Restart playback policy**: the logical tracklist must survive and be
-  restored stopped. Whether and how often to save
-  the seek offset, and media-button receivers / `onPlaybackResumption` remain
-  unspecified.
+- **Restart playback policy**: the tracklist and the position are restored
+  stopped. Media-button receivers / `onPlaybackResumption` remain unspecified.
 - **The window's size**: 1 previous and 2 next to start with; to be
   measured.
 - **Crossfade**: possible in the desktop player, not planned.

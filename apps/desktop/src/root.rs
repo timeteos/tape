@@ -188,6 +188,9 @@ pub(crate) struct TapeRoot {
     /// The app sends the tracklist's rows around the current track (the
     /// last page asked for was `None`), not a page scrolled to.
     pub(crate) tracklist_follows_head: bool,
+    /// The current row is on screen in the tracklist panel, as last drawn:
+    /// if not, the panel's header offers Current.
+    pub(crate) tracklist_shows_current: bool,
     pub(crate) rails: Rails,
     /// The scrollbar of the playback queue.
     pub(crate) tracklist_scrollbar: ScrollbarState,
@@ -253,6 +256,17 @@ pub(crate) struct TrackContextMenuContext {
     /// What downloading and removing `tracks` would do, once counted.
     pub(crate) download: Option<DownloadPlan>,
     pub(crate) removal: Option<RemovalPlan>,
+    /// Opened on a tracklist entry: the track is queued already.
+    pub(crate) tracklist: Option<TracklistMenuEntry>,
+}
+
+/// The tracklist entry a track menu was opened on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TracklistMenuEntry {
+    pub(crate) version: tape_app::TracklistVersion,
+    pub(crate) position: usize,
+    /// It is not the current entry: it can be removed.
+    pub(crate) removable: bool,
 }
 
 /// The context menu of an album card or an artist row (right-click): of
@@ -383,6 +397,7 @@ impl TapeRoot {
             tracklist_scroll_handle: UniformListScrollHandle::default(),
             requested_tracklist_page: None,
             tracklist_follows_head: true,
+            tracklist_shows_current: true,
             rails: Rails::default(),
             tracklist_scrollbar: ScrollbarState::default(),
             tracklist_drag: Default::default(),

@@ -39,7 +39,9 @@ impl Model {
     }
 
     fn upcoming_len(&self) -> usize {
-        self.tape.len().saturating_sub(self.queue_end.max(self.at()))
+        self.tape
+            .len()
+            .saturating_sub(self.queue_end.max(self.at()))
     }
 
     fn insert(&mut self, at: usize, tracks: &[u32]) {
@@ -56,6 +58,45 @@ impl Model {
             self.queue_end -= 1;
         }
         self.normalize_queue_end();
+    }
+
+    /// Written out: take the entry out, put it in, and say where the
+    /// current entry and the Queue's end are, in plain index arithmetic.
+    fn move_entry(&mut self, from: usize, to: usize, queued: bool) -> bool {
+        let len = self.tape.len();
+        if from >= len || to >= len || Some(from) == self.head {
+            return false;
+        }
+        let mut tape = self.tape.clone();
+        let track = tape.remove(from);
+        // The current track and the first track past the Queue, by identity
+        // of index in the shortened tape.
+        let head = self
+            .head
+            .map(|head| if from < head { head - 1 } else { head });
+        let end = self.queue_end.max(self.at());
+        let mut end = if from < end { end - 1 } else { end };
+        let after_head = head.map_or(0, |head| head + 1);
+        let into_history = head.is_some_and(|head| to <= head);
+        let allowed = if into_history {
+            !queued
+        } else if queued {
+            to >= after_head && to <= end
+        } else {
+            to >= end
+        };
+        if !allowed {
+            return false;
+        }
+        tape.insert(to, track);
+        self.tape = tape;
+        self.head = head.map(|head| if to <= head { head + 1 } else { head });
+        if to < end || (queued && to == end) {
+            end += 1;
+        }
+        self.queue_end = end;
+        self.normalize_queue_end();
+        true
     }
 
     fn next(&mut self) -> Option<u32> {
@@ -109,7 +150,11 @@ impl Model {
 
 fn agree(model: &Model, tracklist: &Tracklist<u32>, step: &str) {
     assert_eq!(tracklist.len(), model.tape.len(), "{step}: length");
-    assert_eq!(tracklist.read(0..tracklist.len()), model.tape, "{step}: tape");
+    assert_eq!(
+        tracklist.read(0..tracklist.len()),
+        model.tape,
+        "{step}: tape"
+    );
     assert_eq!(tracklist.head(), model.head, "{step}: head");
     assert_eq!(tracklist.current(), model.current(), "{step}: current");
     assert_eq!(
@@ -117,7 +162,11 @@ fn agree(model: &Model, tracklist: &Tracklist<u32>, step: &str) {
         model.history_len(),
         "{step}: history_len"
     );
-    assert_eq!(tracklist.queue_len(), model.queue_len(), "{step}: queue_len");
+    assert_eq!(
+        tracklist.queue_len(),
+        model.queue_len(),
+        "{step}: queue_len"
+    );
     assert_eq!(
         tracklist.upcoming_len(),
         model.upcoming_len(),
@@ -291,13 +340,11 @@ fn step(rng: &mut StdRng, model: &mut Model, tracklist: &mut Tracklist<u32>) -> 
             }
         }
         11 => {
-            let (a, b) = (any_position(rng), any_position(rng));
-            let ok = a < len && b < len && Some(a) != model.head && Some(b) != model.head;
-            if ok {
-                model.tape.swap(a, b);
-            }
-            assert_eq!(tracklist.swap(a, b), ok);
-            format!("swap({a}, {b})")
+            let (from, to) = (any_position(rng), any_position(rng));
+            let queued = rng.random_bool(0.5);
+            let ok = model.move_entry(from, to, queued);
+            assert_eq!(tracklist.move_entry(from, to, queued), ok);
+            format!("move_entry({from}, {to}, {queued})")
         }
         12 => {
             let position = any_position(rng);

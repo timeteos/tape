@@ -92,9 +92,14 @@ const REMOVE = 4;
 /** The row open on its buttons, if one is, and its list: opening another closes it. */
 let openRow: { owner: object; list: string | undefined; close: () => void } | null = null;
 
-/** Closes the row open on its buttons if it is one of `list`'s: for a list put away. */
+/**
+ * Closes the row open on its buttons if it is one of `list`'s: for a list
+ * put away, or a tap elsewhere in it. Whether there was one.
+ */
 export function closeSwipedRow(list: string) {
-  if (openRow?.list === list) openRow.close();
+  if (openRow?.list !== list) return false;
+  openRow.close();
+  return true;
 }
 
 /** The row a swipe removed, out of sight until its list answers. */
