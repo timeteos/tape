@@ -29,6 +29,7 @@ versions.** Prioritize the simplest, most maintainable current design.
 | Crate names and paths | root `Cargo.toml`, `[workspace.dependencies]` |
 | Build and test commands (desktop) | root `README.md`, "Building Tape" |
 | Mobile build, run and debugging | `apps/mobile/README.md`, `apps/mobile/native/README.md` |
+| Cloud infrastructure (OpenTofu, AWS): bug-report endpoint | `infra/README.md` |
 
 ## What not to read
 

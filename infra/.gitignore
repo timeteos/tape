@@ -1,0 +1,6 @@
+.env
+.terraform/
+.build/
+# Only present during the first bootstrap apply, before its state moves to S3.
+*.tfstate
+*.tfstate.backup
