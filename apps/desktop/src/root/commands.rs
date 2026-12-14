@@ -89,6 +89,9 @@ impl TapeRoot {
         let was_open = self.is_tracklist_panel_open;
         self.is_tracklist_panel_open = !self.is_tracklist_panel_open;
 
+        if !self.is_tracklist_panel_open {
+            self.tracklist_drag.clear();
+        }
         if !was_open && self.is_tracklist_panel_open {
             let head = self.tracklist_view.head.unwrap_or(0);
             // Follow the current track again, unless its rows are there.

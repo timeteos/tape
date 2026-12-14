@@ -45,7 +45,7 @@ mod tooltip;
 pub(crate) mod track_list;
 pub(crate) mod track_order;
 pub(crate) mod track_row;
-mod tracklist_panel;
+pub(crate) mod tracklist_panel;
 pub(crate) mod ui;
 pub(crate) mod uniform_grid;
 pub(crate) mod uniform_list;

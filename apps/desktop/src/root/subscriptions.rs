@@ -202,6 +202,8 @@ impl TapeRoot {
         self.watch(
             app.tracklist.updates,
             |this, next_view, cx| {
+                this.tracklist_drag
+                    .on_version_changed(next_view.version, next_view.total_count);
                 this.tracklist_view = next_view;
                 this.requested_tracklist_page = None;
                 this.local_error = None;
@@ -402,6 +404,7 @@ impl TapeRoot {
         self.row_motion = Default::default();
         self.is_filter_panel_open = true;
         self.is_tracklist_panel_open = false;
+        self.tracklist_drag.clear();
         self.tracklist_follows_head = true;
         self.clear_selection();
     }

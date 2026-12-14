@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, View, type ViewStyle } from "react-native";
 import * as Haptics from "expo-haptics";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
+  Easing,
   cancelAnimation,
   useAnimatedStyle,
   useDerivedValue,
@@ -46,9 +47,36 @@ const OPEN_MIN_DRAG = 12;
 /** Critically damped & clamped: crisp inertia without passing its place and coming back. */
 const SETTLE = { stiffness: 360, damping: 38, mass: 1, overshootClamping: true };
 const OUT_MS = 180;
+const OUT_MIN_MS = 80;
+const OUT_EASING = Easing.out(Easing.cubic);
 const STRETCH_MS = 120;
+
+/** Remaining slide-out duration (ms) proportional to distance left, or 1 ms if already at edge. */
+function slideOutDuration(width: number, currentX: number) {
+  "worklet";
+  const remaining = Math.max(0, width + currentX);
+  if (remaining < 2) return 1;
+  return width > 0 ? Math.max(OUT_MIN_MS, Math.round(OUT_MS * (remaining / width))) : OUT_MS;
+}
+
+/** Finishes sliding the row off-screen with a smooth ease-out, then notifies JS. */
+function runSlideOut(
+  x: SharedValue<number>,
+  width: number,
+  from: string,
+  onDone: (from: string) => void,
+) {
+  "worklet";
+  const duration = slideOutDuration(width, x.get());
+  x.set(
+    withTiming(-width, { duration, easing: OUT_EASING }, (done) => {
+      "worklet";
+      if (done) scheduleOnRN(onDone, from);
+    }),
+  );
+}
 /** A removal the core has not answered: the row comes back. */
-const REMOVE_WAIT_MS = 2000;
+export const REMOVE_WAIT_MS = 2000;
 const NONE: SwipeActions = [];
 /** Leaves the screen's left edge free for `PageStack`'s swipe-back gesture. */
 const BACK_EDGE_HIT_SLOP = { left: -SWIPE_BACK_EDGE } as const;
@@ -182,16 +210,11 @@ export default function SwipeRow({
     },
     [closed, onRemove, settledClosed, x, owner, list, restore],
   );
-  // The row slides out, then goes.
+  // The row slides out, then goes (used when tapping the uncovered Remove button).
   const slideOut = useCallback(
     (from: string) => {
       if (from !== current.current) return;
-      x.set(
-        withTiming(-width.get(), { duration: OUT_MS }, (done) => {
-          "worklet";
-          if (done) scheduleOnRN(remove, from);
-        }),
-      );
+      runSlideOut(x, width.get(), from, remove);
     },
     [x, width, remove],
   );
@@ -208,10 +231,9 @@ export default function SwipeRow({
       if (from !== current.current) return;
       if (how === OPEN_ACTIONS || how === OPEN_REMOVE) opened();
       else if (how === RUN_OUTER) runOuter(from);
-      else if (how === REMOVE) slideOut(from);
-      else closed();
+      else if (how !== REMOVE) closed();
     },
-    [opened, runOuter, slideOut, closed],
+    [opened, runOuter, closed],
   );
 
   // Another row in this place, or other buttons: back in place, at once.
@@ -299,9 +321,11 @@ export default function SwipeRow({
       }
       // The row moves at once with the finger's momentum; what follows waits for the JavaScript thread.
       const spring = { ...SETTLE, velocity: flung };
+      const from = shown.get();
       if (how === OPEN_ACTIONS) x.set(withSpring(actionsWidth, spring));
       else if (how === OPEN_REMOVE) x.set(withSpring(-ACTION_WIDTH, spring));
-      else if (how !== REMOVE) {
+      else if (how === REMOVE) runSlideOut(x, w, from, remove);
+      else {
         x.set(
           withSpring(0, spring, (done) => {
             "worklet";
@@ -309,7 +333,7 @@ export default function SwipeRow({
           }),
         );
       }
-      scheduleOnRN(ended, how, shown.get());
+      scheduleOnRN(ended, how, from);
     },
   });
 

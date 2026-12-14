@@ -1,13 +1,17 @@
 use std::ops::Range;
+use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, DispatchPhase, Div, MouseMoveEvent, ObjectFit, Pixels, Point, ScrollHandle,
-    SharedString, Window, canvas, div, px, rems,
+    App, Context, CursorStyle, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ObjectFit, Pixels, Point, Rgba, ScrollHandle, Window, canvas, div, px, rems,
 };
-use tape_app::{AppCommand, PlaybackCommand, TrackRowViewModel, TracklistVersion};
+use tape_app::{AppCommand, PlaybackCommand, TrackRowViewModel};
 
-use crate::components::drag::DragPreview;
+mod drag;
+
+pub(crate) use drag::TracklistDragState;
+
 use crate::components::now_playing::NowPlaying;
 use crate::components::scrollbar::Scrollbar;
 use crate::components::ui::{
@@ -20,28 +24,22 @@ use crate::theme::theme;
 
 /// Height of a tracklist row; the list is virtualized with a fixed height.
 const ROW_HEIGHT: f32 = 48.;
+const ROW_PAD_X: f32 = 8.;
+const GRIP_WIDTH: f32 = 12.;
+const GRIP_GAP: f32 = 6.;
 const ARTWORK_SIZE: f32 = 36.;
 const ROW_GAP: f32 = 10.;
-/// The widths of a row's buttons (`track_tag_button`, `ghost_icon_button`),
-/// whose room a row keeps without them.
-const TAG_BUTTON_WIDTH: f32 = 28.;
+/// Width of the hover remove button (`ghost_icon_button`), whose room a
+/// non-current row keeps without it.
 const REMOVE_BUTTON_WIDTH: f32 = 22.;
-/// Left inset of the separator under a row: past the artwork.
-const SEPARATOR_INSET: f32 = 58.;
+/// Left inset of the separator under a row: past the grip and artwork.
+const SEPARATOR_INSET: f32 = ROW_PAD_X + GRIP_WIDTH + GRIP_GAP + ARTWORK_SIZE + ROW_GAP;
 /// Half-window fetched around the head when following it (matches `crates/app`).
 const FOLLOW_RADIUS: usize = 50;
 /// Explicit page window returned by `crates/app` (`TRACKLIST_ROWS * 2`).
 const PAGE_WINDOW: usize = FOLLOW_RADIUS * 2;
 /// Buffer requested before the first visible row when scrolling away from the head.
 const SCROLL_LEAD: usize = 25;
-
-/// What is carried while a non-current row is dragged: its tracklist version and position.
-#[derive(Clone)]
-pub(crate) struct TracklistDrag {
-    version: TracklistVersion,
-    position: usize,
-    title: SharedString,
-}
 
 /// Virtual layout of the unified tracklist (O(1) lookup, no materialization).
 #[derive(Clone, Copy)]
@@ -95,6 +93,59 @@ impl Layout {
         Some(TracklistItem::Row(index - offset))
     }
 
+    /// Virtual list index for a tape position (inverse of `item_at`).
+    fn index_of(self, position: usize) -> Option<usize> {
+        if position >= self.total {
+            return None;
+        }
+        if !self.has_queue || position < self.queue_start {
+            return Some(position);
+        }
+        if position < self.queue_start + self.queue_len {
+            return Some(position + 1);
+        }
+        let offset = 1 + usize::from(self.has_next_header);
+        Some(position + offset)
+    }
+
+    /// Top Y (in list content coordinates) of a tape position.
+    fn content_y_of(self, position: usize) -> Option<f32> {
+        self.index_of(position).map(|idx| idx as f32 * ROW_HEIGHT)
+    }
+
+    /// Tape position at `content_y` px from the top of the list; on a header,
+    /// the row immediately under it.
+    fn position_at_y(self, content_y: f32) -> Option<usize> {
+        if self.total == 0 {
+            return None;
+        }
+        let raw_index = (content_y / ROW_HEIGHT).floor().max(0.) as usize;
+        if raw_index >= self.item_count() {
+            return Some(self.total - 1);
+        }
+        match self.item_at(raw_index) {
+            Some(TracklistItem::Row(pos)) => Some(pos),
+            Some(TracklistItem::QueueHeader) => Some(self.queue_start.min(self.total - 1)),
+            Some(TracklistItem::NextHeader) => {
+                Some((self.queue_start + self.queue_len).min(self.total - 1))
+            }
+            None => Some(self.total - 1),
+        }
+    }
+
+    /// Where the row at `from` can be dropped: on its side of the current
+    /// entry, which the core never swaps.
+    fn drop_target(self, head: Option<usize>, from: usize, candidate: usize) -> usize {
+        if self.total == 0 {
+            return 0;
+        }
+        match head {
+            Some(head) if from < head => candidate.min(head - 1),
+            Some(head) => candidate.clamp((head + 1).min(self.total - 1), self.total - 1),
+            None => candidate.min(self.total - 1),
+        }
+    }
+
     /// Map a visible range of virtual indices to the inclusive tape-position span they touch.
     fn tape_span(self, visible: Range<usize>) -> Option<(usize, usize)> {
         let mut first = None;
@@ -126,13 +177,46 @@ fn item_at(handle: &ScrollHandle, position: Point<Pixels>) -> Option<usize> {
     })
 }
 
+/// Two columns of three square dots, matching the mobile grip handle.
+fn grip_dots(color: Rgba) -> Div {
+    let dots = div()
+        .w(px(6.))
+        .flex()
+        .flex_wrap()
+        .gap(px(2.))
+        .children((0..6).map(|_| div().w(px(2.)).h(px(2.)).bg(color)));
+    h_flex()
+        .flex_none()
+        .w(px(GRIP_WIDTH))
+        .h_full()
+        .justify_center()
+        .child(dots)
+}
+
 impl TapeRoot {
+    fn tracklist_entry_at(&self, position: usize) -> Option<&TrackRowViewModel> {
+        let loaded = &self.tracklist_view.visible_range;
+        if position >= loaded.start && position < loaded.end {
+            self.tracklist_view.rows.get(position - loaded.start)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn render_tracklist_panel(
-        &self,
-        _window: &mut Window,
+        &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
+        let now = Instant::now();
+        let reduce_motion = cx.reduce_motion();
+        // Advance frame-driven drag auto-scroll and prune completed transitions
+        // here (driven by `window.request_animation_frame()`, like `content.rs`),
+        // using the scroll handle bounds measured on the previous frame.
+        self.step_tracklist_autoscroll(now, reduce_motion);
+        self.tracklist_drag.prune(now, reduce_motion);
+
         let total = self.tracklist_view.total_count;
         let count_label = if total == 1 {
             "1 track".to_owned()
@@ -165,6 +249,8 @@ impl TapeRoot {
 
         let layout = Layout::from_view(&self.tracklist_view);
         let item_count = layout.item_count();
+        let is_active_drag = self.tracklist_drag.is_active();
+        let is_dragging = self.tracklist_drag.is_dragging();
 
         let body = if item_count == 0 {
             h_flex()
@@ -180,7 +266,15 @@ impl TapeRoot {
             let range_entity = entity.clone();
             let notify_id = self.surfaces.id(Surface::Tracklist);
             let base_handle = self.tracklist_scroll_handle.0.borrow().base_handle.clone();
-            // The row under the pointer shows its buttons; none under a
+            let viewport = self.tracklist_viewport();
+            if self
+                .tracklist_drag
+                .needs_animation_frame(now, viewport, reduce_motion)
+            {
+                window.request_animation_frame();
+            }
+
+            // The row under the pointer shows its remove button; none under a
             // modal or a menu, which take the pointer, or during a drag.
             let covered = !self.overlays.is_empty() || self.tracklist_view.replacement.is_some();
             let hovered_cell = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -200,10 +294,21 @@ impl TapeRoot {
                     }
                 });
             };
+
+            let swap = self
+                .tracklist_drag
+                .optimistic_swap(self.tracklist_view.version);
+            let hidden_slot = self.tracklist_drag.hidden_slot();
+            let gap_opacity = self.tracklist_drag.gap_opacity(now, reduce_motion);
+            let held_overlay = self.render_held_row(layout, viewport, now, reduce_motion);
+
             div()
                 .flex_1()
                 .relative()
                 .overflow_hidden()
+                .when(is_active_drag, |this| {
+                    this.cursor(CursorStyle::ClosedHand)
+                })
                 .child(
                     uniform_list(
                         "tracklist-scroll",
@@ -214,21 +319,31 @@ impl TapeRoot {
                             let Some(item) = layout.item_at(index) else {
                                 return div().into_any_element();
                             };
-                            let hovered = (!covered && !cx.has_active_drag())
+                            let hovered = (!covered && !is_dragging && !cx.has_active_drag())
                                 .then(|| item_at(&handle_for_items, window.mouse_position()))
                                 .flatten();
                             hovered_for_items.set(hovered);
                             entity.update(cx, |this, cx| match item {
                                 TracklistItem::Row(position) => {
                                     let this = &*this;
-                                    let loaded = &this.tracklist_view.visible_range;
-                                    if position >= loaded.start
-                                        && position < loaded.end
-                                        && let Some(row) =
-                                            this.tracklist_view.rows.get(position - loaded.start)
-                                    {
+                                    if hidden_slot == Some(position) {
+                                        return Self::render_gap_slot(gap_opacity);
+                                    }
+                                    let source_pos = swap.map_or(position, |swap| {
+                                        swap.shown_position(position)
+                                    });
+                                    let offset_y =
+                                        this.tracklist_drag.displaced_offset_y(position, now);
+                                    if let Some(row) = this.tracklist_entry_at(source_pos) {
                                         let hovered = hovered == Some(index);
-                                        this.render_tracklist_row(index, position, row, hovered, cx)
+                                        this.render_tracklist_row(
+                                            index,
+                                            position,
+                                            row,
+                                            hovered,
+                                            offset_y,
+                                            cx,
+                                        )
                                     } else {
                                         Self::render_tracklist_placeholder(index)
                                     }
@@ -244,9 +359,9 @@ impl TapeRoot {
                         });
                     }),
                 )
-                // Under a modal or a menu, the list is drawn again when it
-                // closes.
-                .when(!covered, |this| {
+                .children(held_overlay)
+                // Under a modal, a menu, or an active drag, hover is suppressed.
+                .when(!covered && !is_dragging, |this| {
                     this.child(canvas(|_, _, _| {}, track_hover).absolute().size_full())
                 })
                 .child(
@@ -311,8 +426,8 @@ impl TapeRoot {
             .w_full()
             .h(px(ROW_HEIGHT))
             .flex_none()
-            .px(px(10.))
-            .gap(px(10.))
+            .px(px(ROW_PAD_X))
+            .child(div().flex_none().w(px(GRIP_WIDTH + GRIP_GAP)))
             .child(
                 div()
                     .flex_none()
@@ -324,6 +439,7 @@ impl TapeRoot {
             .child(
                 v_flex()
                     .flex_1()
+                    .pl(px(ROW_GAP))
                     .gap(px(6.))
                     .child(
                         div()
@@ -398,25 +514,17 @@ impl TapeRoot {
         .into_any_element()
     }
 
-    /// `index` is the item index in the virtualized list (for element ids);
-    /// `position` is the absolute position on the tracklist tape. Only the
-    /// row under the pointer (`hovered`) has its buttons; another keeps
-    /// their room, and its tag button while the tag menu is its.
-    fn render_tracklist_row(
-        &self,
-        index: usize,
-        position: usize,
+    /// Shared row interior used by live list rows and the lifted drag card
+    /// so every transition is pixel-identical.
+    fn row_content_frame(
         entry: &TrackRowViewModel,
+        is_history: bool,
+        is_current: bool,
         hovered: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+        lifted: bool,
+        now_playing: Option<NowPlaying>,
+    ) -> Div {
         let t = theme();
-        let version = self.tracklist_view.version;
-        let head = self.tracklist_view.head;
-        let is_current = head == Some(position);
-        let is_history = head.is_some_and(|head| position < head);
-        let title: SharedString = entry.title.clone().into();
-
         let frame = move || {
             div()
                 .flex_none()
@@ -425,74 +533,43 @@ impl TapeRoot {
                 .text_xs()
                 .when(is_history, |this| this.opacity(0.6))
         };
-        let artwork = artwork(entry.artwork.as_ref(), ObjectFit::Cover, frame);
-        let artwork = if is_current {
-            let mark = self
-                .player_view
-                .as_ref()
-                .map_or(NowPlaying { paused: false }, NowPlaying::of);
+        let art = artwork(entry.artwork.as_ref(), ObjectFit::Cover, frame);
+        let art = if let Some(mark) = now_playing {
             div()
                 .relative()
                 .flex_none()
-                .child(artwork)
+                .child(art)
                 .child(mark.over_artwork(ARTWORK_SIZE, rems(0.125)))
                 .into_any_element()
         } else {
-            artwork
+            art
         };
 
-        // The tag button, then the remove button (not on the current row).
-        let buttons_width = if is_current {
-            TAG_BUTTON_WIDTH
+        let grip = if is_current {
+            div().flex_none().w(px(GRIP_WIDTH))
         } else {
-            TAG_BUTTON_WIDTH + ROW_GAP + REMOVE_BUTTON_WIDTH
-        };
-        let buttons = if hovered {
-            h_flex()
-                .flex_none()
-                .gap(px(ROW_GAP))
-                .child(self.track_tags_button(("tracklist-entry-tags", index), entry, cx))
-                .when(!is_current, |this| {
-                    this.child(ghost_icon_button(
-                        ("tracklist-entry-remove", index),
-                        Icon::Close,
-                        cx.listener(move |this, _, _, cx| {
-                            this.dispatch(AppCommand::Playback(
-                                PlaybackCommand::RemoveTracklistEntry { version, position },
-                            ));
-                            cx.notify();
-                        }),
-                    ))
-                })
-        } else if self.tag_picker_on(&entry.id) {
-            h_flex()
-                .flex_none()
-                .w(px(buttons_width))
-                .child(self.track_tags_button(("tracklist-entry-tags", index), entry, cx))
-        } else {
-            h_flex().flex_none().w(px(buttons_width))
+            let dot_color = if lifted {
+                t.text_primary
+            } else if hovered {
+                t.text_secondary
+            } else {
+                t.text_faint
+            };
+            grip_dots(dot_color).when(!lifted, |this| this.cursor(CursorStyle::OpenHand))
         };
 
         h_flex()
-            .id(("tracklist-entry", index))
-            .relative()
-            .w_full()
             .h(px(ROW_HEIGHT))
             .flex_none()
-            .px(px(10.))
-            .gap(px(ROW_GAP))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .cursor_pointer()
-            .when(is_current, |this| this.bg(t.ghost_selected))
-            .when(!is_current, |this| {
-                this.hover(|style| style.bg(theme().ghost_hover))
-            })
-            .child(artwork)
+            .px(px(ROW_PAD_X))
+            .child(grip)
+            .child(div().flex_none().w(px(GRIP_GAP)))
+            .child(art)
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
+                    .pl(px(ROW_GAP))
                     .child(
                         div()
                             .truncate()
@@ -515,7 +592,66 @@ impl TapeRoot {
                             .child(entry.artist.clone()),
                     ),
             )
-            .child(buttons)
+    }
+
+    /// `index` is the item index in the virtualized list (for element ids);
+    /// `position` is the absolute position on the tracklist tape. Only the
+    /// hovered non-current row mounts its remove button; other non-current
+    /// rows reserve its width so text does not shift on hover.
+    fn render_tracklist_row(
+        &self,
+        index: usize,
+        position: usize,
+        entry: &TrackRowViewModel,
+        hovered: bool,
+        offset_y: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        let is_dragging = self.tracklist_drag.is_dragging();
+        let version = self.tracklist_view.version;
+        let head = self.tracklist_view.head;
+        let is_current = head == Some(position);
+        let is_history = head.is_some_and(|head| position < head);
+        let now_playing = is_current.then(|| {
+            self.player_view
+                .as_ref()
+                .map_or(NowPlaying { paused: false }, NowPlaying::of)
+        });
+
+        let remove_slot = (!is_current).then(|| {
+            if hovered {
+                div()
+                    .flex_none()
+                    .pl(px(ROW_GAP))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(ghost_icon_button(
+                        ("tracklist-entry-remove", index),
+                        Icon::Close,
+                        cx.listener(move |this, _, _, cx| {
+                            this.dispatch(AppCommand::Playback(
+                                PlaybackCommand::RemoveTracklistEntry { version, position },
+                            ));
+                            cx.notify();
+                        }),
+                    ))
+            } else {
+                div().flex_none().w(px(ROW_GAP + REMOVE_BUTTON_WIDTH))
+            }
+        });
+
+        let sliding = offset_y.abs() >= 0.5;
+        Self::row_content_frame(entry, is_history, is_current, hovered, false, now_playing)
+            .id(("tracklist-entry", index))
+            .w_full()
+            .relative()
+            .when(sliding, |this| this.top(px(offset_y)).bg(t.bg_panel))
+            .when(!is_dragging, |this| this.cursor_pointer())
+            .when(is_current, |this| this.bg(t.ghost_selected))
+            .when(!is_current && !is_dragging, |this| {
+                this.hover(|style| style.bg(theme().ghost_hover))
+            })
+            .children(remove_slot)
             .when(!is_current, |this| {
                 this.child(
                     div()
@@ -538,45 +674,29 @@ impl TapeRoot {
                         .bg(t.text_primary),
                 )
             })
-            .when(!is_current, |this| {
-                this.on_drag(
-                    TracklistDrag {
-                        version,
-                        position,
-                        title: title.clone(),
-                    },
-                    |drag, _, _, cx| DragPreview::new(&drag.title, cx),
-                )
-                .drag_over::<TracklistDrag>(|style, _, _, _| {
-                    style
-                        .bg(theme().ghost_selected)
-                        .border_color(theme().accent)
-                })
-                .on_drop(cx.listener(
-                    move |this, dragged: &TracklistDrag, _, cx| {
-                        if dragged.version == version && dragged.position != position {
-                            this.dispatch(AppCommand::Playback(
-                                PlaybackCommand::SwapTracklistEntries {
-                                    version,
-                                    first: dragged.position,
-                                    second: position,
-                                },
-                            ));
-                        }
-                        cx.notify();
-                    },
-                ))
+            .when(is_current, |this| {
+                this.on_click(cx.listener(move |this, _, _, cx| {
+                    this.dispatch(AppCommand::Playback(
+                        PlaybackCommand::ActivateTracklistEntry {
+                            version,
+                            position,
+                            play: true,
+                        },
+                    ));
+                    cx.notify();
+                }))
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.dispatch(AppCommand::Playback(
-                    PlaybackCommand::ActivateTracklistEntry {
-                        version,
-                        position,
-                        play: true,
-                    },
-                ));
-                cx.notify();
-            }))
+            .when(!is_current, |this| {
+                this.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                        this.press_tracklist_row(version, index, position, event.position);
+                    }),
+                )
+            })
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests;

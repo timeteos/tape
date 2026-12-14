@@ -18,6 +18,10 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
+        if key == "escape" && self.cancel_tracklist_drag(cx) {
+            cx.stop_propagation();
+            return;
+        }
         match (key, self.overlays.last()) {
             ("enter", Some(Overlay::Search(_))) => self.activate_selected_search_row(window, cx),
             ("up" | "down", Some(Overlay::Search(_))) => {
@@ -95,6 +99,9 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.handle_tracklist_mouse_move(event, cx) {
+            return;
+        }
         // A drag draws its surface again, and the root, which lays the
         // surfaces out: a surface whose bounds change is drawn again too.
         if let Some((start_x, start_width)) = self.sidebar_resize
@@ -142,6 +149,7 @@ impl TapeRoot {
             return;
         }
         self.pressed_sidebar_request = None;
+        self.finish_tracklist_drag(event.position, cx);
 
         // The sidebar keeps the dragged width, bounded, and saves it.
         if self.sidebar_resize.take().is_some() {

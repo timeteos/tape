@@ -191,6 +191,8 @@ pub(crate) struct TapeRoot {
     pub(crate) rails: Rails,
     /// The scrollbar of the playback queue.
     pub(crate) tracklist_scrollbar: ScrollbarState,
+    /// Pointer-tracked drag-and-drop state of the tracklist panel.
+    pub(crate) tracklist_drag: crate::components::tracklist_panel::TracklistDragState,
     /// Subscriptions bound to the current core session; replaced (and thereby
     /// cancelled) on every session change.
     session_tasks: Vec<Task<()>>,
@@ -383,6 +385,7 @@ impl TapeRoot {
             tracklist_follows_head: true,
             rails: Rails::default(),
             tracklist_scrollbar: ScrollbarState::default(),
+            tracklist_drag: Default::default(),
             session_tasks: Vec::new(),
             update_state: crate::updater::UpdateState::Idle,
             update_task: None,

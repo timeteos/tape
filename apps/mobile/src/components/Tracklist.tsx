@@ -7,11 +7,18 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Image, Modal, Pressable, StyleSheet, View } from "react-native";
+import { FlatList, Modal, Pressable, StyleSheet, View } from "react-native";
+import { Image } from "expo-image";
 import { Text } from "./Text";
-import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
-import Animated, { useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
+import Animated, {
+  Easing,
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+  type SharedValue,
+} from "react-native-reanimated";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 
@@ -25,7 +32,7 @@ import type { OpenPage } from "@/src/navigation/routes";
 import PlayerClose, { PLAYER_TOP_HEIGHT } from "./PlayerClose";
 import Fade from "./Fade";
 import SharedIcon from "./SharedIcon";
-import SwipeRow, { closeSwipedRow, restoreRemovedRow } from "./SwipeRow";
+import SwipeRow, { REMOVE_WAIT_MS, closeSwipedRow, restoreRemovedRow } from "./SwipeRow";
 import Transport from "./Transport";
 import { fonts, makeStyles, useColors } from "./theme";
 
@@ -42,6 +49,10 @@ const PAGE_ROWS = 50;
 const LEAD_ROWS = 10;
 /** Rows the list draws past each edge of the screen. */
 const DRAW_ROWS = 12;
+/** FlatList virtualization parameters (initial batch, incremental batch, window in viewports). */
+const INITIAL_ROWS = 18;
+const BATCH_ROWS = 14;
+const WINDOW_SIZE = 5;
 /** The name the rows' swipes go by: put away, the list closes only its own. */
 const SWIPE_LIST = "tracklist";
 /** The width of a row's grip, which drags it, at its start. */
@@ -61,6 +72,9 @@ const FRAME_MS = 16;
 const SCROLL_REACH = ROW_HEIGHT * (DRAW_ROWS - 2);
 /** How long a dropped row shows in its new place without the core's answer. */
 const SWAP_WAIT_MS = 3000;
+/** Duration of the smooth height collapse closing a removed track's gap. */
+const REMOVE_COLLAPSE_MS = 240;
+const REMOVE_EASING = Easing.out(Easing.cubic);
 /** Put away, the list goes back to the current entry once it has faded out. */
 const HIDDEN_SCROLL_MS = 300;
 
@@ -211,6 +225,21 @@ type DragControl = {
   end: (canceled: boolean, travel: number) => void;
 };
 
+/**
+ * In-flight removal animation: freezes the rendered tracklist on `frozen`
+ * while the removed row (and its section header when emptying) collapses its
+ * height to 0 in normal flex flow, and `removeTracklistEntry` runs in parallel.
+ * Once both the collapse animation and the core update finish, the new
+ * tracklist unfreezes with zero sibling transforms to reset.
+ */
+type ActiveRemoval = {
+  token: number;
+  frozen: TracklistDto;
+  rowIndex: number;
+  headerIndex: number;
+  done: boolean;
+};
+
 /** Where the held row would be dropped, with the list scrolled to `scrollY`. */
 function heldTarget(layout: Layout, held: Drag, scrollY: number) {
   const y = held.middle + held.travel + scrollY - held.scrollStart;
@@ -229,11 +258,25 @@ function itemAt(layout: Layout, listIndex: number): Item {
   };
 }
 
-function itemKey(layout: Layout, listIndex: number) {
+/**
+ * Stable React keys for loaded tape rows so deleting a row unmounts only that
+ * row instead of shifting `source` props across every `<Image>` below it.
+ */
+function buildRowKeys(tracklist: TracklistDto): Map<number, string> {
+  const keys = new Map<number, string>();
+  const seen = new Map<string, number>();
+  for (const row of tracklist.rows) {
+    const count = seen.get(row.id) ?? 0;
+    seen.set(row.id, count + 1);
+    keys.set(row.position, `occ-${row.id}-${count}`);
+  }
+  return keys;
+}
+
+function itemKey(layout: Layout, rowKeys: Map<number, string>, listIndex: number) {
   const item = itemAt(layout, listIndex);
-  return item.kind === "header"
-    ? `header-${item.segment.role}`
-    : `tape-${item.position}`;
+  if (item.kind === "header") return `header-${item.segment.role}`;
+  return rowKeys.get(item.position) ?? `tape-${item.position}`;
 }
 
 /** The current entry's section, or the queue's when none is current. */
@@ -315,16 +358,37 @@ function Tracklist({
 }) {
   const colors = useColors();
   const styles = useStyles();
-  const layout = useMemo(() => buildLayout(tracklist), [tracklist]);
-  const list = useRef<FlashListRef<number>>(null);
+  const [removal, setRemoval] = useState<ActiveRemoval | null>(null);
+  const removalRef = useRef<ActiveRemoval | null>(null);
+  const removalToken = useRef(0);
+
+  // Freeze the list on the pre-removal snapshot while the removed row's height
+  // collapses to 0; unfreeze once both the collapse and core answer are ready
+  // so only the deleted entry unmounts while surviving rows keep their views
+  // and decoded artwork bitmaps untouched.
+  const activeRemoval =
+    removal != null && !(removal.done && tracklist.version !== removal.frozen.version)
+      ? removal
+      : null;
+  useEffect(() => {
+    if (removal != null && activeRemoval == null) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setRemoval(null);
+    }
+  }, [removal, activeRemoval]);
+  const shownTracklist = activeRemoval != null ? activeRemoval.frozen : tracklist;
+  const layout = useMemo(() => buildLayout(shownTracklist), [shownTracklist]);
+  const rowKeys = useMemo(() => buildRowKeys(shownTracklist), [shownTracklist]);
+  const list = useRef<FlatList<number>>(null);
   const [actions, setActions] = useState<Actions | null>(null);
   const paused = player?.status !== "playing";
 
   // The list covers the whole tracklist; the core loads a page of it around
   // what is on screen.
-  const latest = useRef({ tracklist, layout, shown });
+  const latest = useRef({ tracklist, shownTracklist, layout, shown });
   useLayoutEffect(() => {
-    latest.current = { tracklist, layout, shown };
+    latest.current = { tracklist, shownTracklist, layout, shown };
+    removalRef.current = activeRemoval;
   });
 
   // The page follows the current track while the page is open and after.
@@ -399,6 +463,34 @@ function Tracklist({
     target != null &&
     (target.start + target.count < onScreen.first || target.start > onScreen.last);
 
+  // Mark the height collapse complete after REMOVE_COLLAPSE_MS, and restore if
+  // the core never answers within REMOVE_WAIT_MS.
+  const activeRemovalToken = activeRemoval?.token ?? 0;
+  useEffect(() => {
+    if (activeRemovalToken === 0) return;
+    const finishTimer = setTimeout(() => {
+      setRemoval((current) =>
+        current != null && current.token === activeRemovalToken
+          ? { ...current, done: true }
+          : current,
+      );
+    }, REMOVE_COLLAPSE_MS);
+    const fallbackTimer = setTimeout(() => {
+      setRemoval((current) =>
+        current != null && current.token === activeRemovalToken ? null : current,
+      );
+    }, REMOVE_WAIT_MS);
+    return () => {
+      clearTimeout(finishTimer);
+      clearTimeout(fallbackTimer);
+    };
+  }, [activeRemovalToken]);
+
+  // Restore any swiped row once no collapse is active (e.g. Clear or timeout).
+  useEffect(() => {
+    if (activeRemoval == null) restoreRemovedRow(SWIPE_LIST);
+  }, [shownTracklist.version, activeRemoval]);
+
   // Rows act at the version last drawn: a skip changes the version, and rows
   // that do not take it as a prop are not drawn again. A row that no longer
   // shows the entry it acted on (a late swipe, say) does nothing.
@@ -412,10 +504,29 @@ function Tracklist({
       act(() => tapeMobileClient.swapTracklistEntries(version, first, second)),
     [],
   );
+  const startRemoval = useCallback((version: TracklistVersion, position: number) => {
+    if (removalRef.current != null) return;
+    const { shownTracklist: t, layout: l } = latest.current;
+    const rowIndex = indexOf(l, position);
+    const segment =
+      rowIndex < 0
+        ? null
+        : l.segments.find((s) => rowIndex > s.start && rowIndex <= s.start + s.count) ?? null;
+    act(() => tapeMobileClient.removeTracklistEntry(version, position));
+    if (rowIndex < 0 || segment == null) return;
+    const next: ActiveRemoval = {
+      token: ++removalToken.current,
+      frozen: t,
+      rowIndex,
+      headerIndex: segment.count === 1 ? segment.start : -1,
+      done: false,
+    };
+    removalRef.current = next;
+    setRemoval(next);
+  }, []);
   const onRemove = useCallback(
-    (version: TracklistVersion, position: number) =>
-      act(() => tapeMobileClient.removeTracklistEntry(version, position)),
-    [],
+    (version: TracklistVersion, position: number) => startRemoval(version, position),
+    [startRemoval],
   );
   const onRowSwap = useCallback(
     (first: number, second: number, id: string) => {
@@ -426,19 +537,15 @@ function Tracklist({
   );
   const onRowRemove = useCallback(
     (position: number, id: string) => {
-      const { tracklist: t } = latest.current;
-      if (stillAt(t, position, id)) onRemove(t.version, position);
+      const { shownTracklist: t } = latest.current;
+      if (stillAt(t, position, id)) startRemoval(t.version, position);
     },
-    [onRemove],
+    [startRemoval],
   );
   const onActions = useCallback((target: Omit<Actions, "version">, id: string) => {
-    const { tracklist: t } = latest.current;
+    const { shownTracklist: t } = latest.current;
     if (stillAt(t, target.position, id)) setActions({ ...target, version: t.version });
   }, []);
-  // The list answered: a row a swipe removed comes back, with what is there now.
-  useLayoutEffect(() => {
-    restoreRemovedRow(SWIPE_LIST);
-  }, [tracklist.version]);
   // Positions are those of the tracklist version the sheet was opened on.
   const stale = actions != null && actions.version !== tracklist.version;
   useEffect(() => {
@@ -450,6 +557,9 @@ function Tracklist({
   // gesture's callbacks and the scrolling read between renders.
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragging = useRef<Drag | null>(null);
+  const frame = useRef<React.ComponentRef<typeof View>>(null);
+  const frameBox = useRef({ top: 0, height: 0 });
+  const scrollY = useRef(0);
   const updateDrag = useCallback((next: Drag | null) => {
     dragging.current = next;
     setDrag(next);
@@ -457,9 +567,6 @@ function Tracklist({
   const owner = useSharedValue(-1);
   const travel = useSharedValue(0);
   const step = useSharedValue(0);
-  const frame = useRef<React.ComponentRef<typeof View>>(null);
-  const frameBox = useRef({ top: 0, height: 0 });
-  const scrollY = useRef(0);
 
   const retarget = useCallback(() => {
     const held = dragging.current;
@@ -607,9 +714,14 @@ function Tracklist({
     ({ item: listIndex }: { item: number }) => {
       const item = itemAt(layout, listIndex);
       if (item.kind === "header") {
-        return <SectionHeader segment={item.segment} />;
+        return (
+          <SectionHeader
+            segment={item.segment}
+            collapsing={activeRemoval?.headerIndex === listIndex}
+          />
+        );
       }
-      const entry = entryAt(tracklist, shownPosition(swap, item.position));
+      const entry = entryAt(shownTracklist, shownPosition(swap, item.position));
       if (entry == null) return <PlaceholderRow position={listIndex} />;
       const around = neighbours(layout, item.role, item.position);
       return (
@@ -621,6 +733,7 @@ function Tracklist({
           // Only the current row shows it.
           paused={item.role === "current" && paused}
           slot={item.position}
+          collapsing={activeRemoval?.rowIndex === listIndex}
           // The place the held row would be dropped.
           gap={drag != null && item.position === drag.to}
           drag={item.role === "current" ? null : control}
@@ -631,22 +744,30 @@ function Tracklist({
         />
       );
     },
-    [layout, tracklist, paused, swap, drag, control, onPlay, onActions, onRowSwap, onRowRemove],
+    [
+      layout,
+      shownTracklist,
+      paused,
+      swap,
+      drag,
+      control,
+      activeRemoval,
+      onPlay,
+      onActions,
+      onRowSwap,
+      onRowRemove,
+    ],
   );
   const keyExtractor = useCallback(
-    (listIndex: number) => itemKey(layout, listIndex),
-    [layout],
-  );
-  const getItemType = useCallback(
-    (listIndex: number) => itemAt(layout, listIndex).kind,
-    [layout],
+    (listIndex: number) => itemKey(layout, rowKeys, listIndex),
+    [layout, rowKeys],
   );
   useEffect(() => {
     followed.current = { shown, away };
   });
-  const empty = layout.count === 0;
   // The buttons lie over the list's bottom, which scrolls out from under them.
   const [transportHeight, setTransportHeight] = useState(0);
+  const empty = layout.count === 0;
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom", "left", "right"]}>
       <View style={styles.header}>
@@ -710,7 +831,6 @@ function Tracklist({
             extraData={renderItem}
             renderItem={renderItem}
             keyExtractor={keyExtractor}
-            getItemType={getItemType}
             onViewableItemsChanged={onViewableItemsChanged}
             bottomInset={transportHeight}
             onScroll={(y) => {
@@ -747,11 +867,11 @@ function Tracklist({
 }
 
 const VIEWABILITY = { minimumViewTime: 150, itemVisiblePercentThreshold: 50 };
-const MVCP_OFF = { disabled: true };
 
 /**
- * The list itself. It is mounted only while there is something to list, so
- * each mount opens on the current entry of the data it gets.
+ * The list itself. Uses FlatList (normal flex flow) with O(1) `getItemLayout`
+ * so collapsing a single removed row's height smoothly shifts every row below
+ * via Yoga without per-row `translateY` resets.
  */
 function PositionList({
   listRef,
@@ -760,18 +880,16 @@ function PositionList({
   extraData,
   renderItem,
   keyExtractor,
-  getItemType,
   onViewableItemsChanged,
   bottomInset,
   onScroll,
 }: {
-  listRef: React.RefObject<FlashListRef<number> | null>;
+  listRef: React.RefObject<FlatList<number> | null>;
   layout: Layout;
   positions: number[];
   extraData: unknown;
   renderItem: (info: { item: number }) => React.ReactElement;
   keyExtractor: (position: number) => string;
-  getItemType: (position: number) => Item["kind"];
   onViewableItemsChanged: (info: {
     viewableItems: { index?: number | null }[];
   }) => void;
@@ -782,20 +900,33 @@ function PositionList({
   const [initialIndex] = useState(() =>
     Math.max(0, Math.min(startPosition(layout), positions.length - 1)),
   );
+  const getItemLayout = useCallback(
+    (_data: ArrayLike<number> | null | undefined, index: number) => {
+      if (index < 0 || index >= layout.count) {
+        const clamped = Math.max(0, Math.min(index, layout.count));
+        return { length: ROW_HEIGHT, offset: offsetOf(layout, clamped), index };
+      }
+      const item = itemAt(layout, index);
+      return {
+        length: item.kind === "header" ? HEADER_HEIGHT : ROW_HEIGHT,
+        offset: offsetOf(layout, index),
+        index,
+      };
+    },
+    [layout],
+  );
   return (
-    <FlashList<number>
+    <FlatList<number>
       ref={listRef}
       data={positions}
       extraData={extraData}
       renderItem={renderItem}
       keyExtractor={keyExtractor}
-      getItemType={getItemType}
+      getItemLayout={getItemLayout}
       initialScrollIndex={initialIndex}
-      // The list puts itself on the current entry when it opens. Keeping what
-      // was on screen in place, as entries pass into History above, would
-      // move it off again.
-      maintainVisibleContentPosition={MVCP_OFF}
-      drawDistance={ROW_HEIGHT * DRAW_ROWS}
+      initialNumToRender={INITIAL_ROWS}
+      maxToRenderPerBatch={BATCH_ROWS}
+      windowSize={WINDOW_SIZE}
       onViewableItemsChanged={onViewableItemsChanged}
       viewabilityConfig={VIEWABILITY}
       contentContainerStyle={{ paddingBottom: bottomInset }}
@@ -805,7 +936,51 @@ function PositionList({
   );
 }
 
-function SectionHeader({ segment }: { segment: Segment }) {
+/**
+ * Smoothly shrinks a single removed slot's height to 0 on the UI thread so
+ * FlatList's flex layout pulls every row below up in lockstep. Snaps back to
+ * full height immediately if `collapsed` resets (timeout or reused duplicate key).
+ */
+function CollapsibleSlot({
+  height: fullHeight,
+  collapsed,
+  children,
+}: {
+  height: number;
+  collapsed: boolean;
+  children: React.ReactNode;
+}) {
+  const styles = useStyles();
+  const progress = useSharedValue(1);
+  useLayoutEffect(() => {
+    if (collapsed) {
+      progress.set(withTiming(0, { duration: REMOVE_COLLAPSE_MS, easing: REMOVE_EASING }));
+    } else if (progress.get() !== 1) {
+      cancelAnimation(progress);
+      progress.set(1);
+    }
+  }, [collapsed, progress]);
+  const animStyle = useAnimatedStyle(() => {
+    const p = progress.get();
+    return { height: fullHeight * p, opacity: p };
+  }, [fullHeight]);
+  return (
+    <Animated.View
+      pointerEvents={collapsed ? "none" : "auto"}
+      style={[styles.collapsible, animStyle]}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
+function SectionHeader({
+  segment,
+  collapsing,
+}: {
+  segment: Segment;
+  collapsing: boolean;
+}) {
   const styles = useStyles();
   const clear =
     segment.role === "queue"
@@ -814,35 +989,33 @@ function SectionHeader({ segment }: { segment: Segment }) {
         ? { label: "Clear", run: () => tapeMobileClient.clearTracklist() }
         : null;
   return (
-    <View style={styles.sectionHeader}>
-      <Text accessibilityRole="header" style={styles.sectionTitle}>
-        {segment.label}
-        {segment.role !== "current" && (
-          <Text style={styles.sectionCount}>{`  ${segment.count}`}</Text>
+    <CollapsibleSlot height={HEADER_HEIGHT} collapsed={collapsing}>
+      <View style={styles.sectionHeader}>
+        <Text accessibilityRole="header" style={styles.sectionTitle}>
+          {segment.label}
+          {segment.role !== "current" && (
+            <Text style={styles.sectionCount}>{`  ${segment.count}`}</Text>
+          )}
+        </Text>
+        {clear && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              segment.role === "next" ? "Clear Next up and Queue" : clear.label
+            }
+            hitSlop={8}
+            onPress={() => act(clear.run)}
+            style={({ pressed }) => pressed && styles.pressed}
+          >
+            <Text style={styles.link}>{clear.label}</Text>
+          </Pressable>
         )}
-      </Text>
-      {clear && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={
-            segment.role === "next" ? "Clear Next up and Queue" : clear.label
-          }
-          hitSlop={8}
-          onPress={() => act(clear.run)}
-          style={({ pressed }) => pressed && styles.pressed}
-        >
-          <Text style={styles.link}>{clear.label}</Text>
-        </Pressable>
-      )}
-    </View>
+      </View>
+    </CollapsibleSlot>
   );
 }
 
-const PlaceholderRow = React.memo(function PlaceholderRow({
-  position,
-}: {
-  position: number;
-}) {
+const PlaceholderRow = React.memo(function PlaceholderRow({ position }: { position: number }) {
   const styles = useStyles();
   return (
     <View style={styles.row}>
@@ -866,6 +1039,7 @@ const TracklistRow = React.memo(
     down,
     paused,
     slot,
+    collapsing,
     gap,
     drag,
     onPlay,
@@ -880,6 +1054,8 @@ const TracklistRow = React.memo(
     paused: boolean;
     /** The tape position the row stands at; it shows another entry while a held row passes. */
     slot: number;
+    /** True while this row's height is collapsing to 0 after removal. */
+    collapsing: boolean;
     /** The held row would be dropped here: the row is an empty place. */
     gap: boolean;
     /** The grip's drag, for a row that can move. */
@@ -899,65 +1075,67 @@ const TracklistRow = React.memo(
       ...(!current ? [{ name: "remove", label: "Remove from tracklist" }] : []),
     ];
     return (
-      // A swipe to the left removes the row; the one playing stays.
-      <SwipeRow
-        onRemove={current || gap ? undefined : () => onRemove(entry.position, entry.id)}
-        resetKey={`${entry.position}:${entry.id}`}
-        list={SWIPE_LIST}
-      >
-      <View style={[styles.row, current && styles.rowCurrent]}>
-        {gap ? <View style={styles.gap} /> : null}
-        {/* Kept while the row is a gap: the finger that holds a row holds this
-            grip. A row that cannot move keeps its place, for the artwork to line up. */}
-        {drag ? <Grip slot={slot} drag={drag} hidden={gap} /> : <View style={styles.grip} />}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ selected: current }}
-          accessibilityActions={accessibilityActions}
-          onAccessibilityAction={(event) => {
-            switch (event.nativeEvent.actionName) {
-              case "moveUp":
-                if (up != null) onSwap(entry.position, up, entry.id);
-                return;
-              case "moveDown":
-                if (down != null) onSwap(entry.position, down, entry.id);
-                return;
-              case "remove":
-                onRemove(entry.position, entry.id);
-                return;
-            }
-          }}
-          accessibilityLabel={[
-            entry.title,
-            entry.artist,
-            here ? null : "Not on this phone",
-            current ? "Playing now" : null,
-          ]
-            .filter(Boolean)
-            .join(", ")}
-          accessibilityHint={current ? "Starts it over" : "Plays it. Long press for more actions"}
-          disabled={gap}
-          onPress={() => onPlay(entry.position, entry.id)}
-          onLongPress={
-            current
-              ? undefined
-              : () =>
-                  onActions(
-                    {
-                      position: entry.position,
-                      up,
-                      down,
-                      title: entry.title,
-                    },
-                    entry.id,
-                  )
-          }
-          style={[styles.rowBody, gap && styles.hidden]}
+      <CollapsibleSlot height={ROW_HEIGHT} collapsed={collapsing}>
+        {/* A swipe to the left removes the row; the one playing stays. */}
+        <SwipeRow
+          onRemove={current || gap ? undefined : () => onRemove(entry.position, entry.id)}
+          resetKey={`${entry.position}:${entry.id}`}
+          list={SWIPE_LIST}
         >
-          <RowBody entry={entry} role={role} paused={paused} />
-        </Pressable>
-      </View>
-      </SwipeRow>
+          <View style={[styles.row, current && styles.rowCurrent]}>
+            {gap ? <View style={styles.gap} /> : null}
+            {/* Kept while the row is a gap: the finger that holds a row holds this
+                grip. A row that cannot move keeps its place, for the artwork to line up. */}
+            {drag ? <Grip slot={slot} drag={drag} hidden={gap} /> : <View style={styles.grip} />}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: current }}
+              accessibilityActions={accessibilityActions}
+              onAccessibilityAction={(event) => {
+                switch (event.nativeEvent.actionName) {
+                  case "moveUp":
+                    if (up != null) onSwap(entry.position, up, entry.id);
+                    return;
+                  case "moveDown":
+                    if (down != null) onSwap(entry.position, down, entry.id);
+                    return;
+                  case "remove":
+                    onRemove(entry.position, entry.id);
+                    return;
+                }
+              }}
+              accessibilityLabel={[
+                entry.title,
+                entry.artist,
+                here ? null : "Not on this phone",
+                current ? "Playing now" : null,
+              ]
+                .filter(Boolean)
+                .join(", ")}
+              accessibilityHint={current ? "Starts it over" : "Plays it. Long press for more actions"}
+              disabled={gap || collapsing}
+              onPress={() => onPlay(entry.position, entry.id)}
+              onLongPress={
+                current || collapsing
+                  ? undefined
+                  : () =>
+                      onActions(
+                        {
+                          position: entry.position,
+                          up,
+                          down,
+                          title: entry.title,
+                        },
+                        entry.id,
+                      )
+              }
+              style={[styles.rowBody, gap && styles.hidden]}
+            >
+              <RowBody entry={entry} role={role} paused={paused} />
+            </Pressable>
+          </View>
+        </SwipeRow>
+      </CollapsibleSlot>
     );
   },
   (prev, next) =>
@@ -966,6 +1144,7 @@ const TracklistRow = React.memo(
     prev.down === next.down &&
     prev.paused === next.paused &&
     prev.slot === next.slot &&
+    prev.collapsing === next.collapsing &&
     prev.gap === next.gap &&
     prev.drag === next.drag &&
     prev.onPlay === next.onPlay &&
@@ -988,11 +1167,18 @@ function RowBody({ entry, role, paused }: { entry: TracklistEntryDto; role: Role
   const current = role === "current";
   const here = entry.file === "local";
   const uri = artworkUri(entry.artwork, ROW_ARTWORK_SIZE);
+  const source = useMemo(() => (uri ? { uri } : null), [uri]);
   return (
     <>
       <View style={[styles.artwork, !here && styles.dimmed]}>
-        {uri ? (
-          <Image source={{ uri }} style={styles.artworkImage} />
+        {source ? (
+          <Image
+            source={source}
+            cachePolicy="memory-disk"
+            contentFit="cover"
+            transition={0}
+            style={styles.artworkImage}
+          />
         ) : (
           <View accessible={false} style={styles.artworkImage}>
             <SharedIcon name="waveform" size={16} color={colors.faint} />
@@ -1219,6 +1405,7 @@ const useStyles = makeStyles((colors) => ({
   emptyText: { color: colors.muted, fontSize: 14 },
   sectionHeader: {
     height: HEADER_HEIGHT,
+    backgroundColor: colors.background,
     flexDirection: "row",
     alignItems: "flex-end",
     justifyContent: "space-between",
@@ -1263,6 +1450,7 @@ const useStyles = makeStyles((colors) => ({
   dots: { width: 8, flexDirection: "row", flexWrap: "wrap", gap: 2 },
   dot: { width: 3, height: 3, backgroundColor: colors.faint },
   dotStrong: { backgroundColor: colors.text },
+  collapsible: { overflow: "hidden" },
   held: {
     position: "absolute",
     left: 0,
