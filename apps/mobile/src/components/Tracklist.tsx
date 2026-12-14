@@ -575,8 +575,9 @@ function Tracklist({
     grab.set({ layout, first: shownTracklist.visibleStart, end: shownTracklist.visibleEnd, enabled });
   }, [grab, layout, shownTracklist, enabled]);
   const grip = usePanGesture({
-    manualActivation: true,
-    // Decided once the gesture has begun: earlier, the state it is put in is lost.
+    // Let the pan activate on the first movement, before the list scrolls.
+    // Forcing activation in onBegin leaves the grip without updates on iOS.
+    minDistance: 1,
     onBegin: (event) => {
       "worklet";
       const row = gripAt(grab.get(), event.x, event.y, scroll.get());
@@ -589,7 +590,6 @@ function Tracklist({
       travel.set(0);
       step.set(0);
       scheduleOnRN(start, row.position, row.top);
-      GestureStateManager.activate(event.handlerTag);
     },
     onUpdate: (event) => {
       "worklet";
