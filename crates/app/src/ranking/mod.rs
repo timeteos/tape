@@ -11,19 +11,19 @@
 //!
 //! The two tracks of a duel can be listened to before choosing
 //! ([`preview`]), along their waveform: it tells where each gets loud or
-//! quiet. A device with an importer decodes the two files for it once the
-//! duel is shown, every time: a whole decode takes a fraction of a second,
-//! and nothing is kept.
+//! quiet. A device with an importer decodes the shown pair first, then
+//! prefetches waveforms for the next couple of upcoming duels into a small
+//! session cache keyed by immutable `BlobId`.
 
 pub(crate) mod preview;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tape_catalog::{DuelCandidate, RatedTrack};
 pub use tape_core::DuelOutcome;
-use tape_core::{AlbumId, Elo, TrackId};
+use tape_core::{AlbumId, BlobId, Elo, TrackId};
 
 use crate::state::app::AppState;
 use crate::{AppResult, Artwork, Position, duration_ms};
@@ -34,6 +34,10 @@ pub const RANKING_ROWS: u32 = 100;
 pub const WAVEFORM_BARS: usize = 64;
 /// The tracks of this many last duels wait before dueling again.
 const RECENT_TRACKS: usize = 12;
+/// How many upcoming duels to prefetch ahead of the one shown.
+const PREFETCH_DUELS: usize = 2;
+/// Bounded cache of decoded waveforms keyed by `BlobId` (~64 B each).
+const WAVEFORM_CACHE_MAX: usize = 64;
 /// The rating gap at which an opponent is `1/e` times as likely as one
 /// rated the same.
 const RATING_SPREAD: f64 = 150.0;
@@ -84,61 +88,202 @@ pub struct RankedTrackViewModel {
     pub waveform: Option<Arc<[u8]>>,
 }
 
+/// Session state for duels: recent tracks, upcoming prefetched pairs, and a
+/// small cache of decoded waveforms keyed by immutable `BlobId`.
+pub(crate) struct DuelState {
+    inner: Mutex<DuelInner>,
+    /// Bounds concurrent waveform decodes so background prefetching never
+    /// crowds out playback or the UI.
+    permits: Arc<tokio::sync::Semaphore>,
+}
+
+impl Default for DuelState {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::default(),
+            permits: Arc::new(tokio::sync::Semaphore::new(2)),
+        }
+    }
+}
+
+#[derive(Default)]
+struct DuelInner {
+    recent: VecDeque<TrackId>,
+    upcoming: VecDeque<(TrackId, TrackId)>,
+    shown_blobs: Option<[(TrackId, BlobId); 2]>,
+    waveforms: HashMap<BlobId, Arc<[u8]>>,
+    waveform_order: VecDeque<BlobId>,
+    in_flight: HashSet<BlobId>,
+}
+
+impl DuelState {
+    fn lock(&self) -> std::sync::MutexGuard<'_, DuelInner> {
+        self.inner.lock().unwrap_or_else(|error| error.into_inner())
+    }
+}
+
 /// A new duel, and the ranking.
 pub(crate) async fn show(state: &AppState) -> AppResult<()> {
     preview::stop(state).await;
     let candidates = state.library.catalog.duel_candidates().await?;
     let pair = {
-        let mut recent = state
-            .recent_duels
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let pair = pick_duel(&candidates, &recent, rand::random::<f64>);
+        let valid: HashSet<&TrackId> = candidates.iter().map(|c| &c.id).collect();
+        let mut inner = state.duels.lock();
+        let mut pair = None;
+        while let Some((left, right)) = inner.upcoming.pop_front() {
+            if valid.contains(&left) && valid.contains(&right) {
+                pair = Some((left, right));
+                break;
+            }
+        }
+        let pair = pair.or_else(|| pick_duel(&candidates, &inner.recent, rand::random::<f64>));
         if let Some((left, right)) = &pair {
             for id in [left, right] {
-                if recent.len() == RECENT_TRACKS {
-                    recent.pop_front();
+                if inner.recent.len() == RECENT_TRACKS {
+                    inner.recent.pop_front();
                 }
-                recent.push_back(id.clone());
+                inner.recent.push_back(id.clone());
             }
         }
         pair
     };
-    let (duel, files) = match pair {
-        Some((left, right)) => duel(state, left, right).await?.unzip(),
-        None => (None, None),
-    };
-    let ranking = state.library.catalog.ranking(RANKING_ROWS).await?;
-    state.ranking.publish(RankingViewModel {
-        loaded: true,
-        duel,
-        ranking: ranking
-            .tracks
-            .into_iter()
-            .map(|track| ranked(track, None, false))
-            .collect(),
-        rated: ranking.rated,
-        duels: ranking.duels,
-    });
-    if let (Some(files), Some(decoder)) = (files, state.decoder.get()) {
-        for (track, path) in files {
-            state.spawn_session_task(
-                &tokio::runtime::Handle::current(),
-                waveform(state.clone(), Arc::clone(decoder), track, path),
-            );
+    let duel_fut = async {
+        match pair {
+            Some((left, right)) => duel(state, left, right).await,
+            None => Ok(None),
         }
+    };
+    let ranking_fut = async { Ok(state.library.catalog.ranking(RANKING_ROWS).await?) };
+    let (loaded, ranking) = tokio::try_join!(duel_fut, ranking_fut)?;
+    let (mut shown_duel, shown_blobs, shown_files) = match loaded {
+        Some(loaded) => (Some(loaded.duel), Some(loaded.blobs), loaded.files),
+        None => (None, None, Vec::new()),
+    };
+    // Attach cached waveforms, publish the view, and choose upcoming pairs
+    // under the same lock as waveform completion so no completed waveform can
+    // be missed between cache lookup and publish.
+    let (missing_shown, upcoming) = {
+        let mut inner = state.duels.lock();
+        if let (Some(duel), Some(blobs)) = (&mut shown_duel, &shown_blobs) {
+            duel.left.waveform = inner.waveforms.get(&blobs[0].1).cloned();
+            duel.right.waveform = inner.waveforms.get(&blobs[1].1).cloned();
+        }
+        inner.shown_blobs = shown_blobs;
+        state.ranking.publish(RankingViewModel {
+            loaded: true,
+            duel: shown_duel.clone(),
+            ranking: ranking
+                .tracks
+                .into_iter()
+                .map(|track| ranked(track, None, false))
+                .collect(),
+            rated: ranking.rated,
+            duels: ranking.duels,
+        });
+        let missing: Vec<(BlobId, PathBuf)> = shown_files
+            .into_iter()
+            .filter(|(blob, _)| !inner.waveforms.contains_key(blob))
+            .collect();
+        // Top up `upcoming` using temporary exclusions; tracks only enter
+        // `recent` once actually shown.
+        let mut excluded: HashSet<TrackId> = inner.recent.iter().cloned().collect();
+        if let Some(duel) = &shown_duel {
+            excluded.insert(duel.left.id.clone());
+            excluded.insert(duel.right.id.clone());
+        }
+        for (left, right) in &inner.upcoming {
+            excluded.insert(left.clone());
+            excluded.insert(right.clone());
+        }
+        while inner.upcoming.len() < PREFETCH_DUELS {
+            let Some((left, right)) = pick_fresh_duel(&candidates, &excluded, rand::random::<f64>)
+            else {
+                break;
+            };
+            excluded.insert(left.clone());
+            excluded.insert(right.clone());
+            inner.upcoming.push_back((left, right));
+        }
+        let upcoming: Vec<TrackId> = inner
+            .upcoming
+            .iter()
+            .flat_map(|(left, right)| [left.clone(), right.clone()])
+            .collect();
+        (missing, upcoming)
+    };
+    if let Some(decoder) = state.decoder.get()
+        && (!missing_shown.is_empty() || !upcoming.is_empty())
+    {
+        state.spawn_session_task(
+            &tokio::runtime::Handle::current(),
+            decode_and_prefetch(state.clone(), Arc::clone(decoder), missing_shown, upcoming),
+        );
     }
     Ok(())
 }
 
-/// Decodes the file of a duel's track, and shows its waveform if the track
-/// is still in the duel shown.
-async fn waveform(
+/// Decodes the currently shown duel's missing waveforms first (in parallel),
+/// then prefetches the upcoming duels' waveforms sequentially so speculative
+/// work never competes with what is on screen.
+async fn decode_and_prefetch(
     state: AppState,
     decoder: Arc<dyn crate::files::importer::Importer>,
-    track: TrackId,
+    shown: Vec<(BlobId, PathBuf)>,
+    upcoming: Vec<TrackId>,
+) {
+    let mut shown = shown.into_iter();
+    match (shown.next(), shown.next()) {
+        (Some((b1, p1)), Some((b2, p2))) => {
+            tokio::join!(
+                decode_one(&state, &decoder, b1, p1),
+                decode_one(&state, &decoder, b2, p2),
+            );
+        }
+        (Some((blob, path)), None) => decode_one(&state, &decoder, blob, path).await,
+        _ => {}
+    }
+    if upcoming.is_empty() {
+        return;
+    }
+    let Ok(tracks) = state.library.catalog.rated_tracks(&upcoming).await else {
+        return;
+    };
+    let blobs: Vec<BlobId> = tracks.iter().map(|track| track.blob_id).collect();
+    let Ok(local) = state.library.local_files(&blobs).await else {
+        return;
+    };
+    for blob in blobs {
+        if let Some(path) = local.path(Some(&blob)) {
+            decode_one(&state, &decoder, blob, path).await;
+        }
+    }
+}
+
+/// Decodes one audio blob if it is neither cached nor already in flight,
+/// stores it in the cache, and updates the live view if it is currently shown.
+async fn decode_one(
+    state: &AppState,
+    decoder: &Arc<dyn crate::files::importer::Importer>,
+    blob: BlobId,
     path: PathBuf,
 ) {
+    struct InFlightGuard<'a>(&'a DuelState, BlobId);
+    impl Drop for InFlightGuard<'_> {
+        fn drop(&mut self) {
+            self.0.lock().in_flight.remove(&self.1);
+        }
+    }
+    {
+        let mut inner = state.duels.lock();
+        if inner.waveforms.contains_key(&blob) || !inner.in_flight.insert(blob) {
+            return;
+        }
+    }
+    let _in_flight = InFlightGuard(&state.duels, blob);
+    let Ok(_permit) = state.duels.permits.acquire().await else {
+        return;
+    };
+    let decoder = Arc::clone(decoder);
     let decoded = tokio::task::spawn_blocking(move || decoder.waveform(&path, WAVEFORM_BARS)).await;
     let waveform: Arc<[u8]> = match decoded {
         Ok(Ok(Some(waveform))) => waveform.into(),
@@ -146,15 +291,33 @@ async fn waveform(
         Ok(Err(error)) => return log::debug!("waveform: {error}"),
         Err(error) => return log::warn!("waveform: {error}"),
     };
-    state.ranking.update(|view| {
-        if let Some(duel) = &mut view.duel {
-            for shown in [&mut duel.left, &mut duel.right] {
-                if shown.id == track {
-                    shown.waveform = Some(Arc::clone(&waveform));
+    let mut inner = state.duels.lock();
+    if !inner.waveforms.contains_key(&blob) {
+        if inner.waveform_order.len() >= WAVEFORM_CACHE_MAX
+            && let Some(oldest) = inner.waveform_order.pop_front()
+        {
+            inner.waveforms.remove(&oldest);
+        }
+        inner.waveform_order.push_back(blob);
+        inner.waveforms.insert(blob, Arc::clone(&waveform));
+    }
+    let matches: Vec<&TrackId> = inner
+        .shown_blobs
+        .iter()
+        .flatten()
+        .filter_map(|(track, shown_blob)| (*shown_blob == blob).then_some(track))
+        .collect();
+    if !matches.is_empty() {
+        state.ranking.update(|view| {
+            if let Some(duel) = &mut view.duel {
+                for shown in [&mut duel.left, &mut duel.right] {
+                    if matches.contains(&&shown.id) {
+                        shown.waveform = Some(Arc::clone(&waveform));
+                    }
                 }
             }
-        }
-    });
+        });
+    }
 }
 
 /// The user decided the duel between `left` and `right`: rates them, then
@@ -182,37 +345,47 @@ pub(crate) async fn decide(
     show(state).await
 }
 
-/// The two tracks with their covers, and the audio files of those on this
-/// device; `None` if one was deleted meanwhile.
-async fn duel(
-    state: &AppState,
-    left: TrackId,
-    right: TrackId,
-) -> AppResult<Option<(Duel, Vec<(TrackId, PathBuf)>)>> {
+struct LoadedDuel {
+    duel: Duel,
+    blobs: [(TrackId, BlobId); 2],
+    files: Vec<(BlobId, PathBuf)>,
+}
+
+/// The two tracks with their covers, their audio blobs, and the local audio
+/// files of those on this device; `None` if one was deleted meanwhile.
+async fn duel(state: &AppState, left: TrackId, right: TrackId) -> AppResult<Option<LoadedDuel>> {
     let library = &state.library;
     let mut tracks = library.catalog.rated_tracks(&[left, right]).await?;
     if tracks.len() != 2 {
         return Ok(None);
     }
-    let files: Vec<tape_core::BlobId> = tracks
+    let files: Vec<BlobId> = tracks
         .iter()
         .flat_map(|track| [track.cover_art, Some(track.blob_id)])
         .flatten()
         .collect();
     let local = library.local_files(&files).await?;
     let mut lookup = library.artwork_lookup();
-    let files: Vec<(TrackId, PathBuf)> = tracks
+    let files: Vec<(BlobId, PathBuf)> = tracks
         .iter()
-        .filter_map(|track| Some((track.id.clone(), local.path(Some(&track.blob_id))?)))
+        .filter_map(|track| Some((track.blob_id, local.path(Some(&track.blob_id))?)))
         .collect();
     let right = tracks.pop().expect("two tracks");
     let left = tracks.pop().expect("two tracks");
+    let blobs = [
+        (left.id.clone(), left.blob_id),
+        (right.id.clone(), right.blob_id),
+    ];
     let [left, right] = [left, right].map(|track| {
         let artwork = lookup.get(track.cover_art.as_ref(), &local);
         let on_device = local.path(Some(&track.blob_id)).is_some();
         ranked(track, artwork, on_device)
     });
-    Ok(Some((Duel { left, right }, files)))
+    Ok(Some(LoadedDuel {
+        duel: Duel { left, right },
+        blobs,
+        files,
+    }))
 }
 
 fn ranked(track: RatedTrack, artwork: Option<Artwork>, local: bool) -> RankedTrackViewModel {
@@ -243,24 +416,45 @@ fn pick_duel(
         .iter()
         .filter(|candidate| !recent.contains(&candidate.id))
         .collect();
-    let fresh = if fresh.len() >= 2 {
+    let pool = if fresh.len() >= 2 {
         fresh
     } else {
         candidates.iter().collect()
     };
-    if fresh.len() < 2 {
+    pick_from_pool(&pool, &mut random)
+}
+
+/// Like [`pick_duel`], without falling back to `excluded` tracks: used to
+/// choose disjoint upcoming pairs for prefetching.
+fn pick_fresh_duel(
+    candidates: &[DuelCandidate],
+    excluded: &HashSet<TrackId>,
+    mut random: impl FnMut() -> f64,
+) -> Option<(TrackId, TrackId)> {
+    let fresh: Vec<&DuelCandidate> = candidates
+        .iter()
+        .filter(|candidate| !excluded.contains(&candidate.id))
+        .collect();
+    pick_from_pool(&fresh, &mut random)
+}
+
+fn pick_from_pool(
+    pool: &[&DuelCandidate],
+    random: &mut impl FnMut() -> f64,
+) -> Option<(TrackId, TrackId)> {
+    if pool.len() < 2 {
         return None;
     }
-    let anchor = weighted(&fresh, &mut random, |candidate| {
+    let anchor = weighted(pool, random, |candidate| {
         1.0 / (1.0 + f64::from(Elo::duels_of(candidate.elo)))
     })?;
     let rating = f64::from(Elo::rating_of(anchor.elo));
-    let opponents: Vec<&DuelCandidate> = fresh
+    let opponents: Vec<&DuelCandidate> = pool
         .iter()
         .copied()
         .filter(|candidate| candidate.id != anchor.id)
         .collect();
-    let opponent = weighted(&opponents, &mut random, |candidate| {
+    let opponent = weighted(&opponents, random, |candidate| {
         let gap = (f64::from(Elo::rating_of(candidate.elo)) - rating) / RATING_SPREAD;
         ((-gap * gap).exp() + FAR_OPPONENT) / (1.0 + f64::from(Elo::duels_of(candidate.elo))).sqrt()
     })?;

@@ -28,7 +28,9 @@ opt-level = 2
 # thumbnails take hundreds of milliseconds instead of tens.
 [profile.dev.package.blake3]
 opt-level = 3
-# Decoding and measuring the loudness of a whole library in the background.
+# Decoding and measuring the loudness/waveforms of tracks in the background.
+[profile.dev.package.tape-import-export]
+opt-level = 3
 [profile.dev.package.ebur128]
 opt-level = 3
 [profile.dev.package.symphonia]

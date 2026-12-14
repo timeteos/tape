@@ -35,6 +35,7 @@ pub(crate) enum Surface {
     PlayerBar,
     Catalog,
     Tracklist,
+    Overlay,
 }
 
 pub(crate) struct Surfaces {
@@ -42,6 +43,7 @@ pub(crate) struct Surfaces {
     player_bar: Entity<PlayerBarSurface>,
     catalog: Entity<CatalogSurface>,
     tracklist: Entity<TracklistSurface>,
+    overlays: Entity<OverlaySurface>,
 }
 
 impl Surfaces {
@@ -56,7 +58,8 @@ impl Surfaces {
                 albums: Rc::default(),
                 artists: Rc::default(),
             }),
-            tracklist: cx.new(|_| TracklistSurface(root)),
+            tracklist: cx.new(|_| TracklistSurface(root.clone())),
+            overlays: cx.new(|_| OverlaySurface(root)),
         }
     }
 
@@ -66,6 +69,7 @@ impl Surfaces {
             Surface::PlayerBar => self.player_bar.entity_id(),
             Surface::Catalog => self.catalog.entity_id(),
             Surface::Tracklist => self.tracklist.entity_id(),
+            Surface::Overlay => self.overlays.entity_id(),
         }
     }
 
@@ -80,6 +84,7 @@ impl Surfaces {
             Surface::PlayerBar,
             Surface::Catalog,
             Surface::Tracklist,
+            Surface::Overlay,
         ] {
             self.notify(surface, cx);
         }
@@ -121,6 +126,15 @@ impl Surfaces {
                 .flex_none()
                 .flex_shrink_0(),
         )
+    }
+
+    /// The overlay stack (modals and menus), cached separately so interactions
+    /// inside a modal do not redraw the catalog, sidebar, player bar or
+    /// tracklist behind it.
+    pub(super) fn overlays(&self) -> impl IntoElement {
+        self.overlays
+            .clone()
+            .cached(StyleRefinement::default().absolute().inset_0())
     }
 }
 
@@ -185,6 +199,24 @@ impl Render for TracklistSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         render_root(&self.0, cx, |root, cx| {
             root.render_tracklist_panel(window, cx)
+        })
+    }
+}
+
+pub(crate) struct OverlaySurface(WeakEntity<TapeRoot>);
+
+impl Render for OverlaySurface {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        render_root(&self.0, cx, |root, cx| {
+            div()
+                .size_full()
+                .relative()
+                .children(
+                    root.overlays
+                        .iter()
+                        .map(|overlay| root.render_overlay(overlay, window, cx)),
+                )
+                .into_any_element()
         })
     }
 }

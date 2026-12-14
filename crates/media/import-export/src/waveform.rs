@@ -15,18 +15,26 @@ const WINDOW_SECONDS: f64 = 0.05;
 /// the file. `Err` if the file cannot be opened or read; `Ok(None)` if it
 /// cannot be decoded or has no audio.
 pub fn waveform(path: &Path, bars: usize) -> io::Result<Option<Vec<u8>>> {
+    if bars == 0 {
+        return Ok(None);
+    }
     let mut windows = Vec::<f32>::new();
     let (mut sum, mut frames, mut window, mut channels) = (0f64, 0usize, 1usize, 1usize);
     let decoded = decode(path, |spec, planes| {
         window = ((f64::from(spec.rate) * WINDOW_SECONDS) as usize).max(1);
         channels = spec.channels.max(1);
         let len = planes.first().map_or(0, |plane| plane.len());
-        for frame in 0..len {
-            sum += planes
-                .iter()
-                .map(|plane| f64::from(plane[frame]).powi(2))
-                .sum::<f64>();
-            frames += 1;
+        let mut offset = 0;
+        while offset < len {
+            let take = (window - frames).min(len - offset);
+            for plane in planes {
+                for &sample in &plane[offset..offset + take] {
+                    let v = f64::from(sample);
+                    sum += v * v;
+                }
+            }
+            frames += take;
+            offset += take;
             if frames == window {
                 windows.push((sum / (window * channels) as f64).sqrt() as f32);
                 (sum, frames) = (0., 0);
@@ -37,7 +45,7 @@ pub fn waveform(path: &Path, bars: usize) -> io::Result<Option<Vec<u8>>> {
     if frames > 0 {
         windows.push((sum / (frames * channels) as f64).sqrt() as f32);
     }
-    if !decoded || windows.is_empty() || bars == 0 {
+    if !decoded || windows.is_empty() {
         return Ok(None);
     }
     Ok(Some(bars_of(&windows, bars)))

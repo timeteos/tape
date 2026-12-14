@@ -31,7 +31,7 @@ impl TapeRoot {
             && !event.is_held;
         if duel && self.duel_key(key) {
             cx.stop_propagation();
-            cx.notify();
+            self.surfaces.notify(Surface::Overlay, cx);
             return;
         }
         match (key, self.overlays.last()) {
