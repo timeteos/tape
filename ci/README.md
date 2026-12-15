@@ -15,7 +15,7 @@ library. Use the same commit on devices you intend to pair.
 | --- | --- | --- |
 | Linux | x86-64 archive with the executable and assets | `./ci/linux.sh` |
 | Android | ARM64 APK using Expo's development signing key | `./ci/android.sh` in a fresh checkout |
-| macOS | Ad hoc signed app in a DMG for the runner's architecture | `bash apps/desktop/scripts/bundle-macos.sh --dmg` |
+| macOS | Apple Silicon app in a DMG, Developer ID signed and notarized | `bash apps/desktop/scripts/bundle-macos.sh --dmg` (ad hoc signed) |
 | iOS | TestFlight build, built and signed on EAS Build (manual) | `cd apps/mobile && bunx eas-cli build -p ios --profile production --auto-submit` |
 | Website | Static files in `public/` | Open [website/index.html](../website/index.html) |
 | E2E | Offline desktop E2E tests and recording replays | `BIN=target/debug/tape ./ci/e2e.sh` |
@@ -41,10 +41,21 @@ store releases or assume it matches an existing installation.
 
 ## macOS
 
-To enable the DMG on each push, register a trusted Mac shell runner with
-Xcode, Rustup and the native build dependencies. Set the GitLab CI/CD variable
-`TAPE_MACOS_RUNNER` to its unique runner tag. Without this variable the job
-is omitted. The DMG has no Developer ID signature or Apple notarization.
+The `macos` job rents an Apple Silicon Mac from Namespace for the build only.
+It exchanges its GitLab ID token (audience `https://namespace.so`) for a
+one-hour Namespace credential, through a trust relationship that accepts only
+`main` pipelines of this project (`nsc auth trust-relationships list`).
+`ci/macos.sh` creates the Mac with a 20-minute deadline, sends it the source,
+runs `ci/macos-build.sh` there, copies the DMG back and destroys the Mac,
+which takes about five minutes. The Mac signs the app and the DMG with
+`rcodesign` and the Developer ID Application certificate
+(`TAPE_MACOS_SIGNING_P12_B64`, `TAPE_MACOS_SIGNING_P12_PASSWORD`), with the
+hardened runtime and no keychain. The job then notarizes and staples the DMG
+from Linux with the App Store Connect API key (`TAPE_ASC_API_KEY_P8_B64`), so
+waiting on Apple costs no Mac time. The job may fail without blocking the
+release, which then ships without a DMG. To renew the certificate, create a
+Developer ID Application certificate from a new CSR, export it with its key
+as a `.p12` and replace both variables.
 
 ## iOS
 

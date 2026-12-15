@@ -56,15 +56,22 @@ android:
     - export PATH="/opt/tape-tools/node_modules/.bin:$PATH"
     - ./ci/android.sh
 
-# Set this variable to your Mac runner's tag to enable the job.
+# Builds on a Namespace Mac, reached with this job's GitLab ID token, then
+# notarizes from here. See ci/README.md.
 macos:
   stage: build
-  rules:
-    - if: '$TAPE_MACOS_RUNNER'
-  tags: ["$TAPE_MACOS_RUNNER"]
+  image: alpine:3.22
+  allow_failure: true
+  id_tokens:
+    NSC_OIDC_TOKEN:
+      aud: https://namespace.so
+  variables:
+    NSC_TENANT_ID: tenant_jrmo8ki2okl6m
+  before_script:
+    - apk add --no-cache bash curl git tar
   script:
-    - bash apps/desktop/scripts/bundle-macos.sh --dmg
-    - cd dist && shasum -a 512 *.dmg > SHA512SUMS
+    - ./ci/macos.sh
+    - cd dist && sha512sum *.dmg > SHA512SUMS
   artifacts:
     name: "macos-$CI_COMMIT_SHORT_SHA"
     paths: [dist/]

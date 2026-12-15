@@ -1,39 +1,64 @@
 #!/usr/bin/env bash
-# Build the Developer ID signed, notarized DMG on an Apple Silicon Mac with
-# Xcode and rustup. Needs TAPE_MACOS_SIGNING_P12_B64,
-# TAPE_MACOS_SIGNING_P12_PASSWORD and TAPE_ASC_API_KEY_P8_B64. Signing and
-# notarization use rcodesign with these files, without a keychain.
-# Writes dist/tape-macos-arm64.dmg.
+# Build the signed, notarized macOS DMG from a Linux CI job. A Namespace Mac
+# builds and signs it with ci/macos-build.sh and is destroyed straight after;
+# notarization then waits on Apple from here, off the billed Mac.
+# Needs NSC_OIDC_TOKEN (a GitLab ID token Namespace trusts), NSC_TENANT_ID,
+# TAPE_MACOS_SIGNING_P12_B64, TAPE_MACOS_SIGNING_P12_PASSWORD and
+# TAPE_ASC_API_KEY_P8_B64. Writes dist/tape-macos-arm64.dmg.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${TAPE_MACOS_SIGNING_P12_B64:?}" "${TAPE_MACOS_SIGNING_P12_PASSWORD:?}" "${TAPE_ASC_API_KEY_P8_B64:?}"
+: "${NSC_OIDC_TOKEN:?}" "${NSC_TENANT_ID:?}" "${TAPE_ASC_API_KEY_P8_B64:?}"
+: "${TAPE_MACOS_SIGNING_P12_B64:?}" "${TAPE_MACOS_SIGNING_P12_PASSWORD:?}"
 asc_key_id="${TAPE_ASC_API_KEY_ID:-N44JJC5S4B}"
 asc_issuer="${TAPE_ASC_ISSUER_ID:-ac01c9d8-69ec-4fd4-a56f-f6762c0aa588}"
+nsc_version=0.0.610
+nsc_sha256=762d3c81c7a0c9e5a5083c6b4927bcffc53662d1047a8ae9c031f8a3677afc71
 rcodesign_version=0.29.0
-rcodesign_sha256=d1a532150adaf90048260d76359261aa716abafc45c53c5dc18845029184334a
+rcodesign_sha256=dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+dmg=dist/tape-macos-arm64.dmg
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+instance=""
+cleanup() {
+  if [ -n "$instance" ]; then nsc destroy "$instance" --force || true; fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
 
-archive="apple-codesign-$rcodesign_version-aarch64-apple-darwin"
-curl -fsSL -o "$work/rcodesign.tar.gz" \
-  "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$rcodesign_version/$archive.tar.gz"
-echo "$rcodesign_sha256  $work/rcodesign.tar.gz" | shasum -a 256 -c -
-tar -xzf "$work/rcodesign.tar.gz" -C "$work"
-export PATH="$work/$archive:$PATH"
+fetch() { # url sha256 -> extracted into $work/bin
+  curl -fsSL -o "$work/download.tar.gz" "$1"
+  echo "$2  $work/download.tar.gz" | sha256sum -c -
+  tar -xzf "$work/download.tar.gz" -C "$work/bin"
+}
+mkdir -p "$work/bin"
+fetch "https://get.namespace.so/packages/nsc/v$nsc_version/nsc_${nsc_version}_linux_amd64.tar.gz" "$nsc_sha256"
+archive="apple-codesign-$rcodesign_version-x86_64-unknown-linux-musl"
+fetch "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$rcodesign_version/$archive.tar.gz" "$rcodesign_sha256"
+export PATH="$work/bin:$work/bin/$archive:$PATH"
+
+nsc auth exchange-oidc-token --token "$NSC_OIDC_TOKEN" --tenant_id "$NSC_TENANT_ID"
+# The deadline destroys the Mac even if this job dies before its cleanup.
+nsc create --machine_type macos/arm64:6x14 --selectors macos.version=26.x --duration 20m \
+  --purpose "Tape macOS DMG, pipeline ${CI_PIPELINE_ID:-local}" --cidfile "$work/instance" --wait_timeout 5m
+instance="$(cat "$work/instance")"
+
+git archive --format=tar HEAD | nsc ssh "$instance" -T -- 'mkdir tape && tar -x -C tape'
+printf "export TAPE_MACOS_SIGNING_P12_B64='%s' TAPE_MACOS_SIGNING_P12_PASSWORD='%s'\n" \
+  "$TAPE_MACOS_SIGNING_P12_B64" "$TAPE_MACOS_SIGNING_P12_PASSWORD" |
+  nsc ssh "$instance" -T -- 'umask 077 && cat > signing.env && cd tape && . ../signing.env && rm ../signing.env && bash ci/macos-build.sh'
+
+mkdir -p dist
+nsc ssh "$instance" -T -- "cat tape/$dmg" > "$dmg"
+remote_sha="$(nsc ssh "$instance" -T -- "shasum -a 256 tape/$dmg" | cut -d' ' -f1)"
+echo "$remote_sha  $dmg" | sha256sum -c -
+nsc destroy "$instance" --force
+instance=""
 
 (
   umask 077
-  printf '%s' "$TAPE_MACOS_SIGNING_P12_B64" | base64 -D > "$work/signing.p12"
-  printf '%s' "$TAPE_MACOS_SIGNING_P12_PASSWORD" > "$work/signing.password"
-  printf '%s' "$TAPE_ASC_API_KEY_P8_B64" | base64 -D > "$work/AuthKey.p8"
+  printf '%s' "$TAPE_ASC_API_KEY_P8_B64" | base64 -d > "$work/AuthKey.p8"
   rcodesign encode-app-store-connect-api-key -o "$work/asc-key.json" \
     "$asc_issuer" "$asc_key_id" "$work/AuthKey.p8"
 )
-
-TAPE_MACOS_SIGN_P12="$work/signing.p12" TAPE_MACOS_SIGN_P12_PASSWORD_FILE="$work/signing.password" \
-  bash apps/desktop/scripts/bundle-macos.sh --dmg
-dmg=dist/tape-macos-arm64.dmg
-
-rcodesign notary-submit --api-key-file "$work/asc-key.json" --wait --staple "$dmg"
-spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+# Apple usually answers within minutes, but a team's first submissions can take longer.
+rcodesign notary-submit --api-key-file "$work/asc-key.json" --max-wait-seconds 2400 --staple "$dmg"
