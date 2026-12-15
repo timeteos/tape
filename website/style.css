@@ -189,6 +189,8 @@ figcaption { margin-top: .9rem; color: var(--text-3); font-size: .9rem; }
 .prose { max-width: 66ch; margin-top: 2rem; }
 .prose p { max-width: none; font-size: 1.05rem; line-height: 1.7; }
 .prose p:first-child { margin-top: 0; }
+.prose h3 { margin-top: 2.2rem; }
+.prose li { font-size: 1.05rem; line-height: 1.6; margin-top: .35em; }
 code { font: .9em var(--mono); }
 /* Checklists, marked in mono like the app's sync column. */
 .checks, .todo, .never { list-style: none; margin: 0; padding: 0; }
