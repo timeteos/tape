@@ -29,22 +29,38 @@
             <input type="radio" name="platform" id="windows"><label for="windows">Windows</label>
           </div>
           <div class="panels">
+            <div class="panel" data-for="none"><p class="soon">↑ Pick your platform.</p></div>
             <div class="panel" data-for="ios">
               <a class="button" href="https://testflight.apple.com/join/x7BkBg4X">Join the TestFlight beta ↗</a>
-              <p class="note">Pair it with Tape on a Linux computer. Development builds: use a copy of your music, since some updates can require a fresh library.</p>
+              <p class="note">Pair it with Tape on your computer.</p>
             </div>
             <div class="panel" data-for="android"><p class="soon">Android: coming soon.</p></div>
-            <div class="panel" data-for="macos"><p class="soon">macOS: coming soon.</p></div>
-            <div class="panel" data-for="linux">
-              <div class="command">
-                <code id="install-command">curl -fsSL https://tapeplayer.app/install.sh | sh</code>
-                <button type="button" data-copy="install-command">Copy</button>
+            <div class="panel mac" data-for="macos">
+              <div class="chips">
+                <input type="radio" name="mac" id="mac-arm" checked><label for="mac-arm">Apple silicon</label>
+                <input type="radio" name="mac" id="mac-intel"><label for="mac-intel">Intel</label>
               </div>
-              <p class="note">Run this in a terminal on an x86-64 computer running Wayland (<a href="install.sh">read the script</a>). Development builds: use a copy of your music, since some updates can require a fresh library.</p>
+              <div class="panels">
+                <div class="panel" data-for="mac-arm">
+                  <a class="button" href="https://gitlab.com/timete_OS/tape/-/releases/permalink/latest/downloads/tape-macos-arm64.dmg">Download the .dmg ↓</a>
+                </div>
+                <div class="panel" data-for="mac-intel">
+                  <p class="soon">You should install Linux on your machine.</p>
+                  <p class="note">Then Tape is <label class="inline" for="linux">one command away</label>.</p>
+                </div>
+              </div>
+            </div>
+            <div class="panel" data-for="linux">
+              <div class="terminal">
+                <button type="button" data-copy="install-command">Copy</button>
+                <span class="prompt" aria-hidden="true">$</span>
+                <code id="install-command">curl -fsSL https://tapeplayer.app/install.sh | sh</code>
+              </div>
+              <p class="note">Run this in a terminal on an x86-64 computer running Wayland (<a href="install.sh">read the script</a>).</p>
             </div>
             <div class="panel" data-for="windows"><p class="soon">Windows: coming soon.</p></div>
           </div>
-        </fieldset>
+      </fieldset>
       </div>
       <div class="showcase">
         <a class="screen" href="screenshots/home.png">

@@ -71,28 +71,44 @@ article small { color: var(--accent); }
 
 .install { margin: 2.25rem 0 0; padding: 0; border: 0; min-width: 0; }
 .install legend { padding: 0; margin-bottom: .7rem; }
-.platforms { display: flex; flex-wrap: wrap; }
-.platforms input { position: absolute; opacity: 0; pointer-events: none; }
-.platforms label {
-  margin: 0 -1px -1px 0;
-  padding: .45rem .95rem;
-  border: 1px solid var(--border-strong);
+.install input { position: absolute; opacity: 0; pointer-events: none; }
+.install label { cursor: pointer; }
+/* One box: the platforms along the top, a rule, then the chosen one's panel.
+   Every panel shares one grid cell, so the picker always takes the height of
+   the tallest and choosing a platform moves nothing around it; the visible
+   panel draws the rest of the box around its own content only. */
+.platforms { display: flex; border: 1px solid var(--border-strong); border-radius: 2px 2px 0 0; overflow: hidden; }
+.platforms label, .chips label {
+  padding: .5rem .95rem;
   font-weight: 600;
   font-size: .9rem;
-  cursor: pointer;
 }
-.platforms label:hover { background: var(--muted-bg); }
-.platforms input:checked + label { position: relative; background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.platforms input:focus-visible + label { outline: 2px solid var(--text); outline-offset: 2px; }
-/* Every panel shares one cell, so the picker keeps the height of the tallest
-   and choosing a platform moves nothing around it. */
-.panels { display: grid; margin-top: 1.25rem; }
-.panel { grid-area: 1 / 1; visibility: hidden; }
+.platforms label { flex: 1 1 auto; text-align: center; }
+.platforms label:not(:last-of-type) { border-right: 1px solid var(--border-strong); }
+.platforms label:hover, .chips label:hover { background: var(--muted-bg); }
+.platforms input:checked + label { background: var(--accent); color: var(--on-accent); }
+.install input:focus-visible + label { outline: 2px solid var(--text); outline-offset: -4px; }
+.panels { display: grid; grid-template-columns: minmax(0, 1fr); }
+.panel { grid-area: 1 / 1; align-self: start; visibility: hidden; padding: 1rem; }
+.panels > .panel { border: 1px solid var(--border-strong); border-top: 0; border-radius: 0 0 2px 2px; }
+.install:not(:has(.platforms :checked)) [data-for="none"],
 .install:has(#ios:checked) [data-for="ios"],
 .install:has(#android:checked) [data-for="android"],
 .install:has(#macos:checked) [data-for="macos"],
 .install:has(#linux:checked) [data-for="linux"],
-.install:has(#windows:checked) [data-for="windows"] { visibility: visible; }
+.install:has(#windows:checked) [data-for="windows"],
+.install:has(#macos:checked):has(#mac-arm:checked) [data-for="mac-arm"],
+.install:has(#macos:checked):has(#mac-intel:checked) [data-for="mac-intel"] { visibility: visible; }
+/* macOS: the processor in a column on the left, its panel on the right. */
+.mac { display: grid; grid-template-columns: auto minmax(0, 1fr); padding: 0; }
+.mac .panel { align-self: stretch; display: flex; flex-direction: column; justify-content: center; border: 0; }
+.mac [data-for="mac-arm"] { align-items: center; }
+[data-for="ios"] { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.chips { display: flex; flex-direction: column; border-right: 1px solid var(--border-strong); }
+.chips label { flex: 1; display: flex; align-items: center; white-space: nowrap; }
+.chips label:first-of-type { border-bottom: 1px solid var(--border-strong); }
+.chips input:checked + label { background: var(--muted-bg); }
+.inline { color: var(--accent); text-decoration: underline; text-underline-offset: .2em; }
 .soon { margin: 0; font-family: var(--mono); color: var(--text-2); }
 .note { font-size: .875rem; color: var(--text-3); }
 .note a { text-decoration: underline; text-underline-offset: .2em; }
@@ -105,28 +121,40 @@ article small { color: var(--accent); }
   font-weight: 600;
 }
 .button:hover { background: var(--accent-hover); text-decoration: none; }
-.command {
+/* A terminal in the app's dark colors, whatever the page's theme. One line:
+   a command too long for it scrolls, fading out on the right. */
+.terminal {
   display: flex;
   align-items: center;
-  gap: .75rem;
-  padding: .4rem .4rem .4rem .9rem;
-  background: var(--input);
-  border: 1px solid var(--border-strong);
+  gap: .7rem;
+  padding: .45rem;
+  background: #110f0c;
+  color: #ede8dd;
   border-radius: 2px;
+  font: .85rem/1.6 var(--mono);
 }
-.command code { flex: 1; min-width: 0; overflow-wrap: anywhere; font: .85rem/1.6 var(--mono); }
-.command button {
+.terminal .prompt { flex: none; color: #8f8573; }
+.terminal code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+  padding-right: 2rem;
+  mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
+}
+.terminal button {
   flex: none;
-  padding: .35rem .8rem;
-  border: 1px solid var(--border-strong);
+  padding: .3rem .75rem;
+  border: 1px solid #524838;
   border-radius: 2px;
   background: transparent;
-  color: var(--text);
-  font: 600 .85rem var(--sans);
+  color: inherit;
+  font: 600 .8rem var(--sans);
   cursor: pointer;
 }
-.command button:hover { background: var(--muted-bg); }
-.command button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.terminal button:hover { background: #29241d; }
+.terminal button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .screen {
   display: block;
@@ -153,5 +181,6 @@ figcaption { margin-top: .9rem; color: var(--text-3); font-size: .9rem; }
   .intro, .steps, .gallery, .bonus { grid-template-columns: 1fr; gap: 2rem; }
   .library { grid-area: auto; width: min(74%, 18rem); }
   figure { margin-inline: auto; }
-  .platforms label { flex: 1 1 auto; text-align: center; }
+  .platforms label { padding-inline: .15rem; font-size: .78rem; }
+  .chips label { padding-inline: .7rem; font-size: .82rem; }
 }
