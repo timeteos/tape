@@ -421,7 +421,7 @@ impl TapeRoot {
             });
         let header = h_flex()
             .w_full()
-            .h(px(32.))
+            .h(px(36.))
             .flex_none()
             .px(px(10.))
             .justify_between()
@@ -587,7 +587,7 @@ impl TapeRoot {
             .border_l_1()
             .border_color(t.border)
             .child(header)
-            .child(Self::sidebar_divider())
+            .child(div().flex_none().mx_2().mb_1().h(px(1.)).bg(t.divider))
             .child(body)
             .into_any_element()
     }
