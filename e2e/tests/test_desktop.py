@@ -14,6 +14,7 @@ from e2e.scenario import (
     Click,
     Finish,
     Goal,
+    Region,
     Scenario,
     SwitchDevice,
     TypeText,
@@ -40,25 +41,27 @@ class DesktopTest(unittest.TestCase):
                 Goal(device="a", network="normal", disk="normal", task="Return to normal"),
             ],
         )
-        done = Finish(kind="done", evidence="Verified on screen")
+        dialog = Region(left=290, top=360, right=710, bottom=660)
+        library = Region(left=0, top=0, right=810, bottom=690)
+        done = Finish(region=library, kind="done", evidence="Verified on screen")
         actions = iter(
             [
                 Wait(kind="wait", seconds=1),
-                Click(kind="click", x=400, y=560),
-                TypeText(kind="type", text="Probe Library"),
-                Click(kind="click", x=642, y=569),
+                Click(region=dialog, kind="click", x=400, y=560),
+                TypeText(region=dialog, kind="type", text="Probe Library"),
+                Click(region=dialog, kind="click", x=642, y=569),
                 Wait(kind="wait", seconds=1),
                 done,
                 done,
-                SwitchDevice(kind="switch_device", device="b"),
-                SwitchDevice(kind="switch_device", device="a"),
+                SwitchDevice(region=library, kind="switch_device", device="b"),
+                SwitchDevice(region=library, kind="switch_device", device="a"),
                 done,
                 done,
                 done,
             ]
         )
 
-        def driver(client, model, goal, device, screen, *args):
+        def driver(agent, goal, device, screen, *args):
             action = next(actions)
             if action == done:
                 # The driver is scripted, so independently check the window before accepting.
@@ -90,7 +93,7 @@ class DesktopTest(unittest.TestCase):
         self.enterContext(patch("e2e.cli.E2E", directory))
         with (
             patch("e2e.runner.decide", side_effect=driver),
-            patch("httpx.Client.stream", side_effect=AssertionError),
+            patch("e2e.runner.make_agent"),
         ):
             self.assertTrue(
                 run(
@@ -109,7 +112,7 @@ class DesktopTest(unittest.TestCase):
                 patch("sys.argv", args),
                 patch("e2e.cli.load_dotenv", side_effect=AssertionError),
                 patch("e2e.runner.decide", side_effect=AssertionError),
-                patch("e2e.runner.httpx.Client", side_effect=AssertionError),
+                patch("e2e.runner.make_agent", side_effect=AssertionError),
                 self.assertRaises(SystemExit) as result,
             ):
                 replay_suite()

@@ -1425,6 +1425,48 @@ fn a_file_that_disappears_is_missing_until_it_comes_back_unchanged() {
 
 /// Import, tag, re-import and reopen through the app, on the real catalog.
 #[test]
+fn telemetry_counts_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let simple = music(dir.path(), SIMPLE);
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    import(&view, &simple, |import| import.imported == 2);
+    wait_for(view.views.library_info.updates.clone(), |info| {
+        info.devices.len() == 1
+    });
+    let runtime = &app.inner.runtime;
+
+    let telemetry = runtime.block_on(app.telemetry()).unwrap();
+    assert_eq!((telemetry.tracks, telemetry.local_tracks), (2, 2));
+    assert!(telemetry.local_bytes > 0);
+    assert_eq!(telemetry.library_bytes, telemetry.local_bytes);
+    let operations = runtime
+        .block_on(library_catalog(&app).operations())
+        .unwrap();
+    assert_eq!(telemetry.operations, operations.len() as u64);
+    assert_eq!((telemetry.devices, telemetry.libraries), (1, 1));
+    assert_eq!(
+        (
+            telemetry.auto_download_library,
+            telemetry.auto_download_tags
+        ),
+        (false, 0)
+    );
+    assert!(
+        telemetry
+            .disk_free_bytes
+            .is_some_and(|free| { telemetry.disk_bytes.is_some_and(|total| free <= total) })
+    );
+    assert_eq!(
+        telemetry.library,
+        crate::telemetry::library_hash(&view.views.library_info.view.library_id)
+    );
+    // Drawn once, then kept.
+    let again = runtime.block_on(app.telemetry()).unwrap();
+    assert_eq!(again.install_id, telemetry.install_id);
+}
+
+#[test]
 fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let album = music(dir.path(), ALBUM);

@@ -205,6 +205,10 @@ pub(crate) struct TapeRoot {
     /// cancelled) on every session change.
     session_tasks: Vec<Task<()>>,
     /// Release update status, checked once at startup and on demand in Settings.
+    /// The telemetry pings have started: once per launch.
+    telemetry_sent: bool,
+    /// Settings' "Show what is sent", while open.
+    pub(crate) telemetry_preview: Option<crate::components::settings_modal::TelemetryPreview>,
     pub(crate) update_state: crate::updater::UpdateState,
     /// Running update check or download/install task.
     update_task: Option<Task<()>>,
@@ -410,6 +414,8 @@ impl TapeRoot {
             tracklist_scrollbar: ScrollbarState::default(),
             tracklist_drag: Default::default(),
             session_tasks: Vec::new(),
+            telemetry_sent: false,
+            telemetry_preview: None,
             update_state: crate::updater::UpdateState::Idle,
             update_task: None,
             restart_target,
@@ -427,6 +433,25 @@ impl TapeRoot {
         this
     }
 
+    fn notify_update_state(&mut self, cx: &mut Context<Self>) {
+        self.surfaces.notify(Surface::PlayerBar, cx);
+        self.surfaces.notify(Surface::Overlay, cx);
+        cx.notify();
+        cx.refresh_windows();
+    }
+
+    /// The telemetry pings ([`crate::telemetry`]), from the first library
+    /// this launch opens.
+    fn send_telemetry(&mut self, cx: &mut Context<Self>) {
+        if self.telemetry_sent || !crate::telemetry::ENABLED {
+            return;
+        }
+        self.telemetry_sent = true;
+        let app = self.app_shell.clone();
+        cx.spawn(async move |root, cx| crate::telemetry::run(app, root, cx).await)
+            .detach();
+    }
+
     pub(crate) fn check_for_updates(&mut self, silent: bool, cx: &mut Context<Self>) {
         use crate::updater::UpdateState;
 
@@ -437,7 +462,7 @@ impl TapeRoot {
             return;
         }
         self.update_state = UpdateState::Checking;
-        cx.notify();
+        self.notify_update_state(cx);
 
         let task = cx.spawn(async move |this, cx| {
             let result = crate::http::run_on_thread(crate::updater::check_for_update).await;
@@ -445,8 +470,9 @@ impl TapeRoot {
                 this.update_task = None;
                 match result {
                     Ok(Some(release)) => {
+                        let auto_install = silent && crate::updater::can_install_release(&release);
                         this.update_state = UpdateState::Available(release);
-                        if silent && crate::updater::can_self_update() {
+                        if auto_install {
                             this.install_available_update(true, cx);
                             return;
                         }
@@ -470,7 +496,7 @@ impl TapeRoot {
                         }
                     }
                 }
-                cx.notify();
+                this.notify_update_state(cx);
             });
         });
         self.update_task = Some(task);
@@ -488,13 +514,13 @@ impl TapeRoot {
             _ => return,
         };
 
-        if !crate::updater::can_self_update() {
+        if !crate::updater::can_install_release(&release) {
             cx.open_url(&release.release_url);
             return;
         }
 
         self.update_state = UpdateState::Installing(release.clone());
-        cx.notify();
+        self.notify_update_state(cx);
 
         let release_for_bg = release.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -505,11 +531,9 @@ impl TapeRoot {
                 this.update_task = None;
                 match result {
                     Ok(installed) => {
-                        let used_rsa_fallback = installed.used_rsa_fallback;
                         this.update_state = UpdateState::ReadyToRestart {
                             release,
-                            restart_exe: installed.restart_exe,
-                            used_rsa_fallback,
+                            restart_target: installed.restart_target,
                         };
                     }
                     Err(message) => {
@@ -522,18 +546,31 @@ impl TapeRoot {
                         };
                     }
                 }
-                cx.notify();
+                this.notify_update_state(cx);
             });
         });
         self.update_task = Some(task);
     }
 
     pub(crate) fn restart_for_update(&mut self, cx: &mut Context<Self>) {
-        if let crate::updater::UpdateState::ReadyToRestart { restart_exe, .. } = &self.update_state
+        if let crate::updater::UpdateState::ReadyToRestart { restart_target, .. } =
+            &self.update_state
         {
+            let target = restart_target.clone();
             if let Ok(mut guard) = self.restart_target.lock() {
-                *guard = Some(restart_exe.clone());
+                *guard = Some(target.clone());
             }
+            #[cfg(target_os = "macos")]
+            {
+                let args = std::env::args_os()
+                    .skip(1)
+                    .filter(|arg| !arg.to_string_lossy().starts_with("-psn_"))
+                    .collect();
+                cx.set_restart_path(target);
+                cx.set_restart_arguments(args);
+                cx.restart();
+            }
+            #[cfg(not(target_os = "macos"))]
             cx.quit();
         }
     }

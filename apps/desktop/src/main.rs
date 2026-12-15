@@ -77,8 +77,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let speakers = AirPlaySpeakers::start(outputs.clone())
         .inspect_err(|error| log::warn!("AirPlay discovery unavailable: {error}"))
         .ok();
-    if let Some(restart_exe) = tape_ui::run(app, files_dir, outputs, speakers, !args.offline)? {
-        relaunch(&restart_exe)?;
+    if let Some(restart_target) = tape_ui::run(app, files_dir, outputs, speakers, !args.offline)? {
+        relaunch(&restart_target)?;
     }
     Ok(())
 }

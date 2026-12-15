@@ -9,6 +9,7 @@ use gpui::{App, ClipboardItem, Context, KeyBinding, Window, actions, point};
 use super::history::Snapshot;
 use super::{Edited, TextInput};
 use crate::components::words::{next_word_end, previous_word_start};
+use crate::helpers::secondary_binding;
 
 actions!(
     tape_text_input,
@@ -63,7 +64,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     let area = Some("TapeTextArea");
     // In one line, the document's start and end are the line's.
     let line = Some("TapeTextInput && !TapeTextArea");
-    cx.bind_keys([
+    let keys = [
         KeyBinding::new("enter", Newline, area),
         KeyBinding::new("shift-enter", Newline, area),
         KeyBinding::new("up", Up, area),
@@ -76,18 +77,19 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", Right, ctx),
         KeyBinding::new("shift-left", SelectLeft, ctx),
         KeyBinding::new("shift-right", SelectRight, ctx),
-        KeyBinding::new("secondary-a", SelectAll, ctx),
-        KeyBinding::new("secondary-v", Paste, ctx),
-        KeyBinding::new("secondary-c", Copy, ctx),
-        KeyBinding::new("secondary-x", Cut, ctx),
-        KeyBinding::new("secondary-z", Undo, ctx),
-        KeyBinding::new("secondary-shift-z", Redo, ctx),
+        secondary_binding("secondary-a", SelectAll, ctx, cx),
+        secondary_binding("secondary-v", Paste, ctx, cx),
+        secondary_binding("secondary-c", Copy, ctx, cx),
+        secondary_binding("secondary-x", Cut, ctx, cx),
+        secondary_binding("secondary-z", Undo, ctx, cx),
+        secondary_binding("secondary-shift-z", Redo, ctx, cx),
         KeyBinding::new("home", Home, ctx),
         KeyBinding::new("end", End, ctx),
         KeyBinding::new("shift-home", SelectToHome, ctx),
         KeyBinding::new("shift-end", SelectToEnd, ctx),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, ctx),
-    ]);
+    ];
+    cx.bind_keys(keys);
     if cfg!(target_os = "macos") {
         let vertical = Some("TapeTextInput && !TapeKeepsArrows && !TapeTextArea");
         cx.bind_keys([

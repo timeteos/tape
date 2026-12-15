@@ -27,7 +27,7 @@ pub(crate) use headers::{album_header, subscreen_header};
 pub(crate) type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// The radius of the window's rounded corners.
-const WINDOW_ROUNDING: Pixels = px(8.);
+pub(crate) const WINDOW_ROUNDING: Pixels = px(8.);
 
 /// The window's rounded corners, as bits: top left, top right, bottom left,
 /// bottom right. Set once per frame by the root, like the theme.
@@ -91,6 +91,13 @@ impl WindowCorners {
             .rounded_tr(radius(Self::TOP_RIGHT))
             .rounded_bl(radius(Self::BOTTOM_LEFT))
             .rounded_br(radius(Self::BOTTOM_RIGHT))
+    }
+
+    /// Whether either bottom corner owned by this element is rounded.
+    pub(crate) fn has_bottom(self, left: bool, right: bool) -> bool {
+        let owned = (if left { Self::BOTTOM_LEFT } else { 0 })
+            | (if right { Self::BOTTOM_RIGHT } else { 0 });
+        (self.0 & owned) != 0
     }
 
     /// For an element along the window's bottom edge, touching its left

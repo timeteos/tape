@@ -25,8 +25,10 @@ goals:
   - device: a
     task: >
       Click Search in the sidebar, type Boxer, open the album Boxer by The National, and
-      click its album cover in the detail panel to open the cover viewer. Verify the cover
-      is shown and its caption reports 4000 × 4000 px. Leave the cover viewer open.
+      click its album cover in the detail panel to open the cover viewer. Wait until the large
+      Boxer cover is fully rendered in the center, above the caption. The thumbnail in
+      the right panel and the caption alone are insufficient. Verify the centered cover
+      and its 4000 × 4000 px caption. Leave the cover viewer open.
   - device: a
     fixture: tags
     task: >

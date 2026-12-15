@@ -128,3 +128,17 @@ fn hover_revalidates_against_moved_rail_unless_scrubbing() {
         Some(px(150.))
     );
 }
+
+#[test]
+fn rail_appears_only_when_listing_is_at_least_min_viewports_tall() {
+    let viewport = px(400.);
+    // Shorter than MIN_VIEWPORTS (3x): content = 400, 800, 1199 -> hidden.
+    assert!(!enough_content(px(0.), viewport));
+    assert!(!enough_content(px(400.), viewport));
+    assert!(!enough_content(px(799.), viewport));
+    // At and above MIN_VIEWPORTS (3x): content >= 1200 -> shown.
+    assert!(enough_content(px(800.), viewport));
+    assert!(enough_content(px(2000.), viewport));
+    // Degenerate viewport -> hidden.
+    assert!(!enough_content(px(1000.), px(0.)));
+}

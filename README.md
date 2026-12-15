@@ -72,7 +72,7 @@ cargo check --workspace --all-targets --locked
 cargo test --workspace --locked
 ```
 
-Linux requires a Wayland session. GPUI and its platform backend are pinned to the same Zed revision.
+Linux requires a Wayland session. GPUI and its platform backend come from crates.io and share one version.
 
 See also the instructions for [mobile apps](apps/mobile/README.md), [desktop UI tests](e2e/README.md) and [GitLab builds](ci/README.md).
 
@@ -95,8 +95,8 @@ See also the instructions for [mobile apps](apps/mobile/README.md), [desktop UI 
 - [x] (Minimal) Lyrics support
 - [x] Accurate sync indicators (pairing, syncing, last synced, failed)
 - [x] Drag and drop files for both import and export
-- [x] Distribution (installation and updates) (not tested for now)
-- [ ] Basic telemetry and bug reports
+- [x] Distribution (installation and updates)
+- [ ] Basic telemetry and bug reports (should be ok now)
 - [ ] Replace the automatic “The” sorting hack with a Library care rule that suggests a real sort name (e.g. `Cure, The` for The Cure), exported like any other metadata
 
 ### After release
@@ -106,6 +106,7 @@ See also the instructions for [mobile apps](apps/mobile/README.md), [desktop UI 
 - [ ] better tracklist autoscroll (on both mobile and desktop)
 - [ ] Fix the playing order when we "play next" on a tag (should depend on the view)
 - [ ] add the origin on the tracklist (I get what I mean here)
+- [ ] Lyrics support on mobile
 - [ ] Explain in the stats panel how counts and listening times are computed
 - [ ] Save playback position in the local database (useful on mobile, where the OS can be a bit quick on the trigger and kill the app after a short pause)
 - [ ] Rework the home screen

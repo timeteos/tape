@@ -590,7 +590,7 @@ impl DirectGridItems for DirectAlbumGrid {
         }
     }
 
-    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, _: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         if self.prepared.is_empty() {
             return;
         }
@@ -610,7 +610,7 @@ impl DirectGridItems for DirectAlbumGrid {
         }
 
         // Layer 1: selected/hover backgrounds, placeholders, and fallback cover fills.
-        window.paint_layer(bounds, |window| {
+        window.paint_layer(|window| {
             for item in &self.prepared {
                 match item {
                     PreparedGridCard::Placeholder(card_bounds) => {
@@ -644,7 +644,7 @@ impl DirectGridItems for DirectAlbumGrid {
         let title_color = t.text_primary.into();
         let artist_color = t.text_muted.into();
         let year_color = t.text_faint.into();
-        window.paint_layer(bounds, |window| {
+        window.paint_layer(|window| {
             for item in &mut self.prepared {
                 let card = match item {
                     PreparedGridCard::Card(card) => card,

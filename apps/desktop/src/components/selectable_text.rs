@@ -31,6 +31,7 @@ use gpui::{
 };
 
 use crate::components::{primary_selection, words};
+use crate::helpers::secondary_binding;
 use crate::theme::theme;
 
 actions!(tape_selectable_text, [Copy, SelectAll]);
@@ -40,10 +41,11 @@ const CONTEXT: &str = "TapeSelectableText";
 /// The keys of every [`SelectableText`]; `secondary` is cmd on macOS and ctrl
 /// elsewhere.
 pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("secondary-c", Copy, Some(CONTEXT)),
-        KeyBinding::new("secondary-a", SelectAll, Some(CONTEXT)),
-    ]);
+    let keys = [
+        secondary_binding("secondary-c", Copy, Some(CONTEXT), cx),
+        secondary_binding("secondary-a", SelectAll, Some(CONTEXT), cx),
+    ];
+    cx.bind_keys(keys);
     if !cfg!(target_os = "macos") {
         cx.bind_keys([KeyBinding::new("ctrl-insert", Copy, Some(CONTEXT))]);
     }
@@ -273,14 +275,6 @@ fn index_at(
         index -= 1;
     }
     index
-}
-
-impl IntoElement for SelectableText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for SelectableText {

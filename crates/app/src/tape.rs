@@ -430,6 +430,29 @@ impl TapeApp {
             .await
     }
 
+    /// The open library's part of a telemetry ping, whether the device's
+    /// settings let it be sent or not (`DeviceSettings::telemetry`): the
+    /// sender checks. Draws the device's telemetry id the first time.
+    pub async fn telemetry(&self) -> AppResult<crate::Telemetry> {
+        let state = self.app_state()?;
+        self.on_app_runtime(async move { crate::telemetry::collect(&state).await })
+            .await
+    }
+
+    /// Runs a frontend's own I/O (an HTTP request) on Tape's runtime, which
+    /// has networking enabled: any executor may await it, without a thread or
+    /// a runtime of its own. Fails if the runtime shut down first.
+    pub async fn run_on_runtime<T: Send + 'static>(
+        &self,
+        work: impl std::future::Future<Output = T> + Send + 'static,
+    ) -> AppResult<T> {
+        self.inner
+            .runtime
+            .spawn(work)
+            .await
+            .map_err(|error| AppError::Failed(error.to_string()))
+    }
+
     /// Run an API call on Tape's runtime even when the caller uses a different executor.
     pub(crate) async fn on_app_runtime<T: Send + 'static>(
         &self,

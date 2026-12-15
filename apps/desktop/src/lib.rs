@@ -12,6 +12,7 @@ pub mod logging;
 mod media_controls;
 mod menus;
 pub(crate) mod root;
+mod telemetry;
 mod theme;
 pub mod updater;
 
@@ -27,6 +28,7 @@ use tape_app::{AppError, TapeApp};
 use tape_player::desktop::{AirPlaySpeakers, OutputSelection};
 
 use crate::assets::UiAssets;
+use crate::helpers::secondary_binding;
 use crate::root::TapeRoot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +100,9 @@ pub fn run(
     speakers: Option<AirPlaySpeakers>,
     check_updates: bool,
 ) -> Result<Option<PathBuf>, UiError> {
+    if let Some(data_dir) = app_shell.config().db_path.parent() {
+        telemetry::start_run(data_dir);
+    }
     let restart_target = Arc::new(Mutex::new(None::<PathBuf>));
     let restart_slot = restart_target.clone();
     gpui_platform::application()
@@ -109,32 +114,34 @@ pub fn run(
             let closing = app_shell.clone();
             cx.on_app_quit(move |_| {
                 closing.shutdown();
+                telemetry::end_run();
                 std::future::ready(())
             })
             .detach();
             // `secondary` is cmd on macOS and ctrl elsewhere.
-            cx.bind_keys([
-                KeyBinding::new("secondary-b", ToggleFilters, Some("Tape")),
-                KeyBinding::new("secondary-alt-b", ToggleTracklist, Some("Tape")),
-                KeyBinding::new("secondary-p", OpenSearch, Some("Tape")),
-                KeyBinding::new("secondary-f", OpenSearch, Some("Tape")),
-                KeyBinding::new("secondary-,", OpenSettings, Some("Tape")),
+            let keys = [
+                secondary_binding("secondary-b", ToggleFilters, Some("Tape"), cx),
+                secondary_binding("secondary-alt-b", ToggleTracklist, Some("Tape"), cx),
+                secondary_binding("secondary-p", OpenSearch, Some("Tape"), cx),
+                secondary_binding("secondary-f", OpenSearch, Some("Tape"), cx),
+                secondary_binding("secondary-,", OpenSettings, Some("Tape"), cx),
                 // Not in a text input: there, a space is text.
                 KeyBinding::new("space", TogglePlayback, Some("Tape && !TapeTextInput")),
                 // Escape closes what is on top; a focused input outside the
                 // overlays has its own (below).
                 KeyBinding::new("escape", Dismiss, Some("Tape && !TapeTextInput")),
                 KeyBinding::new("escape", Dismiss, Some("TapeOverlay")),
-                KeyBinding::new("secondary-i", EditMetadata, Some("Tape")),
+                secondary_binding("secondary-i", EditMetadata, Some("Tape"), cx),
                 // Forms: the metadata editor, Library care and the bug report.
                 KeyBinding::new("enter", SaveEdit, Some("TapeEditor")),
-                KeyBinding::new("secondary-enter", SaveEdit, Some("TapeEditor")),
+                secondary_binding("secondary-enter", SaveEdit, Some("TapeEditor"), cx),
                 KeyBinding::new("tab", FocusNextField, Some("TapeEditor")),
                 KeyBinding::new("shift-tab", FocusPreviousField, Some("TapeEditor")),
                 // The selected tag's header, inside "Tape".
                 KeyBinding::new("escape", CancelEdit, Some("TapeTagHeader")),
                 KeyBinding::new("enter", SaveEdit, Some("TapeTagHeader")),
-            ]);
+            ];
+            cx.bind_keys(keys);
             components::text_input::bind_keys(cx);
             components::selectable_text::bind_keys(cx);
 
@@ -168,7 +175,7 @@ pub fn run(
             // The actual per-corner rounding is applied in root.rs and window_header.rs,
             // driven by `window.window_decorations()` tiling state so corners go square
             // when the window is maximized or tiled against a screen edge.
-            cx.open_window(
+            let open_window = cx.open_window(
                 WindowOptions {
                     focus: true,
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -221,9 +228,11 @@ pub fn run(
                     });
                     view
                 },
-            )
-            .map_err(|error| UiError::new(error.to_string()))
-            .expect("failed to open GPUI window");
+            );
+            cx.spawn(async move |_| {
+                open_window.await.expect("failed to open GPUI window");
+            })
+            .detach();
         });
 
     Ok(restart_target

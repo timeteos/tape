@@ -32,6 +32,9 @@ const MAX_GROWTH: Pixels = px(10.);
 const SPREAD: f32 = 3.;
 /// The share of the scrolling area's height the rail takes.
 const HEIGHT_SHARE: f32 = 0.8;
+/// The rail only appears when the listing is at least this many viewports tall,
+/// so short lists do not show a sparse rail.
+const MIN_VIEWPORTS: f32 = 3.;
 /// The card showing a tick's label, about as tall as one line of text.
 const CARD_HEIGHT: Pixels = px(26.);
 /// A longer label is cut.
@@ -194,7 +197,7 @@ impl Rail<'_> {
                         let handle = scroll.base_handle();
                         let area = handle.bounds();
                         let max_offset = handle.max_offset().y;
-                        if max_offset <= px(0.) || area.size.height <= px(0.) {
+                        if !enough_content(max_offset, area.size.height) {
                             prepaint_state.clear();
                             return None;
                         }
@@ -280,7 +283,7 @@ impl Rail<'_> {
                         };
                         window.set_cursor_style(gpui::CursorStyle::Arrow, &frame.hitbox);
                         let height = frame.rail_bounds.size.height;
-                        window.paint_layer(frame.rail_bounds, |window| {
+                        window.paint_layer(|window| {
                             for i in 0..count {
                                 let y = tick_y(i, step, total, height);
                                 let base = if i == frame.current {
@@ -435,6 +438,11 @@ fn listeners(
             }
         },
     );
+}
+
+/// Whether the listing is tall enough relative to its viewport to show a rail.
+fn enough_content(max_offset: Pixels, viewport_height: Pixels) -> bool {
+    viewport_height > px(0.) && max_offset >= viewport_height * (MIN_VIEWPORTS - 1.)
 }
 
 /// The height of tick `i` from the top of a rail `height` high over `total`

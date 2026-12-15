@@ -34,10 +34,10 @@ const CURRENT_TICK_WIDTH = 14;
 const MAX_GROWTH = 18;
 /** The ticks this far (in ticks) from the finger, and farther, do not grow. */
 const SPREAD = 3;
-/** The share of the room the rail takes: as on the desktop, centered. */
+/** The share of the viewport height the rail takes: as on the desktop, centered. */
 const HEIGHT_SHARE = 0.8;
-/** The rail is not seen while its length is under this, and is whole from twice it: it grows as the top of the Library scrolls away. */
-const MIN_LENGTH = 48;
+/** The rail only appears when the list itself is at least this many viewports tall. */
+const MIN_VIEWPORTS = 3;
 const CARD_HEIGHT = 32;
 const CARD_MAX_WIDTH = 240;
 
@@ -54,17 +54,17 @@ function magnification(distance: number) {
  * of the rail's height. The tick of the first row on screen is drawn larger.
  * A finger on the rail grows the ticks near it and shows a card with the label
  * of the nearest one; pressing and dragging puts that tick's row at the top of
- * the list. Not drawn when the list does not scroll, and faded in as the top
- * of the Library leaves it room.
+ * the list. Not drawn when the list is shorter than `MIN_VIEWPORTS` viewports,
+ * and hidden while the collapsible top of the Library overlaps its top edge.
  *
- * The rail takes its share of the list's part that shows: under the top of the
- * Library, which scrolls away, so the rail grows with it. While a finger is on
- * the rail it keeps its place, so that the ticks do not slide under the finger.
+ * The rail always keeps its full centered viewport height so its ticks never
+ * compress under a tall header or shift during a drag; it fades in once the
+ * collapsible top scrolls clear of its top edge.
  *
  * Place it over the list, in a view as large as the list (`viewport` high). The
  * list's rows are `rowHeight` high, `columns` to a line, from `top` (where the
- * first row is in the list's content) to `bottom` from its end. The rail lives
- * under `inset`, the part of the list the top of the Library covers, of which
+ * first row is in the list's content) to `bottom` from its end. `inset` is the
+ * height of the collapsible top that covers the list at offset 0.
  *
  * A tap puts the nearest tick's row at the top. A drag along the rail does so
  * continuously, but only once it is vertical: a swipe that starts on the rail
@@ -114,35 +114,30 @@ export default memo(function Rail({
 
   const step = Math.max(rail.step, 1);
   const ticks = rail.ticks.length;
-  const contentHeight = top + Math.ceil(total / columns) * rowHeight + bottom;
+  const listHeight = Math.ceil(total / columns) * rowHeight;
+  const contentHeight = top + listHeight + bottom;
   // Not whether the top of the Library leaves room now: a tall one (a tag's
   // picture and description) covers the list until it scrolls away.
   const scrolls =
-    height > 0 && contentHeight > height && ticks > 0 && total > 0;
+    height > 0 && listHeight >= height * MIN_VIEWPORTS && ticks > 0 && total > 0;
 
-  // Where the rail is: its share of the list under what covers it now.
-  const placeOf = (offset: number) => {
-    "worklet";
-    const over = inset - Math.min(Math.max(offset, 0), inset);
-    const room = Math.max(height - over, 0);
-    const length = room * HEIGHT_SHARE;
-    return { top: over + (room - length) / 2, length };
-  };
-  const place = useSharedValue(placeOf(0));
+  const length = height * HEIGHT_SHARE;
+  const railTop = (height - length) / 2;
   const held = useSharedValue(false);
-  useAnimatedReaction(
-    () => placeOf(scrollY.get()),
-    (next) => {
-      const previous = place.get();
-      if (!held.get() && (next.top !== previous.top || next.length !== previous.length)) place.set(next);
-    },
-  );
 
-  // Whether the rail is long enough to be seen: until then it takes no touch,
-  // so that a swipe there goes to the list under it.
-  const [visible, setVisible] = useState(() => placeOf(0).length >= MIN_LENGTH);
+  // Stay hidden while the collapsible header overlaps the rail's top edge,
+  // then fade in over the last `railTop` dp as the header clears the screen.
+  const opacity = useDerivedValue(() => {
+    if (held.get()) return 1;
+    if (railTop <= 0 || inset <= railTop) return 1;
+    const over = inset - Math.min(Math.max(scrollY.get(), 0), inset);
+    return Math.min(Math.max((railTop - over) / railTop, 0), 1);
+  });
+
+  // Until the rail fades in, it takes no touch so swipes go to the list under it.
+  const [visible, setVisible] = useState(() => railTop > 0 && inset <= railTop);
   useAnimatedReaction(
-    () => place.get().length >= MIN_LENGTH,
+    () => opacity.get() > 0,
     (now, before) => {
       if (now !== before) scheduleOnRN(setVisible, now);
     },
@@ -174,9 +169,8 @@ export default memo(function Rail({
   const gestureOwner = useSharedValue(0);
   const touch = (y: number) => {
     "worklet";
-    const length = place.get().length;
-    // Not seen yet (the top of the Library still covers the list): not touched.
-    if (length < MIN_LENGTH) return;
+    // Not seen yet (the collapsible top still overlaps the rail): not touched.
+    if (!held.get() && opacity.get() <= 0) return;
     held.set(true);
     const clamped = Math.min(Math.max(y, 0), length);
     pointer.set(clamped);
@@ -193,7 +187,6 @@ export default memo(function Rail({
     if (gestureOwner.get() !== owner) return;
     gestureOwner.set(0);
     held.set(false);
-    place.set(placeOf(scrollY.get()));
     pointer.set(-1);
     lastTick.set(-1);
     scheduleOnRN(release);
@@ -232,22 +225,17 @@ export default memo(function Rail({
   const gesture = useCompetingGestures(pan, tap);
 
   const label = touched == null ? null : rail.ticks[touched];
-  const railStyle = useAnimatedStyle(() => {
-    const { top, length } = place.get();
-    return {
-      top,
-      height: length,
-      opacity: Math.min(Math.max((length - MIN_LENGTH) / MIN_LENGTH, 0), 1),
-    };
-  });
+  const railStyle = useAnimatedStyle(() => ({
+    opacity: opacity.get(),
+  }));
   // The card beside the touched tick: its share of the rail.
   const cardStyle = useAnimatedStyle(() => ({
-    top: place.get().length * ((cardTick.get() * step) / Math.max(total, 1)) - CARD_HEIGHT / 2,
+    top: length * ((cardTick.get() * step) / Math.max(total, 1)) - CARD_HEIGHT / 2,
   }));
   // One animated tick tracks the current row without mounting 64 worklets.
   const currentTickStyle = useAnimatedStyle(() => {
     const idx = current.get();
-    const y = place.get().length * ((idx * step) / Math.max(total, 1));
+    const y = length * ((idx * step) / Math.max(total, 1));
     return {
       top: y - TICK_HEIGHT / 2,
       width: CURRENT_TICK_WIDTH,
@@ -281,7 +269,7 @@ export default memo(function Rail({
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
             pointerEvents={visible ? "auto" : "none"}
-            style={[styles.rail, { [side]: 0 }, railStyle]}
+            style={[styles.rail, { [side]: 0, top: railTop, height: length }, railStyle]}
           >
             {staticTicks}
             <Animated.View
@@ -295,7 +283,7 @@ export default memo(function Rail({
                 ticks={ticks}
                 side={side}
                 spacingShare={step / Math.max(total, 1)}
-                place={place}
+                length={length}
                 pointer={pointer}
                 current={current}
               />
@@ -337,7 +325,7 @@ function MagnifiedTick({
   ticks,
   side,
   spacingShare,
-  place,
+  length,
   pointer,
   current,
 }: {
@@ -345,7 +333,7 @@ function MagnifiedTick({
   ticks: number;
   side: RailSideDto;
   spacingShare: number;
-  place: SharedValue<{ top: number; length: number }>;
+  length: number;
   pointer: SharedValue<number>;
   current: SharedValue<number>;
 }) {
@@ -353,7 +341,7 @@ function MagnifiedTick({
   const styles = useStyles();
   const style = useAnimatedStyle(() => {
     const finger = pointer.get();
-    const spacing = place.get().length * spacingShare;
+    const spacing = length * spacingShare;
     const index = finger < 0 || spacing <= 0 ? -1 : Math.round(finger / spacing) + offset;
     if (index < 0 || index >= ticks) return { opacity: 0, top: 0, width: 0 };
     const y = spacing * index;

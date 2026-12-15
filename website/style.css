@@ -15,7 +15,6 @@
   --text-2: #c2b7a1;
   --text-3: #8f8573;
   --accent: #a6583b;
-  --accent-hover: #b8653f;
   --on-accent: #fff4f1;
   --shadow: #000a;
   --sans: "IBM Plex Sans", system-ui, sans-serif;
@@ -32,7 +31,6 @@
     --text: #231f1a;
     --text-2: #4f483e;
     --text-3: #6f675b;
-    --accent-hover: #944c31;
     --shadow: #1a141040;
   }
 }
@@ -61,7 +59,7 @@ em { font-style: normal; color: var(--accent); }
 p { max-width: 50ch; margin: .8em 0 0; color: var(--text-2); }
 .lead { font-size: 1.1rem; max-width: 42ch; }
 /* Running text is justified; hyphenation keeps the gaps between words even. */
-.lead, .prose p, .steps p, .bonus p { text-align: justify; hyphens: auto; }
+.prose p, .steps p, .bonus p { text-align: justify; hyphens: auto; }
 
 /* Mono capitals, as the app's section headings ("RECENTLY PLAYED"). */
 small, .label, .install legend { font: .75rem/1.4 var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--text-3); }
@@ -73,58 +71,67 @@ article small { color: var(--accent); }
 .intro { display: grid; grid-template-columns: 4fr 6fr; align-items: center; gap: 4vw; }
 .intro > div, .gallery figure { min-width: 0; }
 
-.install { margin: 2.25rem 0 0; padding: 0; border: 0; min-width: 0; }
+.install { container-type: inline-size; margin: 2.25rem 0 0; padding: 0; border: 0; min-width: 0; }
 .install legend { padding: 0; margin-bottom: .7rem; }
 .install input { position: absolute; opacity: 0; pointer-events: none; }
 .install label { cursor: pointer; }
-/* One box: the platforms along the top, a rule, then the chosen one's panel.
-   Every panel shares one grid cell, so the picker always takes the height of
-   the tallest and choosing a platform moves nothing around it; the visible
-   panel draws the rest of the box around its own content only. */
-.platforms { display: flex; border: 1px solid var(--border-strong); border-radius: 2px 2px 0 0; overflow: hidden; }
-.platforms label, .chips label {
-  padding: .5rem .95rem;
-  font-weight: 600;
+/* Each label controls the panel immediately after it. Overlap the panels
+   to reserve the height of the tallest option. */
+.platforms { display: grid; grid-template-columns: repeat(5, auto); }
+.platforms > label {
+  grid-row: 1;
+  padding: .5rem .3rem;
+  text-align: center;
   font-size: .9rem;
-}
-.platforms label { flex: 1 1 auto; text-align: center; }
-.platforms label:not(:last-of-type) { border-right: 1px solid var(--border-strong); }
-.platforms label:hover, .chips label:hover { background: var(--muted-bg); }
-.platforms input:checked + label { background: var(--accent); color: var(--on-accent); }
-.install input:focus-visible + label { outline: 2px solid var(--text); outline-offset: -4px; }
-.panels { display: grid; grid-template-columns: minmax(0, 1fr); }
-.panel { grid-area: 1 / 1; align-self: start; visibility: hidden; padding: 1rem; }
-.panels > .panel { border: 1px solid var(--border-strong); border-top: 0; border-radius: 0 0 2px 2px; }
-.install:not(:has(.platforms :checked)) [data-for="none"],
-.install:has(#ios:checked) [data-for="ios"],
-.install:has(#android:checked) [data-for="android"],
-.install:has(#macos:checked) [data-for="macos"],
-.install:has(#linux:checked) [data-for="linux"],
-.install:has(#windows:checked) [data-for="windows"],
-.install:has(#macos:checked):has(#mac-arm:checked) [data-for="mac-arm"],
-.install:has(#macos:checked):has(#mac-intel:checked) [data-for="mac-intel"] { visibility: visible; }
-/* macOS: the processor in a column on the left, its panel on the right. */
-.mac { display: grid; grid-template-columns: auto minmax(0, 1fr); padding: 0; }
-.mac .panel { align-self: stretch; display: flex; flex-direction: column; justify-content: center; border: 0; }
-.mac [data-for="mac-arm"] { align-items: center; }
-[data-for="ios"] { display: flex; flex-direction: column; align-items: center; text-align: center; }
-.chips { display: flex; flex-direction: column; border-right: 1px solid var(--border-strong); }
-.chips label { flex: 1; display: flex; align-items: center; white-space: nowrap; }
-.chips label:first-of-type { border-bottom: 1px solid var(--border-strong); }
-.chips input:checked + label { background: var(--muted-bg); }
-.inline { color: var(--accent); text-decoration: underline; text-underline-offset: .2em; }
-.soon { margin: 0; font-family: var(--mono); color: var(--text-2); }
-.note { font-size: .875rem; color: var(--text-3); }
-.note a { text-decoration: underline; text-underline-offset: .2em; }
-.button {
-  display: inline-block;
-  padding: .55rem 1.1rem;
-  border-radius: 2px;
-  background: var(--accent);
-  color: var(--on-accent);
   font-weight: 600;
+  border: 1px solid var(--border-strong);
 }
-.button:hover { background: var(--accent-hover); text-decoration: none; }
+.platforms > label:not(:last-of-type) { border-right: 0; }
+.platforms > label:hover { background: var(--muted-bg); }
+.platforms > label:has(:checked) { background: var(--accent); color: var(--on-accent); }
+.install label:has(:focus-visible) { outline: 2px solid var(--text); outline-offset: -4px; }
+.panel {
+  grid-area: 2 / 1 / 3 / -1;
+  min-width: 0;
+  max-width: none;
+  visibility: hidden;
+  align-self: start;
+  padding: 1rem;
+  text-align: center;
+  border: 1px solid var(--border-strong);
+  border-top: 0;
+}
+.platforms:not(:has(> label :checked)) > :first-child,
+.install label:has(:checked) + .panel { visibility: inherit; }
+.chips {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: repeat(2, 1fr);
+  padding: 0;
+}
+.chips > label {
+  grid-column: 1;
+  display: flex;
+  align-items: center;
+  padding: .6rem .8rem;
+  font-size: .9rem;
+  font-weight: 600;
+  border-right: 1px solid var(--border-strong);
+}
+.chips > label:first-of-type { border-bottom: 1px solid var(--border-strong); }
+.chips > label:hover, .chips > label:has(:checked) { background: var(--muted-bg); }
+.chips > .panel { grid-area: 1 / 2 / -1 / 3; align-self: center; border: 0; }
+.soon, .note { font-size: .875rem; color: var(--text-2); }
+.soon { margin: 0; }
+.note { margin: .35rem auto 0; }
+.note a, .inline, .download { text-decoration: underline; text-underline-offset: .25em; }
+.download {
+  display: inline-block;
+  font-weight: 600;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+}
+.download:hover { text-decoration-color: currentColor; }
 /* A terminal in the app's dark colors, whatever the page's theme. One line:
    a command too long for it scrolls, fading out on the right. */
 .terminal {
@@ -201,6 +208,9 @@ code { font: .9em var(--mono); }
   .intro, .steps, .gallery, .bonus, .roadmap { grid-template-columns: 1fr; gap: 2rem; }
   .library { grid-area: auto; width: min(74%, 18rem); }
   figure { margin-inline: auto; }
-  .platforms label { padding-inline: .15rem; font-size: .78rem; }
-  .chips label { padding-inline: .7rem; font-size: .82rem; }
+}
+@container (max-width: 20rem) {
+  .chips > label { padding-inline: .5rem; font-size: .8rem; }
+  .chips > .panel { padding: .6rem; }
+  .platforms > label { padding-inline: .15rem; font-size: .78rem; }
 }

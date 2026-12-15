@@ -1,5 +1,5 @@
-//! HTTP for the updater and bug reports: one client setup, and a way to run
-//! a request without blocking the UI or GPUI's executor.
+//! HTTP for the updater, bug reports and telemetry: one client setup, and a
+//! way to run a request without blocking the UI or GPUI's executor.
 
 use std::time::Duration;
 

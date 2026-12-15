@@ -76,7 +76,7 @@ opt-level = 3
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.99.1"
+rust-version = "1.100.0"
 version = "0.0.0"
 
 [workspace.dependencies]
@@ -125,13 +125,13 @@ spake2 = "0.4"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 blake3 = "1.8.7"
 clap = { version = "4.6.7", features = ["derive"] }
-directories = "6.0.0"
-# GPUI is not republished with Zed releases. Keep both crates on the same stable revision.
-gpui = { git = "https://github.com/zed-industries/zed", rev = "c4273271092b0287f7d181f616bd5171e0a2f70c" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "c4273271092b0287f7d181f616bd5171e0a2f70c", default-features = false, features = ["font-kit", "wayland"] }
+# GPUI lives in its own repository (zed-industries/gpui) and is released to crates.io.
+# Keep both crates on the same version.
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "wayland"] }
 image = "0.25.10"
-# Anti-aliased vector drawing for generated pictures; already used by GPUI.
-tiny-skia = "0.11.4"
+# Anti-aliased vector drawing for generated pictures; GPUI uses the same version.
+tiny-skia = "0.12.0"
 # Artwork thumbnails: SIMD resize and JPEG encoding, several times faster than `image`'s.
 fast_image_resize = { version = "5.5.0", features = ["image"] }
 jpeg-encoder = { version = "0.6.1", features = ["simd"] }
@@ -140,8 +140,13 @@ symphonia = { git = "https://github.com/pdeljanov/Symphonia.git", rev = "ca710cc
 lofty = "0.25.5"
 # Integrated loudness (EBU R128), measured in the background.
 ebur128 = "0.1.11"
+# The system's time zone and language, for the startup telemetry ping.
+iana-time-zone = "0.1.65"
+sys-locale = "0.3.2"
 log = "0.4"
 mdns-sd = "0.21.6"
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "pkcs8"] }
+pkcs8 = { version = "0.11", default-features = false, features = ["pem"] }
 rand = "0.10.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -151,7 +156,7 @@ tempfile = "3.27.0"
 # Pre-release, pinned exactly: its SQL dialect (materialized views, FTS) is what
 # the catalog schema is written for. No mimalloc: a library does not pick the
 # application's global allocator.
-turso = { version = "=0.9.0-pre.8", default-features = false, features = ["fts"] }
+turso = { version = "=0.9.0-pre.10", default-features = false, features = ["fts"] }
 toasty = { version = "=0.12.0", default-features = false }
 toasty-core = "=0.12.0"
 toasty-sql = "=0.12.0"

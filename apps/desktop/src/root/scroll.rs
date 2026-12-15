@@ -146,6 +146,14 @@ impl AnchoredScrollHandle {
         self.0.borrow().base.offset().y
     }
 
+    /// Whether the viewport is visually at the top (based on the last painted
+    /// clamped scroll offset), even if a resize kept a non-top logical anchor.
+    pub(crate) fn is_at_top(&self) -> bool {
+        let st = self.0.borrow();
+        st.last_written
+            .is_none_or(|y| y >= -px(Self::OFFSET_EPSILON))
+    }
+
     /// First visible item on screen, reflecting any un-prepainted wheel event
     /// so the rail highlight stays in sync on the same frame.
     pub(crate) fn first_visible(&self) -> usize {

@@ -326,3 +326,22 @@ fn rail_jump_near_bottom_clamps_first_visible_before_prepaint() {
     );
     assert_eq!(handle.first_visible(), 90);
 }
+
+#[test]
+fn is_at_top_reflects_painted_clamped_offset_even_with_non_top_anchor() {
+    let handle = AnchoredScrollHandle::default();
+    let geometry = list_geometry(40.);
+
+    // Fresh handle starts at the top.
+    assert!(handle.is_at_top());
+
+    // 10 rows (400px) in a 300px viewport: scroll down 20px -> not at top.
+    sync_grid(&handle, 0., geometry, 10, 300.);
+    sync_grid(&handle, -20., geometry, 10, 300.);
+    assert!(!handle.is_at_top());
+
+    // Header minimizes and viewport grows to 500px so all 10 rows fit:
+    // logical anchor stays non-top, while the painted viewport is at the top.
+    assert_eq!(sync_grid(&handle, -20., geometry, 10, 500.), px(0.));
+    assert!(handle.is_at_top());
+}

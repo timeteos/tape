@@ -380,6 +380,7 @@ impl TapeRoot {
             .border_l_0()
             .border_color(t.border)
             .rounded_r(px(4.))
+            .bg(t.bg_base)
             .cursor_pointer()
             .hover(|style| style.bg(theme().ghost_hover))
             .child(icon(

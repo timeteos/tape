@@ -256,6 +256,7 @@ impl TapeRoot {
                     cx.notify();
                 }
             }))
+            .on_scroll(cx.listener(Self::handle_catalog_scroll))
             .flex_1()
             .flex_basis(relative(0.))
             .relative()

@@ -1,8 +1,8 @@
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, DeferredScrollToItem, Element, ElementId,
-    GlobalElementId, Hitbox, InspectorElementId, InteractiveElement, Interactivity, IntoElement,
-    LayoutId, Overflow, Pixels, Point, ScrollStrategy, StatefulInteractiveElement,
-    UniformListScrollHandle, Window, point, px, relative, size,
+    GlobalElementId, Hitbox, InspectorElementId, InteractiveElement, Interactivity, LayoutId,
+    Overflow, Pixels, Point, ScrollStrategy, StatefulInteractiveElement, UniformListScrollHandle,
+    Window, point, px, relative, size,
 };
 use smallvec::SmallVec;
 use std::{cmp, rc::Rc};
@@ -160,14 +160,6 @@ impl UniformList {
 
     fn content_height(&self) -> Pixels {
         self.item_height * self.item_count as f32
-    }
-}
-
-impl IntoElement for UniformList {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

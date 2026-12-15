@@ -12,9 +12,35 @@ class Spec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class PointerPosition(Spec):
+class Region(Spec):
+    """Normalized bounds, exclusive on the right and bottom."""
+
+    left: int = Field(ge=0, lt=1000)
+    top: int = Field(ge=0, lt=1000)
+    right: int = Field(gt=0, le=1000)
+    bottom: int = Field(gt=0, le=1000)
+
+    @model_validator(mode="after")
+    def check_bounds(self) -> Self:
+        if self.right <= self.left or self.bottom <= self.top:
+            raise ValueError("region must have positive width and height")
+        return self
+
+
+class VisualAction(Spec):
+    region: Region
+
+
+class PointerPosition(VisualAction):
     x: int = Field(ge=0, lt=1000)
     y: int = Field(ge=0, lt=1000)
+
+    @model_validator(mode="after")
+    def check_target(self) -> Self:
+        r = self.region
+        if not (r.left <= self.x < r.right and r.top <= self.y < r.bottom):
+            raise ValueError("region must contain the pointer target")
+        return self
 
 
 class Click(PointerPosition):
@@ -27,13 +53,13 @@ class Scroll(PointerPosition):
     dy: int = Field(ge=-1200, le=1200)
 
 
-class Keys(Spec):
+class Keys(VisualAction):
     kind: Literal["key"]
     key: str = Field(pattern=r"^[a-zA-Z0-9_]+$")
     modifiers: list[Literal["ctrl", "shift", "alt", "logo"]] = Field(default_factory=list)
 
 
-class TypeText(Spec):
+class TypeText(VisualAction):
     kind: Literal["type"]
     text: str
 
@@ -43,12 +69,12 @@ type DiskProfile = Literal["full", "normal"]
 type FixtureSource = Literal["synthetic", "testdata"]
 
 
-class Network(Spec):
+class Network(VisualAction):
     kind: Literal["network"]
     profile: NetworkProfile
 
 
-class SwitchDevice(Spec):
+class SwitchDevice(VisualAction):
     kind: Literal["switch_device"]
     device: str
 
@@ -58,13 +84,24 @@ class Wait(Spec):
     seconds: float = Field(ge=0.25, le=5)
 
 
-class Finish(Spec):
+class AssertVisible(VisualAction):
+    kind: Literal["assert_visible"]
+    description: str = Field(min_length=1)
+
+
+class Finish(VisualAction):
     kind: Literal["done", "fail", "report_bug"]
     evidence: str = Field(min_length=1)
 
 
-type Action = Click | Scroll | Keys | TypeText | Network | SwitchDevice | Wait | Finish
-ACTION: TypeAdapter[Action] = TypeAdapter(Annotated[Action, Field(discriminator="kind")])
+type Action = Annotated[
+    Click | Scroll | Keys | TypeText | Network | SwitchDevice | Wait | AssertVisible | Finish,
+    Field(discriminator="kind"),
+]
+
+
+class Decision(Spec):
+    action: Action
 
 
 class TraceEvent(TypedDict):

@@ -319,7 +319,7 @@ impl TapeRoot {
         panel_page: Option<&Page>,
         cx: &mut Context<Self>,
     ) {
-        if modifiers.secondary() || modifiers.shift {
+        if modifiers.secondary(cx) || modifiers.shift {
             let in_panel = panel_page.is_some();
             let (first, rows) = if let Some(page) = panel_page {
                 let Some(panel) = self
@@ -364,7 +364,7 @@ impl TapeRoot {
         modifiers: Modifiers,
         cx: &mut Context<Self>,
     ) {
-        if !(modifiers.secondary() || modifiers.shift) {
+        if !(modifiers.secondary(cx) || modifiers.shift) {
             self.clear_selection();
             self.open_detail(page, title, cx);
             return;

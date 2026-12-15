@@ -108,6 +108,7 @@ impl Canvas {
         let centre = Point::from_xy(x, y);
         let Some(shader) = RadialGradient::new(
             centre,
+            0.0,
             centre,
             outer,
             stops.to_vec(),

@@ -471,7 +471,7 @@ impl DirectListRows for DirectTrackRows {
         self.frame.input.prune_seen_downloads(visible_indices);
     }
 
-    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, _: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         if self.prepared.is_empty() {
             return;
         }
@@ -497,7 +497,7 @@ impl DirectListRows for DirectTrackRows {
         }
 
         // Layer 1: all row backgrounds, dividers, hover/tag pills, and note artwork backgrounds.
-        window.paint_layer(bounds, |window| {
+        window.paint_layer(|window| {
             for item in &self.prepared {
                 match item {
                     PreparedTrackRow::Placeholder(row_bounds) => {
@@ -564,7 +564,7 @@ impl DirectListRows for DirectTrackRows {
 
         // Layer 2: all text glyphs, cover images, status icons, and tag icons.
         let text = self.frame.text.get().expect("prepaint set the text style");
-        window.paint_layer(bounds, |window| {
+        window.paint_layer(|window| {
             for item in &mut self.prepared {
                 let PreparedTrackRow::Row(row) = item else {
                     continue;
@@ -697,7 +697,7 @@ pub(crate) fn shape(text: &str, style: &TextStyle, window: &Window) -> Arc<LineL
     // directly so every column can share the same scene layer and borrow text.
     let run: TextRun = style.to_run(text.len());
     window.text_system().layout_line(
-        &text,
+        text.as_ref(),
         style.font_size.to_pixels(window.rem_size()),
         &[run],
         None,
@@ -902,7 +902,7 @@ fn reveal_line(cell: &TextCell, hitbox: Hitbox) -> impl IntoElement {
                     ),
                 ),
             ));
-            window.paint_layer(solid, |window| {
+            window.paint_layer(|window| {
                 paint_line(&line, solid.origin, height, color, None, window);
             });
         },

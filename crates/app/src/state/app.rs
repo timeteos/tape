@@ -76,7 +76,7 @@ pub(crate) struct LibrarySession {
     pub(crate) tags: RuntimeNode<TagsViewModel>,
     pub(crate) track_tags: RuntimeNode<TrackTagsViewModel>,
     status: RuntimeNode<StatusViewModel>,
-    library_info: RuntimeNode<LibraryInfoViewModel>,
+    pub(crate) library_info: RuntimeNode<LibraryInfoViewModel>,
     downloads: RuntimeNode<DownloadsViewModel>,
     pub(crate) session_tasks: Arc<SessionTasks>,
     /// Whether the accounting writer ended. True until playback starts, so
