@@ -335,13 +335,12 @@ async fn check_for_update_from(
         return Ok(None);
     }
 
-    let has_platform_package = match (platform_archive_name(), release.assets.as_ref()) {
-        (Some(archive), Some(assets)) if !assets.links.is_empty() => {
-            assets.links.iter().any(|link| link.name == archive)
-        }
-        (Some(_), _) => true,
-        (None, _) => false,
-    };
+    let has_platform_package = platform_archive_name().is_some_and(|archive| {
+        release
+            .assets
+            .as_ref()
+            .is_some_and(|assets| assets.links.iter().any(|link| link.name == archive))
+    });
 
     let release_url = release
         .links

@@ -7484,6 +7484,7 @@ dependencies = [
  "clap",
  "gpui",
  "gpui_platform",
+ "libc",
  "log",
  "ml-dsa",
  "objc2 0.6.5",

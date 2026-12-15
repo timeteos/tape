@@ -37,18 +37,19 @@ for size in 16 32 128 256 512; do
   sips -z "$double" "$double" assets/brand/tape-macos.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$iconset" -o "$bundle_path/Contents/Resources/Tape.icns"
-short_version="${TAPE_RELEASE_TAG:-}"
-short_version="${short_version#v}"
-if [[ -z "$short_version" ]]; then
-  short_version="0.0.0"
-fi
-# CFBundleVersion must be 1-3 dot-separated integers (e.g. 20261215.4 or 1.2.3).
-if [[ "$short_version" =~ ^([0-9]{4})\.([0-9]{2})\.([0-9]{2})-([0-9]+)$ ]]; then
-  bundle_version="${BASH_REMATCH[1]}${BASH_REMATCH[2]}${BASH_REMATCH[3]}.${BASH_REMATCH[4]}"
-elif [[ "$short_version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
-  bundle_version="$short_version"
+raw_version="${TAPE_RELEASE_TAG:-}"
+raw_version="${raw_version#v}"
+# Both CFBundleShortVersionString and CFBundleVersion must be 1-3 dot-separated
+# integers; prefix CalVer build numbers with 0 so SemVer 1.0.0+ stays monotonic.
+if [[ "$raw_version" =~ ^([0-9]{4})\.([0-9]{2})\.([0-9]{2})-([0-9]+)$ ]]; then
+  short_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+  bundle_version="0.${BASH_REMATCH[1]}${BASH_REMATCH[2]}${BASH_REMATCH[3]}.${BASH_REMATCH[4]}"
+elif [[ "$raw_version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+  short_version="$raw_version"
+  bundle_version="$raw_version"
 else
-  bundle_version="1"
+  short_version="0.0.0"
+  bundle_version="0"
 fi
 cat > "$bundle_path/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

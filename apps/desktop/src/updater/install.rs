@@ -383,10 +383,11 @@ fn verify_file_sha512(
     Ok(())
 }
 
-fn ensure_dir_writable(dir: &Path) -> io::Result<()> {
-    let probe = dir.join(format!(".tape-update-probe.{}", std::process::id()));
-    File::create(&probe)?;
-    let _ = fs::remove_file(&probe);
+pub(super) fn ensure_dir_writable(dir: &Path) -> io::Result<()> {
+    let probe = tempfile::Builder::new()
+        .prefix(".tape-update-probe.")
+        .tempfile_in(dir)?;
+    drop(probe);
     Ok(())
 }
 
@@ -476,7 +477,52 @@ impl Drop for MountedDmg {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub(super) fn verify_macos_codesign(app_bundle: &Path) -> Result<(), String> {
+const MACOS_BUNDLE_ID: &str = "com.tape.desktop";
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+struct MacosCodeSignInfo {
+    identifier: Option<String>,
+    team_identifier: Option<String>,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn read_macos_codesign_info(app_bundle: &Path) -> Result<MacosCodeSignInfo, String> {
+    let output = Command::new("codesign")
+        .args(["-dv"])
+        .arg(app_bundle)
+        .output()
+        .map_err(|error| format!("failed to run codesign -dv: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "failed reading macOS code signature details: {}",
+            stderr.trim()
+        ));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut identifier = None;
+    let mut team_identifier = None;
+    for line in stderr.lines() {
+        if let Some(value) = line.strip_prefix("Identifier=") {
+            identifier = Some(value.trim().to_owned());
+        } else if let Some(value) = line.strip_prefix("TeamIdentifier=") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() && trimmed != "not set" {
+                team_identifier = Some(trimmed.to_owned());
+            }
+        }
+    }
+    Ok(MacosCodeSignInfo {
+        identifier,
+        team_identifier,
+    })
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) fn verify_macos_codesign(
+    app_bundle: &Path,
+    expected_team_id: Option<&str>,
+) -> Result<(), String> {
     let output = Command::new("codesign")
         .args(["--verify", "--deep", "--strict"])
         .arg(app_bundle)
@@ -489,7 +535,50 @@ pub(super) fn verify_macos_codesign(app_bundle: &Path) -> Result<(), String> {
             stderr.trim()
         ));
     }
+    let info = read_macos_codesign_info(app_bundle)?;
+    if info.identifier.as_deref() != Some(MACOS_BUNDLE_ID) {
+        return Err(format!(
+            "macOS bundle identifier mismatch: expected '{MACOS_BUNDLE_ID}', found '{}'",
+            info.identifier.as_deref().unwrap_or("<none>")
+        ));
+    }
+    if let Some(expected_team) = expected_team_id
+        && info.team_identifier.as_deref() != Some(expected_team)
+    {
+        return Err(format!(
+            "macOS signing team mismatch: expected '{expected_team}', found '{}'",
+            info.team_identifier.as_deref().unwrap_or("<none>")
+        ));
+    }
     Ok(())
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn atomic_swap_macos(new_path: &Path, existing_path: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let from = CString::new(new_path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
+    let to = CString::new(existing_path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
+    // SAFETY: `from` and `to` are valid NUL-terminated C strings passed to macOS
+    // `renameatx_np` with `AT_FDCWD` and `RENAME_SWAP` to atomically exchange
+    // both directory entries in a single kernel operation.
+    let rc = unsafe {
+        libc::renameatx_np(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_SWAP,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -501,17 +590,28 @@ fn mount_and_replace_macos(
     let app_parent = app_bundle
         .parent()
         .ok_or_else(|| format!("invalid app bundle path: {}", app_bundle.display()))?;
-    let pid = std::process::id();
-    let stage_app = app_parent.join(format!(".Tape-update-new.{pid}.app"));
-    let backup_app = app_parent.join(format!(".Tape-update-old.{pid}.app"));
-    let _ = fs::remove_dir_all(&stage_app);
-    let _ = fs::remove_dir_all(&backup_app);
+    let expected_team_id = if app_bundle.exists() {
+        read_macos_codesign_info(app_bundle)
+            .ok()
+            .and_then(|info| info.team_identifier)
+    } else {
+        None
+    };
+
+    // Private, exclusively created randomized staging directory on the destination
+    // filesystem so no predictable path is ever created or removed, and Drop
+    // cleans up either the unused staged bundle or the swapped-out old bundle.
+    let stage_dir = tempfile::Builder::new()
+        .prefix(".tape-update-")
+        .tempdir_in(app_parent)
+        .map_err(|error| format!("failed creating staging directory: {error}"))?;
+    let stage_app = stage_dir.path().join("Tape.app");
 
     {
         let mounted = MountedDmg::attach(dmg_path, mount_dir)?;
         let mounted_app = verify_no_symlinks(mounted.path(), Path::new("Tape.app"), false)?;
         let _ = verify_no_symlinks(&mounted_app, Path::new("Contents/MacOS/tape"), true)?;
-        verify_macos_codesign(&mounted_app)?;
+        verify_macos_codesign(&mounted_app, expected_team_id.as_deref())?;
 
         // Stage the entire .app bundle onto the destination filesystem using ditto
         // so bundle permissions, symlinks and code-signing metadata stay intact.
@@ -521,7 +621,6 @@ fn mount_and_replace_macos(
             .output()
             .map_err(|error| format!("failed to run ditto: {error}"))?;
         if !output.status.success() {
-            let _ = fs::remove_dir_all(&stage_app);
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
                 "failed staging updated Tape.app: {}",
@@ -530,31 +629,25 @@ fn mount_and_replace_macos(
         }
     }
 
-    if let Err(error) = verify_macos_codesign(&stage_app) {
-        let _ = fs::remove_dir_all(&stage_app);
-        return Err(error);
-    }
+    verify_macos_codesign(&stage_app, expected_team_id.as_deref())?;
 
-    // Swap old and new .app bundles back to back on the same filesystem.
-    let had_existing = app_bundle.exists();
-    if had_existing && let Err(error) = fs::rename(app_bundle, &backup_app) {
-        let _ = fs::remove_dir_all(&stage_app);
-        return Err(format!(
-            "failed backing up existing {}: {error}",
-            app_bundle.display()
-        ));
+    // Atomically exchange the installed bundle with the staged replacement in a
+    // single kernel operation; `stage_dir`'s Drop removes the swapped-out old app.
+    if app_bundle.exists() {
+        atomic_swap_macos(&stage_app, app_bundle).map_err(|error| {
+            format!(
+                "failed atomically replacing {}: {error}",
+                app_bundle.display()
+            )
+        })?;
+    } else {
+        fs::rename(&stage_app, app_bundle).map_err(|error| {
+            format!(
+                "failed installing updated {}: {error}",
+                app_bundle.display()
+            )
+        })?;
     }
-    if let Err(error) = fs::rename(&stage_app, app_bundle) {
-        if had_existing {
-            let _ = fs::rename(&backup_app, app_bundle);
-        }
-        let _ = fs::remove_dir_all(&stage_app);
-        return Err(format!(
-            "failed installing updated {}: {error}",
-            app_bundle.display()
-        ));
-    }
-    let _ = fs::remove_dir_all(&backup_app);
 
     // Best-effort LaunchServices & mtime refresh so Finder/Dock pick up the new version and icon.
     let _ = Command::new("touch").arg(app_bundle).status();
@@ -601,7 +694,6 @@ fn extract_and_replace_linux(
         true,
     )?;
 
-    let pid = std::process::id();
     let exe_dir = exe_path
         .parent()
         .ok_or_else(|| format!("invalid executable path: {}", exe_path.display()))?;
@@ -611,58 +703,65 @@ fn extract_and_replace_linux(
     fs::create_dir_all(assets_parent)
         .map_err(|error| format!("failed creating {}: {error}", assets_parent.display()))?;
 
-    // 1. Stage BOTH binary and assets first so all heavy disk I/O finishes
-    //    before touching the live installation.
-    let stage_bin = exe_dir.join(format!(".tape-update-new.{pid}"));
-    let _ = fs::remove_file(&stage_bin);
+    // 1. Stage BOTH binary and assets in private randomized directories on their
+    //    destination filesystems before touching the live installation.
+    let bin_stage_dir = tempfile::Builder::new()
+        .prefix(".tape-update-bin-")
+        .tempdir_in(exe_dir)
+        .map_err(|error| format!("failed creating binary staging directory: {error}"))?;
+    let stage_bin = bin_stage_dir.path().join("tape");
     copy_and_sync(&extracted_bin, &stage_bin, 0o755)
         .map_err(|error| format!("failed staging updated binary: {error}"))?;
 
-    let stage_assets = assets_parent.join(format!(".assets-new.{pid}"));
-    let backup_assets = assets_parent.join(format!(".assets-old.{pid}"));
-    let _ = fs::remove_dir_all(&stage_assets);
-    let _ = fs::remove_dir_all(&backup_assets);
-    if let Err(error) = copy_dir_recursive(&extracted_assets, &stage_assets) {
-        let _ = fs::remove_file(&stage_bin);
-        let _ = fs::remove_dir_all(&stage_assets);
-        return Err(format!("failed staging updated assets: {error}"));
-    }
+    let backup_bin = bin_stage_dir.path().join("tape.old");
+    let has_backup_bin = exe_path.exists() && fs::hard_link(exe_path, &backup_bin).is_ok();
 
-    // 2. Swap binary and assets back to back with atomic same-filesystem renames.
-    if let Err(error) = fs::rename(&stage_bin, exe_path) {
-        let _ = fs::remove_file(&stage_bin);
-        let _ = fs::remove_dir_all(&stage_assets);
-        return Err(format!("failed replacing {}: {error}", exe_path.display()));
-    }
+    let assets_stage_dir = tempfile::Builder::new()
+        .prefix(".tape-update-assets-")
+        .tempdir_in(assets_parent)
+        .map_err(|error| format!("failed creating assets staging directory: {error}"))?;
+    let stage_assets = assets_stage_dir.path().join("new");
+    let backup_assets = assets_stage_dir.path().join("old");
+    copy_dir_recursive(&extracted_assets, &stage_assets)
+        .map_err(|error| format!("failed staging updated assets: {error}"))?;
+
+    // 2. Swap binary and assets back to back with atomic same-filesystem renames,
+    //    rolling back the binary as well if installing assets fails.
+    fs::rename(&stage_bin, exe_path)
+        .map_err(|error| format!("failed replacing {}: {error}", exe_path.display()))?;
 
     let had_existing_assets = assets_dir.exists();
     if had_existing_assets && let Err(error) = fs::rename(assets_dir, &backup_assets) {
-        let _ = fs::remove_dir_all(&stage_assets);
+        if has_backup_bin {
+            let _ = fs::rename(&backup_bin, exe_path);
+        }
         return Err(format!("failed backing up existing assets: {error}"));
     }
     if let Err(error) = fs::rename(&stage_assets, assets_dir) {
         if had_existing_assets {
             let _ = fs::rename(&backup_assets, assets_dir);
         }
-        let _ = fs::remove_dir_all(&stage_assets);
+        if has_backup_bin {
+            let _ = fs::rename(&backup_bin, exe_path);
+        }
         return Err(format!(
             "failed installing assets into {}: {error}",
             assets_dir.display()
         ));
     }
-    let _ = fs::remove_dir_all(&backup_assets);
 
     // 3. Atomically refresh the installed hicolor icon if present (never writing through symlinks).
     if let Some(icon_dest) = icon_path
         && let Ok(meta) = fs::symlink_metadata(icon_dest)
         && meta.is_file()
         && let Some(icon_dir) = icon_dest.parent()
+        && let Ok(icon_stage_dir) = tempfile::Builder::new()
+            .prefix(".tape-icon-")
+            .tempdir_in(icon_dir)
     {
-        let stage_icon = icon_dir.join(format!(".tape-icon-new.{pid}"));
+        let stage_icon = icon_stage_dir.path().join("tape.svg");
         if copy_and_sync(&extracted_icon, &stage_icon, 0o644).is_ok() {
             let _ = fs::rename(&stage_icon, icon_dest);
-        } else {
-            let _ = fs::remove_file(&stage_icon);
         }
     }
 

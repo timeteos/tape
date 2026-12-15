@@ -84,7 +84,9 @@ fn detects_macos_app_bundle_paths() {
     all(target_os = "macos", target_arch = "aarch64"),
 ))]
 mod e2e {
-    use super::install::{InstallTarget, RELEASE_SIGNING_PUB, install_update_into};
+    use super::install::{
+        InstallTarget, RELEASE_SIGNING_PUB, ensure_dir_writable, install_update_into,
+    };
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     use super::install::verify_macos_codesign;
     use super::*;
@@ -104,6 +106,20 @@ mod e2e {
     fn parses_committed_mldsa87_public_key() {
         VerifyingKey::<MlDsa87>::from_public_key_pem(RELEASE_SIGNING_PUB)
             .expect("committed ci/release-signing.pub must decode as ML-DSA-87 SPKI PEM");
+    }
+
+    #[test]
+    fn write_probe_does_not_follow_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let victim = tmp.path().join("victim");
+        fs::write(&victim, "keep-me").unwrap();
+        let predictable = tmp
+            .path()
+            .join(format!(".tape-update-probe.{}", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &predictable).unwrap();
+
+        ensure_dir_writable(tmp.path()).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep-me");
     }
 
     async fn spawn_http_server(routes: HashMap<String, (u16, Vec<u8>)>) -> String {
@@ -357,7 +373,13 @@ mod e2e {
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn build_macos_bundle(app_bundle: &Path, version: &str, binary_body: &str, svg_body: &str) {
+    fn build_macos_bundle(
+        app_bundle: &Path,
+        bundle_id: &str,
+        version: &str,
+        binary_body: &str,
+        svg_body: &str,
+    ) {
         let macos_dir = app_bundle.join("Contents/MacOS");
         let brand_dir = app_bundle.join("Contents/Resources/assets/brand");
         fs::create_dir_all(&macos_dir).unwrap();
@@ -372,11 +394,11 @@ mod e2e {
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>com.tape.desktop</string>
+  <key>CFBundleIdentifier</key><string>{bundle_id}</string>
   <key>CFBundleName</key><string>Tape</string>
   <key>CFBundleExecutable</key><string>tape</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>20261214.45</string>
+  <key>CFBundleVersion</key><string>0.20261214.45</string>
   <key>CFBundleShortVersionString</key><string>{version}</string>
 </dict></plist>
 "#
@@ -394,10 +416,16 @@ mod e2e {
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn build_macos_dmg(tmp: &Path, version: &str, binary_body: &str, svg_body: &str) -> Vec<u8> {
+    fn build_macos_dmg(
+        tmp: &Path,
+        bundle_id: &str,
+        version: &str,
+        binary_body: &str,
+        svg_body: &str,
+    ) -> Vec<u8> {
         let image_root = tmp.join("dmg-src");
         let bundle = image_root.join("Tape.app");
-        build_macos_bundle(&bundle, version, binary_body, svg_body);
+        build_macos_bundle(&bundle, bundle_id, version, binary_body, svg_body);
 
         let dmg_path = tmp.join(PLATFORM_ARCHIVE_NAME);
         assert!(
@@ -423,7 +451,8 @@ mod e2e {
             let tmp = tempfile::tempdir().unwrap();
             let dmg = build_macos_dmg(
                 tmp.path(),
-                "2026.12.14-45",
+                "com.tape.desktop",
+                "2026.12.14",
                 "#!/bin/sh\necho new-macos-version\n",
                 "<svg>new-macos</svg>",
             );
@@ -454,6 +483,12 @@ mod e2e {
                 }
             });
 
+            let no_assets_json = serde_json::json!({
+                "tag_name": "v2026.12.14-47",
+                "released_at": "2026-12-14T12:00:00.000Z",
+                "commit": { "id": "abcdef012345" }
+            });
+
             let mut routes = HashMap::new();
             routes.insert(
                 "/api/latest".to_owned(),
@@ -462,6 +497,10 @@ mod e2e {
             routes.insert(
                 "/api/linux-only".to_owned(),
                 (200, serde_json::to_vec(&linux_only_json).unwrap()),
+            );
+            routes.insert(
+                "/api/no-assets".to_owned(),
+                (200, serde_json::to_vec(&no_assets_json).unwrap()),
             );
             routes.insert(
                 format!("/releases/v2026.12.14-45/downloads/{PLATFORM_ARCHIVE_NAME}"),
@@ -496,11 +535,22 @@ mod e2e {
             .expect("expected release");
             assert!(!linux_only.has_platform_package);
 
+            let no_assets = check_for_update_from(
+                &format!("{base}/api/no-assets"),
+                "v2026.12.13-42",
+                "oldsha",
+            )
+            .await
+            .unwrap()
+            .expect("expected release");
+            assert!(!no_assets.has_platform_package);
+
             let apps_dir = tmp.path().join("Applications");
             let app_bundle = apps_dir.join("Tape.app");
             build_macos_bundle(
                 &app_bundle,
-                "2026.12.13-42",
+                "com.tape.desktop",
+                "2026.12.13",
                 "#!/bin/sh\necho old-macos-version\n",
                 "<svg>old-macos</svg>",
             );
@@ -526,9 +576,9 @@ mod e2e {
             assert!(
                 fs::read_to_string(app_bundle.join("Contents/Info.plist"))
                     .unwrap()
-                    .contains("<string>2026.12.14-45</string>")
+                    .contains("<string>2026.12.14</string>")
             );
-            verify_macos_codesign(&app_bundle).unwrap();
+            verify_macos_codesign(&app_bundle, None).unwrap();
 
             // Tampered manifest is rejected without touching installed Tape.app.
             let mut bad_routes = HashMap::new();
@@ -607,6 +657,115 @@ mod e2e {
             assert!(
                 missing_err.contains("was not listed in SHA512SUMS"),
                 "unexpected missing-dmg error: {missing_err}"
+            );
+
+            // Rollback attack with matching older tag is rejected by version check.
+            let older_release = ReleaseInfo {
+                tag: "v2026.12.13-41".to_owned(),
+                commit_sha: Some("ancient1234".to_owned()),
+                released_at: None,
+                release_url: "https://gitlab.com/timete_OS/tape/-/releases/v2026.12.13-41"
+                    .to_owned(),
+                has_platform_package: true,
+            };
+            let matching_old_sums = format!(
+                "# tape-release: v2026.12.13-41 ancient1234\n{}  {PLATFORM_ARCHIVE_NAME}\n",
+                sha512_hex(b"old")
+            );
+            let matching_old_signed = sign_manifest(17, &matching_old_sums);
+            let mut older_routes = HashMap::new();
+            older_routes.insert(
+                "/releases/v2026.12.13-41/downloads/SHA512SUMS".to_owned(),
+                (200, matching_old_signed.sums),
+            );
+            older_routes.insert(
+                "/releases/v2026.12.13-41/downloads/SHA512SUMS.sig".to_owned(),
+                (200, matching_old_signed.sig),
+            );
+            let older_base = spawn_http_server(older_routes).await;
+            let older_target = InstallTarget {
+                download_base: &format!("{older_base}/releases"),
+                mldsa_pub_pem: &matching_old_signed.pub_pem,
+                ..target
+            };
+            let older_err = install_update_into(&older_release, &older_target)
+                .await
+                .unwrap_err();
+            assert!(
+                older_err.contains("refusing to install non-newer signed release"),
+                "unexpected same-tag rollback error: {older_err}"
+            );
+
+            // Corrupted archive bytes fail SHA-512 verification without touching Tape.app.
+            let mut corrupt_routes = HashMap::new();
+            corrupt_routes.insert(
+                "/releases/v2026.12.14-45/downloads/SHA512SUMS".to_owned(),
+                (200, signed.sums.clone()),
+            );
+            corrupt_routes.insert(
+                "/releases/v2026.12.14-45/downloads/SHA512SUMS.sig".to_owned(),
+                (200, signed.sig.clone()),
+            );
+            corrupt_routes.insert(
+                format!("/releases/v2026.12.14-45/downloads/{PLATFORM_ARCHIVE_NAME}"),
+                (200, b"corrupted-dmg-bytes".to_vec()),
+            );
+            let corrupt_base = spawn_http_server(corrupt_routes).await;
+            let corrupt_target = InstallTarget {
+                download_base: &format!("{corrupt_base}/releases"),
+                ..target
+            };
+            let corrupt_err = install_update_into(&found, &corrupt_target)
+                .await
+                .unwrap_err();
+            assert!(
+                corrupt_err.contains("SHA-512 checksum mismatch"),
+                "unexpected checksum error: {corrupt_err}"
+            );
+
+            // Wrong bundle identifier inside DMG is rejected without touching Tape.app.
+            let bad_bundle_tmp = tempfile::tempdir().unwrap();
+            let bad_dmg = build_macos_dmg(
+                bad_bundle_tmp.path(),
+                "com.evil.impostor",
+                "2026.12.14",
+                "#!/bin/sh\necho impostor\n",
+                "<svg>impostor</svg>",
+            );
+            let bad_bundle_sums = format!(
+                "# tape-release: v2026.12.14-45 deadbeef1234\n{}  {PLATFORM_ARCHIVE_NAME}\n",
+                sha512_hex(&bad_dmg)
+            );
+            let bad_bundle_signed = sign_manifest(19, &bad_bundle_sums);
+            let mut bad_bundle_routes = HashMap::new();
+            bad_bundle_routes.insert(
+                "/releases/v2026.12.14-45/downloads/SHA512SUMS".to_owned(),
+                (200, bad_bundle_signed.sums),
+            );
+            bad_bundle_routes.insert(
+                "/releases/v2026.12.14-45/downloads/SHA512SUMS.sig".to_owned(),
+                (200, bad_bundle_signed.sig),
+            );
+            bad_bundle_routes.insert(
+                format!("/releases/v2026.12.14-45/downloads/{PLATFORM_ARCHIVE_NAME}"),
+                (200, bad_dmg),
+            );
+            let bad_bundle_base = spawn_http_server(bad_bundle_routes).await;
+            let bad_bundle_target = InstallTarget {
+                download_base: &format!("{bad_bundle_base}/releases"),
+                mldsa_pub_pem: &bad_bundle_signed.pub_pem,
+                ..target
+            };
+            let bad_bundle_err = install_update_into(&found, &bad_bundle_target)
+                .await
+                .unwrap_err();
+            assert!(
+                bad_bundle_err.contains("bundle identifier mismatch"),
+                "unexpected bundle id error: {bad_bundle_err}"
+            );
+            assert_eq!(
+                fs::read_to_string(app_bundle.join("Contents/MacOS/tape")).unwrap(),
+                "#!/bin/sh\necho new-macos-version\n"
             );
         });
     }
