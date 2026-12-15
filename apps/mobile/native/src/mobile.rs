@@ -370,6 +370,44 @@ pub fn native_set_rail_side(side: String) -> MobileBridgeResult<()> {
     })
 }
 
+/// The startup telemetry ping, once a library is open, with what only the
+/// app knows: its version and build, the system's version, the screen's
+/// density. Sent once per process; later calls do nothing.
+#[uniffi::export]
+pub fn native_send_startup_telemetry(
+    app_version: String,
+    os_version: String,
+    display_scale: f32,
+) -> MobileBridgeResult<()> {
+    run_catching("nativeSendStartupTelemetry", || {
+        with_bridge(|bridge| {
+            bridge.send_startup_telemetry(tape_app::TelemetryClient {
+                app_version,
+                os_version: Some(os_version),
+                display_scale: Some(display_scale),
+                ..tape_app::TelemetryClient::default()
+            });
+            Ok(())
+        })
+    })
+}
+
+#[uniffi::export]
+pub fn native_set_telemetry(on: bool) -> MobileBridgeResult<()> {
+    run_catching("nativeSetTelemetry", || {
+        with_bridge(|bridge| bridge.set_telemetry(on))
+    })
+}
+
+/// The startup telemetry ping, as indented JSON.
+#[uniffi::export]
+pub fn native_telemetry_preview() -> MobileBridgeResult<String> {
+    run_catching("nativeTelemetryPreview", || {
+        let bridge = cloned_bridge()?;
+        bridge.telemetry_preview()
+    })
+}
+
 #[uniffi::export]
 pub fn native_set_volume_normalization(on: bool) -> MobileBridgeResult<()> {
     run_catching("nativeSetVolumeNormalization", || {

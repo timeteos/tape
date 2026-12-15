@@ -140,7 +140,7 @@ symphonia = { git = "https://github.com/pdeljanov/Symphonia.git", rev = "ca710cc
 lofty = "0.25.5"
 # Integrated loudness (EBU R128), measured in the background.
 ebur128 = "0.1.11"
-# The system's time zone and language, for the startup telemetry ping.
+# The system's time zone and language, for the telemetry ping.
 iana-time-zone = "0.1.65"
 sys-locale = "0.3.2"
 log = "0.4"

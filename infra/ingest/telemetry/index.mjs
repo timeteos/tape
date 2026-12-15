@@ -15,10 +15,12 @@
 //   utc_offset_minutes  optional, integer
 //   locale              optional, string, e.g. "fr-FR"
 //   previous_run_clean  optional, boolean: the previous run quit normally
+//   device_model        optional, string: e.g. "samsung SM-G960F", "iPhone15,2", "Mac14,2"
+//   cpu                 optional, string: the processor or chip, e.g. "Samsung Exynos 9810"
 //   cpu_cores, memory_bytes  optional, integers >= 0
 //   gpu, gpu_driver     optional, strings
 //   gpu_software        optional, boolean: the GPU is emulated on the processor
-//   display_scale       optional, number: the window's scale factor
+//   display_scale       optional, number: the window's scale factor, or the screen's density
 // Optional fields may be null; they are stored as null when absent.
 // Any other field is refused. The body is at most 4 KiB.
 //
@@ -65,6 +67,8 @@ const FIELDS = {
   utc_offset_minutes: { kind: "offset", required: false },
   locale: text(64, false),
   previous_run_clean: flag(false),
+  device_model: text(128, false),
+  cpu: text(128, false),
   cpu_cores: count(false),
   memory_bytes: count(false),
   gpu: text(128, false),

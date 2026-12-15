@@ -9,7 +9,8 @@ import { tapeMobileClient } from "@/src/tape/client";
 import { formatBytes } from "@/src/tape/downloads";
 import { errorMessage, useApp, useDownloads } from "@/src/tape/useAppSnapshot";
 import type { NotificationSettingsDto, RailSideDto, ThemeChoiceDto } from "@/src/tape/types";
-import { makeStyles } from "@/src/components/theme";
+import SharedIcon from "@/src/components/SharedIcon";
+import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
 const GB = 1_000_000_000;
 /** The free-space margins to choose from, as on desktop with 2 GB added. */
@@ -44,7 +45,7 @@ function permissionText(permission: NotificationSettingsDto["permission"]) {
 
 /**
  * Settings, in the desktop's sections: the library and what it holds, then
- * appearance, downloads and notifications.
+ * appearance, downloads, notifications and usage statistics.
  */
 export default function Settings() {
   const styles = useStyles();
@@ -203,10 +204,49 @@ export default function Settings() {
                 />
               </Section>
             ) : null}
+
+            <Section title="Usage statistics">
+              <SwitchRow
+                label="Send usage statistics"
+                value={app.telemetry}
+                onChange={(on) => void run(() => tapeMobileClient.setTelemetry(on))}
+              />
+              <TelemetryPreview />
+            </Section>
           </>
         )}
         {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
       </ScrollView>
+    </View>
+  );
+}
+
+/** "Show what is sent": the ping itself, as the JSON this phone sends. */
+function TelemetryPreview() {
+  const styles = useStyles();
+  const colors = useColors();
+  const [shown, setShown] = useState<string | null>(null);
+  const toggle = async () => {
+    if (shown != null) {
+      setShown(null);
+      return;
+    }
+    setShown("…");
+    try { setShown(await tapeMobileClient.telemetryPreview()); }
+    catch (cause) { setShown(errorMessage(cause)); }
+  };
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: shown != null }}
+        onPress={() => void toggle()}
+        style={({ pressed }) => [styles.disclosure, pressed && styles.pressed]}
+      >
+        <Text style={styles.disclosureText}>Show what is sent</Text>
+        <SharedIcon name={shown != null ? "chevronDown" : "chevron"} size={16} color={colors.faint} />
+      </Pressable>
+      {shown != null ? <Text selectable style={styles.json}>{shown}</Text> : null}
     </View>
   );
 }
@@ -224,4 +264,7 @@ const useStyles = makeStyles((colors) => ({
   allowText: { color: colors.onAccent, fontSize: 15, fontWeight: "600" },
   error: { color: colors.error, fontSize: 15 },
   warning: { color: colors.warning, fontSize: 13, paddingHorizontal: 4 },
+  disclosure: { alignItems: "center", flexDirection: "row", gap: 12, minHeight: 52, paddingHorizontal: 16, paddingVertical: 10 },
+  disclosureText: { color: colors.text, flex: 1, fontSize: 16 },
+  json: { color: colors.secondary, fontFamily: fonts.mono, fontSize: 12, paddingBottom: 12, paddingHorizontal: 16 },
 }));

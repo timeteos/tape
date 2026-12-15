@@ -140,6 +140,8 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
 Public MusicBrainz/Cover Art Archive requests live in `tape-lookup`, an optional
 desktop feature of the app ([0011](0011-metadata-and-library-care.md)); they do not
 use the trusted peer network or give the catalog a network dependency.
+The telemetry ping (`tape-app`'s `telemetry`, `infra/README.md`) is the
+app's one other request to a server: a POST to Tape's own endpoint.
 
 3. **All peer communication goes through `tape-network`.** No protocol crate
    opens sockets itself. The network trait has a real implementation and a

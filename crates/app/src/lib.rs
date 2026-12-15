@@ -36,7 +36,7 @@ mod state;
 mod store;
 mod tape;
 mod telemetry;
-pub use telemetry::Telemetry;
+pub use telemetry::{PingKind, TELEMETRY_ENABLED, TelemetryClient};
 #[cfg(test)]
 mod tests;
 mod version;

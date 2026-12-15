@@ -22,7 +22,6 @@ chrono.workspace = true
 clap.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
-iana-time-zone.workspace = true
 log.workspace = true
 ml-dsa.workspace = true
 pkcs8.workspace = true
@@ -32,7 +31,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 smallvec = "1"
-sys-locale.workspace = true
 tempfile.workspace = true
 tape-app = { workspace = true, features = ["online-lookup"] }
 tape-notifications = { workspace = true, features = ["native"] }

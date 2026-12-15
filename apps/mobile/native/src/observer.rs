@@ -571,6 +571,7 @@ impl AppViews {
                 "volumeNormalization",
                 json(Ok(settings.volume_normalization)),
             );
+            fields.insert("telemetry", json(Ok(settings.telemetry)));
             fields.insert("theme", json(Ok(ThemeDto::from(settings.theme))));
             fields.insert("railSide", json(Ok(RailSideDto::from(settings.rail_side))));
         }

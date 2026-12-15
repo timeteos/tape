@@ -14,6 +14,7 @@ tape-device-name.workspace = true
 tape-notifications.workspace = true
 blake3.workspace = true
 fs4.workspace = true
+iana-time-zone.workspace = true
 image.workspace = true
 fast_image_resize.workspace = true
 jpeg-encoder.workspace = true
@@ -21,8 +22,11 @@ log.workspace = true
 libm.workspace = true
 toasty.workspace = true
 rand.workspace = true
+# The telemetry ping's one request (`telemetry`).
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sys-locale.workspace = true
 tape-catalog.workspace = true
 tape-generative-art.workspace = true
 tape-storage.workspace = true
@@ -39,6 +43,10 @@ uuid.workspace = true
 
 # Lowering the priority of the measuring threads (`files::loudness`).
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc.workspace = true
+
+# The machine's model and memory, for the telemetry ping (`telemetry::hardware`).
+[target.'cfg(any(target_vendor = "apple", target_os = "android"))'.dependencies]
 libc.workspace = true
 
 # Watching the app's files for deletions (`files::watch`): desktop only.

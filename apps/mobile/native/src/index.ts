@@ -279,6 +279,14 @@ export async function setRailSide(side: RailSideDto): Promise<void> {
 export async function setVolumeNormalization(on: boolean): Promise<void> {
   await TapeMobileBridgeModule.setVolumeNormalization(on);
 }
+/** Send the telemetry ping, or not. */
+export async function setTelemetry(on: boolean): Promise<void> {
+  await TapeMobileBridgeModule.setTelemetry(on);
+}
+/** The telemetry ping this phone would send now, as indented JSON. */
+export async function telemetryPreview(): Promise<string> {
+  return TapeMobileBridgeModule.telemetryPreview();
+}
 /** Set the free-space margin in whole bytes. */
 export async function setAutoDownloadMargin(bytes: number): Promise<void> {
   await TapeMobileBridgeModule.setAutoDownloadMargin(bytes);

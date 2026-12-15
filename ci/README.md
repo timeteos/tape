@@ -15,7 +15,7 @@ library. Use the same commit on devices you intend to pair.
 | --- | --- | --- |
 | Linux | x86-64 archive with the executable and assets | `./ci/linux.sh` |
 | macOS | Apple Silicon app in a DMG, Developer ID signed and notarized | `bash apps/desktop/scripts/bundle-macos.sh --dmg` (ad hoc signed) |
-| Play Store | Signed ARM64 bundle for Google Play internal testing (manual) | `cd apps/mobile && bunx eas-cli build -p android --profile production --auto-submit` |
+| Play Store | Signed ARM64 bundle for the Google Play closed test (manual) | `cd apps/mobile && bunx eas-cli build -p android --profile production --auto-submit` |
 | iOS | TestFlight build, built and signed on EAS Build (manual) | `cd apps/mobile && bunx eas-cli build -p ios --profile production --auto-submit` |
 | Website | Static files in `public/` | Open [website/index.html](../website/index.html) |
 | E2E | Offline desktop E2E tests and recording replays | `BIN=target/debug/tape ./ci/e2e.sh` |
@@ -65,7 +65,7 @@ as a `.p12` and replace both variables.
 
 ## Mobile store builds
 
-Start `ios` (TestFlight) or `play-store` (Google Play internal testing) manually
+Start `ios` (TestFlight) or `play-store` (Google Play closed test, track `alpha`) manually
 from a regular `main` pipeline. Both require the masked GitLab variable
 `EXPO_TOKEN`. GitLab finishes when EAS queues the build. Follow the build and
 submission on expo.dev. EAS increments the build number or version code remotely.
@@ -75,6 +75,9 @@ Manage credentials from `apps/mobile` with `eas credentials -p ios` or
 provisioning profiles and App Store Connect API key. For Android, assign the
 upload keystore and Google service account for Play Store submissions to
 `com.timo_obrecht.tape`. Promote releases to production in Play Console.
+Android testers join the Google Group
+[get-taped](https://groups.google.com/g/get-taped), the closed test's tester
+list, then opt in at <https://play.google.com/apps/testing/com.timo_obrecht.tape>.
 
 ## Website
 

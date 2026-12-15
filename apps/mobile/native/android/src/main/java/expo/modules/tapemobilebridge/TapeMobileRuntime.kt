@@ -1,7 +1,9 @@
 package expo.modules.tapemobilebridge
 
 import android.content.Context
+import android.os.Build
 import android.provider.Settings
+import androidx.core.content.pm.PackageInfoCompat
 import android.system.Os
 import expo.modules.kotlin.AppContext
 import uniffi.tapemobile.WidgetPlayerDto
@@ -9,6 +11,7 @@ import uniffi.tapemobile.WidgetPlayerObserver
 import uniffi.tapemobile.WidgetTransport
 import uniffi.tapemobile.nativeObserveWidgetPlayer
 import uniffi.tapemobile.nativeOpen
+import uniffi.tapemobile.nativeSendStartupTelemetry
 import uniffi.tapemobile.nativeWidgetTransport
 import uniffi.tapenotifications.installNotificationHost
 import java.io.File
@@ -59,12 +62,23 @@ object TapeMobileRuntime {
         notificationHost = host
         installNotificationHost(host)
         nativeOpen(deviceId, deviceName, dbPath, filesDir.absolutePath, cacheDir.absolutePath)
+        nativeSendStartupTelemetry(
+            appVersion(app),
+            "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+            app.resources.displayMetrics.density,
+        )
         nativeObserveWidgetPlayer(object : WidgetPlayerObserver {
             override fun onWidgetPlayerChanged(player: WidgetPlayerDto?) {
                 TapePlayerWidgetProvider.publish(app, player)
             }
         })
         isOpen = true
+    }
+
+    /** The release and build, e.g. "1.0.0 (42)", for the telemetry ping. */
+    private fun appVersion(context: Context): String {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        return "${info.versionName} (${PackageInfoCompat.getLongVersionCode(info)})"
     }
 
     fun widgetTransport(context: Context, action: WidgetTransport): WidgetPlayerDto? {

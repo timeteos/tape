@@ -58,20 +58,27 @@ CloudFront and WAF in front, or require a header the apps send.
 
 ## Telemetry
 
-The desktop app POSTs a ping to the function URL (`tofu -chdir=infra/ingest
-output telemetry_url`) when the first library of a launch opens
-(`"kind": "startup"`), then once a day while it stays open (`"daily"`). It
+Tape POSTs a ping to the function URL (`tofu -chdir=infra/ingest output
+telemetry_url`) when the first library of a launch opens (`"kind":
+"startup"`); the desktop app sends one again each day it stays open
+(`"daily"`), the mobile app does not (the system stops it often enough). It
 holds the version and system, the time zone and language, the hardware
-(processor cores, memory, graphics card, screen scale, disk space), whether
-the previous run quit normally (startup only), a random install id, a hash
-of the library id, and the library's counts (tracks, bytes, operations,
-devices, automatically downloaded tags). The full list is at the top of
-`ingest/telemetry/index.mjs`. The mobile app sends none.
+(device model, processor, cores, memory, disk space, screen scale or
+density; on desktop also the graphics card), on desktop whether the
+previous run quit normally (startup only), a random install id, a hash of
+the library id, and the library's counts (tracks, bytes, operations,
+devices, automatically downloaded tags).
+The full list is at the top of `ingest/telemetry/index.mjs`. The core
+builds and sends it (`crates/app/src/telemetry.rs`); each app adds what
+only it knows (`tape_app::TelemetryClient`).
 
-Only binaries compiled with `TAPE_SEND_TELEMETRY` set send it
-(`apps/desktop/build.rs`); CI sets it for the Linux and macOS builds it
-publishes. A build without a release tag reports its version as `dev`. The
-user turns it off in Settings → Help.
+Only builds compiled with `TAPE_SEND_TELEMETRY` set send it
+(`crates/app/build.rs`): CI sets it for the Linux and macOS builds it
+publishes, and `apps/mobile/eas.json` for the production builds. A desktop
+build without a release tag reports its version as `dev`; the mobile app
+reports its version and build, e.g. `1.0.0 (42)`. The user turns it off in
+Settings (desktop: Help; mobile: Usage statistics), where "Show what is
+sent" shows the ping.
 
 The `tape-telemetry` Lambda checks the ping and stores it as one JSON object
 in the bucket `tape-telemetry-896983942468`, at
