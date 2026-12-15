@@ -430,27 +430,32 @@ impl TapeApp {
             .await
     }
 
-    /// The open library's part of a telemetry ping, whether the device's
-    /// settings let it be sent or not (`DeviceSettings::telemetry`): the
-    /// sender checks. Draws the device's telemetry id the first time.
-    pub async fn telemetry(&self) -> AppResult<crate::Telemetry> {
-        let state = self.app_state()?;
-        self.on_app_runtime(async move { crate::telemetry::collect(&state).await })
-            .await
+    /// Sends a telemetry ping once a library is open: at once, or when one
+    /// opens (`crate::telemetry`). Returns at once; does nothing in a build
+    /// not compiled to send it ([`crate::TELEMETRY_ENABLED`]) or when the
+    /// device's settings turn telemetry off. A failure is only logged.
+    pub fn send_telemetry(&self, kind: crate::PingKind, client: crate::TelemetryClient) {
+        if !crate::TELEMETRY_ENABLED {
+            return;
+        }
+        self.inner.runtime.spawn(crate::telemetry::send_when_open(
+            Arc::downgrade(&self.inner),
+            self.watch_session(),
+            kind,
+            client,
+        ));
     }
 
-    /// Runs a frontend's own I/O (an HTTP request) on Tape's runtime, which
-    /// has networking enabled: any executor may await it, without a thread or
-    /// a runtime of its own. Fails if the runtime shut down first.
-    pub async fn run_on_runtime<T: Send + 'static>(
-        &self,
-        work: impl std::future::Future<Output = T> + Send + 'static,
-    ) -> AppResult<T> {
-        self.inner
-            .runtime
-            .spawn(work)
-            .await
-            .map_err(|error| AppError::Failed(error.to_string()))
+    /// The startup ping the open library would send now, as indented JSON:
+    /// to show the user, whether this build or the device's settings send
+    /// it or not. Draws the device's telemetry id the first time.
+    pub async fn telemetry_preview(&self, client: crate::TelemetryClient) -> AppResult<String> {
+        let state = self.app_state()?;
+        self.on_app_runtime(async move {
+            let ping = crate::telemetry::ping(&state, crate::PingKind::Startup, client).await?;
+            serde_json::to_string_pretty(&ping).map_err(|error| AppError::Failed(error.to_string()))
+        })
+        .await
     }
 
     /// Run an API call on Tape's runtime even when the caller uses a different executor.

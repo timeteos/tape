@@ -443,12 +443,12 @@ impl TapeRoot {
     /// The telemetry pings ([`crate::telemetry`]), from the first library
     /// this launch opens.
     fn send_telemetry(&mut self, cx: &mut Context<Self>) {
-        if self.telemetry_sent || !crate::telemetry::ENABLED {
+        if self.telemetry_sent || !tape_app::TELEMETRY_ENABLED {
             return;
         }
         self.telemetry_sent = true;
         let app = self.app_shell.clone();
-        cx.spawn(async move |root, cx| crate::telemetry::run(app, root, cx).await)
+        cx.spawn(async move |_, cx| crate::telemetry::run(app, cx).await)
             .detach();
     }
 

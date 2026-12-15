@@ -161,6 +161,12 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("setVolumeNormalization") { (on: Bool) throws in
       try self.bridge { try nativeSetVolumeNormalization(on: on) }
     }
+    AsyncFunction("setTelemetry") { (on: Bool) throws in
+      try self.bridge { try nativeSetTelemetry(on: on) }
+    }
+    AsyncFunction("telemetryPreview") { () throws -> String in
+      try self.bridge { try nativeTelemetryPreview() }
+    }
     AsyncFunction("setAutoDownloadMargin") { (bytes: Double) throws in
       try self.bridge { try nativeSetAutoDownloadMargin(bytes: bytes) }
     }

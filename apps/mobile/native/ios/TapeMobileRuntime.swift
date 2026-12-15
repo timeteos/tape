@@ -31,9 +31,11 @@ public final class TapeMobileRuntime: @unchecked Sendable {
 
   public func ensureOpen() throws {
     let identity = {
-      (UIDevice.current.identifierForVendor?.uuidString ?? "unknown", TapeDeviceName.current())
+      (UIDevice.current.identifierForVendor?.uuidString ?? "unknown", TapeDeviceName.current(),
+       "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
+       Float(UIScreen.main.scale))
     }
-    let (id, name) = Thread.isMainThread ? identity() : DispatchQueue.main.sync(execute: identity)
+    let (id, name, os, scale) = Thread.isMainThread ? identity() : DispatchQueue.main.sync(execute: identity)
     openLock.lock()
     defer { openLock.unlock() }
     if isOpen { return }
@@ -53,8 +55,17 @@ public final class TapeMobileRuntime: @unchecked Sendable {
     try nativeOpen(machineId: "ios-\(id)", deviceName: name,
                    dbPath: base.appendingPathComponent("tape.db").path,
                    filesPath: files.path, cachePath: cache.path)
+    try nativeSendStartupTelemetry(appVersion: Self.appVersion(), osVersion: os, displayScale: scale)
     try nativeObserveWidgetPlayer(observer: RuntimeWidgetObserver())
     isOpen = true
+  }
+
+  /// The release and build, e.g. "1.0.0 (42)", for the telemetry ping.
+  private static func appVersion() -> String {
+    let info = Bundle.main.infoDictionary
+    let release = info?["CFBundleShortVersionString"] as? String ?? "unknown"
+    let build = info?["CFBundleVersion"] as? String ?? "unknown"
+    return "\(release) (\(build))"
   }
 
   /// Dispatches an explicit transport command, waits (bounded in Rust) for the

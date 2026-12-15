@@ -30,14 +30,13 @@
         <p>Tape syncs your library with the devices you pair it with, such as Tape on your computer, directly over your local network. It finds them on the network and exchanges data with them only after you pair them with a code. Every connection is encrypted (TLS 1.3). No server sits in between: Tape’s developer never receives your library, and no copy is kept in a cloud.</p>
 
         <h3>What is sent to Tape’s developer</h3>
-        <p>Usage statistics (telemetry), so the developer knows how many devices use Tape and what they run on. When a library opens, then once a day while the app stays open, the app sends a short report containing:</p>
+        <p>Usage statistics (telemetry), so the developer knows how many devices use Tape and what they run on. Each time the app starts and opens your library, it sends a short report containing:</p>
         <ul>
           <li>a <strong>device identifier</strong>: a random number the app draws the first time it sends a report, used for nothing else and unrelated to your phone’s other identifiers;</li>
           <li>a hash of your library’s identifier, the same on all your devices, from which the library’s identifier cannot be recovered;</li>
-          <li>counts about your library: number of tracks and their total size, how many are on this phone, number of devices and libraries, automatic download settings;</li>
+          <li>counts about your library: number of tracks and their total size, how many are on this phone, number of changes in its history, number of devices and libraries, automatic download settings;</li>
           <li>the app version, Android version, time zone and language;</li>
-          <li>the hardware: processor cores, memory, graphics, screen scale, storage size and free space;</li>
-          <li>whether the app last quit normally.</li>
+          <li>the hardware: the phone’s model (for example “samsung SM-G960F”), its processor, number of processor cores, memory, screen density, storage size and free space.</li>
         </ul>
         <p>It never contains your name, contacts, location, account, or the names of your tracks, albums, artists, tags or files. You can turn it off in the app’s settings; the app then sends nothing. There is no account to sign in to.</p>
         <p>Reports are sent encrypted (HTTPS) to a server run for Tape on Amazon Web Services in Paris (eu-west-3), which stores each one with the time it was received. Your IP address is neither stored nor logged. Reports have no set expiry and are used only to produce aggregate statistics about Tape. Uninstalling the app deletes its identifier from your phone, so later reports cannot be linked to earlier ones.</p>

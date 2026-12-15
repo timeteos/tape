@@ -764,10 +764,13 @@ impl TapeRoot {
             return;
         }
         self.telemetry_preview = Some(TelemetryPreview::Reading);
-        let display = crate::telemetry::Display::of(window);
+        let client = crate::telemetry::client(window);
         let app = self.app_shell.clone();
         cx.spawn(async move |this, cx| {
-            let result = crate::telemetry::preview(&app, display).await;
+            let result = app
+                .telemetry_preview(client)
+                .await
+                .map_err(|error| error.to_string());
             let _ = this.update(cx, |this, cx| {
                 // Closed meanwhile: nothing to show.
                 if this.telemetry_preview.is_some() {

@@ -1436,34 +1436,32 @@ fn telemetry_counts_the_library() {
     });
     let runtime = &app.inner.runtime;
 
-    let telemetry = runtime.block_on(app.telemetry()).unwrap();
-    assert_eq!((telemetry.tracks, telemetry.local_tracks), (2, 2));
-    assert!(telemetry.local_bytes > 0);
-    assert_eq!(telemetry.library_bytes, telemetry.local_bytes);
+    let preview = || {
+        let json = runtime
+            .block_on(app.telemetry_preview(crate::TelemetryClient::default()))
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()
+    };
+    let ping = preview();
+    crate::telemetry::tests::assert_endpoint_fields(&ping);
+    assert_eq!(ping["kind"], "startup");
+    assert_eq!((ping["tracks"].as_u64(), ping["local_tracks"].as_u64()), (Some(2), Some(2)));
+    assert!(ping["local_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(ping["library_bytes"], ping["local_bytes"]);
     let operations = runtime
         .block_on(library_catalog(&app).operations())
         .unwrap();
-    assert_eq!(telemetry.operations, operations.len() as u64);
-    assert_eq!((telemetry.devices, telemetry.libraries), (1, 1));
+    assert_eq!(ping["operations"].as_u64(), Some(operations.len() as u64));
+    assert_eq!((ping["devices"].as_u64(), ping["libraries"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(ping["auto_download_library"], false);
+    assert_eq!(ping["auto_download_tags"], 0);
+    assert!(ping["disk_free_bytes"].as_u64().unwrap() <= ping["disk_bytes"].as_u64().unwrap());
     assert_eq!(
-        (
-            telemetry.auto_download_library,
-            telemetry.auto_download_tags
-        ),
-        (false, 0)
-    );
-    assert!(
-        telemetry
-            .disk_free_bytes
-            .is_some_and(|free| { telemetry.disk_bytes.is_some_and(|total| free <= total) })
-    );
-    assert_eq!(
-        telemetry.library,
-        crate::telemetry::library_hash(&view.views.library_info.view.library_id)
+        ping["library"].as_str(),
+        Some(crate::telemetry::library_hash(&view.views.library_info.view.library_id).as_str())
     );
     // Drawn once, then kept.
-    let again = runtime.block_on(app.telemetry()).unwrap();
-    assert_eq!(again.install_id, telemetry.install_id);
+    assert_eq!(preview()["install_id"], ping["install_id"]);
 }
 
 #[test]

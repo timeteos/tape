@@ -76,6 +76,8 @@ if (requestedAbis) {
 
 tasks.register("buildRustBridge") {
   inputs.property("abis", androidTargets.collect { it.abi })
+  // Whether Rust sends the telemetry ping (`crates/app/build.rs`).
+  inputs.property("sendTelemetry", System.getenv("TAPE_SEND_TELEMETRY") ?: "")
   inputs.files(fileTree("${repoRoot}/crates") {
     exclude "**/android/build/**", "**/android/.gradle/**", "**/__pycache__/**"
   })

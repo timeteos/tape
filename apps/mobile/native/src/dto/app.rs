@@ -153,6 +153,8 @@ pub struct AppDto {
     pub auto_download_library: bool,
     pub auto_download_margin_bytes: u64,
     pub volume_normalization: bool,
+    /// The device sends the telemetry ping.
+    pub telemetry: bool,
     pub theme: ThemeDto,
     pub rail_side: RailSideDto,
     pub player: Option<PlayerDto>,
@@ -233,6 +235,7 @@ impl TryFrom<AppView> for AppDto {
                 .contains(&value.library_info.view.library_id),
             auto_download_margin_bytes: settings.auto_download_margin_bytes,
             volume_normalization: settings.volume_normalization,
+            telemetry: settings.telemetry,
             theme: settings.theme.into(),
             rail_side: settings.rail_side.into(),
             player: value.player.view.map(PlayerDto::from),

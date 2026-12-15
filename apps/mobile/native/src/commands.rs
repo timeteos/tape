@@ -1,12 +1,12 @@
 use std::future::Future;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use tape_app::{
     AppCommand, AppView, CatalogCommand, CatalogVersion, CollectionKind, CommandView,
     DeviceCommand, DeviceSettingsChange, DownloadScope, EntryId, FileCommand, NavigationVersion,
     NewTagContent, NotificationCommand, OnboardingCommand, Order, Page, PlaybackCommand,
-    PlayerVersion, StateView, TagCommand, TapeApp, TracklistVersion,
+    PingKind, PlayerVersion, StateView, TagCommand, TapeApp, TelemetryClient, TracklistVersion,
 };
 use tape_core::{AlbumSort, AlbumSortOrder, Placement, TagId, TrackId, TrackSort, TrackSortOrder};
 
@@ -208,6 +208,9 @@ pub struct MobileBridge {
     shell: TapeApp,
     observer: Mutex<Option<ObserverHandle>>,
     widget_observer: Mutex<Option<ObserverHandle>>,
+    /// What the app adds to a telemetry ping, once it said
+    /// ([`Self::send_startup_telemetry`]).
+    telemetry: OnceLock<TelemetryClient>,
 }
 
 impl MobileBridge {
@@ -216,7 +219,30 @@ impl MobileBridge {
             shell,
             observer: Mutex::new(None),
             widget_observer: Mutex::new(None),
+            telemetry: OnceLock::new(),
         }
+    }
+
+    /// The startup telemetry ping, sent once a library is open, with what
+    /// the app knows of itself, kept for [`Self::telemetry_preview`]. Only
+    /// the first call sends. A phone sends no daily ping: the system stops
+    /// the app often enough.
+    pub fn send_startup_telemetry(&self, client: TelemetryClient) {
+        if self.telemetry.set(client.clone()).is_ok() {
+            self.shell.send_telemetry(PingKind::Startup, client);
+        }
+    }
+
+    /// The startup ping this phone would send now, as indented JSON.
+    pub fn telemetry_preview(&self) -> MobileBridgeResult<String> {
+        let client = self.telemetry.get().cloned().unwrap_or_default();
+        Ok(wait(self.shell.telemetry_preview(client))??)
+    }
+
+    pub fn set_telemetry(&self, on: bool) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::UpdateDeviceSettings(
+            DeviceSettingsChange::SetTelemetry(on),
+        ))
     }
 
     pub fn request_notification_permission(&self) -> MobileBridgeResult<()> {

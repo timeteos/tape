@@ -555,6 +555,8 @@ export type AppDto = {
   autoDownloadMarginBytes: number;
   /** Loud albums play quieter. */
   volumeNormalization: boolean;
+  /** The phone sends the telemetry ping at startup. */
+  telemetry: boolean;
   /** The theme this device chose, as the desktop's setting. */
   theme: ThemeChoiceDto;
   railSide: RailSideDto;
