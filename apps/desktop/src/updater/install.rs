@@ -184,7 +184,7 @@ pub(super) async fn install_update_into(
         )
     })?;
 
-    let tmp = tempfile::tempdir()
+    let tmp = private_tempdir(".tape-update-", None)
         .map_err(|error| format!("failed to create temporary directory: {error}"))?;
     let archive_path = download_and_verify_archive(
         release,
@@ -227,7 +227,7 @@ pub(super) async fn install_update_into(
         )
     })?;
 
-    let tmp = tempfile::tempdir()
+    let tmp = private_tempdir(".tape-update-", None)
         .map_err(|error| format!("failed to create temporary directory: {error}"))?;
     let archive_path = download_and_verify_archive(
         release,
@@ -383,9 +383,25 @@ fn verify_file_sha512(
     Ok(())
 }
 
+fn private_tempdir(prefix: &str, parent: Option<&Path>) -> io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut builder = tempfile::Builder::new();
+    builder
+        .prefix(prefix)
+        .permissions(fs::Permissions::from_mode(0o700));
+    match parent {
+        Some(dir) => builder.tempdir_in(dir),
+        None => builder.tempdir(),
+    }
+}
+
 pub(super) fn ensure_dir_writable(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
     let probe = tempfile::Builder::new()
         .prefix(".tape-update-probe.")
+        .permissions(fs::Permissions::from_mode(0o600))
         .tempfile_in(dir)?;
     drop(probe);
     Ok(())
@@ -591,19 +607,15 @@ fn mount_and_replace_macos(
         .parent()
         .ok_or_else(|| format!("invalid app bundle path: {}", app_bundle.display()))?;
     let expected_team_id = if app_bundle.exists() {
-        read_macos_codesign_info(app_bundle)
-            .ok()
-            .and_then(|info| info.team_identifier)
+        read_macos_codesign_info(app_bundle)?.team_identifier
     } else {
         None
     };
 
-    // Private, exclusively created randomized staging directory on the destination
-    // filesystem so no predictable path is ever created or removed, and Drop
-    // cleans up either the unused staged bundle or the swapped-out old bundle.
-    let stage_dir = tempfile::Builder::new()
-        .prefix(".tape-update-")
-        .tempdir_in(app_parent)
+    // Private (0700), exclusively created randomized staging directory on the
+    // destination filesystem so no predictable path is ever created or removed,
+    // and Drop cleans up either the unused staged bundle or the swapped-out old bundle.
+    let stage_dir = private_tempdir(".tape-update-", Some(app_parent))
         .map_err(|error| format!("failed creating staging directory: {error}"))?;
     let stage_app = stage_dir.path().join("Tape.app");
 
@@ -703,22 +715,26 @@ fn extract_and_replace_linux(
     fs::create_dir_all(assets_parent)
         .map_err(|error| format!("failed creating {}: {error}", assets_parent.display()))?;
 
-    // 1. Stage BOTH binary and assets in private randomized directories on their
-    //    destination filesystems before touching the live installation.
-    let bin_stage_dir = tempfile::Builder::new()
-        .prefix(".tape-update-bin-")
-        .tempdir_in(exe_dir)
+    // 1. Stage BOTH binary and assets in private (0700) randomized directories
+    //    on their destination filesystems before touching the live installation.
+    let bin_stage_dir = private_tempdir(".tape-update-bin-", Some(exe_dir))
         .map_err(|error| format!("failed creating binary staging directory: {error}"))?;
     let stage_bin = bin_stage_dir.path().join("tape");
     copy_and_sync(&extracted_bin, &stage_bin, 0o755)
         .map_err(|error| format!("failed staging updated binary: {error}"))?;
 
     let backup_bin = bin_stage_dir.path().join("tape.old");
-    let has_backup_bin = exe_path.exists() && fs::hard_link(exe_path, &backup_bin).is_ok();
+    let had_existing_bin = exe_path.exists();
+    if had_existing_bin {
+        fs::hard_link(exe_path, &backup_bin).map_err(|error| {
+            format!(
+                "failed backing up existing {}: {error}",
+                exe_path.display()
+            )
+        })?;
+    }
 
-    let assets_stage_dir = tempfile::Builder::new()
-        .prefix(".tape-update-assets-")
-        .tempdir_in(assets_parent)
+    let assets_stage_dir = private_tempdir(".tape-update-assets-", Some(assets_parent))
         .map_err(|error| format!("failed creating assets staging directory: {error}"))?;
     let stage_assets = assets_stage_dir.path().join("new");
     let backup_assets = assets_stage_dir.path().join("old");
@@ -726,27 +742,48 @@ fn extract_and_replace_linux(
         .map_err(|error| format!("failed staging updated assets: {error}"))?;
 
     // 2. Swap binary and assets back to back with atomic same-filesystem renames,
-    //    rolling back the binary as well if installing assets fails.
+    //    rolling back the binary as well if installing assets fails (preserving
+    //    backups on disk if rollback itself fails).
     fs::rename(&stage_bin, exe_path)
         .map_err(|error| format!("failed replacing {}: {error}", exe_path.display()))?;
 
     let had_existing_assets = assets_dir.exists();
     if had_existing_assets && let Err(error) = fs::rename(assets_dir, &backup_assets) {
-        if has_backup_bin {
-            let _ = fs::rename(&backup_bin, exe_path);
+        if had_existing_bin && let Err(restore_err) = fs::rename(&backup_bin, exe_path) {
+            let kept = bin_stage_dir.keep();
+            return Err(format!(
+                "failed backing up existing assets ({error}) and failed restoring binary ({restore_err}); backup preserved in {}",
+                kept.display()
+            ));
         }
         return Err(format!("failed backing up existing assets: {error}"));
     }
     if let Err(error) = fs::rename(&stage_assets, assets_dir) {
-        if had_existing_assets {
-            let _ = fs::rename(&backup_assets, assets_dir);
+        let mut rollback_notes = Vec::new();
+        if had_existing_assets && let Err(restore_err) = fs::rename(&backup_assets, assets_dir) {
+            let kept = assets_stage_dir.keep();
+            rollback_notes.push(format!(
+                "failed restoring assets ({restore_err}; backup preserved in {})",
+                kept.display()
+            ));
         }
-        if has_backup_bin {
-            let _ = fs::rename(&backup_bin, exe_path);
+        if had_existing_bin && let Err(restore_err) = fs::rename(&backup_bin, exe_path) {
+            let kept = bin_stage_dir.keep();
+            rollback_notes.push(format!(
+                "failed restoring binary ({restore_err}; backup preserved in {})",
+                kept.display()
+            ));
+        }
+        if rollback_notes.is_empty() {
+            return Err(format!(
+                "failed installing assets into {}: {error}",
+                assets_dir.display()
+            ));
         }
         return Err(format!(
-            "failed installing assets into {}: {error}",
-            assets_dir.display()
+            "failed installing assets into {} ({error}); {}",
+            assets_dir.display(),
+            rollback_notes.join("; ")
         ));
     }
 
@@ -755,9 +792,7 @@ fn extract_and_replace_linux(
         && let Ok(meta) = fs::symlink_metadata(icon_dest)
         && meta.is_file()
         && let Some(icon_dir) = icon_dest.parent()
-        && let Ok(icon_stage_dir) = tempfile::Builder::new()
-            .prefix(".tape-icon-")
-            .tempdir_in(icon_dir)
+        && let Ok(icon_stage_dir) = private_tempdir(".tape-icon-", Some(icon_dir))
     {
         let stage_icon = icon_stage_dir.path().join("tape.svg");
         if copy_and_sync(&extracted_icon, &stage_icon, 0o644).is_ok() {

@@ -43,7 +43,8 @@ nsc create --machine_type macos/arm64:6x14 --selectors macos.version=26.x --dura
 instance="$(cat "$work/instance")"
 
 sh_quote() {
-  printf "'%s'" "${1//\'/\'\\\'\'}"
+  local sq="'\\''"
+  printf "'%s'" "${1//\'/$sq}"
 }
 
 if [ -z "${TAPE_RELEASE_TAG:-}" ] && [ "${CI_COMMIT_BRANCH:-}" = "main" ] && [ -n "${CI_PIPELINE_IID:-}" ]; then
