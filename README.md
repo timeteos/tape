@@ -95,8 +95,8 @@ See also the instructions for [mobile apps](apps/mobile/README.md), [desktop UI 
 - [x] (Minimal) Lyrics support
 - [x] Accurate sync indicators (pairing, syncing, last synced, failed)
 - [x] Drag and drop files for both import and export
-- [x] Distribution (installation and updates) (not tested for now)
-- [ ] Basic telemetry and bug reports
+- [x] Distribution (installation and updates)
+- [ ] Basic telemetry and bug reports (should be ok now)
 - [ ] Replace the automatic “The” sorting hack with a Library care rule that suggests a real sort name (e.g. `Cure, The` for The Cure), exported like any other metadata
 
 ### After release
