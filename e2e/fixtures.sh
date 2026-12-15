@@ -4,6 +4,7 @@ set -eu
 cd "$(dirname "$0")"
 mkdir -p artifacts
 dir=$(mktemp -d artifacts/fixtures-XXXXXX)
+chmod 755 "$dir"
 mkdir "$dir/simple_track" "$dir/credits" "$dir/catalog"
 tone() {
     ffmpeg -nostdin -loglevel error -f lavfi -i "sine=frequency=$1:duration=${6:-2}" \

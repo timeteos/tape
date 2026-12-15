@@ -3,27 +3,64 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tape — Your personal music library</title>
-  <meta name="description" content="Organize your music on your computer, sync over your local network and choose what to keep on your phone.">
+  <title>Tape — A music player for people who own their music</title>
+  <meta name="description" content="Tape plays the music you own: your files stay on your computer, and your favourites go with you on your phone, even offline.">
   <link rel="stylesheet" href="style.css">
-  <link rel="icon" href="cassette.svg" type="image/svg+xml">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
 </head>
 <body>
   <header>
-    <a class="wordmark" href="./" aria-label="Tape home"><span aria-hidden="true">◉</span> Tape</a>
-    <nav aria-label="Main">
-      <a href="#how">How it works</a>
-      <a href="#screens">Screenshots</a>
-      <a href="https://gitlab.com/timete_OS/tape">GitLab ↗</a>
-    </nav>
+    <a class="wordmark" href="./"><img src="favicon.svg" alt="" width="36" height="36"> Tape</a>
+    <a href="https://gitlab.com/timete_OS/tape">GitLab ↗</a>
   </header>
   <main>
     <section class="intro">
       <div>
-        <p class="label"><span></span> In development</p>
-        <h1>Your music,<br>on <em>your</em> terms.</h1>
-        <p class="lead">Tape is a personal music player. Keep your collection on your computer and take your favourite tracks with you, even offline.</p>
-        <a class="button" href="#builds">Try Tape <span>↓</span></a>
+        <p class="label"><span></span>In development</p>
+        <h1><em>Own</em> your music.</h1>
+        <p class="lead">Tape is a music player for the albums you bought, ripped and collected over the years. They stay on your computer, not in a catalogue you rent, and your favourites go with you on your phone, even offline.</p>
+        <fieldset class="install">
+          <legend>Install Tape on</legend>
+          <div class="platforms">
+            <input type="radio" name="platform" id="ios"><label for="ios">iOS</label>
+            <input type="radio" name="platform" id="android"><label for="android">Android</label>
+            <input type="radio" name="platform" id="macos"><label for="macos">macOS</label>
+            <input type="radio" name="platform" id="linux"><label for="linux">Linux</label>
+            <input type="radio" name="platform" id="windows"><label for="windows">Windows</label>
+          </div>
+          <div class="panels">
+            <div class="panel" data-for="none"><p class="soon">↑ Pick your platform.</p></div>
+            <div class="panel" data-for="ios">
+              <a class="button" href="https://testflight.apple.com/join/x7BkBg4X">Join the TestFlight beta ↗</a>
+              <p class="note">Pair it with Tape on your computer.</p>
+            </div>
+            <div class="panel" data-for="android"><p class="soon">Android: coming soon.</p></div>
+            <div class="panel mac" data-for="macos">
+              <div class="chips">
+                <input type="radio" name="mac" id="mac-arm" checked><label for="mac-arm">Apple silicon</label>
+                <input type="radio" name="mac" id="mac-intel"><label for="mac-intel">Intel</label>
+              </div>
+              <div class="panels">
+                <div class="panel" data-for="mac-arm">
+                  <a class="button" href="https://gitlab.com/timete_OS/tape/-/releases/permalink/latest/downloads/tape-macos-arm64.dmg">Download the .dmg ↓</a>
+                </div>
+                <div class="panel" data-for="mac-intel">
+                  <p class="soon">You should install Linux on your machine.</p>
+                  <p class="note">Then Tape is <label class="inline" for="linux">one command away</label>.</p>
+                </div>
+              </div>
+            </div>
+            <div class="panel" data-for="linux">
+              <div class="terminal">
+                <button type="button" data-copy="install-command">Copy</button>
+                <span class="prompt" aria-hidden="true">$</span>
+                <code id="install-command">curl -fsSL https://tapeplayer.app/install.sh | sh</code>
+              </div>
+              <p class="note">Run this in a terminal on an x86-64 computer running Wayland (<a href="install.sh">read the script</a>).</p>
+            </div>
+            <div class="panel" data-for="windows"><p class="soon">Windows: coming soon.</p></div>
+          </div>
+      </fieldset>
       </div>
       <div class="showcase">
         <a class="screen" href="screenshots/home.png">
@@ -36,7 +73,8 @@
         </a>
       </div>
     </section>
-    <section id="how">
+    <section>
+      <small>How it works</small>
       <h2>One library, wherever you listen.</h2>
       <div class="steps">
         <article><small>01 / Import</small><h3>Start with your files</h3><p>Pick a music folder on your computer. Tape makes its own copies and leaves your originals alone.</p></article>
@@ -44,7 +82,7 @@
         <article><small>03 / Listen</small><h3>Pack a mixtape</h3><p>Tag your favourite albums, then tell your phone to keep that tag downloaded. Add a song and it joins the mix on the next sync.</p></article>
       </div>
     </section>
-    <section id="screens" aria-labelledby="gallery-title">
+    <section aria-labelledby="gallery-title">
       <small>Screenshots</small>
       <h2 id="gallery-title">A closer look at Tape.</h2>
       <div class="gallery">
@@ -71,16 +109,37 @@
         </figure>
       </div>
     </section>
-    <section id="builds">
-      <div><h2>Try a development build</h2><p>Start on a Linux computer running Wayland, then pair your phone. The Android APK uses a development key. Try these builds with a copy of your music, since some updates can require a fresh library.</p></div>
-      <div class="links">
-        <a href="https://gitlab.com/timete_OS/tape/-/releases/permalink/latest/downloads/tape-linux-x86_64.tar.gz">Linux · x86-64 ↓</a>
-        <a href="https://gitlab.com/timete_OS/tape/-/releases/permalink/latest/downloads/tape-android-arm64.apk">Android · ARM64 APK ↓</a>
-        <a href="https://testflight.apple.com/join/x7BkBg4X">iOS · TestFlight ↗</a>
-        <a href="https://gitlab.com/timete_OS/tape/-/blob/main/README.md">Build from source ↗</a>
+    <section class="bonus">
+      <div>
+        <small>Bonus</small>
+        <h2>Rank your tracks, two at a time.</h2>
+        <p>Tape puts two of your tracks face to face and asks which one you prefer. Every answer moves both in an Elo ranking, until your true favourites rise to the top.</p>
+        <p>Along the way, you get to experience the feeling of having to choose one of your children to sacrifice to the autism gods.</p>
       </div>
+      <a class="screen" href="screenshots/elo_ranking.png">
+        <img src="previews/elo_ranking.avif" width="908" height="1104" loading="lazy"
+             alt="A duel between Wish You Were Here by Pink Floyd and Lady (Hear Me Tonight) by Modjo, above the ranking led by Björk’s Hyper-Ballad">
+      </a>
     </section>
   </main>
-  <footer><span>Tape</span><a href="https://gitlab.com/timete_OS/tape/-/issues">Report an issue ↗</a></footer>
+  <footer>
+    <a href="https://gitlab.com/timete_OS/tape/-/blob/main/README.md">Build from source ↗</a>
+    <a href="https://gitlab.com/timete_OS/tape/-/issues">Report an issue ↗</a>
+  </footer>
+  <script>
+    for (const button of document.querySelectorAll("[data-copy]")) {
+      button.addEventListener("click", async () => {
+        const text = document.getElementById(button.dataset.copy).textContent;
+        try {
+          await navigator.clipboard.writeText(text);
+          button.textContent = "Copied";
+        } catch {
+          getSelection().selectAllChildren(document.getElementById(button.dataset.copy));
+          button.textContent = "Press Ctrl+C";
+        }
+        setTimeout(() => (button.textContent = "Copy"), 2000);
+      });
+    }
+  </script>
 </body>
 </html>

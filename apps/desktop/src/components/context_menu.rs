@@ -15,7 +15,7 @@ use crate::components::ui::{anchored_menu, h_flex, v_flex};
 use crate::helpers::format_bytes;
 use crate::helpers::tracks_text;
 use crate::root::{
-    CollectionContextMenu, Collections, Overlay, TagContextMenu, TagTarget, TapeRoot,
+    CollectionContextMenu, Collections, Overlay, Surface, TagContextMenu, TagTarget, TapeRoot,
     TrackContextMenuContext, TracklistMenuEntry,
 };
 use crate::theme::theme;
@@ -543,6 +543,35 @@ impl TapeRoot {
         }
     }
 
+    /// The right-click handler of a track in the Ranking modal (duel card or
+    /// ranked row): opens the track menu for this track alone.
+    pub(crate) fn open_ranked_track_context_menu(
+        &mut self,
+        track: &tape_app::RankedTrackViewModel,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let menu = TrackContextMenuContext {
+            track_id: track.id.clone(),
+            row_page: None,
+            album_id: Some(track.album_id.clone()),
+            album_name: track.album.clone().unwrap_or_default(),
+            artists: track.artists.clone(),
+            track_title: track.title.clone(),
+            tracks: vec![track.id.clone()],
+            playable: track.local,
+            position: event.position,
+            download: None,
+            removal: None,
+            tracklist: None,
+        };
+        let tracks = menu.tracks.clone();
+        self.open_overlay(Overlay::TrackMenu(menu), window, cx);
+        self.count_menu_tracks(tracks, cx);
+        cx.stop_propagation();
+    }
+
     /// The right-click handler of a tracklist row: the menu of its track
     /// alone, whatever the library's selection.
     pub(crate) fn open_tracklist_context_menu(
@@ -605,7 +634,7 @@ impl TapeRoot {
                 if let Some(menu) = this.track_menu_mut().filter(|m| m.tracks == tracks) {
                     menu.download = download;
                     menu.removal = removal;
-                    cx.notify();
+                    this.surfaces.notify(Surface::Overlay, cx);
                 }
             });
         })
@@ -775,7 +804,12 @@ impl TapeRoot {
 
     fn run_menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            MenuAction::OpenDetail(page, title) => self.open_detail(page, title, cx),
+            MenuAction::OpenDetail(page, title) => {
+                while !self.overlays.is_empty() {
+                    self.close_overlay(window, cx);
+                }
+                self.open_detail(page, title, cx);
+            }
             MenuAction::Queue { source, next } => {
                 self.dispatch(AppCommand::Playback(if next {
                     PlaybackCommand::PlayNext(source)

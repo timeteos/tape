@@ -15,7 +15,8 @@ library. Use the same commit on devices you intend to pair.
 | --- | --- | --- |
 | Linux | x86-64 archive with the executable and assets | `./ci/linux.sh` |
 | Android | ARM64 APK using Expo's development signing key | `./ci/android.sh` in a fresh checkout |
-| macOS | Ad hoc signed app in a DMG for the runner's architecture | `bash apps/desktop/scripts/bundle-macos.sh --dmg` |
+| macOS | Apple Silicon app in a DMG, Developer ID signed and notarized | `bash apps/desktop/scripts/bundle-macos.sh --dmg` (ad hoc signed) |
+| iOS | TestFlight build, built and signed on EAS Build (manual) | `cd apps/mobile && bunx eas-cli build -p ios --profile production --auto-submit` |
 | Website | Static files in `public/` | Open [website/index.html](../website/index.html) |
 | E2E | Offline desktop E2E tests and recording replays | `BIN=target/debug/tape ./ci/e2e.sh` |
 | Release | Signed `SHA512SUMS.sig` (ML-DSA-87) + `SHA512SUMS.rsa.sig` (RSA-8192 fallback), Generic Package Registry upload, and GitLab Release | Runs automatically on `main` |
@@ -40,15 +41,45 @@ store releases or assume it matches an existing installation.
 
 ## macOS
 
-To enable the DMG on each push, register a trusted Mac shell runner with
-Xcode, Rustup and the native build dependencies. Set the GitLab CI/CD variable
-`TAPE_MACOS_RUNNER` to its unique runner tag. Without this variable the job
-is omitted. The DMG has no Developer ID signature or Apple notarization.
+The `macos` job rents an Apple Silicon Mac from Namespace for the build only.
+It exchanges its GitLab ID token (audience `https://namespace.so`) for a
+one-hour Namespace credential, through a trust relationship that accepts only
+`main` pipelines of this project (`nsc auth trust-relationships list`).
+`ci/macos.sh` creates the Mac with a 20-minute deadline, sends it the source,
+runs `ci/macos-build.sh` there, copies the DMG back and destroys the Mac,
+which takes about five minutes. The Mac signs the app and the DMG with
+`rcodesign` and the Developer ID Application certificate
+(`TAPE_MACOS_SIGNING_P12_B64`, `TAPE_MACOS_SIGNING_P12_PASSWORD`), with the
+hardened runtime and no keychain. The job then notarizes and staples the DMG
+from Linux with the App Store Connect API key (`TAPE_ASC_API_KEY_P8_B64`), so
+waiting on Apple costs no Mac time. The job may fail without blocking the
+release, which then ships without a DMG. To renew the certificate, create a
+Developer ID Application certificate from a new CSR, export it with its key
+as a `.p12` and replace both variables.
+
+## iOS
+
+The `ios` job is manual: start it from a `main` pipeline. It uploads the
+source to EAS Build, which builds on Expo's Macs, signs with the distribution
+certificate and provisioning profiles stored on EAS, and submits to TestFlight
+with the App Store Connect API key stored on EAS. The job needs only the
+masked CI/CD variable `EXPO_TOKEN` (an Expo access token); without it the job
+is omitted. EAS numbers builds itself (`appVersionSource: remote`). Follow the
+build and submission on expo.dev. Manage credentials with
+`eas credentials -p ios` in `apps/mobile`.
 
 ## Website
 
 The website needs no build tools. Keep the image path relative to the HTML
 so the site also works under a GitLab Pages project subdirectory.
+The page shows AVIF previews (`website/previews/`) and links the full
+screenshots (`website/screenshots/`). Make a preview with FFmpeg, 1800 px wide
+for desktop screenshots and 750 px for phone ones:
+
+    ffmpeg -i website/screenshots/home.png -frames:v 1 -vf scale=1800:-2:flags=lanczos \
+      -c:v libaom-av1 -still-picture 1 -crf 30 -pix_fmt yuv420p website/previews/home.avif
+
+Keep the `width` and `height` of its `<img>` in `index.html` equal to the preview's size.
 On each push to `main`, the `website` job automatically publishes to GitLab
 Pages as soon as the site is built, independently of the app builds.
 The project's Pages access setting controls who can see it.

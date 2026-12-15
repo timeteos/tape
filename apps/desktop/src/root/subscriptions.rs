@@ -117,7 +117,7 @@ impl TapeRoot {
             app.listening_stats.updates,
             |this, next, cx| {
                 this.listening_stats_view = next;
-                cx.notify();
+                this.surfaces.notify(Surface::Overlay, cx);
             },
             cx,
         );
@@ -126,7 +126,7 @@ impl TapeRoot {
             app.ranking.updates,
             |this, next, cx| {
                 this.set_ranking_view(next);
-                cx.notify();
+                this.surfaces.notify(Surface::Overlay, cx);
             },
             cx,
         );
@@ -157,10 +157,15 @@ impl TapeRoot {
                         .is_some_and(|player| player.position.moving);
                     let duel = this.duel_preview_playing()
                         && matches!(this.overlays.last(), Some(Overlay::LibraryInfo));
-                    if duel || (playing && this.lyrics_overlay_follows_playback()) {
+                    if playing && this.lyrics_overlay_follows_playback() {
                         cx.notify();
-                    } else if playing {
-                        this.surfaces.notify(Surface::PlayerBar, cx);
+                    } else {
+                        if playing {
+                            this.surfaces.notify(Surface::PlayerBar, cx);
+                        }
+                        if duel {
+                            this.surfaces.notify(Surface::Overlay, cx);
+                        }
                     }
                 });
             }

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Build a local ad-hoc signed app with the identity required by UserNotifications.
+# With TAPE_MACOS_SIGN_P12 (a Developer ID Application .p12) and
+# TAPE_MACOS_SIGN_P12_PASSWORD_FILE, rcodesign signs the app and DMG for
+# notarization instead; ci/macos.sh does so and notarizes the DMG.
 set -euo pipefail
 if [[ "$(uname -s)" != Darwin ]]; then
   echo "This script requires macOS and Xcode command-line tools." >&2
@@ -13,6 +16,14 @@ case "${1:-}" in
   *) echo "Usage: $0 [--dmg]" >&2; exit 2 ;;
 esac
 bundle_path="$repo_root/target/desktop/Tape.app"
+sign() {
+  if [[ -n "${TAPE_MACOS_SIGN_P12:-}" ]]; then
+    rcodesign sign --p12-file "$TAPE_MACOS_SIGN_P12" \
+      --p12-password-file "$TAPE_MACOS_SIGN_P12_PASSWORD_FILE" --for-notarization "$1"
+  else
+    codesign --force --deep --sign - "$1"
+  fi
+}
 mkdir -p "$bundle_path/Contents/MacOS" "$bundle_path/Contents/Resources"
 cp "${CARGO_TARGET_DIR:-target}/$profile/tape" "$bundle_path/Contents/MacOS/tape"
 cp -R assets "$bundle_path/Contents/Resources/"
@@ -43,12 +54,14 @@ cat > "$bundle_path/Contents/Info.plist" <<'PLIST'
   <key>NSLocalNetworkUsageDescription</key><string>Tape plays to AirPlay speakers on your network.</string>
 </dict></plist>
 PLIST
-codesign --force --deep --sign - "$bundle_path"
+sign "$bundle_path"
 if [[ "$profile" == release ]]; then
   mkdir -p dist "$icon_work/image"
   ditto "$bundle_path" "$icon_work/image/Tape.app"
   ln -s /Applications "$icon_work/image/Applications"
-  hdiutil create -ov -format UDZO -volname Tape -srcfolder "$icon_work/image" "dist/tape-macos-$(uname -m).dmg"
+  dmg="dist/tape-macos-$(uname -m).dmg"
+  hdiutil create -ov -format UDZO -volname Tape -srcfolder "$icon_work/image" "$dmg"
+  if [[ -n "${TAPE_MACOS_SIGN_P12:-}" ]]; then sign "$dmg"; fi
   exit 0
 fi
 # Launch Services keeps the icon it first saw at this path; register the bundle again.

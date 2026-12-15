@@ -106,7 +106,7 @@ impl TapeRoot {
                 self.stats_period == period,
                 cx.listener(move |this, _, _, cx| {
                     this.request_listening_stats(period, 0);
-                    cx.notify();
+                    this.surfaces.notify(crate::root::Surface::Overlay, cx);
                 }),
             ));
         }
@@ -119,7 +119,7 @@ impl TapeRoot {
                 false,
                 cx.listener(move |this, _, _, cx| {
                     this.request_listening_stats(period, back.saturating_add(1));
-                    cx.notify();
+                    this.surfaces.notify(crate::root::Surface::Overlay, cx);
                 }),
             ));
         }
@@ -140,7 +140,7 @@ impl TapeRoot {
                         cx.listener(move |this, _, _, cx| {
                             if back > 0 {
                                 this.request_listening_stats(period, back - 1);
-                                cx.notify();
+                                this.surfaces.notify(crate::root::Surface::Overlay, cx);
                             }
                         }),
                     )),

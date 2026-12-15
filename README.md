@@ -15,7 +15,7 @@ I’m building Tape for a simpler purpose than a mass-market streaming service. 
 
 - **Linux (x86_64, Wayland)**:
   ```sh
-  curl -fsSL https://gitlab.com/timete_OS/tape/-/raw/main/website/install.sh | sh
+  curl -fsSL https://tapeplayer.app/install.sh | sh
   ```
 - **iOS**: [TestFlight beta](https://testflight.apple.com/join/x7BkBg4X)
 

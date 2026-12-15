@@ -7373,6 +7373,7 @@ dependencies = [
  "image",
  "jpeg-encoder",
  "libc",
+ "libm",
  "lofty",
  "log",
  "notify",

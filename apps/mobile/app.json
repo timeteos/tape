@@ -2,7 +2,7 @@
   "expo": {
     "name": "Tape",
     "slug": "tape",
-    "version": "0.0.0",
+    "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "mobile",
@@ -15,6 +15,7 @@
       },
       "supportsTablet": true,
       "bundleIdentifier": "com.timo-obrecht.tape",
+      "appleTeamId": "2HUCR5Z86H",
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "Tape connects to your other devices to sync libraries and download music on your local network.",
         "NSBonjourServices": [
@@ -132,7 +133,22 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "2425c216-5fe9-4366-aa75-5777981935c6"
+        "projectId": "2425c216-5fe9-4366-aa75-5777981935c6",
+        "build": {
+          "experimental": {
+            "ios": {
+              "appExtensions": [
+                {
+                  "targetName": "TapeWidgets",
+                  "bundleIdentifier": "com.timo-obrecht.tape.widgets",
+                  "entitlements": {
+                    "com.apple.security.application-groups": ["group.com.timo-obrecht.tape"]
+                  }
+                }
+              ]
+            }
+          }
+        }
       }
     },
     "owner": "timo_obrecht"

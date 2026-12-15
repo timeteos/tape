@@ -21,6 +21,8 @@ to check it against its blob id.
   to the typed ids of `ops`. `BlobId` at the root is the one of `ops`.
 - Read queries consumed by `tape-catalog`: `TrackFilter`, `TrackQuery`,
   `AlbumGroupQuery`, `TagQuery`, ...; `Album`, `AlbumGroup`, `Artist`.
+- [`Elo` and `DuelOutcome`](src/elo.rs) define the shared rating and its
+  update. See [track duels](../app/RANKING.md) for the sampling model.
 - `import`: what an importer hands the app (ADR 0006).
 
 The lazy play queue (`tracklist`) is not here: it is the `tape-tracklist` crate.

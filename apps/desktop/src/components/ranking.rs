@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui::{
     Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
-    SharedString, canvas, div, list, px, rems,
+    SharedString, canvas, div, fill, list, point, px, rems, size,
 };
 use tape_app::{AppCommand, CatalogCommand, Duel, DuelOutcome, RANKING_ROWS, RankedTrackViewModel};
 use tape_core::TrackId;
@@ -18,7 +18,7 @@ use crate::components::ui::{
 };
 use crate::helpers::format_millis;
 use crate::icons::Icon;
-use crate::root::TapeRoot;
+use crate::root::{Surface, TapeRoot};
 use crate::theme::theme;
 
 /// The width of the column the section is centered in.
@@ -115,7 +115,7 @@ impl TapeRoot {
                 })
         } else {
             match view.ranking.get(item - 2) {
-                Some(track) => section.child(ranking_row((item - 2, track))),
+                Some(track) => section.child(self.render_ranking_row(item - 2, track, cx)),
                 None => section.pt_2().pb_3().child(muted_text(
                     "ranking-more",
                     format!("The {RANKING_ROWS} best of {} rated tracks.", view.rated),
@@ -188,9 +188,16 @@ impl TapeRoot {
                         .text_color(t.text_faint)
                         .child(rating_label(track)),
                 );
+            let menu_track = track.clone();
             v_flex()
                 .w(px(DUEL_COVER))
                 .flex_none()
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.open_ranked_track_context_menu(&menu_track, event, window, cx);
+                    }),
+                )
                 .child(
                     picture_card(SharedString::from(format!("duel-{outcome:?}")), false)
                         .w(px(DUEL_COVER))
@@ -198,7 +205,7 @@ impl TapeRoot {
                         .child(caption)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.decide_duel(&chosen, outcome);
-                            cx.notify();
+                            this.surfaces.notify(Surface::Overlay, cx);
                         })),
                 )
                 .child(self.render_duel_player(track, outcome, cx))
@@ -264,7 +271,7 @@ impl TapeRoot {
                         "Can't decide",
                         Some(Box::new(cx.listener(move |this, _, _, cx| {
                             this.decide_duel(&both, DuelOutcome::Draw);
-                            cx.notify();
+                            this.surfaces.notify(Surface::Overlay, cx);
                         }))),
                     ))
                     .child(
@@ -364,25 +371,8 @@ impl TapeRoot {
             a: 0.45,
             ..t.text_faint
         };
-        let values: Vec<u8> = match &track.waveform {
-            Some(waveform) => waveform.to_vec(),
-            // A flat line until it is decoded.
-            None => vec![0; tape_app::WAVEFORM_BARS],
-        };
-        let count = values.len().max(1) as f32;
-        let bars = values.iter().enumerate().map(|(index, value)| {
-            let height = (f32::from(*value) / 255. * WAVEFORM_HEIGHT).max(3.);
-            div()
-                .w(px(2.))
-                .h(px(height))
-                .flex_none()
-                .rounded(px(1.))
-                .bg(if (index as f32 + 0.5) / count <= ratio {
-                    lit
-                } else {
-                    unlit
-                })
-        });
+        let waveform_data = track.waveform.clone();
+        let hairline_color = t.text_primary;
         // Where the waveform was drawn, for the pointer to know where it is.
         let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
         let ratio_at = {
@@ -393,51 +383,89 @@ impl TapeRoot {
                     .map(|bounds| ((x - bounds.origin.x) / bounds.size.width).clamp(0., 1.))
             }
         };
+        let bars_canvas = {
+            let bounds = bounds.clone();
+            canvas(
+                move |drawn, _, _| {
+                    bounds.set(Some(drawn));
+                    drawn
+                },
+                move |drawn, _, window, _| {
+                    let count = waveform_data
+                        .as_deref()
+                        .map_or(tape_app::WAVEFORM_BARS, |data| data.len())
+                        .max(1);
+                    let bar_w = 2.0f32;
+                    let width = drawn.size.width.as_f32();
+                    let height = drawn.size.height.as_f32();
+                    let step = if count > 1 {
+                        (width - bar_w).max(0.) / (count - 1) as f32
+                    } else {
+                        0.
+                    };
+                    let center_y = drawn.origin.y.as_f32() + height * 0.5;
+                    let count_f = count as f32;
+                    let values = waveform_data.as_deref();
+                    for index in 0..count {
+                        let value = values.and_then(|v| v.get(index).copied()).unwrap_or(0);
+                        let bar_h = (f32::from(value) / 255. * height).max(3.);
+                        let x = drawn.origin.x.as_f32() + index as f32 * step;
+                        let color = if (index as f32 + 0.5) / count_f <= ratio {
+                            lit
+                        } else {
+                            unlit
+                        };
+                        let mut quad = fill(
+                            Bounds::new(
+                                point(px(x), px(center_y - bar_h * 0.5)),
+                                size(px(bar_w), px(bar_h)),
+                            ),
+                            color,
+                        );
+                        quad.corner_radii = px(1.).into();
+                        window.paint_quad(quad);
+                    }
+                    if let Some(pointer) = pointer {
+                        let x = drawn.origin.x + px(pointer.ratio * width);
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(x, drawn.origin.y - px(2.)),
+                                size(px(1.), drawn.size.height + px(4.)),
+                            ),
+                            hairline_color,
+                        ));
+                    }
+                },
+            )
+            .size_full()
+        };
         let id = track.id.clone();
-        let waveform = h_flex()
+        let waveform = div()
             .id(SharedString::from(format!("duel-waveform-{side:?}")))
             .relative()
             .w_full()
             .h(px(WAVEFORM_HEIGHT))
             .mt(px(10.))
-            .items_center()
-            .justify_between()
             .cursor_pointer()
-            .children(bars)
-            .child({
-                let bounds = bounds.clone();
-                canvas(move |drawn, _, _| bounds.set(Some(drawn)), |_, _, _, _| {})
-                    .absolute()
-                    .size_full()
-            })
+            .child(bars_canvas)
             .when_some(pointer, |waveform, pointer| {
                 let x = pointer.ratio * DUEL_COVER;
                 let time = (duration as f64 * f64::from(pointer.ratio)) as u64;
-                waveform
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(-2.))
-                            .bottom(px(-2.))
-                            .left(px(x))
-                            .w(px(1.))
-                            .bg(t.text_primary),
-                    )
-                    .child(
-                        mono(div())
-                            .absolute()
-                            .top(px(-22.))
-                            .left(px((x - TIP_WIDTH / 2.).clamp(0., DUEL_COVER - TIP_WIDTH)))
-                            .w(px(TIP_WIDTH))
-                            .py(px(1.))
-                            .rounded_sm()
-                            .bg(t.bg_muted)
-                            .flex()
-                            .justify_center()
-                            .text_size(rems(11. / 16.))
-                            .text_color(t.text_primary)
-                            .child(format_millis(time)),
-                    )
+                waveform.child(
+                    mono(div())
+                        .absolute()
+                        .top(px(-22.))
+                        .left(px((x - TIP_WIDTH / 2.).clamp(0., DUEL_COVER - TIP_WIDTH)))
+                        .w(px(TIP_WIDTH))
+                        .py(px(1.))
+                        .rounded_sm()
+                        .bg(t.bg_muted)
+                        .flex()
+                        .justify_center()
+                        .text_size(rems(11. / 16.))
+                        .text_color(t.text_primary)
+                        .child(format_millis(time)),
+                )
             })
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if !*hovered
@@ -446,7 +474,7 @@ impl TapeRoot {
                         .is_some_and(|pointer| pointer.side == side)
                 {
                     this.duel_pointer = None;
-                    cx.notify();
+                    this.surfaces.notify(Surface::Overlay, cx);
                 }
             }))
             .on_mouse_move({
@@ -459,12 +487,20 @@ impl TapeRoot {
                         .duel_pointer
                         .filter(|pointer| pointer.side == side && event.dragging())
                         .and_then(|pointer| pointer.pressed);
-                    this.duel_pointer = Some(DuelPointer {
+                    let next = DuelPointer {
                         side,
                         ratio,
                         pressed,
-                    });
-                    cx.notify();
+                    };
+                    if this.duel_pointer.is_some_and(|prev| {
+                        prev.side == next.side
+                            && prev.pressed == next.pressed
+                            && (prev.ratio - next.ratio).abs() < 0.002
+                    }) {
+                        return;
+                    }
+                    this.duel_pointer = Some(next);
+                    this.surfaces.notify(Surface::Overlay, cx);
                 })
             })
             .on_mouse_down(MouseButton::Left, {
@@ -479,7 +515,7 @@ impl TapeRoot {
                         pressed: Some(ratio),
                     });
                     this.preview_duel_track(id.clone(), Some(ratio_ms(duration, ratio)));
-                    cx.notify();
+                    this.surfaces.notify(Surface::Overlay, cx);
                 })
             })
             // Dragged along it: plays from where it is let go.
@@ -498,7 +534,7 @@ impl TapeRoot {
                     {
                         this.preview_duel_track(id.clone(), Some(ratio_ms(duration, ratio)));
                     }
-                    cx.notify();
+                    this.surfaces.notify(Surface::Overlay, cx);
                 }),
             );
         let id = track.id.clone();
@@ -532,7 +568,7 @@ impl TapeRoot {
             ))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.preview_duel_track(id.clone(), None);
-                cx.notify();
+                this.surfaces.notify(Surface::Overlay, cx);
             }));
         let time = |text: String| {
             mono(div())
@@ -552,6 +588,78 @@ impl TapeRoot {
                     .child(time(format_millis(at)))
                     .child(play)
                     .child(time(format_millis(duration)).flex().justify_end()),
+            )
+            .into_any_element()
+    }
+    /// One row of the ranking: its rank, the track, its rating and duels.
+    fn render_ranking_row(
+        &self,
+        index: usize,
+        track: &RankedTrackViewModel,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        let menu_track = track.clone();
+        h_flex()
+            .w_full()
+            .py(px(5.))
+            .gap_2()
+            .text_xs()
+            .when(index > 0, |row| row.border_t_1().border_color(t.border))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.open_ranked_track_context_menu(&menu_track, event, window, cx);
+                }),
+            )
+            .child(
+                mono(div())
+                    .w(px(28.))
+                    .flex_none()
+                    .text_color(t.text_faint)
+                    .child(format!("{}", index + 1)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(t.text_primary)
+                            .child(selectable_text(
+                                ("ranking-title", index),
+                                track.title.clone(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(t.text_muted)
+                            .child(selectable_text(
+                                ("ranking-artist", index),
+                                track.artist.clone(),
+                            )),
+                    ),
+            )
+            .child(
+                mono(div())
+                    .flex_none()
+                    .text_color(t.text_faint)
+                    .child(duels_text(track.duels)),
+            )
+            .child(
+                mono(div())
+                    .w(px(40.))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .text_color(t.text_primary)
+                    .child(
+                        track
+                            .rating
+                            .map_or_else(String::new, |rating| rating.to_string()),
+                    ),
             )
             .into_any_element()
     }
@@ -590,65 +698,4 @@ fn rating_label(track: &RankedTrackViewModel) -> String {
 
 fn duels_text(duels: u32) -> String {
     format!("{duels} {}", if duels == 1 { "duel" } else { "duels" })
-}
-
-/// One row of the ranking: its rank, the track, its rating and duels.
-fn ranking_row((index, track): (usize, &RankedTrackViewModel)) -> gpui::AnyElement {
-    let t = theme();
-    h_flex()
-        .w_full()
-        .py(px(5.))
-        .gap_2()
-        .text_xs()
-        .when(index > 0, |row| row.border_t_1().border_color(t.border))
-        .child(
-            mono(div())
-                .w(px(28.))
-                .flex_none()
-                .text_color(t.text_faint)
-                .child(format!("{}", index + 1)),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(t.text_primary)
-                        .child(selectable_text(
-                            ("ranking-title", index),
-                            track.title.clone(),
-                        )),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(t.text_muted)
-                        .child(selectable_text(
-                            ("ranking-artist", index),
-                            track.artist.clone(),
-                        )),
-                ),
-        )
-        .child(
-            mono(div())
-                .flex_none()
-                .text_color(t.text_faint)
-                .child(duels_text(track.duels)),
-        )
-        .child(
-            mono(div())
-                .w(px(40.))
-                .flex_none()
-                .flex()
-                .justify_end()
-                .text_color(t.text_primary)
-                .child(
-                    track
-                        .rating
-                        .map_or_else(String::new, |rating| rating.to_string()),
-                ),
-        )
-        .into_any_element()
 }

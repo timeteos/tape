@@ -817,11 +817,9 @@ impl Render for TapeRoot {
                         )
                     }),
             )
-            .children(
-                self.overlays
-                    .iter()
-                    .map(|overlay| self.render_overlay(overlay, window, cx)),
-            )
+            .when(!self.overlays.is_empty(), |this| {
+                this.child(self.surfaces.overlays())
+            })
             .child(self.render_playback_confirmation(cx))
             // Over everything, menus too: in App mode only, the onboarding
             // shows its errors in place.

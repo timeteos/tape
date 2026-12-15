@@ -49,9 +49,8 @@ impl std::ops::Deref for AppState {
 pub(crate) struct LibrarySession {
     pub(crate) listening_stats: RuntimeNode<crate::ListeningStatsViewModel>,
     pub(crate) ranking: RuntimeNode<crate::RankingViewModel>,
-    /// The tracks of the last duels shown, oldest first: they wait before
-    /// dueling again.
-    pub(crate) recent_duels: Mutex<std::collections::VecDeque<tape_core::TrackId>>,
+    /// Recent duels, upcoming prefetched pairs and cached waveforms.
+    pub(crate) duels: crate::ranking::DuelState,
     pub(crate) duel_preview: crate::ranking::preview::DuelPreview,
     /// The importer, once the imports start: it decodes the duels' tracks
     /// for their waveforms. Never set on a device without one.
@@ -168,7 +167,7 @@ impl AppState {
                 crate::ListeningStatsViewModel::default(),
             ),
             ranking: RuntimeNode::named("app.ranking", crate::RankingViewModel::default()),
-            recent_duels: Default::default(),
+            duels: Default::default(),
             duel_preview,
             decoder: std::sync::OnceLock::new(),
             downloads: RuntimeNode::named("app.downloads", DownloadsViewModel::default()),

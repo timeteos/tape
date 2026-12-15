@@ -15,7 +15,7 @@ Le problème à résoudre n’est pas celui du streaming grand public. Mon objec
 
 - **Linux (x86_64, Wayland)** :
   ```sh
-  curl -fsSL https://gitlab.com/timete_OS/tape/-/raw/main/website/install.sh | sh
+  curl -fsSL https://tapeplayer.app/install.sh | sh
   ```
 - **iOS** : [Bêta TestFlight](https://testflight.apple.com/join/x7BkBg4X)
 

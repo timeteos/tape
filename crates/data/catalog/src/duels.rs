@@ -2,7 +2,9 @@
 //! `SetTrackField`): what a pair is picked from, the ranking, and deciding a
 //! duel.
 
-use tape_core::ops::{OperationKind, Timestamp, TrackValue};
+use std::collections::HashMap;
+
+use tape_core::ops::{DeviceId, Operation, OperationKind, Timestamp, TrackValue, Version, wire};
 use tape_core::{AlbumId, BlobId, DuelOutcome, Elo, TrackArtists, TrackId};
 use turso::{Row, params_from_iter};
 
@@ -11,11 +13,53 @@ use crate::util::{
 };
 use crate::{Catalog, CatalogError};
 
-/// What a duel's pair is picked by: a track's rating.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DuelCandidate {
-    pub id: TrackId,
-    pub elo: Option<Elo>,
+/// Incremental reader for the rating changes written by `decide_duel`.
+/// Keep one per open library. Devices may sync one half of a duel at a time.
+#[derive(Default)]
+pub struct DuelHistory {
+    position: i64,
+    ratings: HashMap<TrackId, (Version, Option<Elo>)>,
+    pending: HashMap<DeviceId, (u32, TrackId, Option<Elo>, Elo)>,
+}
+
+impl DuelHistory {
+    fn observe(&mut self, op: Operation) -> Option<(TrackId, TrackId, DuelOutcome)> {
+        let version = op.version();
+        let OperationKind::SetTrackField {
+            track,
+            value: TrackValue::Elo(value),
+        } = op.kind
+        else {
+            return None;
+        };
+        let id = TrackId::from(track);
+        let before = self.ratings.get(&id).and_then(|(_, elo)| *elo);
+        if self
+            .ratings
+            .get(&id)
+            .is_none_or(|(last, _)| version > *last)
+        {
+            self.ratings.insert(id.clone(), (version, value));
+        }
+        let first = self.pending.remove(&op.id.device);
+        let after = value?;
+        if let Some((seq, left, previous, updated)) = first
+            && seq.checked_add(1) == Some(op.id.sequence)
+            && left != id
+        {
+            // The log stores scores, not outcomes. Concurrent edits may mean
+            // we don't see the same inputs as the author. Never guess a result.
+            for outcome in [DuelOutcome::Left, DuelOutcome::Right, DuelOutcome::Draw] {
+                if Elo::duel(previous, before, outcome) == (updated, after) {
+                    return Some((left, id, outcome));
+                }
+            }
+            return None;
+        }
+        self.pending
+            .insert(op.id.device, (op.id.sequence, id, before, after));
+        None
+    }
 }
 
 /// A track as a duel or the ranking shows it.
@@ -30,6 +74,7 @@ pub struct RatedTrack {
     /// Its audio file.
     pub blob_id: BlobId,
     pub duration_seconds: u32,
+    pub on_device: bool,
     pub elo: Option<Elo>,
 }
 
@@ -46,7 +91,7 @@ pub struct Ranking {
 /// The columns [`read_rated_track`] reads.
 fn rated_track_columns() -> String {
     format!(
-        "id, title, album_id, album, cover_blob_id, blob_id, elo, elo_duels, duration_seconds, {}",
+        "id, title, album_id, album, cover_blob_id, blob_id, elo, elo_duels, duration_seconds, on_device, {}",
         track_artist_columns("tracks")
     )
 }
@@ -61,7 +106,8 @@ fn read_rated_track(row: &Row) -> Result<RatedTrack, CatalogError> {
         blob_id: BlobId::parse_text(&row.get::<String>(5)?).map_err(invalid_id)?,
         elo: read_elo(row, 6)?,
         duration_seconds: i64_to_u32(row.get(8)?, "duration")?,
-        artists: read_track_artists(row, 9)?,
+        on_device: row.get::<i64>(9)? != 0,
+        artists: read_track_artists(row, 10)?,
     })
 }
 
@@ -80,21 +126,48 @@ pub(crate) fn read_elo(row: &Row, first: usize) -> Result<Option<Elo>, CatalogEr
 }
 
 impl Catalog {
-    /// Every track, with what picking a duel needs of it.
-    pub async fn duel_candidates(&self) -> Result<Vec<DuelCandidate>, CatalogError> {
+    /// Eligible IDs, including tracks that have never dueled.
+    pub async fn duel_candidates(&self) -> Result<Vec<TrackId>, CatalogError> {
         let mut rows = self
             .inner
             .readers
-            .query("SELECT id, elo, elo_duels FROM tracks", ())
+            .query("SELECT id FROM tracks", ())
             .await?;
         let mut candidates = Vec::new();
         while let Some(row) = rows.next().await? {
-            candidates.push(DuelCandidate {
-                id: TrackId(row.get(0)?),
-                elo: read_elo(&row, 1)?,
-            });
+            candidates.push(TrackId(row.get(0)?));
         }
         Ok(candidates)
+    }
+
+    /// Reconstruct decisions since the last successful read in local log order.
+    pub async fn read_duels(
+        &self,
+        history: &mut DuelHistory,
+    ) -> Result<Vec<(TrackId, TrackId, DuelOutcome)>, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                "SELECT device, sequence, timestamp, kind, body, position FROM operations
+             WHERE position > ?1 AND kind = ?2 ORDER BY position",
+                [history.position, i64::from(wire::SET_TRACK_FIELD_KIND)],
+            )
+            .await?;
+        let mut position = history.position;
+        let mut changes = Vec::new();
+        while let Some(row) = rows.next().await? {
+            position = row.get(5)?;
+            let op = crate::log::decode_row(&row)?;
+            if op.kind.is_elo() {
+                changes.push(op);
+            }
+        }
+        history.position = position;
+        Ok(changes
+            .into_iter()
+            .filter_map(|op| history.observe(op))
+            .collect())
     }
 
     /// These tracks, in this order; a track the catalog no longer has is

@@ -22,3 +22,13 @@ The mobile app links the same files into its native projects with the
 
 The licence must ship with the fonts: any package of the desktop app
 includes `LICENSE.txt` (the macOS bundle copies `assets/`).
+
+The website (`website/fonts/`) serves WOFF2 subsets of Sans Regular, Sans
+SemiBold and Mono Regular, cut to Latin-1 and punctuation, with the licence
+beside them. After updating the fonts here, recreate them from the repo root:
+
+    for f in IBMPlexSans-Regular IBMPlexSans-SemiBold IBMPlexMono-Regular; do
+      uvx --from 'fonttools[woff]' pyftsubset assets/fonts/$f.ttf \
+        --unicodes='U+0000-00FF,U+0131,U+0152-0153,U+02C6,U+02DA,U+02DC,U+2000-206F,U+2190-2193,U+2197,U+20AC,U+2122,U+2212' \
+        --layout-features='kern,liga,calt' --flavor=woff2 --output-file=website/fonts/$f.woff2
+    done

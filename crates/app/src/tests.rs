@@ -922,10 +922,12 @@ impl LibraryStorageService for TempLibraryStorage {
     }
 }
 
-/// The desktop's importer: `tape-import-export`, counting the files it prepares.
+/// The desktop's importer: `tape-import-export`, counting the files it prepares
+/// and the waveforms it decodes.
 #[derive(Default)]
 struct TestImporter {
     prepared: std::sync::atomic::AtomicUsize,
+    waveforms: std::sync::atomic::AtomicUsize,
 }
 
 impl crate::Importer for TestImporter {
@@ -960,7 +962,10 @@ impl crate::Importer for TestImporter {
     }
 
     fn waveform(&self, path: &Path, bars: usize) -> std::io::Result<Option<Vec<u8>>> {
-        tape_import_export::waveform(path, bars)
+        let result = tape_import_export::waveform(path, bars);
+        self.waveforms
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        result
     }
 }
 
@@ -3052,6 +3057,59 @@ fn the_tracks_of_a_duel_play_side_by_side_and_keep_their_place() {
         players.handle(2).state() == tape_player::PlayerState::Stopped
     });
     assert_eq!(players.made(), 3);
+}
+
+#[test]
+fn upcoming_duels_precompute_their_waveforms() {
+    let dir = tempfile::tempdir().unwrap();
+    let importer = Arc::new(TestImporter::default());
+    let app = open_with_importer(dir.path(), Arc::clone(&importer));
+    let view = app_with_library(&app);
+    // 5 distinct audio files: 2 in the first duel, 2 in the precomputed next duel.
+    let music = music(
+        dir.path(),
+        &[
+            "sine.flac",
+            "sine.mp3",
+            "sine.wav",
+            "sine.m4a",
+            "sine-alac.m4a",
+        ],
+    );
+    import(&view, &music, |import| import.imported == 5);
+    let catalog = |command| dispatch(&view, crate::AppCommand::Catalog(command));
+
+    catalog(crate::CatalogCommand::ShowRanking);
+    let first = wait_for(view.views.ranking.updates.clone(), |v| {
+        v.duel
+            .as_ref()
+            .is_some_and(|d| d.left.waveform.is_some() && d.right.waveform.is_some())
+    })
+    .duel
+    .unwrap();
+    // Background precomputation decodes the next duel's two tracks ahead of time.
+    until("upcoming duel waveforms to precompute", || {
+        importer
+            .waveforms
+            .load(std::sync::atomic::Ordering::Relaxed)
+            >= 4
+    });
+
+    catalog(crate::CatalogCommand::DecideDuel {
+        left: first.left.id.clone(),
+        right: first.right.id.clone(),
+        outcome: crate::DuelOutcome::Left,
+    });
+    // The very first view published for the second duel already has both waveforms.
+    let second = wait_for(view.views.ranking.updates.clone(), |v| v.duels == 1)
+        .duel
+        .unwrap();
+    assert!(second.left.waveform.is_some());
+    assert!(second.right.waveform.is_some());
+    assert_ne!(second.left.id, first.left.id);
+    assert_ne!(second.left.id, first.right.id);
+    assert_ne!(second.right.id, first.left.id);
+    assert_ne!(second.right.id, first.right.id);
 }
 
 #[test]

@@ -100,7 +100,7 @@ impl TapeRoot {
                         RANKING_SECTION => this.request_ranking(),
                         _ => {}
                     }
-                    cx.notify();
+                    this.surfaces.notify(crate::root::Surface::Overlay, cx);
                 })),
             );
         }
