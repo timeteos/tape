@@ -29,7 +29,7 @@ Years go by. Google Play Music dies. I have an iPhone and I’m back to using iT
 
 Years go by and I’m sick of it. Sick of putting up with Apple’s ugly, illegible, inconsistent UI, sick of iTunes bugs and sick of having to use macOS as the platform turns into a permanent circus designed for people who don’t like using a computer.
 
-Years go by and science, venture capital and the nerds on Twitter give us demigods who can tirelessly write better code than I ever will. For €42 a month (Codex + Claude + Antigravity), I can build the software I’ve been missing. The fact that this technology is real fills me with joy and wonder and makes me want to shoot Luddites.
+Years go by, science and venture capital give us tireless demigods that code better than I ever will. Now I can build the software I’ve been missing by whispering into their ears for a few pennies, and it fills me with joy, wonder and a mild urge to shoot Luddites.
 
 ## Product
 
@@ -95,19 +95,19 @@ See also the instructions for [mobile apps](apps/mobile/README.md), [desktop UI 
 - [x] (Minimal) Lyrics support
 - [x] Accurate sync indicators (pairing, syncing, last synced, failed)
 - [x] Drag and drop files for both import and export
-- [ ] Distribution (installation and updates)
+- [x] Distribution (installation and updates) (not tested for now)
 - [ ] Basic telemetry and bug reports
 - [ ] Replace the automatic “The” sorting hack with a Library care rule that suggests a real sort name (e.g. `Cure, The` for The Cure), exported like any other metadata
 
 ### After release
 
+- [ ] Sort out the mess in Settings
 - [ ] Remote control
 - [ ] better tracklist autoscroll (on both mobile and desktop)
 - [ ] Fix the playing order when we "play next" on a tag (should depend on the view)
 - [ ] add the origin on the tracklist (I get what I mean here)
 - [ ] Explain in the stats panel how counts and listening times are computed
 - [ ] Save playback position in the local database (useful on mobile, where the OS can be a bit quick on the trigger and kill the app after a short pause)
-- [ ] Sort out the mess in Settings
 - [ ] Rework the home screen
 - [ ] Theme customization
 - [ ] Mini-player

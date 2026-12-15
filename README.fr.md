@@ -29,7 +29,7 @@ Les années passent. Google Play Music décède. J’ai un iPhone et j’utilise
 
 Les années passent et j’en ai vraiment marre. Marre de devoir subir l’UI moche, illisible et incohérente d’Apple, marre des bugs d’iTunes et marre de devoir utiliser macOS alors que la plateforme devient un cirque permanent conçu pour des gens qui n’aiment pas utiliser un ordinateur.
 
-Les années passent et la science, le capital-risque et les nerds de Twitter nous donnent des demi-dieux capables de coder inlassablement mieux que je ne le ferai jamais. Pour 42 € par mois (Codex + Claude + Antigravity), je peux construire les logiciels qui me manquent. Que cette technologie soit réelle me remplit de joie et d’émerveillement et me donne envie de fusiller des luddites.
+Les années passent, la science et le capital-risque nous donnent des demi-dieux infatigables qui codent mieux que je ne le ferai jamais. Je peux maintenant construire les logiciels qui me manquent en leur murmurant à l’oreille pour quelques sous, et ça me remplit de joie, d’émerveillement et d’une légère envie de fusiller des luddites.
 
 ## Produit
 

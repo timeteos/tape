@@ -4,21 +4,24 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tape — A music player for people who own their music</title>
-  <meta name="description" content="Tape plays the music you own: your files stay on your computer, and your favourites go with you on your phone, even offline.">
+  <meta name="description" content="A personal music player for people who own their music files: one library on the computer, synced to the phone, with you choosing what to download.">
   <link rel="stylesheet" href="style.css">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
 </head>
 <body>
   <header>
     <a class="wordmark" href="./"><img src="favicon.svg" alt="" width="36" height="36"> Tape</a>
-    <a href="https://gitlab.com/timete_OS/tape">GitLab ↗</a>
+    <nav>
+      <a href="https://gitlab.com/timete_OS/tape/-/issues">Report an issue ↗</a>
+      <a href="https://gitlab.com/timete_OS/tape">GitLab ↗</a>
+    </nav>
   </header>
   <main>
     <section class="intro">
       <div>
         <p class="label"><span></span>In development</p>
         <h1><em>Own</em> your music.</h1>
-        <p class="lead">Tape is a music player for the albums you bought, ripped and collected over the years. They stay on your computer, not in a catalogue you rent, and your favourites go with you on your phone, even offline.</p>
+        <p class="lead">Tape is the music player I’m building for my own library: the albums I bought, ripped and collected over the years. They stay on my computer, not in a catalogue I rent, and the ones I pick come with me on my phone, even offline. If you keep your own music files too, it might be for you.</p>
         <fieldset class="install">
           <legend>Install Tape on</legend>
           <div class="platforms">
@@ -60,7 +63,7 @@
             </div>
             <div class="panel" data-for="windows"><p class="soon">Windows: coming soon.</p></div>
           </div>
-      </fieldset>
+        </fieldset>
       </div>
       <div class="showcase">
         <a class="screen" href="screenshots/home.png">
@@ -73,39 +76,50 @@
         </a>
       </div>
     </section>
+    <section class="story">
+      <small>The story</small>
+      <h2>I just wanted my music on my phone.</h2>
+      <div class="prose">
+        <p>I started listening to music on an old iPod of my dad’s. A first-generation iPod shuffle with 512&nbsp;MB of storage, enough for about 300 songs back then. To choose what went on it, I had to sync it from the family iMac. I had my own playlist that I kept updating as I explored the computer’s main music library.</p>
+        <p>Over the years, I went through a few devices before I got my first phone. A Samsung Galaxy Trend Lite, a horrible single-core CPU, 512&nbsp;MB of RAM. Pure misery. To keep my music in sync, I switched to Google Play Music. It was brilliant. You could upload your own audio files and Google would host them for free, so you could get to them on all your devices.</p>
+        <p>Years go by. Google Play Music dies. I have an iPhone and I’m back to using iTunes to sync my music. I run Linux on my computer, so once again I have to wait until I’m back at the family iMac to add songs to my phone. And iTunes is absolute garbage at syncing. Everything barely works and feels half-baked. You can tell the paid streaming service takes priority.</p>
+        <p>Years go by and I’m sick of it. Sick of putting up with Apple’s ugly, illegible, inconsistent UI, sick of iTunes bugs and sick of having to use macOS as the platform turns into a permanent circus designed for people who don’t like using a computer.</p>
+        <p>Years go by, science and venture capital give us tireless demigods that code better than I ever will. Now I can build the software I’ve been missing by whispering into their ears for a few pennies, and it fills me with joy, wonder and a mild urge to shoot Luddites.</p>
+      </div>
+    </section>
     <section>
       <small>How it works</small>
-      <h2>One library, wherever you listen.</h2>
+      <h2>One library, wherever I listen.</h2>
       <div class="steps">
         <article><small>01 / Import</small><h3>Start with your files</h3><p>Pick a music folder on your computer. Tape makes its own copies and leaves your originals alone.</p></article>
-        <article><small>02 / Pair</small><h3>Connect over Wi-Fi</h3><p>Enter a pairing code on your phone. Your devices share track details and tags directly over your local network.</p></article>
+        <article><small>02 / Pair</small><h3>Connect over Wi-Fi</h3><p>Enter a pairing code on your phone. Your devices share track details and tags directly over your local network, with no server in between.</p></article>
         <article><small>03 / Listen</small><h3>Pack a mixtape</h3><p>Tag your favourite albums, then tell your phone to keep that tag downloaded. Add a song and it joins the mix on the next sync.</p></article>
       </div>
     </section>
     <section aria-labelledby="gallery-title">
       <small>Screenshots</small>
-      <h2 id="gallery-title">A closer look at Tape.</h2>
+      <h2 id="gallery-title">What it looks like.</h2>
       <div class="gallery">
         <figure>
           <a class="screen" href="screenshots/album_catalog_view.png">
             <img src="previews/album_catalog_view.avif" width="1800" height="1092" loading="lazy"
                  alt="Desktop album grid with Massive Attack’s 100th Window open beside the play queue">
           </a>
-          <figcaption>Browse albums while keeping your queue in view.</figcaption>
+          <figcaption>Browse albums while keeping the queue in view.</figcaption>
         </figure>
         <figure>
           <a class="screen" href="screenshots/tag.png">
             <img src="previews/tag.avif" width="1800" height="1200" loading="lazy"
                  alt="The lendemain tag on desktop with its cover, description and tracks">
           </a>
-          <figcaption>Give a tag its own cover, description and track order.</figcaption>
+          <figcaption>A tag gets its own cover, description and track order.</figcaption>
         </figure>
         <figure class="library">
           <a class="screen phone" href="screenshots/mobile_library.PNG">
             <img src="previews/mobile_library.avif" width="750" height="1624" loading="lazy"
                  alt="Mobile library showing the same lendemain cover alongside the amis tag">
           </a>
-          <figcaption>Find the same tags on your phone.</figcaption>
+          <figcaption>The same tags on the phone.</figcaption>
         </figure>
       </div>
     </section>
@@ -121,11 +135,72 @@
              alt="A duel between Wish You Were Here by Pink Floyd and Lady (Hear Me Tonight) by Modjo, above the ranking led by Björk’s Hyper-Ballad">
       </a>
     </section>
+    <section aria-labelledby="roadmap-title">
+      <small>Roadmap</small>
+      <h2 id="roadmap-title">Where it’s at.</h2>
+      <div class="roadmap">
+        <div>
+          <h3>Done</h3>
+          <ul class="checks">
+            <li>Music playback</li>
+            <li>Sync between devices</li>
+            <li>Background downloads on mobile</li>
+            <li>Listening stats</li>
+            <li>Cool scrollbar</li>
+            <li>Good library editing tool</li>
+            <li>AirPlay 1</li>
+            <li>Fast scrolling on the 2014 Galaxy A3 (quad-core Snapdragon 410, 1.2&nbsp;GHz, 1.5&nbsp;GB of RAM)</li>
+            <li>Better mobile gestures (still not great)</li>
+            <li>Artist images</li>
+            <li>Volume normalization (done per album, which isn’t ideal)</li>
+            <li>(Minimal) lyrics support</li>
+            <li>Drag and drop files for both import and export</li>
+            <li>Correct onboarding information</li>
+            <li>Accurate sync indicators (pairing, syncing, last synced, failed)</li>
+            <li>Installation and updates (not tested for now)</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Before release</h3>
+          <ul class="todo">
+            <li>Make track switching fast on the A3</li>
+            <li>Agent-driven tests</li>
+            <li>Basic telemetry and bug reports</li>
+            <li>A real sort name for “The” bands (<code>Cure, The</code>) instead of a hack</li>
+          </ul>
+          <h3>After release</h3>
+          <ul class="todo">
+            <li>Sort out the mess in Settings</li>
+            <li>Remote control</li>
+            <li>Save the playback position (mobile systems kill the app quickly)</li>
+            <li>Rework the home screen</li>
+            <li>Theme customization</li>
+            <li>Mini-player</li>
+            <li>Switch libraries</li>
+            <li>AirPlay on Android</li>
+            <li>Headless version for NAS devices</li>
+            <li>Automatic lyrics import (or generation by a tiny neural network?)</li>
+            <li>Lots of languages</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Never</h3>
+          <ul class="never">
+            <li>SD card support on Android</li>
+            <li>“Liquid Glass” UI</li>
+          </ul>
+          <h3>I’d like to, but probably never will</h3>
+          <ul class="todo">
+            <li>Bandcamp integration</li>
+            <li>Google Cast? Does it still exist?</li>
+            <li>Rewrite in Bend</li>
+            <li>Remove GPUI and compile directly to Xe, gfx and agx</li>
+            <li>Send tracks to another library (“I made you a playlist. Let me come over so I can connect to your Wi-Fi and send it to you 👉👈”)</li>
+          </ul>
+        </div>
+      </div>
+    </section>
   </main>
-  <footer>
-    <a href="https://gitlab.com/timete_OS/tape/-/blob/main/README.md">Build from source ↗</a>
-    <a href="https://gitlab.com/timete_OS/tape/-/issues">Report an issue ↗</a>
-  </footer>
   <script>
     for (const button of document.querySelectorAll("[data-copy]")) {
       button.addEventListener("click", async () => {

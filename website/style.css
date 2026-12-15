@@ -44,11 +44,13 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 img { display: block; width: 100%; height: auto; }
 figure { margin: 0; }
 
-header, footer { display: flex; align-items: center; justify-content: space-between; gap: 2rem; padding-block: 1.25rem; font-size: .9rem; font-weight: 600; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 2rem; padding-block: 1.25rem; font-size: .9rem; font-weight: 600; }
+nav { display: flex; gap: 1.75rem; }
 .wordmark { display: flex; align-items: center; gap: .6rem; font-size: 1.4rem; letter-spacing: -.02em; }
 .wordmark img { width: 2rem; }
 .wordmark:hover { text-decoration: none; }
-section, footer { border-top: 1px solid var(--border); }
+section { border-top: 1px solid var(--border); }
+main > section:last-child { margin-bottom: 4rem; }
 section { padding-block: clamp(3rem, 7vw, 6rem); }
 
 h1, h2, h3 { font-weight: 600; letter-spacing: -.025em; text-wrap: balance; }
@@ -58,10 +60,12 @@ h3 { margin: .5rem 0; font-size: 1.15rem; }
 em { font-style: normal; color: var(--accent); }
 p { max-width: 50ch; margin: .8em 0 0; color: var(--text-2); }
 .lead { font-size: 1.1rem; max-width: 42ch; }
+/* Running text is justified; hyphenation keeps the gaps between words even. */
+.lead, .prose p, .steps p, .bonus p { text-align: justify; hyphens: auto; }
 
 /* Mono capitals, as the app's section headings ("RECENTLY PLAYED"). */
 small, .label, .install legend { font: .75rem/1.4 var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--text-3); }
-section > small, .bonus small { display: block; padding-bottom: .6rem; margin-bottom: 1.5rem; border-bottom: 1px solid var(--border); }
+section > small, section > div > small { display: block; padding-bottom: .6rem; margin-bottom: 1.5rem; border-bottom: 1px solid var(--border); }
 article small { color: var(--accent); }
 .label { margin: 0; }
 .label span { display: inline-block; width: .55em; height: .55em; margin-right: .6em; background: var(--accent); }
@@ -159,7 +163,7 @@ article small { color: var(--accent); }
 .screen {
   display: block;
   border: 1px solid var(--border);
-  border-radius: 2px;
+  border-radius: 6px;
   overflow: hidden;
   box-shadow: 0 16px 40px -16px var(--shadow);
   cursor: zoom-in;
@@ -170,15 +174,31 @@ article small { color: var(--accent); }
 
 .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4vw; margin-top: 2.5rem; }
 #gallery-title { margin-bottom: 2.5rem; }
-.gallery { display: grid; grid-template-columns: 1.65fr 1fr; gap: clamp(1.75rem, 4vw, 3.5rem); }
-.library { grid-area: 1 / 2 / 3 / 3; align-self: center; }
+/* Two desktop screenshots stacked beside one phone: the column widths make
+   the phone about as tall as the stack, so both columns start and end together. */
+.gallery { display: grid; grid-template-columns: 1.55fr 1fr; gap: 2.5rem clamp(1.75rem, 4vw, 3.5rem); }
+.library { grid-area: 1 / 2 / 3 / 3; align-self: start; }
 figcaption { margin-top: .9rem; color: var(--text-3); font-size: .9rem; }
+.prose { max-width: 66ch; margin-top: 2rem; }
+.prose p { max-width: none; font-size: 1.05rem; line-height: 1.7; }
+.prose p:first-child { margin-top: 0; }
+code { font: .9em var(--mono); }
+/* Checklists, marked in mono like the app's sync column. */
+.checks, .todo, .never { list-style: none; margin: 0; padding: 0; }
+.checks li, .todo li, .never li { position: relative; margin-top: .45em; padding-left: 1.7em; color: var(--text-2); }
+.checks li::before, .todo li::before, .never li::before { position: absolute; left: 0; font-family: var(--mono); }
+.checks li::before { content: "✓"; color: var(--accent); }
+.todo li::before { content: "○"; color: var(--text-3); }
+.never li::before { content: "✕"; color: var(--text-3); }
+.roadmap { display: grid; grid-template-columns: repeat(3, 1fr); gap: clamp(2rem, 4vw, 3.5rem); margin-top: 2.5rem; font-size: .95rem; }
+.roadmap h3 { margin: 2rem 0 .6rem; font: .75rem/1.4 var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--text-3); }
+.roadmap h3:first-child { margin-top: 0; }
 .bonus { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: clamp(2rem, 6vw, 5rem); }
 .bonus .screen { max-width: 30rem; justify-self: end; }
 
 @media (max-width: 760px) {
   header { gap: 1rem; }
-  .intro, .steps, .gallery, .bonus { grid-template-columns: 1fr; gap: 2rem; }
+  .intro, .steps, .gallery, .bonus, .roadmap { grid-template-columns: 1fr; gap: 2rem; }
   .library { grid-area: auto; width: min(74%, 18rem); }
   figure { margin-inline: auto; }
   .platforms label { padding-inline: .15rem; font-size: .78rem; }
