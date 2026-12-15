@@ -12,13 +12,19 @@
     },
     "production": {
       "bun": "1.4.4",
-      "autoIncrement": true
+      "autoIncrement": true,
+      "android": {
+        "gradleCommand": ":app:bundleRelease -PreactNativeArchitectures=arm64-v8a"
+      }
     }
   },
   "submit": {
     "production": {
       "ios": {
         "ascAppId": "6834820260"
+      },
+      "android": {
+        "track": "internal"
       }
     }
   }

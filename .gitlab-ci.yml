@@ -86,9 +86,8 @@ macos:
     paths: [dist/]
     expire_in: 14 days
 
-# Uploads the app to EAS Build, which signs it with the credentials stored on
-# EAS and submits it to TestFlight. Started by hand: each run uses an EAS build.
-ios:
+# Each manual job starts a signed EAS build and submits it to testers.
+.eas:
   stage: build
   rules:
     - if: '$TAPE_WEBSITE_ONLY'
@@ -103,7 +102,17 @@ ios:
     - export PATH="/opt/tape-tools/node_modules/.bin:$PATH"
     - cd apps/mobile
     - bun install --frozen-lockfile
-    - npx --yes eas-cli@28.3.1 build --platform ios --profile production --auto-submit --non-interactive --no-wait
+    - npx --yes eas-cli@28.3.1 build --platform "$EAS_PLATFORM" --profile production --auto-submit --non-interactive --no-wait
+
+ios:
+  extends: .eas
+  variables:
+    EAS_PLATFORM: ios
+
+play-store:
+  extends: .eas
+  variables:
+    EAS_PLATFORM: android
 
 website:
   stage: build

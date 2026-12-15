@@ -10,7 +10,7 @@
     "web": "expo start --web",
     "lint": "eslint app src",
     "test": "bun test src",
-    "eas-build-pre-install": "bash native/ios/eas-build-pre-install.sh"
+    "eas-build-pre-install": "bash native/eas-build-pre-install.sh"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.3",

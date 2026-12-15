@@ -16,6 +16,7 @@ library. Use the same commit on devices you intend to pair.
 | Linux | x86-64 archive with the executable and assets | `./ci/linux.sh` |
 | Android | ARM64 APK using Expo's development signing key | `./ci/android.sh` in a fresh checkout |
 | macOS | Apple Silicon app in a DMG, Developer ID signed and notarized | `bash apps/desktop/scripts/bundle-macos.sh --dmg` (ad hoc signed) |
+| Play Store | Signed ARM64 bundle for Google Play internal testing (manual) | `cd apps/mobile && bunx eas-cli build -p android --profile production --auto-submit` |
 | iOS | TestFlight build, built and signed on EAS Build (manual) | `cd apps/mobile && bunx eas-cli build -p ios --profile production --auto-submit` |
 | Website | Static files in `public/` | Open [website/index.html](../website/index.html) |
 | E2E | Offline desktop E2E tests and recording replays | `BIN=target/debug/tape ./ci/e2e.sh` |
@@ -57,16 +58,19 @@ release, which then ships without a DMG. To renew the certificate, create a
 Developer ID Application certificate from a new CSR, export it with its key
 as a `.p12` and replace both variables.
 
-## iOS
+## Mobile store builds
 
-The `ios` job is manual: start it from a `main` pipeline. It uploads the
-source to EAS Build, which builds on Expo's Macs, signs with the distribution
-certificate and provisioning profiles stored on EAS, and submits to TestFlight
-with the App Store Connect API key stored on EAS. The job needs only the
-masked CI/CD variable `EXPO_TOKEN` (an Expo access token); without it the job
-is omitted. EAS numbers builds itself (`appVersionSource: remote`). Follow the
-build and submission on expo.dev. Manage credentials with
-`eas credentials -p ios` in `apps/mobile`.
+Start `ios` (TestFlight) or `play-store` (Google Play internal testing) manually
+from a regular `main` pipeline. Both require the masked GitLab variable
+`EXPO_TOKEN`. GitLab finishes when EAS queues the build. Follow the build and
+submission on expo.dev. EAS increments the build number or version code remotely.
+
+Manage credentials from `apps/mobile` with `eas credentials -p ios` or
+`eas credentials -p android`. For iOS, EAS stores the distribution certificate,
+provisioning profiles and App Store Connect API key. For Android, assign the
+upload keystore and Google service account for Play Store submissions to
+`com.timo_obrecht.tape`. EAS builds its own ARM64 app bundle independently
+of the development APK. Promote releases to production in Play Console.
 
 ## Website
 
