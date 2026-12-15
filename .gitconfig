@@ -1,0 +1,15 @@
+# Repository Git aliases. Enable once per clone:
+#   git config include.path ../.gitconfig
+
+[alias]
+	# git release "<summary>": squash develop into one commit on main, merge
+	# main back into develop, then push both. The push to main starts the
+	# release pipeline (ci/README.md, "Releasing").
+	release = "!f() { set -e; msg=\"$1\"; \
+		[ -n \"$msg\" ] || { echo 'usage: git release \"<summary>\"' >&2; exit 1; }; \
+		git fetch origin; \
+		git switch develop; git merge --ff-only origin/develop; \
+		git switch main; git merge --ff-only origin/main; \
+		git merge --squash develop; git commit -m \"$msg\"; \
+		git switch develop; git merge --no-edit main; \
+		git push --atomic origin main develop; }; f"

@@ -22,6 +22,21 @@ library. Use the same commit on devices you intend to pair.
 | E2E | Offline desktop E2E tests and recording replays | `BIN=target/debug/tape ./ci/e2e.sh` |
 | Release | Signed `SHA512SUMS.sig` (ML-DSA-87) + `SHA512SUMS.rsa.sig` (RSA-8192 fallback), Generic Package Registry upload, and GitLab Release | Runs automatically on `main` |
 
+## Releasing
+
+`main` has one squash commit per release, and each is merged back into
+`develop` so the next squash only covers newer commits. Never commit on `main`
+directly. Enable the repository's aliases once per clone, then release with:
+
+    git config include.path ../.gitconfig
+    git release "Summary of this release"
+
+`git release` ([.gitconfig](../.gitconfig)) updates both branches from
+`origin`, squashes `develop` into `main`, merges `main` back into `develop` and
+pushes both atomically. It stops before pushing if any step fails. The push to
+`main` starts the pipeline, which names the release `v<date>-<pipeline number>`
+and creates its tag.
+
 ## Linux
 
 Install the [native build dependencies](../README.md#building-tape) to build locally.
