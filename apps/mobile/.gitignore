@@ -9,6 +9,12 @@ dist/
 web-build/
 expo-env.d.ts
 
+# Local EAS signing and Google Play submission credentials
+credentials.json
+credentials/
+*service-account*.json
+*.keystore
+
 # Native
 .kotlin/
 *.orig.*
@@ -31,6 +37,7 @@ yarn-error.*
 *.pem
 
 # local env files
+.env
 .env*.local
 
 # typescript
