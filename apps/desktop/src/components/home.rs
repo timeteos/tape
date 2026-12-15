@@ -9,8 +9,8 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, Div, Element, ElementId,
     GlobalElementId, Hitbox, InspectorElementId, InteractiveElement, Interactivity, IntoElement,
-    LayoutId, MouseButton, Overflow, Pixels, ScrollHandle, StatefulInteractiveElement, Window, div,
-    point, px, relative, rems, size,
+    LayoutId, MouseButton, Overflow, Pixels, Rgba, ScrollHandle, StatefulInteractiveElement,
+    Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px, relative, rems, size,
 };
 use smallvec::SmallVec;
 use tape_app::{
@@ -20,14 +20,24 @@ use tape_app::{
 
 use crate::components::album_grid::{CARD_GAP, MIN_CARD_SIZE, album_card};
 use crate::components::drag;
-use crate::components::rail::catalog_gutters;
+use crate::components::rail::{HIT_WIDTH, catalog_gutters};
 use crate::components::ui::{
-    CARD_CAPTION_HEIGHT, artwork, card_caption, h_flex, icon, mono, picture_card, v_flex,
+    CARD_CAPTION_HEIGHT, WINDOW_ROUNDING, WindowCorners, artwork, card_caption, h_flex, icon, mono,
+    picture_card, v_flex,
 };
 use crate::helpers::{time_ago, tracks_text};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
+
+/// Height of the bottom fade over the scroll area when client-side rounded
+/// corners pad Home away from the bottom window edge.
+const BOTTOM_FADE_HEIGHT: Pixels = px(14.);
+const BOTTOM_FADE_BANDS: usize = 7;
+
+fn smootherstep(t: f32) -> f32 {
+    t * t * t * (t * (6. * t - 15.) + 10.)
+}
 
 /// The rows each shelf has.
 const PLAYED_ROWS: usize = 2;
@@ -36,7 +46,7 @@ const FORGOTTEN_ROWS: usize = 1;
 const TAG_ROWS: usize = 1;
 
 impl TapeRoot {
-    pub(crate) fn render_home(&self, _window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(crate) fn render_home(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let CatalogViewModel::Home(home) = &self.catalog_view else {
             return div().into_any_element();
         };
@@ -64,25 +74,80 @@ impl TapeRoot {
                 cx,
             ),
         ];
+        // Shelves run edge to edge so cards meet the right (and scrolled left)
+        // border instead of stopping in a blank gutter. Under client-side
+        // decorations without a panel covering a bottom corner, `round_bottom`
+        // keeps scrolled content above the corner curve and a soft bottom fade
+        // prevents an abrupt horizontal cutoff above the corner padding.
+        let touches_left = !self.is_filter_panel_open;
+        let touches_right =
+            self.side_panel_width(window).is_none() && !self.is_tracklist_panel_open;
+        let corners = WindowCorners::current();
+        let has_bottom_corner = corners.has_bottom(touches_left, touches_right);
         v_flex()
             .flex_1()
+            .min_h_0()
             .relative()
             .overflow_hidden()
+            .map(|home| corners.round_bottom(home, touches_left, touches_right))
             .child(
                 div()
                     .id("home-scroll")
-                    .size_full()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .overflow_y_scroll()
                     // A sideways swipe is for a shelf, not the page.
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.scroll.home)
                     .child(
-                        catalog_gutters(v_flex().w_full())
+                        v_flex()
+                            .w_full()
                             .py(px(16.))
                             .gap(px(28.))
                             .children(sections.into_iter().flatten()),
                     ),
             )
+            .when(has_bottom_corner, |home| {
+                let bg = theme().bg_base;
+                home.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, _| {
+                            for i in 0..BOTTOM_FADE_BANDS {
+                                let u0 = i as f32 / BOTTOM_FADE_BANDS as f32;
+                                let u1 = (i + 1) as f32 / BOTTOM_FADE_BANDS as f32;
+                                let y0 = bounds.top() + bounds.size.height * u0;
+                                let y1 = bounds.top() + bounds.size.height * u1;
+                                let c0 = Rgba {
+                                    a: bg.a * smootherstep(u0),
+                                    ..bg
+                                };
+                                let c1 = Rgba {
+                                    a: bg.a * smootherstep(u1),
+                                    ..bg
+                                };
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(bounds.left(), y0),
+                                        size(bounds.size.width, y1 - y0),
+                                    ),
+                                    linear_gradient(
+                                        180.,
+                                        linear_color_stop(c0, 0.),
+                                        linear_color_stop(c1, 1.),
+                                    ),
+                                ));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(WINDOW_ROUNDING)
+                    .h(BOTTOM_FADE_HEIGHT),
+                )
+            })
             .into_any_element()
     }
 
@@ -340,12 +405,17 @@ const CARD_HEIGHT: f32 = MIN_CARD_SIZE + CARD_CAPTION_HEIGHT;
 const COL_STRIDE: f32 = MIN_CARD_SIZE + CARD_GAP;
 const ROW_STRIDE: f32 = CARD_HEIGHT + CARD_GAP;
 const SHELF_HALO_PAD: f32 = 4.;
+/// Leading and trailing inset inside each full-bleed shelf so cards align with
+/// the section heading at rest and at the end of the scroll range.
+fn shelf_gutter() -> f32 {
+    HIT_WIDTH.as_f32()
+}
 
 fn shelf_content_width(total_cols: usize) -> f32 {
     if total_cols == 0 {
         0.
     } else {
-        total_cols as f32 * MIN_CARD_SIZE + (total_cols - 1) as f32 * CARD_GAP
+        shelf_gutter() * 2. + total_cols as f32 * MIN_CARD_SIZE + (total_cols - 1) as f32 * CARD_GAP
     }
 }
 
@@ -365,13 +435,14 @@ fn visible_shelf_columns(
     if total_cols == 0 || viewport_width <= 0. {
         return 0..0;
     }
+    let gutter = shelf_gutter();
     let content_width = shelf_content_width(total_cols);
     let max_scroll = (content_width - viewport_width).max(0.);
     let offset_x = (-scroll_offset_x).clamp(0., max_scroll);
-    let start = ((offset_x / COL_STRIDE).floor() as usize)
+    let start = (((offset_x - gutter).max(0.) / COL_STRIDE).floor() as usize)
         .saturating_sub(1)
         .min(total_cols);
-    let end = (((offset_x + viewport_width) / COL_STRIDE).ceil() as usize)
+    let end = (((offset_x + viewport_width - gutter).max(0.) / COL_STRIDE).ceil() as usize)
         .saturating_add(1)
         .min(total_cols);
     start..end
@@ -542,8 +613,11 @@ impl Element for HomeShelf {
                     AvailableSpace::Definite(px(CARD_HEIGHT)),
                 );
                 window.with_content_mask(Some(mask), |window| {
+                    let gutter = shelf_gutter();
                     for col in visible {
-                        let x = bounds.origin.x + scroll_offset.x + px(COL_STRIDE * col as f32);
+                        let x = bounds.origin.x
+                            + scroll_offset.x
+                            + px(gutter + COL_STRIDE * col as f32);
                         for row in 0..rows {
                             let index = col * rows + row;
                             if index >= total_items {
@@ -609,13 +683,15 @@ fn section(
         v_flex()
             .gap(px(12.))
             .child(
-                mono(div())
-                    .pb(px(6.))
-                    .border_b_1()
-                    .border_color(t.border)
-                    .text_size(rems(11. / 16.))
-                    .text_color(t.text_faint)
-                    .child(heading),
+                catalog_gutters(div().w_full()).child(
+                    mono(div())
+                        .pb(px(6.))
+                        .border_b_1()
+                        .border_color(t.border)
+                        .text_size(rems(11. / 16.))
+                        .text_color(t.text_faint)
+                        .child(heading),
+                ),
             )
             .child(HomeShelf::new(
                 shelf_id,
@@ -648,15 +724,26 @@ mod tests {
 
     #[test]
     fn visible_columns_clamp_stale_scroll_offset_after_widening_or_shrink() {
-        // 8 columns => content width = 8 * 180 + 7 * 12 = 1524px.
+        // 8 columns => content width = 2 * 20 + 8 * 180 + 7 * 12 = 1564px.
         // Scrolled far right (-1200px) when previously narrow; now widened to 1200px
-        // where max scroll is 324px (cols 1..8 visible).
+        // where max scroll is 364px (cols 1..8 visible, plus left overscan).
         let cols = visible_shelf_columns(1200., -1200., 8);
         assert!(cols.start <= 1);
         assert_eq!(cols.end, 8);
 
-        // If widened past all content (1600px > 1524px), offset clamps to 0 and all cols show.
+        // If widened past all content (1600px > 1564px), offset clamps to 0 and all cols show.
         let all = visible_shelf_columns(1600., -1200., 8);
         assert_eq!(all, 0..8);
+    }
+
+    #[test]
+    fn shelf_content_width_includes_leading_and_trailing_gutters() {
+        let gutter = shelf_gutter();
+        assert_eq!(shelf_content_width(0), 0.);
+        assert_eq!(shelf_content_width(1), gutter * 2. + MIN_CARD_SIZE);
+        assert_eq!(
+            shelf_content_width(3),
+            gutter * 2. + 3. * MIN_CARD_SIZE + 2. * CARD_GAP
+        );
     }
 }
