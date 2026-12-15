@@ -4,7 +4,6 @@ import subprocess
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
-import httpx
 import yaml
 from dotenv import load_dotenv
 
@@ -157,7 +156,6 @@ def main() -> None:
                 ValueError,
                 OSError,
                 subprocess.SubprocessError,
-                httpx.HTTPError,
             ) as error:
                 print(f"{path}: {error}", flush=True)
                 passed = False

@@ -11,15 +11,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
-import httpx
+from pydantic_ai import Agent
 
 from .devices import capture, input_action, measure_screen, set_disk, set_network, start_devices
-from .model import decide
+from .model import decide, make_agent
 from .replay import Replay, save_recording
 from .scenario import (
     E2E,
     ROOT,
     Action,
+    AssertVisible,
+    Decision,
     Finish,
     Goal,
     Network,
@@ -37,8 +39,7 @@ class Session:
     devices: dict[str, str]
     artifacts: Path
     trace: TextIO
-    model: str
-    client: httpx.Client | None
+    agent: Agent[None, Decision] | None
     replay: Replay | None
     profile: NetworkProfile = "normal"
     events: list[dict] = field(default_factory=list)
@@ -77,12 +78,12 @@ class Session:
                 self.network(index, action.profile)
             case Wait():
                 time.sleep(action.seconds)
-            case Finish():
+            case Finish() | AssertVisible():
                 pass
             case _:
                 input_action(container, action)
         action_ms = (time.monotonic() - started) * 1000
-        if isinstance(action, (Finish, SwitchDevice, Wait)):
+        if isinstance(action, (Finish, AssertVisible, SwitchDevice, Wait)):
             capture_started = time.monotonic()
             screen = capture(self.devices[device])
             capture_ms = (time.monotonic() - capture_started) * 1000
@@ -114,21 +115,18 @@ class Session:
         image = f"{index:02}-00.png"
         (self.artifacts / image).write_bytes(screen)
         for step in range(1, self.scenario.max_steps + 1):
-            container = self.devices[device]
             model_ms = 0.0
-            recorded = None
             if self.replay:
                 recorded, screen = self.replay.prepare(
-                    goal, device, self.devices, screen, other, self.profile
+                    goal, device, self.devices, other, self.profile, self.artifacts
                 )
                 action = recorded.action
                 (self.artifacts / image).write_bytes(screen)
             else:
-                assert self.client is not None
+                assert self.agent is not None
                 started = time.monotonic()
                 action = decide(
-                    self.client,
-                    self.model,
+                    self.agent,
                     goal,
                     device,
                     screen,
@@ -148,10 +146,6 @@ class Session:
                 index, device, screen, action, scripted, image, model_ms
             )
             (self.artifacts / image).write_bytes(screen)
-            if self.replay and recorded and isinstance(action, Finish) and action.kind == "done":
-                screen = self.replay.checkpoint(container, recorded.screenshot, screen)
-                (self.artifacts / image).write_bytes(screen)
-
             history.append(event)
             record = {
                 "goal": goal.task,
@@ -210,15 +204,9 @@ def run(
     }
     try:
         with ExitStack() as resources, (artifacts / "trace.jsonl").open("w") as trace:
-            client = (
-                None
-                if replay
-                else resources.enter_context(
-                    httpx.Client(headers={"Authorization": f"Bearer {api_key}"})
-                )
-            )
+            agent = None if replay else make_agent(model, api_key)
             devices = start_devices(resources, scenario, binary, fixtures, uuid.uuid4().hex[:12])
-            session = Session(scenario, devices, artifacts, trace, model, client, replay)
+            session = Session(scenario, devices, artifacts, trace, agent, replay)
             report.update(
                 transitions=session.transitions,
                 network_events=session.events,

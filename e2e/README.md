@@ -2,7 +2,25 @@
 
 Each run starts one or two fresh Tape desktops. A vision model chooses actions
 from screenshots and natural-language goals. A saved trace can exercise the
-same flow again without a model. Neither mode reads the app database.
+same flow again without a model.
+
+## Test Tape as a user would
+
+**E2E scenarios must remain strictly black-box.** They specify what users can
+do and what they should see. We should be able to give agents the task of
+rewriting Tape in COBOL and use the unchanged suite to judge whether they
+preserved those workflows.
+
+This rule applies to live runs and replay, including how the runner decides
+when to act. Use only user-visible evidence to determine readiness and
+success. Never depend on Tape's database, files storing internal state,
+logs, internal APIs, widget tree or test-only hooks. The harness can set up
+fixtures and control the environment, including network and disk faults.
+
+For example, after an import, wait for the expected tracks to appear in the
+library. A completion event from the importer cannot tell us whether the user
+can see those tracks. A faster implementation should be free to skip every
+intermediate progress screen unless the scenario explicitly tests one.
 
 ## Run locally
 
@@ -40,12 +58,12 @@ uv run --locked e2e-test
 This runs every ZIP in recordings on fresh desktops, generates synthetic
 fixtures once, and exits nonzero for an empty suite, a broken recording or
 any failed replay. It never loads .env or contacts a model. For one test,
-pass its path, e.g. `uv run e2e-test recordings/browse-meta-muse-ember.zip`.
+pass its path, e.g. `uv run e2e-test recordings/browse-meta-muse-ember-1.1-free.zip`.
 Pass --binary or --fixtures to override the defaults.
 
 A successful live run with no bug reports replaces the ZIP for that scenario
-and model. Each ZIP contains the expanded scenario, actions and 320×200
-grayscale checkpoints. It needs neither the original YAML nor the run
+and model. Each ZIP contains the expanded scenario, actions and grayscale crops
+from 320×200 screenshots. It needs neither the original YAML nor the run
 directory. Review the screenshots and evidence under artifacts, replay the
 ZIP, then commit the ZIP to make that case available in CI. Treat recordings
 as test code. They can include typed text and screenshots of the test library.
@@ -108,7 +126,7 @@ See also the [28 additional single-device workflows](scenarios/single.md) and
 Rebuild the Docker image after pulling changes to session.sh. Run the fault
 cases with `uv run --locked e2e scenarios/fault-*.yaml`. For an offline
 disk-full regression, use
-`uv run --locked e2e-test recordings/fault-full-import-reviewed.zip`.
+`uv run --locked e2e-test recordings/fault-full-import-meta-muse-ember-1.1-free.zip`.
 
 | Scenario | Failure and recovery |
 | --- | --- |
@@ -160,11 +178,38 @@ traffic in both directions. Slow sets 2 Mbit/s, 100 ms delay and 1% loss per
 direction. Normal removes shaping. If no profile is scheduled, the agent can
 change it on a two-device run.
 
-The agent can left- or right-click, scroll, type, press keys, wait and switch
-between devices. It sees the previous device's screenshot for reference
-after switching. Coordinates run from 0 to 999 on each axis. A virtual
+The live agent uses PydanticAI to send screenshots to OpenRouter and
+validate one action per decision. It can left- or right-click, scroll, type,
+press keys, wait, assert visible evidence and switch between devices. After
+switching, it sees the previous device's screenshot for reference. Pointer
+coordinates run from 0 to 999 on each axis. A virtual
 pointer keeps Sway's seat active so cursor commands reach Tape. The image
 does not provide an audio service.
+
+## Visual checkpoints
+
+Every action except `wait` requires the agent to select a rectangular region
+of the current screenshot. Use normalized coordinates with inclusive left
+and top edges and exclusive right and bottom edges up to 1000. For
+example, an agent could record a visible track count before navigating away.
+
+```json
+{
+  "kind": "assert_visible",
+  "description": "The Tracks header shows 80 tracks",
+  "region": {"left": 190, "top": 45, "right": 430, "bottom": 110}
+}
+```
+
+- For inputs, frame enough context to recognize the intended target and
+  distinguish a ready control from a disabled one. Click and scroll regions
+  must contain the pointer. For typing, include the focused field.
+- For `assert_visible` and `done`, frame the evidence itself. Use separate
+  assertions for evidence in different areas. A `done` action checks the
+  frame the agent judged, with no second checkpoint after the decision.
+- Exclude unrelated motion such as playback time and progress bars. When a
+  result is pending, use `wait` to observe again. The full trace retains those
+  observations. Both raw trace replay and ZIP replay skip waits entirely.
 
 ## Inspect and replay
 
@@ -176,10 +221,12 @@ uv run --locked e2e scenarios/care.yaml \
   --replay artifacts/care-EXAMPLE/trace.jsonl
 ```
 
-Replay checks the goal, device and network, then waits up to 40 seconds for
-each recorded screen. It also checks the final screen of each completed goal.
-It tolerates small pixel changes, which can hide small text differences.
-It reuses the recorded evidence and cannot independently judge the task.
+Replay checks the goal, device and network, then waits up to two minutes for
+the selected region to match before dispatching each action. On timeout,
+inspect expected.png, actual.png, diff.png and the full timeout.png in the
+run directory. Matching tolerates small pixel changes, which can hide small
+text differences. Replay reuses the recorded evidence and cannot independently
+judge the task.
 For pairing, switch from the visible invitation to the joining device and
 enter the entire hyphenated code in one action. Replay uses Tesseract to
 substitute a fresh code. OCR or layout changes can require a new recording.
@@ -190,4 +237,5 @@ For input actions the runner samples screenshots for up to two seconds.
 first_visual_change_ms measures time from dispatch to a significant change,
 and visually_stable_ms includes 250 ms of quiet. Missing measurements are
 null. These estimates include capture overhead, can miss brief changes and
-cannot measure dropped frames. Model, input and capture times are separate.
+cannot measure dropped frames. They do not determine readiness.
+Model, input and capture times are separate.

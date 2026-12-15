@@ -4,14 +4,24 @@ import time
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from PIL import Image, ImageChops
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from .devices import capture, thumbnail
-from .scenario import Action, Finish, Goal, Network, NetworkProfile, Scenario, TypeText
+from .scenario import (
+    Action,
+    AssertVisible,
+    Finish,
+    Goal,
+    Network,
+    NetworkProfile,
+    Region,
+    Scenario,
+    TypeText,
+    Wait,
+)
 
 INVITATION = re.compile(r"[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){2}")
 
@@ -21,8 +31,18 @@ class RecordedAction(BaseModel):
     network: NetworkProfile
     from_device: str
     before: str
-    screenshot: str
-    action: Annotated[Action, Field(discriminator="kind")]
+    action: Action
+
+
+def crop(frame: Image.Image, region: Region) -> Image.Image:
+    return frame.crop(
+        (
+            region.left * frame.width // 1000,
+            region.top * frame.height // 1000,
+            (region.right * frame.width + 999) // 1000,
+            (region.bottom * frame.height + 999) // 1000,
+        )
+    )
 
 
 def save_recording(target: Path, scenario: Scenario, artifacts: Path) -> None:
@@ -36,11 +56,9 @@ def save_recording(target: Path, scenario: Scenario, artifacts: Path) -> None:
             archive.writestr(
                 "trace.jsonl", "".join(a.model_dump_json() + "\n" for a in trace.actions)
             )
-            frames = {a.before for a in trace.actions}
-            frames.update(a.screenshot for a in trace.actions if isinstance(a.action, Finish))
-            for name in sorted(frames):
-                with archive.open(name, "w") as stream:
-                    thumbnail((artifacts / name).read_bytes()).save(stream, format="PNG")
+            for entry in trace.actions:
+                with archive.open(entry.before, "w") as stream:
+                    trace.expected(entry).save(stream, format="PNG")
         tmp.replace(target)
 
 
@@ -49,9 +67,13 @@ class Replay:
         self.path = path
         self.archive = archive
         data = archive.read("trace.jsonl") if archive else path.read_bytes()
-        self.actions = [
-            RecordedAction.model_validate_json(line) for line in data.splitlines() if line.strip()
-        ]
+        # Waits describe how often the live agent looked, not what it verified.
+        self.actions: list[RecordedAction] = []
+        for line in data.splitlines():
+            if line.strip():
+                entry = RecordedAction.model_validate_json(line)
+                if not isinstance(entry.action, Wait):
+                    self.actions.append(entry)
         if not self.actions:
             raise ValueError("the trace contains no actions")
         self.index = 0
@@ -72,50 +94,60 @@ class Replay:
         goal: Goal,
         device: str,
         devices: dict[str, str],
-        screen: bytes,
         other: tuple[str, bytes] | None,
         profile: NetworkProfile,
+        artifacts: Path,
     ) -> tuple[RecordedAction, bytes]:
         entry = self.next(goal, device)
         action = entry.action
         expected = action.profile if isinstance(action, Network) else profile
         if entry.network != expected:
             raise ValueError(f"network mismatch at recorded action {self.index}")
-        screen = self.checkpoint(
-            devices[device],
-            entry.before,
-            screen,
-            tolerance=120 if isinstance(action, Finish) else 240,
-        )
+        screen = self.checkpoint(devices[device], entry, artifacts)
         if isinstance(action, TypeText) and other and INVITATION.fullmatch(action.text):
             source, reference = other
-            entry.action = TypeText(kind="type", text=read_invitation(devices[source], reference))
+            entry.action = action.model_copy(
+                update={"text": read_invitation(devices[source], reference)}
+            )
         return entry, screen
 
-    def checkpoint(
-        self,
-        container: str,
-        filename: str,
-        screenshot: bytes,
-        *,
-        tolerance: int = 120,
-    ) -> bytes:
+    def expected(self, entry: RecordedAction) -> Image.Image:
+        filename = entry.before
         if Path(filename).name != filename or not filename.endswith(".png"):
             raise ValueError(f"invalid screenshot filename: {filename!r}")
-        expected = thumbnail(
-            self.archive.read(filename)
-            if self.archive
-            else (self.path.parent / filename).read_bytes()
-        )
-        deadline = time.monotonic() + 40
-        while (
-            sum(ImageChops.difference(expected, thumbnail(screenshot)).histogram()[25:]) > tolerance
-        ):
-            if time.monotonic() >= deadline:
-                raise RuntimeError(f"replay screen diverged from {filename}")
-            time.sleep(0.20)
+        assert not isinstance(entry.action, Wait)
+        if self.archive:
+            with Image.open(BytesIO(self.archive.read(filename))) as image:
+                return image.convert("L")
+        return crop(thumbnail((self.path.parent / filename).read_bytes()), entry.action.region)
+
+    def checkpoint(self, container: str, entry: RecordedAction, artifacts: Path) -> bytes:
+        action = entry.action
+        assert not isinstance(action, Wait)
+        expected = self.expected(entry)
+        deadline = time.monotonic() + 120
+        while True:
             screenshot = capture(container)
-        return screenshot
+            actual = crop(thumbnail(screenshot), action.region)
+            if actual.size != expected.size:
+                raise ValueError(f"invalid checkpoint size for {entry.before}")
+            diff = ImageChops.difference(expected, actual)
+            # Scale the pixel budget to the region, including small buttons.
+            tolerance = 0.002 if isinstance(action, (Finish, AssertVisible)) else 0.004
+            if sum(diff.histogram()[25:]) <= tolerance * actual.width * actual.height:
+                return screenshot
+            if time.monotonic() >= deadline:
+                expected.save(artifacts / "expected.png")
+                actual.save(artifacts / "actual.png")
+                diff.save(artifacts / "diff.png")
+                (artifacts / "timeout.png").write_bytes(screenshot)
+                reason = action.kind
+                if isinstance(action, Finish):
+                    reason = action.evidence
+                elif isinstance(action, AssertVisible):
+                    reason = action.description
+                raise RuntimeError(f"Timed out at {entry.before} ({action.region}): {reason}")
+            time.sleep(0.20)
 
 
 def read_invitation(container: str, screenshot: bytes) -> str:
