@@ -8,13 +8,20 @@
 //! attacks, and atomically installed in the background without touching user
 //! library data.
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::fmt::Write as _;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::fs::{self, File};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::io::{self, BufWriter, Read, Write};
-use std::path::{Path, PathBuf};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::process::Command;
 
 use serde::Deserialize;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use sha2::{Digest, Sha512};
 
 /// Release tag embedded at compile time (e.g. `v2026.12.13-42`), empty on dev builds.
@@ -24,8 +31,10 @@ pub const CURRENT_COMMIT_SHA: &str = env!("TAPE_COMMIT_SHA");
 
 const DEFAULT_API_URL: &str =
     "https://gitlab.com/api/v4/projects/81017727/releases/permalink/latest";
-const DEFAULT_DOWNLOAD_BASE_URL: &str = "https://gitlab.com/timete_OS/tape/-/releases";
 const RELEASES_PAGE_URL: &str = "https://gitlab.com/timete_OS/tape/-/releases";
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const DEFAULT_DOWNLOAD_BASE_URL: &str = "https://gitlab.com/timete_OS/tape/-/releases";
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const LINUX_ARCHIVE_NAME: &str = "tape-linux-x86_64.tar.gz";
