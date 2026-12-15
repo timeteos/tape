@@ -52,20 +52,6 @@ linux:
   script:
     - ./ci/linux.sh
 
-android:
-  extends: [.linux-build, .app]
-  image: reactnativecommunity/react-native-android:v22.0
-  variables:
-    BUILD_PACKAGES: openjdk-21-jdk-headless
-  script:
-    - export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
-    - export PATH="$JAVA_HOME/bin:$PATH"
-    - sdkmanager "ndk;27.1.12297006"
-    - rustup target add aarch64-linux-android
-    - npm install --prefix /opt/tape-tools node@24 bun@1.4.4
-    - export PATH="/opt/tape-tools/node_modules/.bin:$PATH"
-    - ./ci/android.sh
-
 # Builds on a Namespace Mac, reached with this job's GitLab ID token, then
 # notarizes from here. See ci/README.md.
 macos:
@@ -162,8 +148,6 @@ release:
   interruptible: false
   needs:
     - job: linux
-      artifacts: true
-    - job: android
       artifacts: true
     - job: macos
       artifacts: true

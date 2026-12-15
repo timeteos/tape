@@ -14,7 +14,6 @@ library. Use the same commit on devices you intend to pair.
 | Job | Output | Run locally from the repository root |
 | --- | --- | --- |
 | Linux | x86-64 archive with the executable and assets | `./ci/linux.sh` |
-| Android | ARM64 APK using Expo's development signing key | `./ci/android.sh` in a fresh checkout |
 | macOS | Apple Silicon app in a DMG, Developer ID signed and notarized | `bash apps/desktop/scripts/bundle-macos.sh --dmg` (ad hoc signed) |
 | Play Store | Signed ARM64 bundle for Google Play internal testing (manual) | `cd apps/mobile && bunx eas-cli build -p android --profile production --auto-submit` |
 | iOS | TestFlight build, built and signed on EAS Build (manual) | `cd apps/mobile && bunx eas-cli build -p ios --profile production --auto-submit` |
@@ -46,15 +45,6 @@ Unpack the archive and run `./tape/bin/tape` in a Wayland session. Keep
 and `sha512sum -c --ignore-missing SHA512SUMS` to verify a downloaded release,
 or install directly with [website/install.sh](../website/install.sh).
 
-## Android
-
-Use JDK 21, Node 24, the Bun version from [package.json](../apps/mobile/package.json),
-Android SDK 37 with NDK 27.1.12297006 and the Rust `aarch64-linux-android` target.
-The job generates the native project from Expo configuration. A local build
-needs a fresh checkout because an existing ignored Android project can retain
-old settings. The APK is for testing only. Do not use the development key for
-store releases or assume it matches an existing installation.
-
 ## macOS
 
 The `macos` job rents an Apple Silicon Mac from Namespace for the build only.
@@ -84,8 +74,7 @@ Manage credentials from `apps/mobile` with `eas credentials -p ios` or
 `eas credentials -p android`. For iOS, EAS stores the distribution certificate,
 provisioning profiles and App Store Connect API key. For Android, assign the
 upload keystore and Google service account for Play Store submissions to
-`com.timo_obrecht.tape`. EAS builds its own ARM64 app bundle independently
-of the development APK. Promote releases to production in Play Console.
+`com.timo_obrecht.tape`. Promote releases to production in Play Console.
 
 ## Website
 
