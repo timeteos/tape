@@ -49,7 +49,7 @@ pub(crate) fn end_run() {
     if let Some(marker) = RUN_MARKER_PATH.get()
         && let Err(error) = std::fs::remove_file(marker)
     {
-        log::warn!("cannot remove {}: {error}", marker.display());
+        log::info!("cannot remove {}: {error}", marker.display());
     }
 }
 
@@ -57,7 +57,7 @@ pub(crate) fn end_run() {
 fn begin_run(marker: &Path) -> bool {
     let clean = !marker.exists();
     if let Err(error) = std::fs::write(marker, b"") {
-        log::warn!("cannot write {}: {error}", marker.display());
+        log::info!("cannot write {}: {error}", marker.display());
     }
     clean
 }
@@ -91,9 +91,11 @@ async fn send_ping(app: &TapeApp, root: &WeakEntity<TapeRoot>, kind: Kind, cx: &
         .update(|cx| cx.windows().first().copied())
         .and_then(|window| window.update(cx, |_, window, _| Display::of(window)).ok());
     let ping = Ping::new(kind, library, display);
-    match crate::http::run_on_thread(move || send(&ping)).await {
-        Ok(()) => log::info!("telemetry sent"),
-        Err(error) => log::warn!("telemetry not sent: {error}"),
+    // A failure concerns only telemetry, not the app: no warning.
+    match app.run_on_runtime(async move { send(&ping).await }).await {
+        Ok(Ok(())) => log::info!("telemetry sent"),
+        Ok(Err(error)) => log::info!("telemetry not sent: {error}"),
+        Err(error) => log::info!("telemetry not sent: {error}"),
     }
 }
 
@@ -220,24 +222,23 @@ fn memory_bytes() -> Option<u64> {
     None
 }
 
-/// Sends the ping. Blocks: call it through [`crate::http::run_on_thread`].
-fn send(ping: &Ping) -> Result<(), String> {
+/// Sends the ping. Needs a Tokio runtime: run it with
+/// [`TapeApp::run_on_runtime`].
+async fn send(ping: &Ping) -> Result<(), String> {
     let body = serde_json::to_vec(ping).map_err(|error| error.to_string())?;
-    crate::http::block_on(async move {
-        let response = crate::http::client()?
-            .post(ENDPOINT)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body)
-            .send()
-            .await
-            .map_err(|error| error.to_string())?;
-        let status = response.status();
-        if status.is_success() {
-            return Ok(());
-        }
-        let answer = response.text().await.unwrap_or_default();
-        Err(format!("refused ({status}): {answer}"))
-    })
+    let response = crate::http::client()?
+        .post(ENDPOINT)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    let answer = response.text().await.unwrap_or_default();
+    Err(format!("refused ({status}): {answer}"))
 }
 
 #[cfg(test)]
