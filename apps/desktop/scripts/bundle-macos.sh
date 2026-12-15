@@ -37,7 +37,21 @@ for size in 16 32 128 256 512; do
   sips -z "$double" "$double" assets/brand/tape-macos.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$iconset" -o "$bundle_path/Contents/Resources/Tape.icns"
-cat > "$bundle_path/Contents/Info.plist" <<'PLIST'
+raw_version="${TAPE_RELEASE_TAG:-}"
+raw_version="${raw_version#v}"
+# Both CFBundleShortVersionString and CFBundleVersion must be 1-3 dot-separated
+# integers; prefix CalVer build numbers with 0 so SemVer 1.0.0+ stays monotonic.
+if [[ "$raw_version" =~ ^([0-9]{4})\.([0-9]{2})\.([0-9]{2})-([0-9]+)$ ]]; then
+  short_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+  bundle_version="0.${BASH_REMATCH[1]}${BASH_REMATCH[2]}${BASH_REMATCH[3]}.${BASH_REMATCH[4]}"
+elif [[ "$raw_version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+  short_version="$raw_version"
+  bundle_version="$raw_version"
+else
+  short_version="0.0.0"
+  bundle_version="0"
+fi
+cat > "$bundle_path/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -47,8 +61,8 @@ cat > "$bundle_path/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>tape</string>
   <key>CFBundleIconFile</key><string>Tape</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>1</string>
-  <key>CFBundleShortVersionString</key><string>0.0.0</string>
+  <key>CFBundleVersion</key><string>${bundle_version}</string>
+  <key>CFBundleShortVersionString</key><string>${short_version}</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSAppNapIsDisabled</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>Tape plays to AirPlay speakers on your network.</string>
@@ -56,6 +70,7 @@ cat > "$bundle_path/Contents/Info.plist" <<'PLIST'
 PLIST
 sign "$bundle_path"
 if [[ "$profile" == release ]]; then
+  "$bundle_path/Contents/MacOS/tape" --version
   mkdir -p dist "$icon_work/image"
   ditto "$bundle_path" "$icon_work/image/Tape.app"
   ln -s /Applications "$icon_work/image/Applications"
