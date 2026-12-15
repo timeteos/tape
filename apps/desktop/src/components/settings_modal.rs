@@ -498,64 +498,112 @@ impl TapeRoot {
     }
 
     fn app_update_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
-        use crate::updater::{UpdateState, can_self_update, display_version};
+        use crate::updater::{
+            UpdateState, can_install_release, current_version_summary, format_release_summary,
+            manual_update_note,
+        };
 
-        let version = display_version();
-        let (description, control, note): (String, gpui::AnyElement, Option<String>) =
-            match &self.update_state {
-                UpdateState::Idle => (
-                    version,
-                    secondary_button(
-                        "check-updates",
-                        "Check for updates",
-                        Some(Box::new(cx.listener(|this, _, _, cx| {
-                            this.check_for_updates(false, cx);
-                        }))),
-                    ),
-                    None,
-                ),
-                UpdateState::Checking => (
-                    format!("{version} · Checking for updates…"),
+        let current_version = current_version_summary();
+        let check_button = |cx: &mut Context<Self>| {
+            secondary_button(
+                "check-updates",
+                "Check for updates",
+                Some(Box::new(cx.listener(|this, _, _, cx| {
+                    this.check_for_updates(false, cx);
+                }))),
+            )
+        };
+
+        let mut rows = Vec::new();
+        match &self.update_state {
+            UpdateState::Idle => {
+                rows.push(row(
+                    "Current version",
+                    Some(&current_version),
+                    check_button(cx),
+                ));
+            }
+            UpdateState::Checking => {
+                rows.push(row(
+                    "Current version",
+                    Some(&format!("{current_version} · Checking for updates…")),
                     secondary_button("check-updates", "Checking…", None),
-                    None,
-                ),
-                UpdateState::UpToDate => (
-                    format!("{version} · Up to date"),
-                    secondary_button(
-                        "check-updates",
-                        "Check for updates",
-                        Some(Box::new(cx.listener(|this, _, _, cx| {
-                            this.check_for_updates(false, cx);
-                        }))),
-                    ),
-                    None,
-                ),
-                UpdateState::Available(release) => (
-                    format!("{version} · {} available", release.tag),
+                ));
+            }
+            UpdateState::UpToDate => {
+                rows.push(row(
+                    "Current version",
+                    Some(&format!("{current_version} · Up to date")),
+                    check_button(cx),
+                ));
+            }
+            UpdateState::Available(release) => {
+                let target_summary = format_release_summary(release);
+                let can_install = can_install_release(release);
+                let action = if can_install {
                     primary_button(
                         "install-update",
-                        if can_self_update() {
-                            "Install update"
-                        } else {
-                            "Download"
-                        },
+                        "Install update",
                         Some(Box::new(cx.listener(|this, _, _, cx| {
                             this.install_available_update(false, cx);
                         }))),
-                    ),
-                    None,
-                ),
-                UpdateState::Installing(release) => (
-                    format!("Downloading and verifying {}…", release.tag),
+                    )
+                } else {
+                    secondary_button(
+                        "install-update",
+                        "Open release",
+                        Some(Box::new(cx.listener(|this, _, _, cx| {
+                            this.install_available_update(false, cx);
+                        }))),
+                    )
+                };
+                rows.push(row(
+                    "Current version",
+                    Some(&current_version),
+                    check_button(cx),
+                ));
+                rows.push(row("Update available", Some(&target_summary), action));
+                if let Some(note_text) = manual_update_note(release) {
+                    rows.push(
+                        div()
+                            .px(px(12.))
+                            .py(px(8.))
+                            .text_xs()
+                            .text_color(theme().text_muted)
+                            .child(note_text)
+                            .into_any_element(),
+                    );
+                }
+            }
+            UpdateState::Installing(release) => {
+                let target_summary = format!(
+                    "{} · Downloading and verifying…",
+                    format_release_summary(release)
+                );
+                rows.push(row(
+                    "Current version",
+                    Some(&current_version),
+                    div().into_any_element(),
+                ));
+                rows.push(row(
+                    "Installing update",
+                    Some(&target_summary),
                     secondary_button("install-update", "Updating…", None),
-                    None,
-                ),
-                UpdateState::ReadyToRestart {
-                    release,
-                    used_rsa_fallback,
-                    ..
-                } => (
-                    format!("{} installed. Restart Tape to apply it.", release.tag),
+                ));
+            }
+            UpdateState::ReadyToRestart { release, .. } => {
+                let target_summary = format!(
+                    "{} · Restart Tape to apply",
+                    format_release_summary(release)
+                );
+                rows.push(row(
+                    "Current version",
+                    Some(&current_version),
+                    div().into_any_element(),
+                ));
+                rows.push(row(
+                    "Update ready",
+                    Some(&target_summary),
                     primary_button(
                         "restart-update",
                         "Restart",
@@ -563,47 +611,41 @@ impl TapeRoot {
                             this.restart_for_update(cx);
                         }))),
                     ),
-                    used_rsa_fallback.then(|| {
-                        "Verified with classical RSA-8192 fallback because local OpenSSL is older than 3.5 (ML-DSA-87 unavailable).".to_owned()
-                    }),
-                ),
-                UpdateState::Failed { release, message } => {
-                    let (desc, button) = if let Some(release) = release {
-                        (
-                            format!("{version} · {} available", release.tag),
-                            secondary_button(
-                                "retry-update",
-                                "Retry",
-                                Some(Box::new(cx.listener(|this, _, _, cx| {
-                                    this.install_available_update(false, cx);
-                                }))),
-                            ),
-                        )
+                ));
+            }
+            UpdateState::Failed { release, message } => {
+                rows.push(row(
+                    "Current version",
+                    Some(&current_version),
+                    check_button(cx),
+                ));
+                if let Some(release) = release {
+                    let target_summary = format_release_summary(release);
+                    let label = if can_install_release(release) {
+                        "Retry"
                     } else {
-                        (
-                            version,
-                            secondary_button(
-                                "check-updates",
-                                "Check for updates",
-                                Some(Box::new(cx.listener(|this, _, _, cx| {
-                                    this.check_for_updates(false, cx);
-                                }))),
-                            ),
-                        )
+                        "Open release"
                     };
-                    (desc, button, Some(message.clone()))
+                    rows.push(row(
+                        "Update available",
+                        Some(&target_summary),
+                        secondary_button(
+                            "retry-update",
+                            label,
+                            Some(Box::new(cx.listener(|this, _, _, cx| {
+                                this.install_available_update(false, cx);
+                            }))),
+                        ),
+                    ));
                 }
-            };
-
-        let mut rows = vec![row("Version", Some(&description), control)];
-        if let Some(note_text) = note {
-            rows.push(
-                div()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .child(warning_note(note_text))
-                    .into_any_element(),
-            );
+                rows.push(
+                    div()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .child(warning_note(message.clone()))
+                        .into_any_element(),
+                );
+            }
         }
         section("Updates", rows)
     }

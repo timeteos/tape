@@ -42,9 +42,19 @@ nsc create --machine_type macos/arm64:6x14 --selectors macos.version=26.x --dura
   --purpose "Tape macOS DMG, pipeline ${CI_PIPELINE_ID:-local}" --cidfile "$work/instance" --wait_timeout 5m
 instance="$(cat "$work/instance")"
 
+if [ -z "${TAPE_RELEASE_TAG:-}" ] && [ "${CI_COMMIT_BRANCH:-}" = "main" ] && [ -n "${CI_PIPELINE_IID:-}" ]; then
+  version_date="$(printf '%s' "${CI_PIPELINE_CREATED_AT:-}" | cut -c1-10 | tr '-' '.')"
+  [ -n "$version_date" ] || version_date="$(date -u +%Y.%m.%d)"
+  TAPE_RELEASE_TAG="v${TAPE_RELEASE_VERSION:-${version_date}-${CI_PIPELINE_IID}}"
+fi
+if [ -z "${TAPE_COMMIT_SHA:-}" ]; then
+  TAPE_COMMIT_SHA="${CI_COMMIT_SHA:-$(git rev-parse HEAD 2>/dev/null || true)}"
+fi
+
 git archive --format=tar HEAD | nsc ssh "$instance" -T -- 'mkdir tape && tar -x -C tape'
-printf "export TAPE_MACOS_SIGNING_P12_B64='%s' TAPE_MACOS_SIGNING_P12_PASSWORD='%s'\n" \
-  "$TAPE_MACOS_SIGNING_P12_B64" "$TAPE_MACOS_SIGNING_P12_PASSWORD" |
+printf "export TAPE_MACOS_SIGNING_P12_B64='%s' TAPE_MACOS_SIGNING_P12_PASSWORD='%s' TAPE_RELEASE_TAG='%s' TAPE_COMMIT_SHA='%s'\n" \
+  "$TAPE_MACOS_SIGNING_P12_B64" "$TAPE_MACOS_SIGNING_P12_PASSWORD" \
+  "${TAPE_RELEASE_TAG:-}" "${TAPE_COMMIT_SHA:-}" |
   nsc ssh "$instance" -T -- 'umask 077 && cat > signing.env && cd tape && . ../signing.env && rm ../signing.env && bash ci/macos-build.sh'
 
 mkdir -p dist

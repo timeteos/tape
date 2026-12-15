@@ -215,19 +215,11 @@ impl TapeRoot {
     }
 
     fn render_update_header_button(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let crate::updater::UpdateState::ReadyToRestart {
-            release,
-            used_rsa_fallback,
-            ..
-        } = &self.update_state
-        else {
+        let crate::updater::UpdateState::ReadyToRestart { release, .. } = &self.update_state else {
             return None;
         };
 
-        let mut lines: Vec<SharedString> = vec!["Click to restart and apply the update".into()];
-        if *used_rsa_fallback {
-            lines.push("Verified with RSA-8192 fallback (OpenSSL < 3.5)".into());
-        }
+        let lines: Vec<SharedString> = vec!["Click to restart and apply the update".into()];
         let title: SharedString = format!("Tape {} ready", release.tag).into();
         let t = theme();
 

@@ -445,8 +445,9 @@ impl TapeRoot {
                 this.update_task = None;
                 match result {
                     Ok(Some(release)) => {
+                        let auto_install = silent && crate::updater::can_install_release(&release);
                         this.update_state = UpdateState::Available(release);
-                        if silent && crate::updater::can_self_update() {
+                        if auto_install {
                             this.install_available_update(true, cx);
                             return;
                         }
@@ -488,7 +489,7 @@ impl TapeRoot {
             _ => return,
         };
 
-        if !crate::updater::can_self_update() {
+        if !crate::updater::can_install_release(&release) {
             cx.open_url(&release.release_url);
             return;
         }
@@ -505,11 +506,9 @@ impl TapeRoot {
                 this.update_task = None;
                 match result {
                     Ok(installed) => {
-                        let used_rsa_fallback = installed.used_rsa_fallback;
                         this.update_state = UpdateState::ReadyToRestart {
                             release,
-                            restart_exe: installed.restart_exe,
-                            used_rsa_fallback,
+                            restart_target: installed.restart_target,
                         };
                     }
                     Err(message) => {
@@ -529,11 +528,24 @@ impl TapeRoot {
     }
 
     pub(crate) fn restart_for_update(&mut self, cx: &mut Context<Self>) {
-        if let crate::updater::UpdateState::ReadyToRestart { restart_exe, .. } = &self.update_state
+        if let crate::updater::UpdateState::ReadyToRestart { restart_target, .. } =
+            &self.update_state
         {
+            let target = restart_target.clone();
             if let Ok(mut guard) = self.restart_target.lock() {
-                *guard = Some(restart_exe.clone());
+                *guard = Some(target.clone());
             }
+            #[cfg(target_os = "macos")]
+            {
+                let args = std::env::args_os()
+                    .skip(1)
+                    .filter(|arg| !arg.to_string_lossy().starts_with("-psn_"))
+                    .collect();
+                cx.set_restart_path(target);
+                cx.set_restart_arguments(args);
+                cx.restart();
+            }
+            #[cfg(not(target_os = "macos"))]
             cx.quit();
         }
     }
