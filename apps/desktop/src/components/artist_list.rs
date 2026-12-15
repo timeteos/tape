@@ -427,7 +427,7 @@ impl DirectListRows for DirectArtistRows {
         }
     }
 
-    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, _: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         if self.prepared.is_empty() {
             return;
         }
@@ -447,7 +447,7 @@ impl DirectListRows for DirectArtistRows {
         }
 
         // Layer 1: row backgrounds, dividers, and fallback avatar circles.
-        window.paint_layer(bounds, |window| {
+        window.paint_layer(|window| {
             for item in &self.prepared {
                 match item {
                     PreparedArtistItem::Placeholder(row_bounds) => {
@@ -490,7 +490,7 @@ impl DirectListRows for DirectArtistRows {
         // Layer 2: avatar images or person icons, and artist names.
         let styles = self.frame.styles.get().expect("prepaint set artist styles");
         let name_color = styles.name.color;
-        window.paint_layer(bounds, |window| {
+        window.paint_layer(|window| {
             for item in &self.prepared {
                 let PreparedArtistItem::Row(row) = item else {
                     continue;

@@ -515,14 +515,6 @@ impl HomeShelf {
     }
 }
 
-impl IntoElement for HomeShelf {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl InteractiveElement for HomeShelf {
     fn interactivity(&mut self) -> &mut Interactivity {
         &mut self.interactivity

@@ -280,7 +280,7 @@ impl Rail<'_> {
                         };
                         window.set_cursor_style(gpui::CursorStyle::Arrow, &frame.hitbox);
                         let height = frame.rail_bounds.size.height;
-                        window.paint_layer(frame.rail_bounds, |window| {
+                        window.paint_layer(|window| {
                             for i in 0..count {
                                 let y = tick_y(i, step, total, height);
                                 let base = if i == frame.current {

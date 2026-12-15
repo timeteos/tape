@@ -1,4 +1,22 @@
 use chrono::{DateTime, Local};
+use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate};
+
+/// A key binding whose keystrokes may use `secondary`: cmd on macOS, ctrl
+/// elsewhere. `KeyBinding::new` rejects it, as it depends on the host.
+pub(crate) fn secondary_binding<A: Action>(
+    keystrokes: &str,
+    action: A,
+    context: Option<&str>,
+    cx: &App,
+) -> KeyBinding {
+    let context = context.map(|context| {
+        KeyBindingContextPredicate::parse(context)
+            .expect("valid key context")
+            .into()
+    });
+    KeyBinding::load(keystrokes, Box::new(action), context, false, None, cx)
+        .expect("valid keystrokes")
+}
 
 /// "A", "A and B", "A, B and C".
 pub(crate) fn list_and<'a>(items: impl Iterator<Item = &'a str>) -> String {

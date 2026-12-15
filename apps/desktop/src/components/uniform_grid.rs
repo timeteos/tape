@@ -1,7 +1,7 @@
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hitbox, InspectorElementId,
-    InteractiveElement, Interactivity, IntoElement, LayoutId, Overflow, Pixels,
-    StatefulInteractiveElement, Window, px, relative, size,
+    InteractiveElement, Interactivity, LayoutId, Overflow, Pixels, StatefulInteractiveElement,
+    Window, px, relative, size,
 };
 use std::{cmp, rc::Rc};
 
@@ -222,14 +222,6 @@ impl UniformGrid {
             bounds.size.width,
             metrics.row_stride * metrics.row_count + self.top_padding + self.bottom_padding,
         )
-    }
-}
-
-impl IntoElement for UniformGrid {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

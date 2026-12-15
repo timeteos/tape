@@ -72,7 +72,7 @@ cargo check --workspace --all-targets --locked
 cargo test --workspace --locked
 ```
 
-Linux requires a Wayland session. GPUI and its platform backend are pinned to the same Zed revision.
+Linux requires a Wayland session. GPUI and its platform backend come from crates.io and share one version.
 
 See also the instructions for [mobile apps](apps/mobile/README.md), [desktop UI tests](e2e/README.md) and [GitLab builds](ci/README.md).
 
