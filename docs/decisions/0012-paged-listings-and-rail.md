@@ -140,7 +140,7 @@ sequenceDiagram
 `apps/desktop/src/components/rail.rs` draws the rail of the three listings:
 
 - On the left edge of the listing, vertically centered, 80% of its height.
-  It has no thumb, and is not drawn when the content does not scroll.
+  It has no thumb, and is not drawn unless the listing is at least three viewports tall.
 - The current tick is wider and stronger than the others.
 - Under the pointer, the ticks grow with their distance to it, up to three
   ticks away, and a card beside the rail shows the label of the nearest
@@ -174,11 +174,11 @@ snapshot. The lists hide the native scroll indicator:
   every list until it scrolls (the heading and the Play bar scroll away with
   it). On the phone the heading's height depends on the selection (a tag's
   picture and description): it is measured, and the lists, the rail and the
-  scroll memory take that height as their top. The rail's ticks cover 80% of the part of the list that shows under
-  them, centered: the rail grows as the heading and Play bar scroll away.
-  While a finger is on it, it keeps its place, so that a jump does not move
-  the ticks under the finger. It is not drawn when the list's content is not
-  taller than the list.
+  scroll memory take that height as their top. The rail always keeps its full
+  centered viewport height (80% of the list viewport) so its ticks never compress
+  under a tall heading or shift during a drag; it stays hidden while the
+  collapsible top overlaps its top edge and fades in as that top clears the
+  screen. It is not drawn unless the list itself is at least three viewports tall.
 - **Rows.** The jump needs the offset of a row, so every row of a list has a
   fixed height (a line of two albums, whatever its covers or captions): tick
   `i` goes to offset `top + floor(i·step / columns) · rowHeight`, held within
@@ -198,16 +198,6 @@ snapshot. The lists hide the native scroll indicator:
   fast sweeps): p95 frame time 81–101 ms → 40–46 ms, no row missing during a
   drag; on a Galaxy A3 (6,884 tracks): p95 101–250 ms → 69–73 ms, rows
   missing for 0.2 s → never.
-
-- **To do: the rail held by a finger.** A drag that starts with the heading
-  and Play bar shown keeps the rail where it was, under them, while the jumps
-  scroll them away: a gap shows above the rail until the finger lifts, and
-  only then does the rail grow into it. Growing it during the drag would move
-  the ticks under the finger, and the first tick goes back to the top, which
-  brings the heading back. A fix needs a rule for both, for example collapsing
-  the heading as a drag starts (and the first tick going to the first row
-  under the collapsed block, not to the top) so that the rail's place is
-  final from the first touch.
 
 ## Alternatives considered
 

@@ -3,7 +3,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Focusable, Window, div, ease_in_out, px, rems};
+use gpui::{Context, Focusable, Pixels, Point, ScrollEvent, Window, div, ease_in_out, px, rems};
 
 use tape_app::{
     AppCommand, CatalogViewModel, Order, Page, TagCommand, TracksViewModel, clicked_sort,
@@ -21,9 +21,9 @@ use crate::components::ui::{
     Key, OnClick, StripForm, artwork_img, ghost_icon_button, h_flex, key_strip, mono, v_flex,
 };
 use crate::icons::Icon;
-use crate::root::TapeRoot;
 use crate::root::scroll::ScrollAnchor;
 use crate::root::tags::{DESCRIPTION_LIMIT, collapsed};
+use crate::root::{Surface, TapeRoot};
 use crate::theme::theme;
 
 /// How long a tag's header takes to fold or open.
@@ -38,6 +38,32 @@ pub(crate) struct HeaderFold {
     tags: u64,
     folded: bool,
     started: Option<Instant>,
+}
+
+/// Computes whether the tag header should be folded on this render.
+///
+/// Folding triggers when scrolling down past the top; once folded, the header
+/// stays folded (even if shrinking it makes all rows fit on screen) until an
+/// upward scroll at the top maximizes it, or a header field is edited.
+fn next_folded(
+    same_tags_folded: Option<bool>,
+    is_tracks: bool,
+    editing: bool,
+    scrolled_past_top: bool,
+) -> bool {
+    if !is_tracks || editing {
+        return false;
+    }
+    match same_tags_folded {
+        Some(true) => true,
+        Some(false) | None => scrolled_past_top,
+    }
+}
+
+/// Whether an upward scroll event while already at the top should maximize a
+/// minimized tag header.
+fn should_maximize_on_scroll_up(folded: bool, delta: Point<Pixels>, at_top: bool) -> bool {
+    folded && at_top && delta.y > px(0.) && delta.y > delta.x.abs()
 }
 
 impl TapeRoot {
@@ -135,7 +161,9 @@ impl TapeRoot {
                 .w_full()
                 .child(compact_row(true, cx))
         };
-        let folded = selected.is_some() && self.content_header_minimized(window, cx);
+        let is_tracks = matches!(self.catalog_view, CatalogViewModel::Tracks(_));
+        let editing = self.tag_header_editing(window, cx);
+        let scrolled_past_top = self.tracks_scrolled_past_top();
         // A fold or an opening animates; a header that shows with its view
         // (another tag's included) does not.
         let fold = selected.map(|selected| {
@@ -144,24 +172,33 @@ impl TapeRoot {
                 selected.hash(&mut hasher);
                 hasher.finish()
             };
+            let same_tags = self.tag_header_fold.get().filter(|last| last.tags == tags);
+            let folded = next_folded(
+                same_tags.map(|last| last.folded),
+                is_tracks,
+                editing,
+                scrolled_past_top,
+            );
             HeaderFold {
                 tags,
                 folded,
-                started: match self.tag_header_fold.get() {
-                    Some(last) if last.tags == tags && !cx.reduce_motion() => {
+                started: match same_tags {
+                    Some(last) if !cx.reduce_motion() => {
                         if last.folded != folded {
                             Some(Instant::now())
                         } else {
                             last.started.filter(|start| start.elapsed() < FOLD_DURATION)
                         }
                     }
-                    _ => {
+                    Some(_) => None,
+                    None => {
                         self.tag_header_open_height.set(FOLDED_HEIGHT);
                         None
                     }
                 },
             }
         });
+        let folded = fold.is_some_and(|fold| fold.folded);
         self.tag_header_fold.set(fold);
         let row = if let Some(start) = fold.and_then(|fold| fold.started) {
             window.request_animation_frame();
@@ -208,27 +245,55 @@ impl TapeRoot {
         )
     }
 
-    /// Whether the tracks under a tag's header are scrolled past their top,
-    /// with neither of the tag's fields being edited: its header is then one
-    /// line (title, summary, Play buttons).
-    fn content_header_minimized(&self, window: &Window, cx: &Context<Self>) -> bool {
-        const OPEN_WITHIN: f32 = 8.;
-        if !matches!(self.catalog_view, CatalogViewModel::Tracks(_)) {
-            return false;
+    /// Maximizes a minimized tag header when scrolling up while already at the
+    /// top of the track list (including when all tracks fit on screen).
+    pub(crate) fn handle_catalog_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_side_panel_full_view()
+            || !matches!(self.catalog_view, CatalogViewModel::Tracks(_))
+            || self.listed_tags().is_none()
+        {
+            return;
         }
-        let editing = self.tag_header.as_ref().is_some_and(|header| {
+        let Some(mut fold) = self.tag_header_fold.get() else {
+            return;
+        };
+        let delta = event.delta.pixel_delta(window.line_height());
+        if should_maximize_on_scroll_up(fold.folded, delta, self.scroll.tracks.is_at_top()) {
+            fold.folded = false;
+            fold.started = (!cx.reduce_motion()).then(Instant::now);
+            self.tag_header_fold.set(Some(fold));
+            self.scroll.tracks.jump_to(ScrollAnchor::Top(px(0.)));
+            self.surfaces.notify(Surface::Catalog, cx);
+        }
+    }
+
+    /// Whether either of the tag header's editable fields currently has focus.
+    fn tag_header_editing(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.tag_header.as_ref().is_some_and(|header| {
             header.name.read(cx).focus_handle(cx).is_focused(window)
                 || header
                     .description
                     .read(cx)
                     .focus_handle(cx)
                     .is_focused(window)
-        });
-        let scrolled = match self.scroll.tracks.current_anchor() {
+        })
+    }
+
+    /// Whether the tracks under a tag's header are scrolled past their top.
+    fn tracks_scrolled_past_top(&self) -> bool {
+        const OPEN_WITHIN: f32 = 8.;
+        if !matches!(self.catalog_view, CatalogViewModel::Tracks(_)) {
+            return false;
+        }
+        match self.scroll.tracks.current_anchor() {
             ScrollAnchor::Top(y) => y > px(OPEN_WITHIN),
             ScrollAnchor::Item { .. } => true,
-        };
-        scrolled && !editing
+        }
     }
 
     /// The tag's picture in the minimized header: small, and not editable.
@@ -551,5 +616,46 @@ fn track_sort_label(key: TrackSort) -> &'static str {
         TrackSort::TrackNumber => "#",
         TrackSort::Listens => "Listens",
         TrackSort::Duration => "Duration",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::point;
+
+    use super::*;
+
+    #[test]
+    fn tag_header_folds_on_scroll_down_and_stays_folded_until_explicitly_maximized() {
+        // First render at top -> open; first render restored scrolled down -> folded.
+        assert!(!next_folded(None, true, false, false));
+        assert!(next_folded(None, true, false, true));
+
+        // Open header folds when scrolled past top, unless editing.
+        assert!(next_folded(Some(false), true, false, true));
+        assert!(!next_folded(Some(false), true, true, true));
+
+        // Once folded, it stays folded even if the list is now at the top
+        // (e.g. small tag where everything fits once minimized).
+        assert!(next_folded(Some(true), true, false, false));
+        assert!(next_folded(Some(true), true, false, true));
+
+        // Leaving tracks or focusing an editable field opens it.
+        assert!(!next_folded(Some(true), false, false, false));
+        assert!(!next_folded(Some(true), true, true, false));
+    }
+
+    #[test]
+    fn tag_header_maximizes_only_when_scrolling_up_at_the_top() {
+        let up = point(px(0.), px(12.));
+        let down = point(px(0.), px(-12.));
+        let sideways = point(px(20.), px(4.));
+
+        assert!(should_maximize_on_scroll_up(true, up, true));
+        // Not folded, not at top, scrolling down, or mostly horizontal -> no maximize.
+        assert!(!should_maximize_on_scroll_up(false, up, true));
+        assert!(!should_maximize_on_scroll_up(true, up, false));
+        assert!(!should_maximize_on_scroll_up(true, down, true));
+        assert!(!should_maximize_on_scroll_up(true, sideways, true));
     }
 }
