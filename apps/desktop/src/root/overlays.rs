@@ -205,7 +205,10 @@ impl TapeRoot {
             Overlay::Downloads(_) => {
                 self.dispatch(AppCommand::Files(FileCommand::ClearDownloadFailures));
             }
-            Overlay::Settings => self.files_dir_error = None,
+            Overlay::Settings => {
+                self.files_dir_error = None;
+                self.telemetry_preview = None;
+            }
             Overlay::LibraryInfo => {
                 self.leave_armed_at = None;
                 if self.library_section == RANKING_SECTION {

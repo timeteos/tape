@@ -7,7 +7,7 @@ use tape_core::{LibraryId, SortOrder, TagId, TrackSort};
 
 use crate::{AlbumSortSpec, GroupBy, TagSelection, TrackSortSpec};
 
-const SETTINGS_VERSION: u32 = 0;
+const SETTINGS_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 struct SettingsEnvelope<T> {
@@ -33,6 +33,9 @@ pub struct DeviceSettings {
     /// Loud albums play quieter, so every album sounds about as loud (ADR 0007).
     pub volume_normalization: bool,
     pub notifications: NotificationPreferences,
+    /// Send a ping to Tape's developers at startup: build, system and counts
+    /// (`crate::telemetry`).
+    pub telemetry: bool,
     /// Auto-downloads stop before free space falls under this (5 GB by default).
     pub auto_download_margin_bytes: u64,
     pub all_music_group_by: GroupBy,
@@ -63,6 +66,7 @@ impl Default for DeviceSettings {
             side_panel_width: 420,
             volume_normalization: true,
             notifications: NotificationPreferences::default(),
+            telemetry: true,
             auto_download_margin_bytes: 5_000_000_000,
             all_music_group_by: GroupBy::default(),
             all_music_track_sort: None,
@@ -171,6 +175,7 @@ pub enum DeviceSettingsChange {
     SetSidePanel(bool),
     SetSidePanelWidth(u16),
     SetVolumeNormalization(bool),
+    SetTelemetry(bool),
     SetAutoDownloadMargin(u64),
     Notifications {
         download_errors: Option<bool>,
@@ -201,6 +206,7 @@ impl DeviceSettings {
             DeviceSettingsChange::SetSidePanel(shown) => self.side_panel = shown,
             DeviceSettingsChange::SetSidePanelWidth(width) => self.side_panel_width = width,
             DeviceSettingsChange::SetVolumeNormalization(on) => self.volume_normalization = on,
+            DeviceSettingsChange::SetTelemetry(on) => self.telemetry = on,
             DeviceSettingsChange::SetAutoDownloadMargin(bytes) => {
                 self.auto_download_margin_bytes = bytes
             }

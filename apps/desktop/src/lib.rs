@@ -12,6 +12,7 @@ pub mod logging;
 mod media_controls;
 mod menus;
 pub(crate) mod root;
+mod telemetry;
 mod theme;
 pub mod updater;
 
@@ -99,6 +100,9 @@ pub fn run(
     speakers: Option<AirPlaySpeakers>,
     check_updates: bool,
 ) -> Result<Option<PathBuf>, UiError> {
+    if let Some(data_dir) = app_shell.config().db_path.parent() {
+        telemetry::start_run(data_dir);
+    }
     let restart_target = Arc::new(Mutex::new(None::<PathBuf>));
     let restart_slot = restart_target.clone();
     gpui_platform::application()
@@ -110,6 +114,7 @@ pub fn run(
             let closing = app_shell.clone();
             cx.on_app_quit(move |_| {
                 closing.shutdown();
+                telemetry::end_run();
                 std::future::ready(())
             })
             .detach();

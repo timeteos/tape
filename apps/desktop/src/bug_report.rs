@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::updater::{CURRENT_COMMIT_SHA, CURRENT_RELEASE_TAG};
+use crate::updater::CURRENT_RELEASE_TAG;
 
 /// `tofu -chdir=infra/ingest output bug_report_url`
 const ENDPOINT: &str = "https://4otj4o7q3k6bd5vnk6mkf4gcde0mjbwq.lambda-url.eu-west-3.on.aws/";
@@ -118,14 +118,12 @@ pub(crate) fn send(report: BugReport) -> Result<(), String> {
     })
 }
 
-/// This build: its release tag, or the package version and commit of a
-/// development build.
+/// This build: its release tag, or `dev` for a build without one.
 pub(crate) fn app_version() -> String {
-    if !CURRENT_RELEASE_TAG.is_empty() {
-        CURRENT_RELEASE_TAG.to_owned()
+    if CURRENT_RELEASE_TAG.is_empty() {
+        "dev".to_owned()
     } else {
-        let commit = CURRENT_COMMIT_SHA.get(..8).unwrap_or("unknown");
-        format!("{}-dev+{commit}", env!("CARGO_PKG_VERSION"))
+        CURRENT_RELEASE_TAG.to_owned()
     }
 }
 

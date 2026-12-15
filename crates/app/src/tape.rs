@@ -430,6 +430,15 @@ impl TapeApp {
             .await
     }
 
+    /// The open library's part of a telemetry ping, whether the device's
+    /// settings let it be sent or not (`DeviceSettings::telemetry`): the
+    /// sender checks. Draws the device's telemetry id the first time.
+    pub async fn telemetry(&self) -> AppResult<crate::Telemetry> {
+        let state = self.app_state()?;
+        self.on_app_runtime(async move { crate::telemetry::collect(&state).await })
+            .await
+    }
+
     /// Run an API call on Tape's runtime even when the caller uses a different executor.
     pub(crate) async fn on_app_runtime<T: Send + 'static>(
         &self,

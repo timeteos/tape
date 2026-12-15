@@ -1,5 +1,7 @@
-//! Embeds release metadata (`TAPE_RELEASE_TAG`, `TAPE_COMMIT_SHA`) at compile
-//! time so the desktop updater knows which release this binary came from.
+//! Embeds build settings at compile time: release metadata
+//! (`TAPE_RELEASE_TAG`, `TAPE_COMMIT_SHA`), so the desktop updater knows which
+//! release this binary came from, and whether it sends the startup telemetry
+//! ping (`TAPE_SEND_TELEMETRY` set and not empty: the `tape_send_telemetry` cfg).
 
 use std::fs;
 use std::path::PathBuf;
@@ -8,6 +10,8 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-env-changed=TAPE_RELEASE_TAG");
     println!("cargo:rerun-if-env-changed=TAPE_COMMIT_SHA");
+    println!("cargo:rerun-if-env-changed=TAPE_SEND_TELEMETRY");
+    println!("cargo:rustc-check-cfg=cfg(tape_send_telemetry)");
 
     let release_tag = std::env::var("TAPE_RELEASE_TAG").unwrap_or_default();
     let commit_sha = std::env::var("TAPE_COMMIT_SHA")
@@ -19,6 +23,10 @@ fn main() {
 
     println!("cargo:rustc-env=TAPE_RELEASE_TAG={}", release_tag.trim());
     println!("cargo:rustc-env=TAPE_COMMIT_SHA={commit_sha}");
+
+    if std::env::var("TAPE_SEND_TELEMETRY").is_ok_and(|value| !value.trim().is_empty()) {
+        println!("cargo:rustc-cfg=tape_send_telemetry");
+    }
 }
 
 fn git_commit_sha() -> Option<String> {

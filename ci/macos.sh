@@ -65,11 +65,12 @@ if [ -n "${TAPE_COMMIT_SHA:-}" ] && [[ ! "$TAPE_COMMIT_SHA" =~ ^[0-9a-fA-F]{7,64
 fi
 
 git archive --format=tar HEAD | nsc ssh "$instance" -T -- 'mkdir tape && tar -x -C tape'
-printf 'export TAPE_MACOS_SIGNING_P12_B64=%s TAPE_MACOS_SIGNING_P12_PASSWORD=%s TAPE_RELEASE_TAG=%s TAPE_COMMIT_SHA=%s\n' \
+printf 'export TAPE_MACOS_SIGNING_P12_B64=%s TAPE_MACOS_SIGNING_P12_PASSWORD=%s TAPE_RELEASE_TAG=%s TAPE_COMMIT_SHA=%s TAPE_SEND_TELEMETRY=%s\n' \
   "$(sh_quote "$TAPE_MACOS_SIGNING_P12_B64")" \
   "$(sh_quote "$TAPE_MACOS_SIGNING_P12_PASSWORD")" \
   "$(sh_quote "${TAPE_RELEASE_TAG:-}")" \
-  "$(sh_quote "${TAPE_COMMIT_SHA:-}")" |
+  "$(sh_quote "${TAPE_COMMIT_SHA:-}")" \
+  "$(sh_quote "${TAPE_SEND_TELEMETRY:-}")" |
   nsc ssh "$instance" -T -- 'umask 077 && cat > signing.env && cd tape && . ../signing.env && rm ../signing.env && bash ci/macos-build.sh'
 
 mkdir -p dist

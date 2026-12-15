@@ -47,6 +47,8 @@ linux:
   image: ubuntu:24.04
   variables:
     BUILD_PACKAGES: libasound2-dev libxkbcommon-dev libfontconfig-dev libwayland-dev cmake
+    # Published builds send the startup telemetry ping (apps/desktop/build.rs).
+    TAPE_SEND_TELEMETRY: "1"
   script:
     - ./ci/linux.sh
 
@@ -76,6 +78,8 @@ macos:
       aud: https://namespace.so
   variables:
     NSC_TENANT_ID: tenant_jrmo8ki2okl6m
+    # Published builds send the startup telemetry ping (apps/desktop/build.rs).
+    TAPE_SEND_TELEMETRY: "1"
   before_script:
     - apk add --no-cache bash curl git tar
   script:

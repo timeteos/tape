@@ -1,5 +1,5 @@
-# Public endpoints Tape apps send data to. For now, bug reports only
-# (bug_reports.tf).
+# Public endpoints Tape apps send data to: bug reports (bug_reports.tf) and
+# the startup telemetry ping (telemetry.tf).
 #
 # Applied by hand, see infra/README.md:
 #   tofu -chdir=infra/ingest apply

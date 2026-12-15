@@ -1059,7 +1059,7 @@ pub(crate) fn free_space(library: &Library) -> Option<u64> {
 }
 
 /// The nearest existing folder of where downloaded audio files go.
-fn files_folder(library: &Library) -> Option<PathBuf> {
+pub(crate) fn files_folder(library: &Library) -> Option<PathBuf> {
     let probe = library.storage.audio_path(&BlobId([0; 32]), None);
     let folder = probe.ancestors().skip(1).find(|folder| folder.exists())?;
     Some(folder.to_owned())

@@ -55,6 +55,7 @@ impl TapeRoot {
             StateView::App(app) => {
                 let settings = app.views.settings.updates.clone();
                 self.spawn_app_subscriptions(app.views, cx);
+                self.send_telemetry(cx);
                 settings
             }
         };

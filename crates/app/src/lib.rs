@@ -35,6 +35,8 @@ mod settings;
 mod state;
 mod store;
 mod tape;
+mod telemetry;
+pub use telemetry::Telemetry;
 #[cfg(test)]
 mod tests;
 mod version;

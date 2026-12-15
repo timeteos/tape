@@ -330,6 +330,19 @@ impl Catalog {
         log::all(&reader).await
     }
 
+    /// How many operations the log holds.
+    pub async fn operation_count(&self) -> Result<u64, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query("SELECT COUNT(*) FROM operations", ())
+            .await?;
+        Ok(match rows.next().await? {
+            Some(row) => row.get::<i64>(0)?.max(0) as u64,
+            None => 0,
+        })
+    }
+
     /// Apply operations received from a peer, in the given order. Each must
     /// be causally ready when its turn comes; duplicates are skipped. All or
     /// nothing. Returns how many were applied.

@@ -205,6 +205,10 @@ pub(crate) struct TapeRoot {
     /// cancelled) on every session change.
     session_tasks: Vec<Task<()>>,
     /// Release update status, checked once at startup and on demand in Settings.
+    /// The telemetry pings have started: once per launch.
+    telemetry_sent: bool,
+    /// Settings' "Show what is sent", while open.
+    pub(crate) telemetry_preview: Option<crate::components::settings_modal::TelemetryPreview>,
     pub(crate) update_state: crate::updater::UpdateState,
     /// Running update check or download/install task.
     update_task: Option<Task<()>>,
@@ -410,6 +414,8 @@ impl TapeRoot {
             tracklist_scrollbar: ScrollbarState::default(),
             tracklist_drag: Default::default(),
             session_tasks: Vec::new(),
+            telemetry_sent: false,
+            telemetry_preview: None,
             update_state: crate::updater::UpdateState::Idle,
             update_task: None,
             restart_target,
@@ -432,6 +438,18 @@ impl TapeRoot {
         self.surfaces.notify(Surface::Overlay, cx);
         cx.notify();
         cx.refresh_windows();
+    }
+
+    /// The telemetry pings ([`crate::telemetry`]), from the first library
+    /// this launch opens.
+    fn send_telemetry(&mut self, cx: &mut Context<Self>) {
+        if self.telemetry_sent || !crate::telemetry::ENABLED {
+            return;
+        }
+        self.telemetry_sent = true;
+        let app = self.app_shell.clone();
+        cx.spawn(async move |root, cx| crate::telemetry::run(app, root, cx).await)
+            .detach();
     }
 
     pub(crate) fn check_for_updates(&mut self, silent: bool, cx: &mut Context<Self>) {

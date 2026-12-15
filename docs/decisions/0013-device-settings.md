@@ -42,6 +42,7 @@ It is stored as JSON in the device database
 | `sidebar_width` | the desktop sidebar's width in pixels, which the desktop bounds |
 | `volume_normalization` | play loud albums quieter ([0007](0007-playback.md), "Volume normalization"; on) |
 | `notifications` | download errors, track changes |
+| `telemetry` | send the startup ping (`crates/app/src/telemetry.rs`; on) |
 | `auto_download_margin_bytes` | free space automatic downloads leave (5 GB) |
 | `all_music_group_by` | the last All Music grouping |
 | `all_music_track_sort`, `all_music_album_sort` | the sorts used by the two sortable All Music views |

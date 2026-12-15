@@ -16,6 +16,7 @@ use crate::{AppError, AppResult, DeviceSettings};
 
 const ACTIVE_LIBRARY_KEY: &str = "active_library_id";
 const DEVICE_SETTINGS_KEY: &str = "device_settings";
+const TELEMETRY_ID_KEY: &str = "telemetry_install_id";
 const PEER_LAST_SYNCED_PREFIX: &str = "peer_last_synced:";
 
 fn peer_last_synced_key(library_id: &LibraryId) -> String {
@@ -325,6 +326,17 @@ impl ConfigStore {
             .encode()
             .map_err(|error| AppError::Failed(format!("cannot encode device settings: {error}")))?;
         self.set_meta(DEVICE_SETTINGS_KEY, &json).await
+    }
+
+    /// The random id this device's telemetry pings carry, drawn the first
+    /// time it is asked for.
+    pub(crate) async fn telemetry_install_id(&self) -> AppResult<String> {
+        if let Some(id) = self.meta(TELEMETRY_ID_KEY).await? {
+            return Ok(id);
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        self.set_meta(TELEMETRY_ID_KEY, &id).await?;
+        Ok(id)
     }
 
     /// Last known addresses of other devices, the most recent first.

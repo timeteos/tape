@@ -10,11 +10,12 @@ use tape_app::{
 
 use crate::components::selectable_text::selectable_text;
 use crate::components::ui::{
-    OnClick, card, checkbox, chip, dialog_footer, dialog_header, h_flex, modal_layer, muted_text,
-    primary_button, secondary_button, v_flex, warning_note,
+    OnClick, card, checkbox, chip, dialog_footer, dialog_header, h_flex, icon, modal_layer, mono,
+    muted_text, primary_button, secondary_button, v_flex, warning_note,
 };
 use crate::files_dir;
 use crate::helpers::format_bytes;
+use crate::icons::Icon;
 use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
 
@@ -653,18 +654,132 @@ impl TapeRoot {
     fn help_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
         section(
             "Help",
-            [row(
-                "Report a problem",
-                Some("Tell Tape's developers what went wrong"),
-                secondary_button(
-                    "report-problem",
-                    "Report…",
-                    Some(Box::new(cx.listener(|this, _, window, cx| {
-                        this.open_bug_report(window, cx);
-                    }))),
+            [
+                row(
+                    "Report a problem",
+                    Some("Tell Tape's developers what went wrong"),
+                    secondary_button(
+                        "report-problem",
+                        "Report…",
+                        Some(Box::new(cx.listener(|this, _, window, cx| {
+                            this.open_bug_report(window, cx);
+                        }))),
+                    ),
                 ),
-            )],
+                self.telemetry_settings(cx),
+            ],
         )
+    }
+}
+
+/// What the "Show what is sent" toggle shows, while it is open.
+pub(crate) enum TelemetryPreview {
+    Reading,
+    Json(SharedString),
+    Failed(SharedString),
+}
+
+impl TapeRoot {
+    /// The telemetry switch, and the ping itself under "Show what is sent".
+    fn telemetry_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = theme();
+        let preview = self.telemetry_preview.as_ref();
+        let chevron = if preview.is_some() {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        let toggle = h_flex()
+            .id("telemetry-preview")
+            .flex_none()
+            .gap_1()
+            .mx(px(8.))
+            .mb(px(8.))
+            .px(px(4.))
+            .py(px(2.))
+            .rounded_sm()
+            .text_xs()
+            .text_color(t.text_secondary)
+            .cursor_pointer()
+            .hover(|style| style.bg(t.ghost_hover))
+            .child(icon(chevron, 12., t.icon_muted))
+            .child("Show what is sent")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_telemetry_preview(window, cx);
+            }));
+        let shown = preview.map(|preview| {
+            let content = match preview {
+                TelemetryPreview::Reading => {
+                    muted_text("telemetry-reading", "Reading…").into_any_element()
+                }
+                TelemetryPreview::Json(json) => mono(div())
+                    .child(selectable_text("telemetry-json", json.clone()))
+                    .into_any_element(),
+                TelemetryPreview::Failed(error) => {
+                    muted_text("telemetry-error", error.clone()).into_any_element()
+                }
+            };
+            div()
+                .id("telemetry-json-scroll")
+                .mx(px(12.))
+                .mb(px(10.))
+                .p(px(8.))
+                .max_h(px(260.))
+                .overflow_y_scroll()
+                // GPUI passes the wheel on to the settings list around: it
+                // would scroll too. This box's own scrolling runs first.
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .rounded_sm()
+                .border_1()
+                .border_color(t.border)
+                .bg(t.bg_input)
+                .text_xs()
+                .child(content)
+        });
+        v_flex()
+            .child(check_row(
+                "telemetry",
+                "Send usage statistics",
+                None,
+                self.settings.telemetry,
+                Box::new(cx.listener(|this, _, _, _| {
+                    let on = !this.settings.telemetry;
+                    this.update_settings(DeviceSettingsChange::SetTelemetry(on));
+                })),
+            ))
+            .child(h_flex().child(toggle))
+            .children(shown)
+            .into_any_element()
+    }
+
+    fn toggle_telemetry_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.telemetry_preview.take().is_some() {
+            return;
+        }
+        if self.app_mode != TapeMode::App {
+            self.telemetry_preview = Some(TelemetryPreview::Failed(
+                "Nothing is sent until a library is open.".into(),
+            ));
+            return;
+        }
+        self.telemetry_preview = Some(TelemetryPreview::Reading);
+        let display = crate::telemetry::Display::of(window);
+        let app = self.app_shell.clone();
+        cx.spawn(async move |this, cx| {
+            let result = crate::telemetry::preview(&app, display).await;
+            let _ = this.update(cx, |this, cx| {
+                // Closed meanwhile: nothing to show.
+                if this.telemetry_preview.is_some() {
+                    this.telemetry_preview = Some(match result {
+                        Ok(json) => TelemetryPreview::Json(json.into()),
+                        Err(error) => TelemetryPreview::Failed(error.into()),
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
 

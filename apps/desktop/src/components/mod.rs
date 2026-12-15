@@ -38,7 +38,7 @@ pub(crate) mod removal_modal;
 pub(crate) mod scrollbar;
 mod search_modal;
 pub(crate) mod selectable_text;
-mod settings_modal;
+pub(crate) mod settings_modal;
 pub(crate) mod side_panel;
 pub(crate) mod sort_header;
 pub(crate) mod text_input;
