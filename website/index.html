@@ -1,10 +1,10 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tape — A music player for people who own their music</title>
-  <meta name="description" content="A personal music player for people who own their music files: one library on the computer, synced to the phone, with you choosing what to download.">
+  <title>Tape — A music player for your computer and phone</title>
+  <meta name="description" content="Play your music files on your computer, sync the albums you want to your phone over Wi-Fi and listen offline with Tape.">
   <link rel="stylesheet" href="style.css">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
 </head>
@@ -20,40 +20,38 @@
     <section class="intro">
       <div>
         <p class="label"><span></span>In development</p>
-        <h1><em>Own</em> your music.</h1>
-        <p class="lead">Tape is the music player I’m building for my own library: the albums I bought, ripped and collected over the years. They stay on my computer, not in a catalogue I rent, and the ones I pick come with me on my phone, even offline. If you keep your own music files too, it might be for you.</p>
+        <h1>Your music, <em>in sync.</em></h1>
+        <p class="lead">Tape is a music player for people who own their music. It lets you sync your library across all your devices. Tape aims to be fast, simple and (if that’s not too ambitious) elegant.</p>
         <fieldset class="install">
           <legend>Install Tape on</legend>
           <div class="platforms">
-            <input type="radio" name="platform" id="ios"><label for="ios">iOS</label>
-            <input type="radio" name="platform" id="android"><label for="android">Android</label>
-            <input type="radio" name="platform" id="macos"><label for="macos">macOS</label>
-            <input type="radio" name="platform" id="linux"><label for="linux">Linux</label>
-            <input type="radio" name="platform" id="windows"><label for="windows">Windows</label>
-          </div>
-          <div class="panels">
-            <div class="panel" data-for="none"><p class="soon">↑ Pick your platform.</p></div>
-            <div class="panel" data-for="ios">
-              <a class="button" href="https://testflight.apple.com/join/x7BkBg4X">Join the TestFlight beta ↗</a>
+            <p class="panel soon">↑ Pick your platform.</p>
+
+            <label><input type="radio" name="platform" value="ios"> iOS</label>
+            <div class="panel">
+              <a class="download" href="https://testflight.apple.com/join/x7BkBg4X">Join the TestFlight beta ↗</a>
               <p class="note">Pair it with Tape on your computer.</p>
             </div>
-            <div class="panel" data-for="android"><p class="soon">Android: coming soon.</p></div>
-            <div class="panel mac" data-for="macos">
-              <div class="chips">
-                <input type="radio" name="mac" id="mac-arm" checked><label for="mac-arm">Apple silicon</label>
-                <input type="radio" name="mac" id="mac-intel"><label for="mac-intel">Intel</label>
+
+            <label><input type="radio" name="platform" value="android"> Android</label>
+            <p class="panel soon">Android is coming soon.</p>
+
+            <label><input type="radio" name="platform" value="macos"> macOS</label>
+            <div class="panel chips" role="group" aria-label="Mac processor">
+              <label><input type="radio" name="mac" value="arm" checked> Apple silicon</label>
+              <div class="panel">
+                <a class="download" href="https://gitlab.com/timete_OS/tape/-/releases/permalink/latest/downloads/tape-macos-arm64.dmg">Download the .dmg ↓</a>
               </div>
-              <div class="panels">
-                <div class="panel" data-for="mac-arm">
-                  <a class="button" href="https://gitlab.com/timete_OS/tape/-/releases/permalink/latest/downloads/tape-macos-arm64.dmg">Download the .dmg ↓</a>
-                </div>
-                <div class="panel" data-for="mac-intel">
-                  <p class="soon">You should install Linux on your machine.</p>
-                  <p class="note">Then Tape is <label class="inline" for="linux">one command away</label>.</p>
-                </div>
+
+              <label><input type="radio" name="mac" value="intel"> Intel</label>
+              <div class="panel">
+                <p class="soon">You should install Linux on your machine.</p>
+                <p class="note">Then Tape is <label class="inline" for="linux">one command away</label>.</p>
               </div>
             </div>
-            <div class="panel" data-for="linux">
+
+            <label><input type="radio" name="platform" value="linux" id="linux"> Linux</label>
+            <div class="panel">
               <div class="terminal">
                 <button type="button" data-copy="install-command">Copy</button>
                 <span class="prompt" aria-hidden="true">$</span>
@@ -61,7 +59,9 @@
               </div>
               <p class="note">Run this in a terminal on an x86-64 computer running Wayland (<a href="install.sh">read the script</a>).</p>
             </div>
-            <div class="panel" data-for="windows"><p class="soon">Windows: coming soon.</p></div>
+
+            <label><input type="radio" name="platform" value="windows"> Windows</label>
+            <p class="panel soon">Windows is coming soon.</p>
           </div>
         </fieldset>
       </div>
