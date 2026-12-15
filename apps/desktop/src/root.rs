@@ -427,6 +427,13 @@ impl TapeRoot {
         this
     }
 
+    fn notify_update_state(&mut self, cx: &mut Context<Self>) {
+        self.surfaces.notify(Surface::PlayerBar, cx);
+        self.surfaces.notify(Surface::Overlay, cx);
+        cx.notify();
+        cx.refresh_windows();
+    }
+
     pub(crate) fn check_for_updates(&mut self, silent: bool, cx: &mut Context<Self>) {
         use crate::updater::UpdateState;
 
@@ -437,7 +444,7 @@ impl TapeRoot {
             return;
         }
         self.update_state = UpdateState::Checking;
-        cx.notify();
+        self.notify_update_state(cx);
 
         let task = cx.spawn(async move |this, cx| {
             let result = crate::http::run_on_thread(crate::updater::check_for_update).await;
@@ -471,7 +478,7 @@ impl TapeRoot {
                         }
                     }
                 }
-                cx.notify();
+                this.notify_update_state(cx);
             });
         });
         self.update_task = Some(task);
@@ -495,7 +502,7 @@ impl TapeRoot {
         }
 
         self.update_state = UpdateState::Installing(release.clone());
-        cx.notify();
+        self.notify_update_state(cx);
 
         let release_for_bg = release.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -521,7 +528,7 @@ impl TapeRoot {
                         };
                     }
                 }
-                cx.notify();
+                this.notify_update_state(cx);
             });
         });
         self.update_task = Some(task);

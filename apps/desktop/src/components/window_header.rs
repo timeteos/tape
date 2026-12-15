@@ -30,10 +30,14 @@ impl TapeRoot {
         let macos = cfg!(target_os = "macos");
         let traffic_lights = macos && !window.is_fullscreen();
         let actions = self.render_header_actions(cx);
+        let update_button = self.render_update_header_button(cx);
+        // The update button sits next to the window buttons on every platform
+        // (right of the traffic lights on macOS, left of min/max/close elsewhere),
+        // opposite the header actions so it never shifts them.
         let (leading_actions, trailing_actions) = if macos {
-            (None, Some(actions))
+            (update_button, Some(actions))
         } else {
-            (Some(actions), None)
+            (Some(actions), update_button)
         };
 
         // The header is the topmost visual band of the window. Because we use
@@ -210,7 +214,6 @@ impl TapeRoot {
             .when(downloads && !macos, |d| {
                 d.child(self.render_downloads_button(cx))
             })
-            .children(self.render_update_header_button(cx))
             .into_any_element()
     }
 
