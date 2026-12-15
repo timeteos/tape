@@ -7,6 +7,14 @@ default:
 
 stages: [build, test, release]
 
+# `git push -o ci.variable="TAPE_WEBSITE_ONLY=1"` runs only the website job,
+# for changes that need no build or release.
+.app:
+  rules:
+    - if: '$TAPE_WEBSITE_ONLY'
+      when: never
+    - when: on_success
+
 .linux-build:
   stage: build
   variables:
@@ -35,7 +43,7 @@ stages: [build, test, release]
     expire_in: 14 days
 
 linux:
-  extends: .linux-build
+  extends: [.linux-build, .app]
   image: ubuntu:24.04
   variables:
     BUILD_PACKAGES: libasound2-dev libxkbcommon-dev libfontconfig-dev libwayland-dev cmake
@@ -43,7 +51,7 @@ linux:
     - ./ci/linux.sh
 
 android:
-  extends: .linux-build
+  extends: [.linux-build, .app]
   image: reactnativecommunity/react-native-android:v22.0
   variables:
     BUILD_PACKAGES: openjdk-21-jdk-headless
@@ -59,6 +67,7 @@ android:
 # Builds on a Namespace Mac, reached with this job's GitLab ID token, then
 # notarizes from here. See ci/README.md.
 macos:
+  extends: .app
   stage: build
   image: alpine:3.22
   allow_failure: true
@@ -82,6 +91,8 @@ macos:
 ios:
   stage: build
   rules:
+    - if: '$TAPE_WEBSITE_ONLY'
+      when: never
     - if: '$EXPO_TOKEN'
       when: manual
       allow_failure: true
@@ -112,6 +123,8 @@ e2e:
   stage: test
   needs: [linux]
   rules:
+    - if: '$TAPE_WEBSITE_ONLY'
+      when: never
     - if: '$CI_COMMIT_BRANCH == "main"'
   image: ubuntu:24.04
   services:
@@ -131,6 +144,7 @@ e2e:
     expire_in: 7 days
 
 release:
+  extends: .app
   stage: release
   interruptible: false
   needs:

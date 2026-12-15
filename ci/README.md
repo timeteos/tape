@@ -70,6 +70,10 @@ build and submission on expo.dev. Manage credentials with
 
 ## Website
 
+To publish website changes without building or releasing anything, push to
+`main` with `git push -o ci.variable="TAPE_WEBSITE_ONLY=1"`: the pipeline then
+runs only the `website` job.
+
 The website needs no build tools. Keep the image path relative to the HTML
 so the site also works under a GitLab Pages project subdirectory.
 The page shows AVIF previews (`website/previews/`) and links the full
