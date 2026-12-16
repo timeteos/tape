@@ -1,5 +1,5 @@
 //! Duels between two tracks, and the ranking of the tracks by the Elo
-//! ratings the duels give (ADR 0001, `SetTrackField`). Read once on
+//! ratings the duels give (ADR 0001, `RecordDuel`). Read once on
 //! request, and again after each duel, like the listening statistics.
 //!
 //! [`sampling`] picks the pair expected to reduce uncertainty most,

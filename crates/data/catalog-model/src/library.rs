@@ -6,7 +6,7 @@ use tape_core::ops::{
     InvalidOperation, OpId, Operation, OperationKind, PlaySource, Position, Readiness, TagId,
     TagValue, TrackArtists, TrackId, TrackValue, Version, readiness,
 };
-use tape_core::{Elo, Loudness};
+use tape_core::{DuelOutcome, Loudness};
 
 use crate::snapshot::{self, Snapshot};
 
@@ -49,8 +49,6 @@ pub(crate) struct TrackState {
     pub(crate) cover: Lww<Option<(BlobId, u64)>>,
     /// `None`: never set nor cleared (`loudness_v` empty).
     pub(crate) loudness: Option<Lww<Option<Loudness>>>,
-    /// `None`: never dueled nor cleared (`elo_v` empty).
-    pub(crate) elo: Option<Lww<Option<Elo>>>,
 }
 
 /// One `RecordPlay` operation: one listen, with whole seconds heard.
@@ -114,6 +112,7 @@ impl std::error::Error for ApplyError {}
 /// A library: the result of applying a set of operations.
 #[derive(Debug, Clone, Default)]
 pub struct Library {
+    pub(crate) duels: BTreeMap<(Version, u32), (TrackId, TrackId, DuelOutcome)>,
     pub(crate) positions: BTreeMap<(TagId, TrackId), (Position, Version)>,
     applied: Clock,
     bases: Bases,
@@ -253,6 +252,10 @@ impl Library {
             | OperationKind::RemoveDevice { device } => {
                 self.device(id, *device)?;
             }
+            OperationKind::RecordDuel { left, right, .. } => {
+                self.track(id, *left)?;
+                self.track(id, *right)?;
+            }
             OperationKind::SetTrackField { track, .. }
             | OperationKind::RecordPlay { track, .. } => {
                 self.track(id, *track)?;
@@ -339,9 +342,16 @@ impl Library {
                     loudness: new
                         .loudness
                         .map(|loudness| Lww::new(Some(loudness), version)),
-                    elo: None,
                 };
                 self.tracks.insert(TrackId(operation.id), track);
+            }
+            OperationKind::RecordDuel {
+                left,
+                right,
+                outcome,
+            } => {
+                self.duels
+                    .insert((version, operation.id.sequence), (*left, *right, *outcome));
             }
             OperationKind::SetTrackField { track, value } => {
                 if let Some(track) = self.tracks.get_mut(track) {
@@ -508,7 +518,6 @@ fn set_field(track: &mut TrackState, value: &TrackValue, version: Version) {
             .cover
             .set(cover.map(|cover| (cover.blob, cover.size)), version),
         TrackValue::Loudness(loudness) => set_unversioned(&mut track.loudness, *loudness, version),
-        TrackValue::Elo(elo) => set_unversioned(&mut track.elo, *elo, version),
     }
 }
 

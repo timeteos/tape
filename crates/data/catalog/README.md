@@ -31,10 +31,8 @@ from it. See [ADR 0001](../../../docs/decisions/0001-operation-log-and-replicati
   Includes library size, earliest play, tops, hourly cells and named devices.
 - **Duels** (`duels.rs`): the tracks a duel is picked from
   (`duel_candidates`), the ranking by Elo rating (`ranking`), and deciding a
-  duel (`decide_duel`: both ratings read and rewritten under the author lock,
-  ADR 0001, `SetTrackField`). `read_duels` follows the two consecutive Elo
-  writes per author and emits only decisions that reproduce both scores.
-  Concurrent writes may obscure a decision. Such pairs are skipped. See
+  duel (`decide_duel`, ADR 0001, `RecordDuel`). `read_duels` follows the log
+  in local append order. The catalog projects ratings in version order. See
   [how the app uses these decisions](../../app/RANKING.md).
 
 It does not know where files are: `files(filter)` says which blobs a scope

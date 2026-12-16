@@ -34,7 +34,7 @@ use super::operation::{
 };
 use super::position::MAX_POSITION_BYTES;
 use crate::lyrics::{LyricCue, LyricTimeUnit, MAX_LYRICS_BYTES, TimedLyrics};
-use crate::{AlbumId, ArtistId, Elo, Loudness};
+use crate::{AlbumId, ArtistId, DuelOutcome, Loudness};
 
 /// Encode the cue stream shared by the operation payload and catalog BLOB.
 pub fn encode_timed_lyrics(lyrics: &TimedLyrics) -> Result<Vec<u8>, EncodeError> {
@@ -226,8 +226,9 @@ mod kind {
     pub const INITIALIZE_DISCOVERY_SECRET: u8 = 16;
     pub const ACQUIRED_FILES: u8 = 17;
     pub const RELEASED_FILES: u8 = 18;
+    pub const RECORD_DUEL: u8 = 19;
     /// The highest code in use; codes `0..=LAST` are all assigned.
-    pub const LAST: u8 = RELEASED_FILES;
+    pub const LAST: u8 = RECORD_DUEL;
 }
 
 /// Const `max` for `usize` (`Ord::max` is not const).
@@ -276,9 +277,10 @@ pub const fn max_payload_bytes(code: u8) -> usize {
                 + TIMED_LYRICS
                 + OPTION_LOUDNESS
         }
+        kind::RECORD_DUEL => 2 * OP_ID + 1,
         // The field tag, then the largest value: the artist list, an optional
         // text (album, album artist, album artist sort name), a required
-        // text, an optional number, an optional cover, loudness or Elo rating.
+        // text, an optional number, an optional cover, or loudness.
         kind::SET_TRACK_FIELD => OP_ID + 1 + larger(ARTISTS, larger(OPTION_TEXT, OPTION_COVER)),
         kind::DELETE_TRACK => 2 + MAX_TRACKS_PER_OPERATION * OP_ID,
         kind::RECORD_PLAY => OP_ID + 4,
@@ -316,6 +318,7 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
     match kind {
         OperationKind::Observed { .. } => kind::OBSERVED,
         OperationKind::RegisterTrack(_) => kind::REGISTER_TRACK,
+        OperationKind::RecordDuel { .. } => kind::RECORD_DUEL,
         OperationKind::SetTrackField { .. } => kind::SET_TRACK_FIELD,
         OperationKind::DeleteTrack { .. } => kind::DELETE_TRACK,
         OperationKind::RecordPlay { .. } => kind::RECORD_PLAY,
@@ -339,8 +342,8 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
 /// [`kind_code`] of `Observed`.
 pub const OBSERVED_KIND: u8 = kind::OBSERVED;
 
-/// [`kind_code`] of `SetTrackField`.
-pub const SET_TRACK_FIELD_KIND: u8 = kind::SET_TRACK_FIELD;
+/// [`kind_code`] of `RecordDuel`.
+pub const RECORD_DUEL_KIND: u8 = kind::RECORD_DUEL;
 
 fn field_tag(field: TrackField) -> u8 {
     match field {
@@ -354,7 +357,6 @@ fn field_tag(field: TrackField) -> u8 {
         TrackField::Cover => 7,
         TrackField::AlbumArtistSortName => 8,
         TrackField::Loudness => 9,
-        TrackField::Elo => 10,
     }
 }
 
@@ -478,17 +480,6 @@ impl Encoder {
         }
     }
 
-    fn option_elo(&mut self, elo: Option<Elo>) {
-        match elo {
-            None => self.u8(0),
-            Some(elo) => {
-                self.u8(1);
-                self.u16(elo.rating);
-                self.u32(elo.duels);
-            }
-        }
-    }
-
     fn artists(&mut self, artists: &TrackArtists) -> Result<(), EncodeError> {
         let len = u8::try_from(artists.len()).map_err(|_| EncodeError::ListTooLong {
             what: "artists",
@@ -561,6 +552,19 @@ impl Encoder {
                 }
                 self.option_loudness(track.loudness);
             }
+            OperationKind::RecordDuel {
+                left,
+                right,
+                outcome,
+            } => {
+                self.op_id(left.0);
+                self.op_id(right.0);
+                self.u8(match outcome {
+                    DuelOutcome::Left => 0,
+                    DuelOutcome::Right => 1,
+                    DuelOutcome::Draw => 2,
+                });
+            }
             OperationKind::SetTrackField { track, value } => {
                 self.op_id(track.0);
                 self.u8(field_tag(value.field()));
@@ -575,7 +579,6 @@ impl Encoder {
                     | TrackValue::Year(number) => self.option_u32(*number),
                     TrackValue::Cover(cover) => self.option_cover(*cover),
                     TrackValue::Loudness(loudness) => self.option_loudness(*loudness),
-                    TrackValue::Elo(elo) => self.option_elo(*elo),
                 }
             }
             OperationKind::DeleteTrack { tracks } => {
@@ -907,13 +910,6 @@ impl<'a> Decoder<'a> {
         Ok(Loudness::from_hundredths(self.i16()?))
     }
 
-    fn elo(&mut self) -> Result<Elo, DecodeError> {
-        Ok(Elo {
-            rating: self.u16()?,
-            duels: self.u32()?,
-        })
-    }
-
     fn track(&mut self) -> Result<TrackId, DecodeError> {
         self.op_id().map(TrackId)
     }
@@ -985,6 +981,21 @@ impl<'a> Decoder<'a> {
                     loudness: self.option(Self::loudness)?,
                 })
             }
+            kind::RECORD_DUEL => OperationKind::RecordDuel {
+                left: self.track()?,
+                right: self.track()?,
+                outcome: match self.u8()? {
+                    0 => DuelOutcome::Left,
+                    1 => DuelOutcome::Right,
+                    2 => DuelOutcome::Draw,
+                    tag => {
+                        return Err(DecodeError::UnknownTag {
+                            what: "duel outcome",
+                            tag,
+                        });
+                    }
+                },
+            },
             kind::SET_TRACK_FIELD => {
                 let track = self.track()?;
                 let value = match field_from_tag(self.u8()?)? {
@@ -1000,7 +1011,6 @@ impl<'a> Decoder<'a> {
                     TrackField::Year => TrackValue::Year(self.option(Self::u32)?),
                     TrackField::Cover => TrackValue::Cover(self.option(Self::cover)?),
                     TrackField::Loudness => TrackValue::Loudness(self.option(Self::loudness)?),
-                    TrackField::Elo => TrackValue::Elo(self.option(Self::elo)?),
                 };
                 OperationKind::SetTrackField { track, value }
             }

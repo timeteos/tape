@@ -68,13 +68,9 @@ pub async fn on_device(catalog: &Catalog) -> BTreeMap<ops::TrackId, bool> {
 /// compared.
 pub async fn snapshot(catalog: &Catalog) -> Snapshot {
     let mut loudness = BTreeMap::new();
-    let mut dueled = BTreeMap::new();
     let mut rows = catalog
         .connection_for_tests()
-        .query(
-            "SELECT id, loudness, loudness_v <> X'', elo_v <> X'' FROM tracks",
-            (),
-        )
+        .query("SELECT id, loudness, loudness_v <> X'' FROM tracks", ())
         .await
         .unwrap();
     while let Some(row) = rows.next().await.unwrap() {
@@ -82,8 +78,7 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
         let hundredths: Option<i64> = row.get(1).unwrap();
         let measured = row.get::<i64>(2).unwrap() == 1;
         let value = hundredths.map(|value| tape_core::Loudness::from_hundredths(value as i16));
-        loudness.insert(id.clone(), measured.then_some(value));
-        dueled.insert(id, row.get::<i64>(3).unwrap() == 1);
+        loudness.insert(id, measured.then_some(value));
     }
     drop(rows);
     let mut tracks = BTreeMap::new();
@@ -119,7 +114,7 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
                 year: track.year,
                 cover,
                 loudness: loudness[&track.id],
-                elo: dueled[&track.id].then_some(track.elo),
+                elo: track.elo,
                 tags,
             },
         );

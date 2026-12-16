@@ -58,6 +58,11 @@ fn every_kind() -> Vec<OperationKind> {
         size: 8192,
     };
     vec![
+        OperationKind::RecordDuel {
+            left: TRACK,
+            right: TrackId(OpId::new(LAPTOP, 8)),
+            outcome: DuelOutcome::Right,
+        },
         OperationKind::SetTagField {
             tag: TAG,
             value: TagValue::Name("Jazz".into()),
@@ -912,6 +917,11 @@ fn worst_case(code: u8) -> OperationKind {
         17 => OperationKind::AcquiredFiles {
             blobs: blobs(MAX_FILES_PER_OPERATION),
         },
+        19 => OperationKind::RecordDuel {
+            left: tracks(2)[0],
+            right: tracks(2)[1],
+            outcome: DuelOutcome::Draw,
+        },
         18 => OperationKind::ReleasedFiles {
             blobs: blobs(MAX_FILES_PER_OPERATION),
         },
@@ -942,6 +952,7 @@ fn code_of(kind: &OperationKind) -> u8 {
         OperationKind::InitializeDiscoverySecret { .. } => 16,
         OperationKind::AcquiredFiles { .. } => 17,
         OperationKind::ReleasedFiles { .. } => 18,
+        OperationKind::RecordDuel { .. } => 19,
     }
 }
 
@@ -1507,4 +1518,57 @@ fn artist_lists_round_trip_and_bad_lists_are_rejected() {
             MAX_TEXT_BYTES + 1
         ))
     );
+}
+
+#[test]
+fn duel_outcomes_are_explicit_and_require_distinct_tracks() {
+    let ids = tracks(2);
+    for (tag, outcome) in [DuelOutcome::Left, DuelOutcome::Right, DuelOutcome::Draw]
+        .into_iter()
+        .enumerate()
+    {
+        let decision = op(OperationKind::RecordDuel {
+            left: ids[0],
+            right: ids[1],
+            outcome,
+        });
+        let mut bytes = encode(&decision).unwrap();
+        assert_eq!(bytes.len(), HEADER_SIZE + 25);
+        assert_eq!(bytes.last(), Some(&(tag as u8)));
+        assert_eq!(decode(&bytes).unwrap(), decision);
+        *bytes.last_mut().unwrap() = 3;
+        assert!(matches!(
+            decode(&bytes),
+            Err(DecodeError::UnknownTag {
+                what: "duel outcome",
+                tag: 3
+            })
+        ));
+    }
+    let invalid = op(OperationKind::RecordDuel {
+        left: TRACK,
+        right: TRACK,
+        outcome: DuelOutcome::Draw,
+    });
+    assert_eq!(
+        invalid.validate(),
+        Err(crate::ops::InvalidOperation::SelfDuel)
+    );
+}
+
+#[test]
+fn track_field_tag_ten_is_unassigned() {
+    let mut payload = encode_payload(&OperationKind::SetTrackField {
+        track: TRACK,
+        value: TrackValue::Loudness(None),
+    })
+    .unwrap();
+    payload[12] = 10;
+    assert!(matches!(
+        decode_payload(kind::SET_TRACK_FIELD, &payload),
+        Err(DecodeError::UnknownTag {
+            what: "track field",
+            tag: 10
+        })
+    ));
 }

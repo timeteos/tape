@@ -367,6 +367,10 @@ impl Catalog {
             applied.push(operation);
         }
         if let Some(albums) = album_years {
+            // Remote decisions can precede already projected duels.
+            if applied.iter().any(|op| op.kind.is_duel()) {
+                crate::duels::replay_duels(&tx).await?;
+            }
             projection::refresh_album_years(&tx, albums).await?;
         }
         tx.commit().await?;
@@ -394,11 +398,10 @@ impl Catalog {
     ) -> Result<crate::EditResult, CatalogError> {
         let mut seen = HashSet::new();
         for edit in &mut edits {
-            // The app's measure (ADR 0007) and the duels' outcome, not
-            // fields a user types.
-            if matches!(edit.field, TrackField::Loudness | TrackField::Elo) {
+            // The app measures loudness (ADR 0007).
+            if edit.field == TrackField::Loudness {
                 return Err(CatalogError::InvalidInput(
-                    "The loudness and the Elo rating cannot be edited".into(),
+                    "Loudness cannot be edited".into(),
                 ));
             }
             if !seen.insert((edit.track.clone(), edit.field)) {
@@ -618,6 +621,16 @@ impl Catalog {
                 .map_err(|error| CatalogError::InvalidOperation(operation.id, error))?;
             check_live_targets(tx, &operation).await?;
             projection::apply(tx, &operation, self.inner.device_id, album_years.as_mut()).await?;
+            // Only a local write outside bulk fill can extend fully current ratings.
+            if album_years.is_some()
+                && let OperationKind::RecordDuel {
+                    left,
+                    right,
+                    outcome,
+                } = operation.kind
+            {
+                crate::duels::apply_local_duel(tx, left.into(), right.into(), outcome).await?;
+            }
             log::insert(tx, &operation).await?;
             written.push(operation);
         }
@@ -1107,7 +1120,7 @@ impl Catalog {
     }
 
     /// During the first sync, keep the log and primary projection current
-    /// on each page. The browsing views and search become available once
+    /// on each page. Ratings, browsing views and search become available once
     /// the fill has finished. The joining app activates the library then.
     pub async fn fill_bulk<T>(&self, fill: impl Future<Output = T>) -> Result<T, CatalogError> {
         let mut guard = {
@@ -2999,6 +3012,7 @@ async fn check_live_targets(
         return Err(CatalogError::NotFound(format!("artist {}", artist.0)));
     }
     let (tracks, tag): (Vec<ops::TrackId>, Option<ops::TagId>) = match &operation.kind {
+        OperationKind::RecordDuel { left, right, .. } => (vec![*left, *right], None),
         OperationKind::SetTrackField { track, .. } | OperationKind::RecordPlay { track, .. } => {
             (vec![*track], None)
         }

@@ -628,8 +628,15 @@ async fn missing_operations_come_in_pages_in_causal_order() {
 #[tokio::test]
 async fn reopen_finishes_a_bulk_fill_interrupted_after_an_append() {
     let source = memory_catalog(LAPTOP).await;
+    let ids = source
+        .register_tracks(vec![
+            named("Karma Police", "Radiohead", "OK Computer", 9),
+            named("No Surprises", "Radiohead", "OK Computer", 10),
+        ])
+        .await
+        .unwrap();
     source
-        .register_tracks(vec![named("Karma Police", "Radiohead", "OK Computer", 9)])
+        .decide_duel(&ids[0], &ids[1], tape_core::DuelOutcome::Left)
         .await
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -660,6 +667,10 @@ async fn reopen_finishes_a_bulk_fill_interrupted_after_an_append() {
     assert_eq!(
         reopened.clock().await.unwrap(),
         source.clock().await.unwrap()
+    );
+    assert_eq!(
+        reopened.ranking(10).await.unwrap(),
+        source.ranking(10).await.unwrap()
     );
     assert_eq!(found_titles(&reopened, "karma").await, vec!["Karma Police"]);
     let albums = reopened.albums(Default::default()).await.unwrap();
@@ -5456,8 +5467,8 @@ async fn a_duel_rates_both_tracks_and_ranks_them() {
         .await
         .unwrap();
     let commit = commits.try_recv().unwrap();
-    assert!(commit.operations.iter().all(|op| op.kind.is_elo()));
-    assert_eq!(commit.operations.len(), 2);
+    assert!(commit.operations.iter().all(|op| op.kind.is_duel()));
+    assert_eq!(commit.operations.len(), 1);
     // The second duel starts from what the first gave.
     catalog
         .decide_duel(&ids[2], &ids[1], tape_core::DuelOutcome::Draw)
@@ -5488,13 +5499,17 @@ async fn a_duel_rates_both_tracks_and_ranks_them() {
     assert_eq!(
         decisions,
         [
-            (ids[0].clone(), ids[1].clone(), tape_core::DuelOutcome::Right),
+            (
+                ids[0].clone(),
+                ids[1].clone(),
+                tape_core::DuelOutcome::Right
+            ),
             (ids[2].clone(), ids[1].clone(), tape_core::DuelOutcome::Draw),
         ]
     );
     assert!(catalog.read_duels(&mut history).await.unwrap().is_empty());
 
-    // A sync page can end between the two rating writes.
+    // Each sync page delivers a complete decision.
     let peer = empty_catalog(PHONE).await;
     let mut ops = catalog.operations().await.unwrap();
     let last = ops.pop().unwrap();
@@ -5531,17 +5546,148 @@ async fn a_duel_rates_both_tracks_and_ranks_them() {
             .collect::<Vec<_>>(),
         ["Third", "Second"]
     );
-    // The Elo rating is not a field one edits.
-    let track = &catalog.tracks(TrackQuery::new()).await.unwrap()[0];
-    assert!(
-        catalog
-            .edit_tracks(vec![tape_catalog::TrackEdit {
-                track: track.id.clone(),
-                field: ops::TrackField::Elo,
-                before: track.field(ops::TrackField::Elo),
-                after: ops::TrackValue::Elo(None),
-            }])
+    assert_eq!(catalog.ranking(10).await.unwrap().duels, 2);
+}
+
+#[tokio::test]
+async fn concurrent_duels_converge_even_after_deletion_and_rebuild() {
+    use tape_core::{DuelOutcome, Elo};
+    let laptop = memory_catalog(LAPTOP).await;
+    // The high bit reverses the order if compared as signed SQLite integers.
+    let phone = empty_catalog(DeviceId(1 << 63)).await;
+    let ids = laptop
+        .register_tracks(vec![
+            new_track("Left", "Album", 1),
+            new_track("Right", "Album", 2),
+        ])
+        .await
+        .unwrap();
+    phone
+        .append(laptop.operations().await.unwrap())
+        .await
+        .unwrap();
+    let decision = |outcome| OperationKind::RecordDuel {
+        left: ops::TrackId::try_from(&ids[0]).unwrap(),
+        right: ops::TrackId::try_from(&ids[1]).unwrap(),
+        outcome,
+    };
+    let wall = Timestamp(
+        laptop
+            .operations()
             .await
-            .is_err()
+            .unwrap()
+            .last()
+            .unwrap()
+            .timestamp
+            .0
+            + 100,
     );
+    // The phone first emits Observed. Tie both decisions on timestamp so
+    // the laptop's lower device ID orders its decision first on both peers.
+    let a = laptop
+        .write_at(Timestamp(wall.0 + 1), vec![decision(DuelOutcome::Left)])
+        .await
+        .unwrap();
+    let b = phone
+        .write_at(wall, vec![decision(DuelOutcome::Right)])
+        .await
+        .unwrap();
+    assert_eq!(a.last().unwrap().timestamp, b.last().unwrap().timestamp);
+    laptop.delete_track(&ids[0]).await.unwrap();
+    laptop.append(b.clone()).await.unwrap();
+    assert_eq!(laptop.append(b).await.unwrap(), 0);
+    phone
+        .append(laptop.operations().await.unwrap())
+        .await
+        .unwrap();
+    let (left, right) = Elo::duel(None, None, DuelOutcome::Left);
+    let (_, expected) = Elo::duel(Some(left), Some(right), DuelOutcome::Right);
+    for catalog in [&phone, &laptop] {
+        let ranking = catalog.ranking(10).await.unwrap();
+        assert_eq!((ranking.rated, ranking.duels), (1, 2));
+        assert_eq!(ranking.tracks[0].elo, Some(expected));
+        catalog.rebuild().await.unwrap();
+        assert_eq!(catalog.ranking(10).await.unwrap(), ranking);
+    }
+}
+
+#[tokio::test]
+async fn bulk_fill_defers_remote_and_local_duels_until_finalization() {
+    use tape_core::DuelOutcome;
+    let source = memory_catalog(LAPTOP).await;
+    let ids = source
+        .register_tracks(vec![
+            new_track("Left", "Album", 1),
+            new_track("Right", "Album", 2),
+        ])
+        .await
+        .unwrap();
+    source
+        .decide_duel(&ids[0], &ids[1], DuelOutcome::Left)
+        .await
+        .unwrap();
+    let client = empty_catalog(PHONE).await;
+    client
+        .fill_bulk(async {
+            let mut page = source.operations().await.unwrap();
+            let decision = page.pop().unwrap();
+            client.append(page).await.unwrap();
+            client.append(vec![decision]).await.unwrap();
+            client
+                .decide_duel(&ids[0], &ids[1], DuelOutcome::Draw)
+                .await
+                .unwrap();
+            assert!(
+                client
+                    .rated_tracks(&ids)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|track| track.elo.is_none())
+            );
+        })
+        .await
+        .unwrap();
+    source
+        .decide_duel(&ids[0], &ids[1], DuelOutcome::Draw)
+        .await
+        .unwrap();
+    let scores = |r: tape_catalog::Ranking| {
+        r.tracks
+            .into_iter()
+            .map(|track| (track.id, track.elo))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        scores(client.ranking(10).await.unwrap()),
+        scores(source.ranking(10).await.unwrap())
+    );
+}
+
+#[tokio::test]
+async fn a_remote_self_duel_is_rejected_before_it_enters_the_log() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let ids = catalog
+        .register_tracks(vec![new_track("Only", "Album", 1)])
+        .await
+        .unwrap();
+    let track = ops::TrackId::try_from(&ids[0]).unwrap();
+    let invalid = Operation {
+        id: OpId::new(PHONE, 1),
+        timestamp: Timestamp(100),
+        kind: OperationKind::RecordDuel {
+            left: track,
+            right: track,
+            outcome: tape_core::DuelOutcome::Draw,
+        },
+    };
+    assert!(matches!(
+        catalog.append(vec![invalid]).await,
+        Err(CatalogError::InvalidOperation(
+            _,
+            ops::InvalidOperation::SelfDuel
+        ))
+    ));
+    assert_eq!(catalog.clock().await.unwrap().get(PHONE), 0);
+    assert_eq!(catalog.ranking(10).await.unwrap().duels, 0);
 }

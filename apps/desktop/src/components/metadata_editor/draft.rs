@@ -33,7 +33,6 @@ pub(crate) fn label(field: TrackField) -> &'static str {
         TrackField::Year => "Year",
         TrackField::Cover => "Cover",
         TrackField::Loudness => "Loudness",
-        TrackField::Elo => "Elo rating",
     }
 }
 
@@ -50,7 +49,6 @@ pub(crate) fn empty_value(field: TrackField) -> Option<TrackValue> {
         TrackField::Year => Some(TrackValue::Year(None)),
         TrackField::Cover => Some(TrackValue::Cover(None)),
         TrackField::Loudness => Some(TrackValue::Loudness(None)),
-        TrackField::Elo => Some(TrackValue::Elo(None)),
     }
 }
 
@@ -75,10 +73,8 @@ pub(crate) fn display(value: &TrackValue) -> Option<String> {
         | TrackValue::DiscNumber(number)
         | TrackValue::Year(number) => number.map(|n| n.to_string()),
         TrackValue::Cover(_) => None,
-        // Never listed: the app's measure and the duels' outcome, not
-        // fields to edit.
+        // The app measures loudness.
         TrackValue::Loudness(loudness) => loudness.map(|l| format!("{:.1} LUFS", l.lufs())),
-        TrackValue::Elo(elo) => elo.map(|elo| elo.rating.to_string()),
     }
 }
 
@@ -223,7 +219,7 @@ pub(crate) fn parse(field: TrackField, text: &str) -> Result<TrackValue, &'stati
     if text.is_empty() {
         return match field {
             TrackField::Title => Err("Required"),
-            TrackField::Cover | TrackField::Loudness | TrackField::Elo => Err("Not a text field"),
+            TrackField::Cover | TrackField::Loudness => Err("Not a text field"),
             _ => Ok(empty_value(field).expect("optional field has empty value")),
         };
     }
@@ -238,9 +234,7 @@ pub(crate) fn parse(field: TrackField, text: &str) -> Result<TrackValue, &'stati
         TrackField::DiscNumber => number().map(|n| TrackValue::DiscNumber(Some(n))),
         TrackField::Year => number().map(|n| TrackValue::Year(Some(n))),
         // The artists have their own rows.
-        TrackField::Artists | TrackField::Cover | TrackField::Loudness | TrackField::Elo => {
-            Err("Not a text field")
-        }
+        TrackField::Artists | TrackField::Cover | TrackField::Loudness => Err("Not a text field"),
     }
 }
 

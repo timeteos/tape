@@ -22,22 +22,20 @@ There is no minimum Elo, play count or tag requirement.
 ## What survives a restart
 
 - [tape-core](../core/src/elo.rs) defines the Elo score, duel count and update.
-- [tape-catalog](../data/catalog/src/duels.rs) writes both updated scores
-  together and reconstructs decisions from the operation log.
+- [tape-catalog](../data/catalog/src/duels.rs) records both track IDs and the
+  outcome in one operation. Elo ratings are derived from those decisions.
 - [tape-app](src/ranking/sampling.rs) keeps the preference model in memory for
   the open library. The [ranking module](src/ranking/mod.rs) uses it for both
   immediate and prefetched pairs.
 
-When ranking first opens, the app reads historical Elo changes in local log
-order. Later requests read only new changes. The catalog pairs consecutive
-writes from the same device, retaining a pending first write across sync
-batches. It tries each outcome against the preceding Elo values and accepts
-a decision only if it reproduces both stored scores. Concurrent edits can
-obscure the original inputs. The reader skips an unmatched pair.
+When ranking first opens, the app reads decisions in local log order. Later
+requests read only new decisions. Sampling stays local, so devices that
+received decisions in different orders can suggest different pairs.
 
-Devices replicate the Elo fields. Each device derives its own sampling model,
-so differences in log order or missing decisions can affect future matchups.
-Changing the sampling policy requires no new wire field or catalog column.
+The displayed ranking uses a common order across devices. A local decision
+updates both ratings immediately. When sync adds decisions, the catalog
+replays them by timestamp, device ID and sequence number. Deleted tracks
+still contribute to their opponents’ historical ratings.
 
 ## Displayed Elo
 

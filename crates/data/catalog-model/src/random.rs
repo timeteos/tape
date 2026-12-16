@@ -10,7 +10,7 @@ use tape_core::ops::{
     Timestamp, TrackArtist, TrackArtists, TrackId, TrackValue, readiness,
 };
 
-use tape_core::{Elo, Loudness};
+use tape_core::{DuelOutcome, Loudness};
 
 use crate::{Library, Replica};
 
@@ -94,6 +94,7 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::InitializeDiscoverySecret { .. } => "InitializeDiscoverySecret",
         OperationKind::AcquiredFiles { .. } => "AcquiredFiles",
         OperationKind::ReleasedFiles { .. } => "ReleasedFiles",
+        OperationKind::RecordDuel { .. } => "RecordDuel",
     }
 }
 
@@ -309,7 +310,7 @@ impl Sim {
             },
             82 | 92 => return None,
             // Several authors measure the same track, to different values,
-            // or rate it after duels decided concurrently.
+            // or decide duels concurrently.
             91 => {
                 let track = *rng.pick(&tracks)?;
                 let value = match rng.below(8) {
@@ -317,11 +318,21 @@ impl Sim {
                         -2000 - rng.below(500) as i16,
                     ))),
                     3 => TrackValue::Loudness(None),
-                    4..=6 => TrackValue::Elo(Some(Elo {
-                        rating: 1400 + rng.below(200) as u16,
-                        duels: 1 + rng.below(20) as u32,
-                    })),
-                    _ => TrackValue::Elo(None),
+                    _ => {
+                        let right = *rng.pick(&tracks)?;
+                        if right == track {
+                            return None;
+                        }
+                        return Some(OperationKind::RecordDuel {
+                            left: track,
+                            right,
+                            outcome: *rng.pick(&[
+                                DuelOutcome::Left,
+                                DuelOutcome::Right,
+                                DuelOutcome::Draw,
+                            ])?,
+                        });
+                    }
                 };
                 OperationKind::SetTrackField { track, value }
             }
