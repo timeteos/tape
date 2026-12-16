@@ -70,8 +70,8 @@ ALPN routes the encrypted channel:
 
 | ALPN | Before application traffic | Application |
 |---|---|---|
-| `tape/0` | secret proofs, then signed device keys | HTTP/2 |
-| `tape-pair/0` | SPAKE2, confirmation, then signed device keys | pairing frames |
+| `tape/1` | secret proofs, then signed device keys | HTTP/2 |
+| `tape-pair/1` | SPAKE2, confirmation, then signed device keys | pairing frames |
 | `http/1.1` or absent | none | ticket downloads only |
 
 Unknown ALPNs are refused. Anonymous HTTP/1.1 never reaches sync or pairing.
@@ -94,7 +94,7 @@ prevent reflection; fresh exporters prevent replay across TLS sessions.
 sequenceDiagram
     participant C as Client
     participant S as Server
-    C->>S: TLS 1.3, fresh server certificate, ALPN tape/0
+    C->>S: TLS 1.3, fresh server certificate, ALPN tape/1
     C->>S: HMAC(secret, client membership | exporter)
     Note over S: Verify before disclosing identity
     S->>C: HMAC(secret, server membership | exporter)
@@ -145,7 +145,7 @@ SPAKE2 authenticates the session; the signatures prove possession of the keys.
 sequenceDiagram
     participant J as Joiner
     participant I as Inviter
-    J->>I: TLS 1.3, fresh server certificate, ALPN tape-pair/0
+    J->>I: TLS 1.3, fresh server certificate, ALPN tape-pair/1
     J->>I: SPAKE2 B
     I->>J: SPAKE2 A
     J->>I: HMAC(shared key, joiner | exporter)

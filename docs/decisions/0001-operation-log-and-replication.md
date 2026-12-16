@@ -275,7 +275,7 @@ tracks          id, blob_id, size, duration_seconds,  set once, by the import
                 year,          year_v,
                 cover_blob_id, cover_size, cover_v,
                 loudness,      loudness_v,            empty loudness_v: never measured
-                elo, elo_duels, elo_v                 empty elo_v: never dueled
+                elo, elo_duels                        both NULL until the first duel
 plays           id, track_id, device, at_ms,          one row per RecordPlay (one listen)
                 seconds
 tags            id, name, name_v,
@@ -392,8 +392,7 @@ Fields: track id, which field (`u8`), and the new value: a required `String`
 for the title; the artist list ([0017](0017-track-artists.md)), replaced as a
 whole under one version `artists_v`; `Option<String>` for album, album artist
 and the album-artist sort name; `Option<u32>` for track number, disc number and year; `Option<(blob,
-size)>` for the cover art; `Option<i16>` (hundredths of LUFS) for the loudness;
-`Option<(u16, u32)>` (rating, duels) for the Elo rating.
+size)>` for the cover art; `Option<i16>` (hundredths of LUFS) for the loudness.
 One operation per field, since each field has its own version. Writing `None`
 empties the field; the title has no empty form. Optional text values
 have one representation of empty: `Some(text)` with empty or whitespace-only
@@ -409,18 +408,6 @@ text is invalid (writers emit `None`).
   `Loudness(None)` means "measured, and there is none" (silence, audio that
   cannot be decoded): `loudness` is `NULL` and `loudness_v` is set, so no device
   measures it again. Metadata editing refuses it.
-- The Elo rating (field 10) is what the duels the user decides say of a
-  track: shown two tracks, the user prefers one, or neither (a draw). The
-  author reads both ratings under its write lock, computes the new ones
-  (`tape_core::Elo::duel`: K = 40 for a track's first 10 duels, 24 up to
-  30, 16 after) and writes one `SetTrackField` per track, in one write. Its
-  version is empty until the first duel, like the loudness's; `None`
-  (`elo` and `elo_duels` `NULL`, `elo_v` set) means "as if it never
-  dueled". Last writer wins, as for every field: when two devices decide
-  duels involving the same track while offline, the track keeps the
-  rating of the later duel and the earlier one's effect on it is lost (its
-  opponent keeps its own). That is accepted for a preference ranking.
-  Metadata editing refuses it.
 - The user edits fields; imported covers arrive inline on `RegisterTrack`, and
   later edits use `SetTrackField`. The image itself is a blob, stored and
   fetched like audio files.
@@ -442,6 +429,19 @@ chunk.
   change nothing.
 - Deletes no file: whether the blob can go is the app's decision
   ([0003](0003-device-storage.md)).
+
+#### `RecordDuel` records a comparison
+
+One decision names two distinct tracks in display order and records a left
+win, right win or draw. Both tracks must be live when authoring. Decisions
+are immutable and concurrent decisions all count. Deleting a track keeps its
+past decisions and their effect on other tracks.
+
+The catalog derives ratings and duel counts with `Elo::duel`, starting each
+track unrated. Replay orders decisions by timestamp, unsigned device ID and
+sequence number. A new local decision extends that order. A remote decision
+can precede earlier arrivals, so the catalog recomputes ratings once per
+batch that adds decisions. The ranking counts all recorded decisions.
 
 #### `RecordPlay`: a track was listened to
 
@@ -1212,6 +1212,7 @@ the kind's fields:
 | `InitializeDiscoverySecret` | 16 | `secret`: 32 bytes |
 | `AcquiredFiles` | 17 | `count: u16`, `blobs` (1 to 900, strictly increasing byte order) |
 | `ReleasedFiles` | 18 | `count: u16`, `blobs` (same rules) |
+| `RecordDuel` | 19 | `left: op_id`, `right: op_id`, `outcome: u8` (0 left, 1 right, 2 draw) |
 
 An artist list is a `u8` count (0 to 8), then per artist its `text` name and
 its `option<text>` sort name.

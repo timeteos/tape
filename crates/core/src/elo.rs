@@ -1,5 +1,5 @@
 //! The Elo rating of a track: what the duels the user decided say of it
-//! (ADR 0001, `SetTrackField`).
+//! (ADR 0001, `RecordDuel`).
 
 /// A track's rating, and the number of duels that made it. A track that
 /// never dueled has none.

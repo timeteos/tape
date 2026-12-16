@@ -5,7 +5,7 @@ use std::fmt;
 use super::clock::{Clock, Timestamp, Version};
 use super::ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
 use crate::lyrics::{TimedLyrics, valid_lyrics};
-use crate::{AlbumId, ArtistId, Elo, Loudness};
+use crate::{AlbumId, ArtistId, DuelOutcome, Loudness};
 
 /// A device's operating system. These codes are shared by the log and catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +122,11 @@ impl Operation {
                     .any(|name| name.trim().is_empty())
                 {
                     return Err(InvalidOperation::EmptyRequiredText);
+                }
+            }
+            OperationKind::RecordDuel { left, right, .. } => {
+                if left == right {
+                    return Err(InvalidOperation::SelfDuel);
                 }
             }
             OperationKind::SetTrackField { value, .. } => match value {
@@ -342,6 +347,12 @@ pub enum OperationKind {
     },
     /// A track was imported. The track id is this operation's id.
     RegisterTrack(NewTrack),
+    /// The user's preference between two distinct tracks.
+    RecordDuel {
+        left: TrackId,
+        right: TrackId,
+        outcome: DuelOutcome,
+    },
     /// The user set or emptied one field of a track.
     SetTrackField {
         track: TrackId,
@@ -504,13 +515,10 @@ pub enum TrackField {
     /// The integrated loudness, measured by the app, never edited by a user
     /// (ADR 0007). Set: the loudness. Cleared: measured, and there is none.
     Loudness,
-    /// The Elo rating the user's duels gave, never edited by hand. Cleared:
-    /// as if it never dueled.
-    Elo,
 }
 
 impl TrackField {
-    pub const ALL: [TrackField; 11] = [
+    pub const ALL: [TrackField; 10] = [
         TrackField::Title,
         TrackField::Artists,
         TrackField::Album,
@@ -521,7 +529,6 @@ impl TrackField {
         TrackField::Cover,
         TrackField::AlbumArtistSortName,
         TrackField::Loudness,
-        TrackField::Elo,
     ];
 }
 
@@ -539,7 +546,6 @@ pub enum TrackValue {
     Year(Option<u32>),
     Cover(Option<Cover>),
     Loudness(Option<Loudness>),
-    Elo(Option<Elo>),
 }
 
 impl TrackValue {
@@ -555,7 +561,6 @@ impl TrackValue {
             TrackValue::Year(_) => TrackField::Year,
             TrackValue::Cover(_) => TrackField::Cover,
             TrackValue::Loudness(_) => TrackField::Loudness,
-            TrackValue::Elo(_) => TrackField::Elo,
         }
     }
 }
@@ -573,21 +578,14 @@ impl OperationKind {
         )
     }
 
-    /// A set or clear of a track's Elo rating: no listing, player or
-    /// tracklist shows it.
-    pub fn is_elo(&self) -> bool {
-        matches!(
-            self,
-            OperationKind::SetTrackField {
-                value: TrackValue::Elo(_),
-                ..
-            }
-        )
+    pub fn is_duel(&self) -> bool {
+        matches!(self, Self::RecordDuel { .. })
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InvalidOperation {
+    SelfDuel,
     Position(PositionError),
     Artists(InvalidTrackArtists),
     ZeroSequence,
@@ -630,6 +628,7 @@ impl fmt::Display for InvalidOperation {
             Self::EmptyRequiredText => f.write_str("text field cannot be empty or whitespace-only"),
             Self::DescribeOtherDevice => f.write_str("a device can only describe itself"),
             Self::BadDeviceKey => f.write_str("not a compressed P-256 public key"),
+            Self::SelfDuel => f.write_str("a track cannot duel itself"),
             Self::ImplausibleLoudness(hundredths) => {
                 write!(
                     f,

@@ -43,7 +43,7 @@ use turso::Connection;
 
 use crate::{CatalogError, grouping};
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 1;
+pub const CATALOG_SCHEMA_VERSION: i64 = 2;
 
 #[derive(toasty::Model)]
 #[table = "schema_meta"]
@@ -67,6 +67,7 @@ pub(crate) struct LibraryRow {
 #[derive(toasty::Model)]
 #[table = "operations"]
 #[unique(device, sequence)]
+#[index(kind, position, name = "idx_operations_kind_position")]
 pub(crate) struct OperationRow {
     #[key]
     #[auto(increment)]
@@ -102,10 +103,9 @@ pub(crate) struct Track {
     pub(crate) loudness: Option<i64>,
     pub(crate) loudness_v: Vec<u8>,
     // The Elo rating the user's duels gave and their number (both NULL: it
-    // never dueled), with their version, empty until the first duel.
+    // never dueled).
     pub(crate) elo: Option<i64>,
     pub(crate) elo_duels: Option<i64>,
-    pub(crate) elo_v: Vec<u8>,
     pub(crate) listens: i64,
     pub(crate) title: String,
     pub(crate) title_v: Vec<u8>,

@@ -14,8 +14,8 @@ use rustls::{
 use crate::identity::{Identity, key_of_certificate};
 
 /// Application protocols, negotiated in the TLS handshake (ALPN).
-pub(crate) const ALPN_SYNC: &[u8] = b"tape/0";
-pub(crate) const ALPN_PAIR: &[u8] = b"tape-pair/0";
+pub(crate) const ALPN_SYNC: &[u8] = b"tape/1";
+pub(crate) const ALPN_PAIR: &[u8] = b"tape-pair/1";
 /// What platform downloaders get: they present no certificate and only
 /// reach ticket downloads ([`crate::files`]), over HTTP/1.1.
 pub(crate) const ALPN_HTTP1: &[u8] = b"http/1.1";

@@ -342,7 +342,6 @@ impl Track {
                     .map(|(blob, size)| Cover { blob, size }),
             ),
             F::Loudness => V::Loudness(self.loudness),
-            F::Elo => V::Elo(self.elo),
         }
     }
 }

@@ -109,7 +109,7 @@ async fn without_application_authentication_only_ticket_downloads_answer() {
         assert!(reply.starts_with("HTTP/1.1 404"), "{path}: {reply:?}");
     }
     // Syncing and pairing without their application proofs: dropped.
-    for alpn in [b"tape/0".as_slice(), b"tape-pair/0"] {
+    for alpn in [b"tape/1".as_slice(), b"tape-pair/1"] {
         let reply = match connect(address, alpn).await {
             Ok(mut stream) => ask(&mut stream, "/ping").await,
             Err(_) => String::new(),

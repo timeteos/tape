@@ -1,65 +1,95 @@
 //! Duels between two tracks and the Elo ratings they give (ADR 0001,
-//! `SetTrackField`): what a pair is picked from, the ranking, and deciding a
+//! `RecordDuel`): what a pair is picked from, the ranking, and deciding a
 //! duel.
 
 use std::collections::HashMap;
 
-use tape_core::ops::{DeviceId, Operation, OperationKind, Timestamp, TrackValue, Version, wire};
+use tape_core::ops::{OperationKind, wire};
 use tape_core::{AlbumId, BlobId, DuelOutcome, Elo, TrackArtists, TrackId};
-use turso::{Row, params_from_iter};
+use turso::{Connection, Row, params, params_from_iter};
 
-use crate::util::{
-    i64_to_u32, invalid_id, now_ms, option_blob, read_track_artists, track_artist_columns,
-};
+use crate::util::{i64_to_u32, invalid_id, option_blob, read_track_artists, track_artist_columns};
 use crate::{Catalog, CatalogError};
 
-/// Incremental reader for the rating changes written by `decide_duel`.
-/// Keep one per open library. Devices may sync one half of a duel at a time.
+/// Cursor for decisions in local append order. Keep one per open library.
 #[derive(Default)]
 pub struct DuelHistory {
     position: i64,
-    ratings: HashMap<TrackId, (Version, Option<Elo>)>,
-    pending: HashMap<DeviceId, (u32, TrackId, Option<Elo>, Elo)>,
 }
 
-impl DuelHistory {
-    fn observe(&mut self, op: Operation) -> Option<(TrackId, TrackId, DuelOutcome)> {
-        let version = op.version();
-        let OperationKind::SetTrackField {
-            track,
-            value: TrackValue::Elo(value),
+async fn store_rating(connection: &Connection, id: TrackId, elo: Elo) -> Result<(), CatalogError> {
+    connection
+        .prepare_cached(
+            "UPDATE tracks SET elo = ?1, elo_duels = ?2
+             WHERE id = ?3 AND (elo IS NOT ?1 OR elo_duels IS NOT ?2)",
+        )
+        .await?
+        .execute(params![i64::from(elo.rating), i64::from(elo.duels), id.0])
+        .await?;
+    Ok(())
+}
+
+/// A locally authored operation sorts after everything already observed.
+pub(crate) async fn apply_local_duel(
+    connection: &Connection,
+    left: TrackId,
+    right: TrackId,
+    outcome: DuelOutcome,
+) -> Result<(), CatalogError> {
+    let mut rows = connection
+        .query(
+            "SELECT a.elo, a.elo_duels, b.elo, b.elo_duels
+             FROM tracks a, tracks b WHERE a.id = ?1 AND b.id = ?2",
+            [left.0.as_str(), right.0.as_str()],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| CatalogError::Corrupt("missing duel participant".into()))?;
+    let (a, b) = Elo::duel(read_elo(&row, 0)?, read_elo(&row, 2)?, outcome);
+    drop(rows);
+    store_rating(connection, left, a).await?;
+    store_rating(connection, right, b).await
+}
+
+/// A late decision can affect every subsequent opponent. Replay in version
+/// order, including deleted participants, then update only surviving rows.
+pub(crate) async fn replay_duels(connection: &Connection) -> Result<(), CatalogError> {
+    let mut rows = connection
+        .query(
+            "SELECT device, sequence, timestamp, kind, body FROM operations WHERE kind = ?1",
+            [i64::from(wire::RECORD_DUEL_KIND)],
+        )
+        .await?;
+    let mut duels = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let op = crate::log::decode_row(&row)?;
+        if let OperationKind::RecordDuel {
+            left,
+            right,
+            outcome,
         } = op.kind
-        else {
-            return None;
-        };
-        let id = TrackId::from(track);
-        let before = self.ratings.get(&id).and_then(|(_, elo)| *elo);
-        if self
-            .ratings
-            .get(&id)
-            .is_none_or(|(last, _)| version > *last)
         {
-            self.ratings.insert(id.clone(), (version, value));
+            duels.push((op.version(), op.id.sequence, left, right, outcome));
         }
-        let first = self.pending.remove(&op.id.device);
-        let after = value?;
-        if let Some((seq, left, previous, updated)) = first
-            && seq.checked_add(1) == Some(op.id.sequence)
-            && left != id
-        {
-            // The log stores scores, not outcomes. Concurrent edits may mean
-            // we don't see the same inputs as the author. Never guess a result.
-            for outcome in [DuelOutcome::Left, DuelOutcome::Right, DuelOutcome::Draw] {
-                if Elo::duel(previous, before, outcome) == (updated, after) {
-                    return Some((left, id, outcome));
-                }
-            }
-            return None;
-        }
-        self.pending
-            .insert(op.id.device, (op.id.sequence, id, before, after));
-        None
     }
+    drop(rows);
+    duels.sort_unstable_by_key(|&(version, seq, ..)| (version, seq));
+    let mut ratings = HashMap::new();
+    for (_, _, left, right, outcome) in duels {
+        let (a, b) = Elo::duel(
+            ratings.get(&left).copied(),
+            ratings.get(&right).copied(),
+            outcome,
+        );
+        ratings.insert(left, a);
+        ratings.insert(right, b);
+    }
+    for (id, elo) in ratings {
+        store_rating(connection, id.into(), elo).await?;
+    }
+    Ok(())
 }
 
 /// A track as a duel or the ranking shows it.
@@ -83,8 +113,7 @@ pub struct RatedTrack {
 pub struct Ranking {
     pub tracks: Vec<RatedTrack>,
     pub rated: u64,
-    /// Duels decided: half the sum of the rated tracks' duels (a concurrent
-    /// duel on another device that lost to a later one is not counted).
+    /// All recorded decisions, including those involving deleted tracks.
     pub duels: u64,
 }
 
@@ -140,7 +169,7 @@ impl Catalog {
         Ok(candidates)
     }
 
-    /// Reconstruct decisions since the last successful read in local log order.
+    /// Read decisions since the last successful read in local log order.
     pub async fn read_duels(
         &self,
         history: &mut DuelHistory,
@@ -151,7 +180,7 @@ impl Catalog {
             .query(
                 "SELECT device, sequence, timestamp, kind, body, position FROM operations
              WHERE position > ?1 AND kind = ?2 ORDER BY position",
-                [history.position, i64::from(wire::SET_TRACK_FIELD_KIND)],
+                [history.position, i64::from(wire::RECORD_DUEL_KIND)],
             )
             .await?;
         let mut position = history.position;
@@ -159,15 +188,17 @@ impl Catalog {
         while let Some(row) = rows.next().await? {
             position = row.get(5)?;
             let op = crate::log::decode_row(&row)?;
-            if op.kind.is_elo() {
-                changes.push(op);
+            if let OperationKind::RecordDuel {
+                left,
+                right,
+                outcome,
+            } = op.kind
+            {
+                changes.push((left.into(), right.into(), outcome));
             }
         }
         history.position = position;
-        Ok(changes
-            .into_iter()
-            .filter_map(|op| history.observe(op))
-            .collect())
+        Ok(changes)
     }
 
     /// These tracks, in this order; a track the catalog no longer has is
@@ -220,8 +251,8 @@ impl Catalog {
         drop(rows);
         let mut rows = reader
             .query(
-                "SELECT COUNT(*), COALESCE(SUM(elo_duels), 0) FROM tracks WHERE elo IS NOT NULL",
-                (),
+                "SELECT COUNT(*), (SELECT COUNT(*) FROM operations WHERE kind = ?1) FROM tracks WHERE elo IS NOT NULL",
+                [i64::from(wire::RECORD_DUEL_KIND)],
             )
             .await?;
         let (rated, duels) = match rows.next().await? {
@@ -231,14 +262,11 @@ impl Catalog {
         Ok(Ranking {
             tracks,
             rated: rated.max(0) as u64,
-            duels: (duels.max(0) / 2) as u64,
+            duels: duels.max(0) as u64,
         })
     }
 
-    /// Rates `left` and `right` by what the user decided between them, from
-    /// their ratings as they are now, read under the author lock: two duels
-    /// decided quickly do not both start from the same rating. Nothing is
-    /// written if either track was deleted meanwhile.
+    /// Record one decision unless either participant was deleted meanwhile.
     pub async fn decide_duel(
         &self,
         left: &TrackId,
@@ -250,43 +278,14 @@ impl Catalog {
                 "A track cannot duel itself".into(),
             ));
         }
-        let ids = [
-            crate::catalog::track_op_id(left)?,
-            crate::catalog::track_op_id(right)?,
-        ];
-        let mut author = self.lock_author().await;
-        let mut rows = self
-            .inner
-            .connection
-            .query(
-                "SELECT id, elo, elo_duels FROM tracks WHERE id IN (?1, ?2)",
-                [left.0.as_str(), right.0.as_str()],
-            )
-            .await?;
-        let (mut left_elo, mut right_elo) = (None, None);
-        while let Some(row) = rows.next().await? {
-            let elo = Some(read_elo(&row, 1)?);
-            if row.get::<String>(0)? == left.0 {
-                left_elo = elo;
-            } else {
-                right_elo = elo;
-            }
-        }
-        drop(rows);
-        let (Some(left_elo), Some(right_elo)) = (left_elo, right_elo) else {
-            return Ok(());
+        let decision = OperationKind::RecordDuel {
+            left: crate::catalog::track_op_id(left)?,
+            right: crate::catalog::track_op_id(right)?,
+            outcome,
         };
-        let (left_elo, right_elo) = Elo::duel(left_elo, right_elo, outcome);
-        let kinds = ids
-            .into_iter()
-            .zip([left_elo, right_elo])
-            .map(|(track, elo)| OperationKind::SetTrackField {
-                track,
-                value: TrackValue::Elo(Some(elo)),
-            })
-            .collect();
-        self.write_locked(&mut author, Timestamp(now_ms()), kinds)
-            .await
-            .map(drop)
+        match self.write(vec![decision]).await {
+            Ok(_) | Err(CatalogError::NotFound(_)) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 }

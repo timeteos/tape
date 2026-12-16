@@ -58,8 +58,7 @@ pub struct TrackView {
     pub cover: Option<(BlobId, u64)>,
     /// `None`: not measured. `Some(None)`: measured, nothing measurable.
     pub loudness: Option<Option<Loudness>>,
-    /// `None`: never dueled. `Some(None)`: cleared.
-    pub elo: Option<Option<Elo>>,
+    pub elo: Option<Elo>,
     pub tags: BTreeSet<TagId>,
 }
 
@@ -90,6 +89,16 @@ fn blank_name(name: &str) -> bool {
 }
 
 pub(crate) fn build(library: &Library) -> Snapshot {
+    let mut ratings = BTreeMap::new();
+    for &(left, right, outcome) in library.duels.values() {
+        let (a, b) = Elo::duel(
+            ratings.get(&left).copied(),
+            ratings.get(&right).copied(),
+            outcome,
+        );
+        ratings.insert(left, a);
+        ratings.insert(right, b);
+    }
     let mut tracks: BTreeMap<TrackId, TrackView> = library
         .tracks
         .iter()
@@ -111,7 +120,7 @@ pub(crate) fn build(library: &Library) -> Snapshot {
                 year: track.year.value,
                 cover: track.cover.value,
                 loudness: track.loudness.as_ref().map(|loudness| loudness.value),
-                elo: track.elo.as_ref().map(|elo| elo.value),
+                elo: ratings.get(id).copied(),
                 tags: BTreeSet::new(),
             };
             (*id, view)
