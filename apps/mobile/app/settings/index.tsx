@@ -105,6 +105,11 @@ export default function Settings() {
                 onPress={() => router.push("/settings/listening")}
               />
               <LinkRow
+                label="Ranking"
+                detail="Your tracks by Elo, from duels"
+                onPress={() => router.push("/settings/ranking")}
+              />
+              <LinkRow
                 label="Storage"
                 detail={`${formatBytes(app.tags.libraryFiles.localBytes)} of music on this phone`}
                 hint="Shows what is on this phone, to remove some of it"

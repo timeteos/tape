@@ -7,7 +7,7 @@ use tape_core::{LibraryId, SortOrder, TagId, TrackSort};
 
 use crate::{AlbumSortSpec, GroupBy, TagSelection, TrackSortSpec};
 
-const SETTINGS_VERSION: u32 = 1;
+const SETTINGS_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct SettingsEnvelope<T> {
@@ -32,6 +32,8 @@ pub struct DeviceSettings {
     pub side_panel_width: u16,
     /// Loud albums play quieter, so every album sounds about as loud (ADR 0007).
     pub volume_normalization: bool,
+    /// Duels draw only tracks whose file is on this device.
+    pub duel_local_only: bool,
     pub notifications: NotificationPreferences,
     /// Send a ping to Tape's developers at startup: build, system and counts
     /// (`crate::telemetry`).
@@ -65,6 +67,7 @@ impl Default for DeviceSettings {
             side_panel: true,
             side_panel_width: 420,
             volume_normalization: true,
+            duel_local_only: false,
             notifications: NotificationPreferences::default(),
             telemetry: true,
             auto_download_margin_bytes: 5_000_000_000,
@@ -79,6 +82,9 @@ impl Default for DeviceSettings {
 }
 
 impl DeviceSettings {
+    /// The stored settings, or the defaults if they cannot be read (another
+    /// version, or broken). Telemetry then stays off: the user may have
+    /// turned it off, and the defaults must not send a ping without consent.
     pub(crate) fn decode(json: &str) -> Self {
         let result = serde_json::from_str::<SettingsEnvelope<serde_json::Value>>(json).and_then(
             |envelope| {
@@ -89,14 +95,21 @@ impl DeviceSettings {
                         "unsupported device settings version {} (expected {SETTINGS_VERSION})",
                         envelope.version
                     );
-                    Ok(Self::default())
+                    Ok(Self::unreadable())
                 }
             },
         );
         result.unwrap_or_else(|error| {
             log::warn!("cannot decode device settings: {error}");
-            Self::default()
+            Self::unreadable()
         })
+    }
+
+    fn unreadable() -> Self {
+        Self {
+            telemetry: false,
+            ..Self::default()
+        }
     }
 
     pub(crate) fn encode(&self) -> serde_json::Result<String> {
@@ -175,6 +188,7 @@ pub enum DeviceSettingsChange {
     SetSidePanel(bool),
     SetSidePanelWidth(u16),
     SetVolumeNormalization(bool),
+    SetDuelLocalOnly(bool),
     SetTelemetry(bool),
     SetAutoDownloadMargin(u64),
     Notifications {
@@ -206,6 +220,7 @@ impl DeviceSettings {
             DeviceSettingsChange::SetSidePanel(shown) => self.side_panel = shown,
             DeviceSettingsChange::SetSidePanelWidth(width) => self.side_panel_width = width,
             DeviceSettingsChange::SetVolumeNormalization(on) => self.volume_normalization = on,
+            DeviceSettingsChange::SetDuelLocalOnly(on) => self.duel_local_only = on,
             DeviceSettingsChange::SetTelemetry(on) => self.telemetry = on,
             DeviceSettingsChange::SetAutoDownloadMargin(bytes) => {
                 self.auto_download_margin_bytes = bytes

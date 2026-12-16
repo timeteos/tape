@@ -40,6 +40,7 @@ apps/mobile/
       index.tsx           # Library, appearance, downloads, kept tags, notifications, usage statistics (as the desktop's sections)
       library-info.tsx    # Devices management (last synced datetime, manual sync, add/remove device) and leaving the library
       listening.tsx       # Listening statistics by week, month, year or all time
+      ranking.tsx         # Duels between two tracks and the tracks ranked by Elo
       storage.tsx         # Storage management
     now-playing.tsx       # Player over the tabs: Now playing, with the Tracklist fading in over it as its second page
     setup.tsx             # Join a library with a pairing code
@@ -344,6 +345,20 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    listening time per day or month, top artists, albums and tracks, and the
    devices. Week, Month, Year and All time choose the period, and the
    previous and next buttons move between periods.
+9. **Settings → Ranking** is the desktop's Ranking: opening it sends
+   `showRanking` (`CatalogCommand::ShowRanking`), which draws a duel and
+   publishes the 100 best-rated tracks in `snapshot.ranking`. A tap on a
+   track's card prefers it and **Can't decide** is a draw (`decideDuel`); the
+   core ignores a decision for a duel no longer shown, rates both tracks and
+   draws the next. Each card and row shows the track's Elo rating and duels.
+   A duel track on the phone can be listened to first (`previewDuelTrack`):
+   the play button under its card (apart from the card, which votes), or a
+   tap on its bar to play from there. The preview has
+   a player of its own (`PlayerFactory::create_preview`), without the lock
+   screen's controls or a media session; playback pauses and its tracklist
+   stays. Leaving the page stops it (`stopDuelPreview`). The **On this
+   phone** pill by the title (a device setting, `setDuelLocalOnly`) draws duels from the
+   tracks whose file is here; the ranking still lists every rated track.
 
 The tracklist is persisted. Starting a new selection asks for
 confirmation when tracks remain queued; cancelling leaves playback untouched.

@@ -36,6 +36,7 @@ export type {
   RailSideDto,
   TrackSortAttributeDto,
   AlbumSortAttributeDto,
+  DuelOutcomeDto,
   LibraryCommand,
   PlaybackCommand,
 } from "./library-command";

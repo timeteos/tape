@@ -539,6 +539,66 @@ fn listening_stats_read_resolves_periods_and_serializes_the_chart_data() {
 }
 
 #[test]
+fn a_decided_duel_ranks_its_tracks_by_elo_in_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let bridge = import_tracks(dir.path(), 3);
+    dispatch_library(&bridge, LibraryCommand::ShowRanking);
+    let ranking = |app: &crate::dto::AppDto| app.ranking.clone();
+    wait_for_snapshot(
+        &bridge,
+        "a duel",
+        |s| matches!(s, AppStateDto::Home(a) if a.ranking.loaded && a.ranking.duel.is_some()),
+    );
+    let shown = ranking(&app_snapshot(&bridge));
+    assert_eq!((shown.rated, shown.duels), (0, 0));
+    assert!(shown.ranking.is_empty());
+    let duel = shown.duel.unwrap();
+    assert_eq!(duel.left.rating, None);
+
+    dispatch_library(
+        &bridge,
+        LibraryCommand::DecideDuel {
+            left: duel.left.id.clone(),
+            right: duel.right.id.clone(),
+            outcome: DuelOutcomeDto::Left,
+        },
+    );
+    wait_for_snapshot(
+        &bridge,
+        "the ranking",
+        |s| matches!(s, AppStateDto::Home(a) if a.ranking.duels == 1),
+    );
+    let ranked = ranking(&app_snapshot(&bridge));
+    assert_eq!(ranked.rated, 2);
+    let rows: Vec<_> = ranked
+        .ranking
+        .iter()
+        .map(|t| (t.id.as_str(), t.rating, t.duels))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (duel.left.id.as_str(), Some(1520), 1),
+            (duel.right.id.as_str(), Some(1480), 1),
+        ]
+    );
+    let json = serde_json::to_value(&ranked).unwrap();
+    assert_eq!(json["ranking"][0]["rating"], 1520);
+    assert!(json["ranking"][0].get("albumId").is_some());
+    assert_eq!(json["duel"]["left"]["previewPlaying"], false);
+
+    // Imported here, every track is on this phone: duels go on.
+    assert!(!app_snapshot(&bridge).duel_local_only);
+    dispatch_library(&bridge, LibraryCommand::SetDuelLocalOnly { on: true });
+    wait_for_snapshot(
+        &bridge,
+        "the setting",
+        |s| matches!(s, AppStateDto::Home(a) if a.duel_local_only),
+    );
+    assert!(app_snapshot(&bridge).ranking.duel.is_some());
+}
+
+#[test]
 fn the_bridge_pages_and_edits_playback_by_absolute_tracklist_position() {
     let dir = tempfile::tempdir().unwrap();
     let bridge = import_large_artist(dir.path());
@@ -1183,6 +1243,7 @@ fn mobile_command_types_are_current() {
         AlbumSortAttributeDto::decl(&config),
         RepeatDto::decl(&config),
         RailSideDto::decl(&config),
+        DuelOutcomeDto::decl(&config),
         LibraryCommand::decl(&config),
         PlaybackBridgeCommand::decl(&config),
     ] {

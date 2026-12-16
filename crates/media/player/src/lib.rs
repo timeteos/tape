@@ -213,6 +213,13 @@ pub type NewPlayer = (Box<dyn Player>, mpsc::UnboundedReceiver<PlayerEvent>);
 /// it is called, and it would deadlock.
 pub trait PlayerFactory: Send + Sync {
     fn create(&self) -> Result<NewPlayer, String>;
+    /// A player for listening to a track apart from playback (a duel's
+    /// preview), alongside the one [`Self::create`] made. A platform whose
+    /// player has system controls (the phones' lock screen and media
+    /// session) makes one without them; elsewhere, one like the other.
+    fn create_preview(&self) -> Result<NewPlayer, String> {
+        self.create()
+    }
 }
 
 /// Its methods must not call into [`Playback`]: the lock of `Playback` is

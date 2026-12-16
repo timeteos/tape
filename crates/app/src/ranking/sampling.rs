@@ -33,7 +33,12 @@ impl Candidate {
 }
 
 impl Model {
-    pub async fn candidates(&mut self, catalog: &Catalog) -> AppResult<Vec<Candidate>> {
+    /// The tracks a duel may draw, all or only those on this device.
+    pub async fn candidates(
+        &mut self,
+        catalog: &Catalog,
+        on_device: bool,
+    ) -> AppResult<Vec<Candidate>> {
         for (left, right, outcome) in catalog.read_duels(&mut self.history).await? {
             let a = self.belief(&left);
             let b = self.belief(&right);
@@ -42,7 +47,7 @@ impl Model {
             self.beliefs.insert(right, b);
         }
         Ok(catalog
-            .duel_candidates()
+            .duel_candidates(on_device)
             .await?
             .into_iter()
             .map(|id| Candidate {

@@ -102,6 +102,17 @@ impl PlayerFactory for MobilePlayerFactory {
         #[cfg(not(all(any(target_os = "android", target_os = "ios"), feature = "uniffi")))]
         Err("No player on this platform yet".to_owned())
     }
+
+    fn create_preview(&self) -> Result<NewPlayer, String> {
+        #[cfg(all(any(target_os = "android", target_os = "ios"), feature = "uniffi"))]
+        {
+            let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let player = tape_player::mobile::NativePlayer::new_preview(sender)?;
+            Ok((Box::new(player), receiver))
+        }
+        #[cfg(not(all(any(target_os = "android", target_os = "ios"), feature = "uniffi")))]
+        Err("No player on this platform yet".to_owned())
+    }
 }
 
 struct MobileLibraryStorageService {
