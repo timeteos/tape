@@ -85,7 +85,7 @@ mod linux;
 #[cfg(all(feature = "native", target_os = "windows"))]
 mod windows;
 
-/// `app_id` is the installed desktop application identity, not a device ID.
+/// `app_id` is the stable desktop application identity.
 pub fn platform(app_id: &str) -> Arc<dyn Notifications> {
     #[cfg(all(target_os = "android", feature = "uniffi"))]
     {

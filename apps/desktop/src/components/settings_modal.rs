@@ -593,10 +593,12 @@ impl TapeRoot {
                 ));
             }
             UpdateState::ReadyToRestart { release, .. } => {
-                let target_summary = format!(
-                    "{} · Restart Tape to apply",
-                    format_release_summary(release)
-                );
+                let apply_note = if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+                    "Installs when Tape closes"
+                } else {
+                    "Restart Tape to apply"
+                };
+                let target_summary = format!("{} · {apply_note}", format_release_summary(release),);
                 rows.push(row(
                     "Current version",
                     Some(&current_version),

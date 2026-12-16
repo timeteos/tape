@@ -38,13 +38,24 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    if tape_ui::updater::windows_startup()? {
+        return Ok(());
+    }
+
     let args = Args::parse();
     if args.app != "tape" {
         return Err(format!("unknown app '{}'; expected 'tape'", args.app).into());
     }
 
-    let db_path = args.db.clone().unwrap_or_else(default_device_db_path);
-    let files_dir = tape_ui::files_dir::resolve(&db_path, args.db.is_some());
+    let explicit_db = args.db.is_some();
+    let db_path = match args.db {
+        Some(path) => path,
+        None => default_device_db_path()?,
+    };
+    #[cfg(target_os = "windows")]
+    let db_path = std::path::absolute(db_path)?;
+    let files_dir = tape_ui::files_dir::resolve(&db_path, explicit_db);
     log::info!(
         "using device database {} (files: {})",
         db_path.display(),
@@ -77,28 +88,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let speakers = AirPlaySpeakers::start(outputs.clone())
         .inspect_err(|error| log::warn!("AirPlay discovery unavailable: {error}"))
         .ok();
-    if let Some(restart_target) = tape_ui::run(app, files_dir, outputs, speakers, !args.offline)? {
-        relaunch(&restart_target)?;
+    if let Some(update) = tape_ui::run(app, files_dir, outputs, speakers, !args.offline)? {
+        update.finish()?;
     }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn relaunch(exe: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    use std::os::unix::process::CommandExt;
-
-    log::info!("restarting Tape into updated binary {}", exe.display());
-    let error = std::process::Command::new(exe)
-        .args(std::env::args_os().skip(1))
-        .exec();
-    Err(format!("failed to restart Tape ({}): {error}", exe.display()).into())
-}
-
-#[cfg(not(unix))]
-fn relaunch(exe: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    std::process::Command::new(exe)
-        .args(std::env::args_os().skip(1))
-        .spawn()?;
     Ok(())
 }
 
@@ -138,18 +130,11 @@ fn os_machine_id() -> Option<String> {
 
 #[cfg(target_os = "windows")]
 fn os_machine_id() -> Option<String> {
-    let output = std::process::Command::new("reg")
-        .args([
-            "query",
-            r"HKLM\SOFTWARE\Microsoft\Cryptography",
-            "/v",
-            "MachineGuid",
-        ])
-        .output()
-        .ok()?;
-    let text = String::from_utf8(output.stdout).ok()?;
-    let line = text.lines().find(|line| line.contains("MachineGuid"))?;
-    line.split_whitespace().last().map(str::to_owned)
+    windows_registry::LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Cryptography")
+        .ok()?
+        .get_string("MachineGuid")
+        .ok()
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
@@ -169,17 +154,27 @@ impl PlayerFactory for DesktopPlayerFactory {
 }
 
 /// The default device database: `$XDG_DATA_HOME/tape` (or
-/// `~/.local/share/tape`), and `~/Library/Application Support/tape` on macOS.
+/// `~/.local/share/tape`), `~/Library/Application Support/tape` on macOS,
+/// or `%LOCALAPPDATA%\tape` on Windows.
 /// Library files live beside it.
-fn default_device_db_path() -> PathBuf {
-    data_home()
-        .map(|data_home| data_home.join("tape").join("device.db"))
-        .unwrap_or_else(|| PathBuf::from("./data/device.db"))
+fn default_device_db_path() -> std::io::Result<PathBuf> {
+    let path = data_home().map(|data_home| data_home.join("tape").join("device.db"));
+    #[cfg(target_os = "windows")]
+    let path =
+        path.ok_or_else(|| std::io::Error::other("LOCALAPPDATA must contain an absolute path"));
+    #[cfg(not(target_os = "windows"))]
+    let path = Ok(path.unwrap_or_else(|| PathBuf::from("./data/device.db")));
+    path
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn data_home() -> Option<PathBuf> {
     tape_ui::xdg_data_home()
+}
+
+#[cfg(target_os = "windows")]
+fn data_home() -> Option<PathBuf> {
+    tape_ui::local_app_data()
 }
 
 #[cfg(target_os = "macos")]
@@ -188,9 +183,9 @@ fn data_home() -> Option<PathBuf> {
 }
 
 fn notification_app_id() -> &'static str {
-    if cfg!(target_os = "linux") {
-        tape_ui::DESKTOP_APP_ID
-    } else {
+    if cfg!(target_os = "macos") {
         "com.tape.desktop"
+    } else {
+        tape_ui::DESKTOP_APP_ID
     }
 }

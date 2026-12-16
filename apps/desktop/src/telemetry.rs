@@ -43,7 +43,13 @@ pub(crate) fn end_run() {
 /// Whether `marker` was absent, and leaves it in place.
 fn begin_run(marker: &Path) -> bool {
     let clean = !marker.exists();
-    if let Err(error) = std::fs::write(marker, b"") {
+    let write_marker = || {
+        if let Some(parent) = marker.parent().filter(|path| !path.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(marker, b"")
+    };
+    if let Err(error) = write_marker() {
         log::info!("cannot write {}: {error}", marker.display());
     }
     clean
