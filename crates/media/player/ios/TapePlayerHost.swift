@@ -9,22 +9,32 @@ public final class TapePlayerHost: PlayerHost, @unchecked Sendable {
   public static func install() { installPlayerHost(host: shared) }
   private var engine: TapePlayer?
   private var owner: Int64?
+  /// The preview player beside playback's, and its token.
+  private var preview: (token: Int64, player: PreviewPlayer)?
   private let lock = NSLock()
   private var reading: (Int64, UInt64) = (0, 0)
 
-  private func post(_ token: Int64, _ action: @escaping (TapePlayer) -> Void) {
+  /// Runs `action` on the player `token` names: playback's or the preview.
+  private func post(_ token: Int64, _ action: @escaping (any HostedPlayer) -> Void) {
     DispatchQueue.main.async {
-      guard self.owner == token, let engine = self.engine else { return }
-      action(engine)
+      if self.owner == token, let engine = self.engine { action(engine) }
+      else if let preview = self.preview, preview.token == token { action(preview.player) }
     }
+  }
+  private func snapshot(_ token: Int64) -> (UInt64) -> Void {
+    { position in self.lock.lock(); self.reading = (token, position); self.lock.unlock() }
   }
   public func create(token: Int64) throws {
     DispatchQueue.main.async {
       self.engine?.release()
       self.owner = token
-      self.engine = TapePlayer(emit: { playerEvent(token: token, event: $0) }, snapshot: { position in
-        self.lock.lock(); self.reading = (token, position); self.lock.unlock()
-      })
+      self.engine = TapePlayer(emit: { playerEvent(token: token, event: $0) }, snapshot: self.snapshot(token))
+    }
+  }
+  public func createPreview(token: Int64) throws {
+    DispatchQueue.main.async {
+      self.preview?.player.release()
+      self.preview = (token, PreviewPlayer(emit: { playerEvent(token: token, event: $0) }))
     }
   }
   public func setWindow(token: Int64, window: PlayerWindow) throws { post(token) { $0.setWindow(window) } }
@@ -33,11 +43,170 @@ public final class TapePlayerHost: PlayerHost, @unchecked Sendable {
   public func seek(token: Int64, ms: UInt64) throws { post(token) { $0.seek(ms) } }
   public func stop(token: Int64) throws { post(token) { $0.stop() } }
   public func release(token: Int64) throws {
-    post(token) { engine in engine.release(); self.engine = nil; self.owner = nil }
+    post(token) { player in
+      player.release()
+      if self.owner == token { self.engine = nil; self.owner = nil }
+      if self.preview?.token == token { self.preview = nil }
+    }
   }
   public func position(token: Int64) throws -> UInt64 {
     lock.lock(); defer { lock.unlock() }
     return reading.0 == token ? reading.1 : 0
+  }
+}
+
+/// What the host drives: playback's player or the preview's.
+protocol HostedPlayer: AnyObject {
+  func setWindow(_ window: PlayerWindow)
+  func play()
+  func pause()
+  func seek(_ ms: UInt64)
+  func stop()
+  func release()
+}
+
+/// The app's audio session, which both players use: activated for the first
+/// that plays, released once neither needs it. Its calls block, so they run
+/// on its queue, in order, never on the main thread.
+enum AudioSession {
+  static let queue = DispatchQueue(label: "tape.player.audio-session")
+  /// The players holding the session; read and written on `queue` only.
+  private static var users = Set<ObjectIdentifier>()
+
+  /// On `queue`: the session for `user`, made active.
+  static func acquire(_ user: AnyObject) throws {
+    try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
+    try AVAudioSession.sharedInstance().setActive(true)
+    users.insert(ObjectIdentifier(user))
+  }
+  /// `user` no longer plays: the session is deactivated if nobody else holds it.
+  static func release(_ user: AnyObject) {
+    let id = ObjectIdentifier(user)
+    queue.async {
+      guard users.remove(id) != nil, users.isEmpty else { return }
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+  }
+}
+
+/// Plays the current item of its window, alone, without the system's
+/// controls: no Now Playing, no remote commands, the lock screen keeps
+/// playback's track. Its position is counted by Rust, which never asks; it
+/// tells Rust when it stops by itself (an interruption, headphones gone, a
+/// failure) and closes when the system's media services reset.
+final class PreviewPlayer: HostedPlayer {
+  private let player = AVPlayer()
+  private let emit: (NativePlayerEvent) -> Void
+  private var record: WindowItem?
+  private var generation: UInt64 = 0
+  private var notifications: [NSObjectProtocol] = []
+  private var observations: [NSKeyValueObservation] = []
+  private var itemStatus: NSKeyValueObservation?
+  /// Rust asked it to play: a stop it did not ask for is told.
+  private var desired = false
+  private var activation: UInt64 = 0
+  private var released = false
+
+  init(emit: @escaping (NativePlayerEvent) -> Void) {
+    self.emit = emit
+    player.automaticallyWaitsToMinimizeStalling = false
+    player.actionAtItemEnd = .pause
+    observations.append(player.observe(\.status, options: [.new]) { [weak self] player, _ in
+      guard player.status == .failed else { return }
+      DispatchQueue.main.async { self?.close() }
+    })
+    let center = NotificationCenter.default
+    notifications.append(center.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
+      guard let self, let item = note.object as? AVPlayerItem, item === self.player.currentItem, let record = self.record else { return }
+      self.desired = false
+      self.emit(.ended(id: record.id, generation: self.generation))
+    })
+    notifications.append(center.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self] note in
+      guard let self, let item = note.object as? AVPlayerItem else { return }
+      self.fail(item, (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription)
+    })
+    notifications.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+      guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+            AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+      // iOS has paused it already: Rust is told, the preview does not resume.
+      self?.stopped()
+    })
+    notifications.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+      guard let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+            reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+      self?.stopped()
+    })
+    notifications.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.close()
+    })
+  }
+  /// It stopped by itself while it was to play: paused, and Rust told.
+  private func stopped() {
+    guard desired else { return }
+    pause(); emit(.command(command: .pause))
+  }
+  /// `item` failed: told if it is still the one loaded.
+  private func fail(_ item: AVPlayerItem, _ reason: String?) {
+    guard !released, item === player.currentItem, let record else { return }
+    desired = false; player.pause()
+    emit(.failed(id: record.id, generation: generation, reason: reason ?? "Unable to play audio file"))
+  }
+  /// Broken for good: Rust makes another on the next preview.
+  private func close() {
+    guard !released else { return }
+    release(); emit(.closed)
+  }
+  func setWindow(_ window: PlayerWindow) {
+    guard !released else { return }
+    emit(.window(seq: window.seq, applied: true))
+    generation = window.generation
+    guard let index = Int(exactly: window.current), window.items.indices.contains(index) else {
+      stop(); return
+    }
+    let next = window.items[index]
+    record = next
+    player.volume = next.gain
+    let item = AVPlayerItem(url: URL(fileURLWithPath: next.path))
+    itemStatus = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+      guard item.status == .failed else { return }
+      DispatchQueue.main.async { self?.fail(item, item.error?.localizedDescription) }
+    }
+    player.replaceCurrentItem(with: item)
+  }
+  func play() {
+    guard !released else { return }
+    desired = true
+    activation &+= 1
+    let request = activation
+    AudioSession.queue.async { [weak self] in
+      guard let self else { return }
+      let error: Error?
+      do { try AudioSession.acquire(self); error = nil } catch let cause { error = cause }
+      DispatchQueue.main.async {
+        guard !self.released, self.desired, self.activation == request else { return }
+        if let error {
+          NSLog("[tape-player] preview audio session: %@", error.localizedDescription)
+          self.desired = false; self.emit(.command(command: .pause)); return
+        }
+        self.player.play()
+        if let record = self.record { self.emit(.started(id: record.id, generation: self.generation)) }
+      }
+    }
+  }
+  func pause() { desired = false; activation &+= 1; player.pause() }
+  func seek(_ ms: UInt64) {
+    player.seek(to: CMTime(seconds: Double(ms) / 1000, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
+  }
+  func stop() {
+    pause(); player.replaceCurrentItem(with: nil); record = nil; itemStatus = nil
+    AudioSession.release(self)
+  }
+  func release() {
+    guard !released else { return }
+    stop(); released = true
+    observations.removeAll()
+    notifications.forEach(NotificationCenter.default.removeObserver)
+    notifications.removeAll()
   }
 }
 
@@ -49,7 +218,7 @@ func diag(_ message: String) {
 
 /// Each AVPlayerItem is an occurrence, not a track. Refills keep the current
 /// item and its decoder; only the future portion of AVQueuePlayer is edited.
-final class TapePlayer {
+final class TapePlayer: HostedPlayer {
   let player = AVQueuePlayer()
   private let emit: (NativePlayerEvent) -> Void
   private let snapshot: (UInt64) -> Void
@@ -60,7 +229,6 @@ final class TapePlayer {
   private var notifications: [NSObjectProtocol] = []
   private var transports: [(MPRemoteCommand, Any)] = []
   private var tick: Any?
-  private static let audioSessionQueue = DispatchQueue(label: "tape.player.audio-session")
   private var activation: UInt64 = 0
   private var sessionReady = false
   private var desired = false
@@ -207,15 +375,12 @@ final class TapePlayer {
     if sessionReady { resumeIfAllowed(); reconcile(); return }
     activation &+= 1
     let request = activation
-    Self.audioSessionQueue.async { [weak self] in
+    AudioSession.queue.async { [weak self] in
+      guard let self else { return }
       let error: Error?
-      do {
-        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
-        try AVAudioSession.sharedInstance().setActive(true)
-        error = nil
-      } catch let cause { error = cause }
+      do { try AudioSession.acquire(self); error = nil } catch let cause { error = cause }
       DispatchQueue.main.async {
-        guard let self, !self.released, self.activation == request else { return }
+        guard !self.released, self.activation == request else { return }
         if let error {
           self.desired = false; self.player.pause()
           self.emit(.command(command: .pause))
@@ -247,9 +412,7 @@ final class TapePlayer {
     records.removeAll(); itemObservations.removeAll(); failures.removeAll(); announced = nil; ended = nil; last = nil
     if interrupted { interrupted = false; emit(.interrupted(interrupted: false)) }
     snapshot(0); MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-    Self.audioSessionQueue.async {
-      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    }
+    AudioSession.release(self)
   }
   private func reconcile() {
     guard !released && !editing else { return }

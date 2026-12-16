@@ -109,7 +109,12 @@ pub enum NativePlayerEvent {
 }
 #[uniffi::export(with_foreign)]
 pub trait PlayerHost: Send + Sync {
+    /// The player of playback, with the system's controls; it replaces the
+    /// one made before.
     fn create(&self, token: i64) -> Result<(), HostError>;
+    /// A player beside it, without the system's controls, for previews; it
+    /// replaces the preview made before.
+    fn create_preview(&self, token: i64) -> Result<(), HostError>;
     fn set_window(&self, token: i64, window: PlayerWindow) -> Result<(), HostError>;
     fn play(&self, token: i64) -> Result<(), HostError>;
     fn pause(&self, token: i64) -> Result<(), HostError>;
@@ -179,12 +184,22 @@ pub struct NativePlayer {
 }
 impl NativePlayer {
     pub fn new(sender: PlayerEvents) -> Result<Self, String> {
+        Self::make(sender, |host, token| host.create(token))
+    }
+    /// A preview player ([`PlayerHost::create_preview`]).
+    pub fn new_preview(sender: PlayerEvents) -> Result<Self, String> {
+        Self::make(sender, |host, token| host.create_preview(token))
+    }
+    fn make(
+        sender: PlayerEvents,
+        create: impl FnOnce(&dyn PlayerHost, i64) -> Result<(), HostError>,
+    ) -> Result<Self, String> {
         let host = HOST.get().ok_or("Mobile player host is not installed")?;
         let player = Self {
             token: NEXT.fetch_add(1, Ordering::Relaxed),
         };
         events().insert(player.token, sender);
-        player.call(|token| host.create(token))?;
+        player.call(|token| create(host.as_ref(), token))?;
         Ok(player)
     }
     fn call<T>(&self, call: impl FnOnce(i64) -> Result<T, HostError>) -> Result<T, String> {

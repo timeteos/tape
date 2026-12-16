@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use tape_app::{
     AppCommand, AppView, CatalogCommand, CatalogVersion, CollectionKind, CommandView,
-    DeviceCommand, DeviceSettingsChange, DownloadScope, EntryId, FileCommand, NavigationVersion,
-    NewTagContent, NotificationCommand, OnboardingCommand, Order, Page, PlaybackCommand,
-    PingKind, PlayerVersion, StateView, TagCommand, TapeApp, TelemetryClient, TracklistVersion,
+    DeviceCommand, DeviceSettingsChange, DownloadScope, DuelOutcome, EntryId, FileCommand,
+    NavigationVersion, NewTagContent, NotificationCommand, OnboardingCommand, Order, Page,
+    PingKind, PlaybackCommand, PlayerVersion, StateView, TagCommand, TapeApp, TelemetryClient,
+    TracklistVersion,
 };
 use tape_core::{AlbumSort, AlbumSortOrder, Placement, TagId, TrackId, TrackSort, TrackSortOrder};
 
@@ -120,6 +121,49 @@ pub enum LibraryCommand {
         attribute: AlbumSortAttributeDto,
         ascending: bool,
     },
+    /// Pick a new duel and read the Elo ranking (`ranking`).
+    ShowRanking,
+    /// Duels draw only tracks on this phone, or every track (a device
+    /// setting); a new duel is drawn.
+    SetDuelLocalOnly {
+        on: bool,
+    },
+    /// Play this track of the duel shown from `at` (ms), or from where it
+    /// was left, or pause it if it plays. Not the main player's.
+    PreviewDuelTrack {
+        track: String,
+        #[cfg_attr(test, ts(type = "number | null"))]
+        at: Option<u64>,
+    },
+    /// Stop listening to the duel's tracks: the user left the duel.
+    StopDuelPreview,
+    /// The user decided the duel shown between `left` and `right`; a new
+    /// one follows. Ignored unless that duel is still the one shown.
+    DecideDuel {
+        left: String,
+        right: String,
+        outcome: DuelOutcomeDto,
+    },
+}
+
+/// Which track of a duel the user preferred, or neither.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum DuelOutcomeDto {
+    Left,
+    Right,
+    Draw,
+}
+
+impl From<DuelOutcomeDto> for DuelOutcome {
+    fn from(value: DuelOutcomeDto) -> Self {
+        match value {
+            DuelOutcomeDto::Left => Self::Left,
+            DuelOutcomeDto::Right => Self::Right,
+            DuelOutcomeDto::Draw => Self::Draw,
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -304,6 +348,11 @@ impl MobileBridge {
 
     /// Translate a typed mobile Library command directly into a core command.
     pub fn dispatch_library(&self, command: LibraryCommand) -> MobileBridgeResult<()> {
+        if let LibraryCommand::SetDuelLocalOnly { on } = command {
+            return self.dispatch_app(AppCommand::UpdateDeviceSettings(
+                DeviceSettingsChange::SetDuelLocalOnly(on),
+            ));
+        }
         use LibraryCommand::*;
 
         let command = match command {
@@ -352,6 +401,22 @@ impl MobileBridge {
                 version,
                 first: AlbumSortOrder::new(album_sort(attribute), ascending),
             },
+            ShowRanking => CatalogCommand::ShowRanking,
+            DecideDuel {
+                left,
+                right,
+                outcome,
+            } => CatalogCommand::DecideDuel {
+                left: left.into(),
+                right: right.into(),
+                outcome: outcome.into(),
+            },
+            PreviewDuelTrack { track, at } => CatalogCommand::PreviewDuelTrack {
+                track: track.into(),
+                at,
+            },
+            StopDuelPreview => CatalogCommand::StopDuelPreview,
+            SetDuelLocalOnly { .. } => unreachable!("dispatched as a device setting above"),
         };
         self.dispatch_app(AppCommand::Catalog(command))
     }

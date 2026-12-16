@@ -155,13 +155,15 @@ pub(crate) fn read_elo(row: &Row, first: usize) -> Result<Option<Elo>, CatalogEr
 }
 
 impl Catalog {
-    /// Eligible IDs, including tracks that have never dueled.
-    pub async fn duel_candidates(&self) -> Result<Vec<TrackId>, CatalogError> {
-        let mut rows = self
-            .inner
-            .readers
-            .query("SELECT id FROM tracks", ())
-            .await?;
+    /// Eligible IDs, including tracks that have never dueled; with
+    /// `on_device`, only those whose file is on this device.
+    pub async fn duel_candidates(&self, on_device: bool) -> Result<Vec<TrackId>, CatalogError> {
+        let sql = if on_device {
+            "SELECT id FROM tracks WHERE on_device = 1"
+        } else {
+            "SELECT id FROM tracks"
+        };
+        let mut rows = self.inner.readers.query(sql, ()).await?;
         let mut candidates = Vec::new();
         while let Some(row) = rows.next().await? {
             candidates.push(TrackId(row.get(0)?));

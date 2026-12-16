@@ -5518,8 +5518,16 @@ async fn a_duel_rates_both_tracks_and_ranks_them() {
     assert_eq!(peer.read_duels(&mut cursor).await.unwrap(), decisions[..1]);
     peer.append(vec![last]).await.unwrap();
     assert_eq!(peer.read_duels(&mut cursor).await.unwrap(), decisions[1..]);
-    let candidates = catalog.duel_candidates().await.unwrap();
+    let candidates = catalog.duel_candidates(false).await.unwrap();
     assert_eq!(candidates.len(), 3);
+    // On this device only: the tracks whose file is here.
+    assert!(catalog.duel_candidates(true).await.unwrap().is_empty());
+    let here = catalog.track(&ids[2]).await.unwrap().unwrap().blob_id;
+    catalog.set_on_device(&[here], true).await.unwrap();
+    assert_eq!(
+        catalog.duel_candidates(true).await.unwrap(),
+        [ids[2].clone()]
+    );
 
     // A track that was deleted duels no more; nothing is written.
     catalog.delete_track(&ids[0]).await.unwrap();

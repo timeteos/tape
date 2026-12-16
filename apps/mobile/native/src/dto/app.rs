@@ -5,7 +5,7 @@ use crate::{
     MobileBridgeResult,
     dto::{
         DetailDto, DownloadsDto, LibraryInfoDto, LibraryViewDto, NavigationDto, PlayerDto,
-        RailRowDto, SearchDto, StatusDto, TagsDto, TrackTagsDto, TracklistDto,
+        RailRowDto, RankingDto, SearchDto, StatusDto, TagsDto, TrackTagsDto, TracklistDto,
     },
 };
 
@@ -153,6 +153,8 @@ pub struct AppDto {
     pub auto_download_library: bool,
     pub auto_download_margin_bytes: u64,
     pub volume_normalization: bool,
+    /// Duels draw only tracks on this phone.
+    pub duel_local_only: bool,
     /// The device sends the telemetry ping.
     pub telemetry: bool,
     pub theme: ThemeDto,
@@ -170,6 +172,8 @@ pub struct AppDto {
     pub track_tags: TrackTagsDto,
     pub library_info: LibraryInfoDto,
     pub downloads: DownloadsDto,
+    /// A duel and the tracks ranked by their Elo ratings.
+    pub ranking: RankingDto,
     pub status: StatusDto,
 }
 
@@ -235,6 +239,7 @@ impl TryFrom<AppView> for AppDto {
                 .contains(&value.library_info.view.library_id),
             auto_download_margin_bytes: settings.auto_download_margin_bytes,
             volume_normalization: settings.volume_normalization,
+            duel_local_only: settings.duel_local_only,
             telemetry: settings.telemetry,
             theme: settings.theme.into(),
             rail_side: settings.rail_side.into(),
@@ -254,6 +259,7 @@ impl TryFrom<AppView> for AppDto {
             track_tags: value.track_tags.view.into(),
             downloads: value.downloads.view.clone().into(),
             library_info: value.library_info.view.try_into()?,
+            ranking: value.ranking.view.into(),
             status: value.status.view.into(),
         })
     }

@@ -17,4 +17,13 @@ Pod::Spec.new do |s|
     'SWIFT_INCLUDE_PATHS' => '$(PODS_TARGET_SRCROOT)/build/generated',
     'OTHER_SWIFT_FLAGS' => '$(inherited) -Xcc -fmodule-map-file="$(PODS_TARGET_SRCROOT)/build/generated/tape_playerFFI.modulemap"'
   }
+  # Its generated bindings are compiled here: they must be regenerated before,
+  # or a changed player interface builds against the old ones and the app
+  # crashes when it installs the player host.
+  s.script_phase = {
+    :name => 'Build Tape Rust and player bindings',
+    :script => 'bash "${PODS_TARGET_SRCROOT}/../../../../apps/mobile/native/ios/build-rust.sh"',
+    :execution_position => :before_compile,
+    :always_out_of_date => '1'
+  }
 end

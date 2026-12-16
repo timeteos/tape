@@ -15,16 +15,16 @@ use serde_json::{Map, Value};
 use tape_app::{
     AppView, CatalogVersion, CatalogViewModel, Detail, DeviceSettings, DownloadsViewModel,
     JoiningViewModel, LibraryInfoViewModel, ListingRail, ListingTotals, Navigation,
-    PlayerViewModel, SearchPaletteViewModel, StateView, StatusViewModel, TagsViewModel, TapeApp,
-    TrackTagsViewModel, TracklistViewModel,
+    PlayerViewModel, RankingViewModel, SearchPaletteViewModel, StateView, StatusViewModel,
+    TagsViewModel, TapeApp, TrackTagsViewModel, TracklistViewModel,
 };
 use tape_core::LibraryId;
 use tokio::sync::watch;
 
 use crate::dto::{
     AppStateDto, DetailDto, DownloadsDto, LibraryInfoDto, LibraryViewDto, NavigationDto,
-    NotificationSettingsDto, PlayerDto, RailDto, RailRowDto, RailSideDto, SearchDto, StatusDto,
-    TagsDto, ThemeDto, TrackTagsDto, TracklistDto, WidgetPlayerDto,
+    NotificationSettingsDto, PlayerDto, RailDto, RailRowDto, RailSideDto, RankingDto, SearchDto,
+    StatusDto, TagsDto, ThemeDto, TrackTagsDto, TracklistDto, WidgetPlayerDto,
 };
 
 /// Called with each message, a JSON text.
@@ -430,6 +430,7 @@ struct AppViews {
     tags: watch::Receiver<TagsViewModel>,
     track_tags: watch::Receiver<TrackTagsViewModel>,
     search: watch::Receiver<SearchPaletteViewModel>,
+    ranking: watch::Receiver<RankingViewModel>,
 }
 
 impl Views {
@@ -466,6 +467,7 @@ impl Views {
                 () = wait(&app.tags) => {}
                 () = wait(&app.track_tags) => {}
                 () = wait(&app.search) => {}
+                () = wait(&app.ranking) => {}
             },
         }
     }
@@ -490,6 +492,7 @@ impl AppViews {
             tags: views.tags.updates.clone(),
             track_tags: views.track_tags.updates.clone(),
             search: views.search_palette.updates.clone(),
+            ranking: views.ranking.updates.clone(),
         }
     }
 
@@ -571,6 +574,7 @@ impl AppViews {
                 "volumeNormalization",
                 json(Ok(settings.volume_normalization)),
             );
+            fields.insert("duelLocalOnly", json(Ok(settings.duel_local_only)));
             fields.insert("telemetry", json(Ok(settings.telemetry)));
             fields.insert("theme", json(Ok(ThemeDto::from(settings.theme))));
             fields.insert("railSide", json(Ok(RailSideDto::from(settings.rail_side))));
@@ -601,6 +605,9 @@ impl AppViews {
         }
         if let Some(search) = take(&mut self.search) {
             fields.insert("search", json(Ok(SearchDto::from(search))));
+        }
+        if let Some(ranking) = take(&mut self.ranking) {
+            fields.insert("ranking", json(Ok(RankingDto::from(ranking))));
         }
         sent.patch(fields)
     }

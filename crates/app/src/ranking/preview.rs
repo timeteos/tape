@@ -1,7 +1,8 @@
 //! Listening to the two tracks of a duel side by side, before choosing.
 //!
 //! The preview has a player of its own, made by the platform's factory on
-//! the first preview: it is not `Playback` (ADR 0007), so it never touches
+//! the first preview (`create_preview`: on a phone, without the system's
+//! controls): it is not `Playback` (ADR 0007), so it never touches
 //! the tracklist, the listens or the system's media controls. It plays one
 //! track at a time; each track of the duel keeps where it was left, so
 //! going back to it resumes it. The main player pauses when a preview
@@ -80,7 +81,7 @@ pub(crate) async fn play(state: &AppState, track: TrackId, at: Option<u64>) -> A
     };
     let mut item = tracks.item(id).await.ok_or(AppError::NotOnDevice)?;
     let made = if needs_player {
-        Some(preview.players.create().map_err(AppError::Failed)?)
+        Some(preview.players.create_preview().map_err(AppError::Failed)?)
     } else {
         None
     };

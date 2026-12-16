@@ -5,6 +5,7 @@ pub mod library;
 pub mod listening_stats;
 pub mod navigation;
 pub mod player;
+pub mod ranking;
 pub mod search;
 pub mod tags;
 
@@ -18,5 +19,6 @@ pub use library::*;
 pub use listening_stats::*;
 pub use navigation::*;
 pub use player::*;
+pub use ranking::*;
 pub use search::*;
 pub use tags::*;

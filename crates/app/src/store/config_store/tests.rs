@@ -85,7 +85,14 @@ async fn unreadable_device_settings_use_defaults() {
         &incomplete,
     ] {
         store.set_meta(DEVICE_SETTINGS_KEY, json).await.unwrap();
-        assert_eq!(store.device_settings().await, DeviceSettings::default());
+        // The defaults, except telemetry: it may have been turned off.
+        assert_eq!(
+            store.device_settings().await,
+            DeviceSettings {
+                telemetry: false,
+                ..DeviceSettings::default()
+            }
+        );
     }
 }
 
