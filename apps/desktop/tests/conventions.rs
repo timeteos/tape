@@ -18,7 +18,8 @@ fn sources() -> Vec<(String, String)> {
                 }
             } else if name.ends_with(".rs") && name != "tests.rs" {
                 let relative = path.strip_prefix(root).unwrap().to_string_lossy();
-                out.push((relative.into_owned(), fs::read_to_string(&path).unwrap()));
+                let relative = relative.replace(std::path::MAIN_SEPARATOR, "/");
+                out.push((relative, fs::read_to_string(&path).unwrap()));
             }
         }
     }

@@ -157,7 +157,18 @@ fn system_name() -> Option<String> {
     Some(format!("macOS {}", version.trim()))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "windows")]
+fn system_name() -> Option<String> {
+    let key = windows_registry::LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .ok()?;
+    let version = key.get_string("DisplayVersion").ok()?;
+    let build = key.get_string("CurrentBuildNumber").ok()?;
+    let revision = key.get_u32("UBR").ok()?;
+    Some(format!("Windows {version} (build {build}.{revision})"))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn system_name() -> Option<String> {
     None
 }

@@ -20,9 +20,11 @@ The default build has no native dependencies. Enable `native` and call
   and the installed desktop entry as the application identity. Titles are plain
   text and body markup is escaped. There is no runtime authorization
   prompt, but the desktop environment may suppress delivery.
-- Windows: WinRT toast notifications. Uses the supplied installed AppUserModelID
-  and stable tags/groups to replace and remove notifications. The app's installer
-  must register that identity; it does not impersonate PowerShell or another app.
+- Windows: WinRT toast notifications. Registers the supplied AppUserModelID
+  for the current user and uses stable tags/groups to replace and remove
+  notifications. Windows 10 may
+  have no notification settings for the sender until its first toast. Windows
+  controls banner visibility, and Tape does not request runtime authorization.
 - Android: the Expo bridge installs `TapeNotificationHost` via the `uniffi`
   feature. It declares POST_NOTIFICATIONS, requests runtime permission on Android
   13+, uses a dedicated channel and stable string tags, and launches Tape on tap.

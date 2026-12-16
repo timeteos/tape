@@ -1,11 +1,13 @@
 //! The system's media controls: media keys, headsets and the desktop's playback
 //! widget. Every platform watches the same player view model and sends the
 //! same playback commands; only the system API differs (MPRIS on Linux,
-//! MediaPlayer on macOS).
+//! MediaPlayer on macOS, SMTC on Windows).
 #[cfg(target_os = "linux")]
 mod mpris;
 #[cfg(target_os = "macos")]
 mod now_playing;
+#[cfg(target_os = "windows")]
+mod windows;
 
 use gpui::App;
 use tape_app::{
@@ -14,6 +16,7 @@ use tape_app::{
 };
 use tokio::sync::watch;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn start(app: TapeApp, cx: &mut App) {
     #[cfg(target_os = "linux")]
     cx.background_executor().spawn(mpris::run(app)).detach();
@@ -22,6 +25,24 @@ pub(super) fn start(app: TapeApp, cx: &mut App) {
     cx.foreground_executor()
         .spawn(now_playing::run(app))
         .detach();
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn start_windows(
+    app: TapeApp,
+    window: &gpui::Window,
+    cx: &App,
+) -> Option<gpui::Task<()>> {
+    match windows::MediaControls::bind(window) {
+        Ok(controls) => {
+            log::debug!("bound Windows media controls");
+            Some(cx.foreground_executor().spawn(controls.run(app)))
+        }
+        Err(error) => {
+            log::warn!("Windows media controls unavailable: {error}");
+            None
+        }
+    }
 }
 
 /// What the system's controls show and may do.

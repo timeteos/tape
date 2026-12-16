@@ -23,15 +23,11 @@ clap.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 log.workspace = true
-ml-dsa.workspace = true
-pkcs8.workspace = true
 pollster.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 smallvec = "1"
-tempfile.workspace = true
 tape-app = { workspace = true, features = ["online-lookup"] }
 tape-notifications = { workspace = true, features = ["native"] }
 tape-core.workspace = true
@@ -41,9 +37,26 @@ tape-player = { workspace = true, features = ["desktop"] }
 tokio.workspace = true
 unicode-normalization.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64"), all(target_os = "windows", target_arch = "x86_64")))'.dependencies]
+ml-dsa.workspace = true
+pkcs8.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 url = "2"
 zbus.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6"
+windows = { version = "0.61.3", features = ["Foundation", "Media", "Win32_System_WinRT"] }
+windows-registry = "0.6"
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
+windows = { version = "0.61.3", features = ["Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

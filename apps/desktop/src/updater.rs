@@ -1,8 +1,8 @@
 //! Desktop release update checker and self-updater.
 //!
 //! On startup (when running a packaged release build and not `--offline`), Tape
-//! queries GitLab's latest release endpoint. On Linux (`x86_64`) and macOS
-//! (`aarch64`), newer releases are downloaded, cryptographically verified with
+//! queries GitLab's latest release endpoint. On Linux and Windows (`x86_64`)
+//! and macOS (`aarch64`), newer releases are downloaded, verified with
 //! pure-Rust CNSA 2.0 ML-DSA-87 + SHA-512, checked against a signed
 //! `# tape-release:` header to prevent rollback attacks, and atomically
 //! installed without touching user library data.
@@ -10,11 +10,23 @@
 #[cfg(any(
     all(target_os = "linux", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "windows", target_arch = "x86_64"),
 ))]
 mod install;
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+mod windows;
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub use windows::handle_startup as windows_startup;
+
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 use std::path::Path;
+#[cfg(any(
+    test,
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64"),
+))]
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -32,6 +44,8 @@ const RELEASES_PAGE_URL: &str = "https://gitlab.com/timete_OS/tape/-/releases";
 const PLATFORM_ARCHIVE_NAME: &str = "tape-linux-x86_64.tar.gz";
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const PLATFORM_ARCHIVE_NAME: &str = "tape-macos-arm64.dmg";
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const PLATFORM_ARCHIVE_NAME: &str = "tape-windows-x86_64.exe";
 
 /// Version string shown by `--version`.
 pub fn cli_version() -> &'static str {
@@ -69,11 +83,7 @@ fn format_current_version(release_tag: &str, commit_sha: &str, pkg_version: &str
 /// Human-readable description of a release available to upgrade to.
 pub(crate) fn format_release_summary(release: &ReleaseInfo) -> String {
     let mut parts = vec![release.tag.clone()];
-    if let Some(date) = release
-        .released_at
-        .as_deref()
-        .and_then(format_release_date)
-    {
+    if let Some(date) = release.released_at.as_deref().and_then(format_release_date) {
         parts.push(date.to_owned());
     }
     if let Some(sha) = release.commit_sha.as_deref().and_then(short_commit) {
@@ -113,6 +123,7 @@ fn platform_archive_name() -> Option<&'static str> {
     #[cfg(any(
         all(target_os = "linux", target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
     ))]
     {
         Some(PLATFORM_ARCHIVE_NAME)
@@ -120,6 +131,7 @@ fn platform_archive_name() -> Option<&'static str> {
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
     )))]
     {
         None
@@ -128,10 +140,15 @@ fn platform_archive_name() -> Option<&'static str> {
 
 /// Explains why this running binary cannot update in place, or `None` if it can.
 fn self_update_block_reason() -> Option<&'static str> {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+    ))]
     {
         if CURRENT_RELEASE_TAG.is_empty() {
-            Some("Development builds cannot update in place. Download the release package to install it.")
+            Some(
+                "Development builds cannot update in place. Download the release package to install it.",
+            )
         } else {
             None
         }
@@ -157,9 +174,12 @@ fn self_update_block_reason() -> Option<&'static str> {
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
     )))]
     {
-        Some("In-place updates are currently supported on macOS (Apple Silicon) and Linux (x86_64).")
+        Some(
+            "In-place updates are available on macOS (Apple Silicon), Linux (x86_64), and Windows (x86_64).",
+        )
     }
 }
 
@@ -225,7 +245,7 @@ pub(crate) struct ReleaseInfo {
     pub(crate) has_platform_package: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum UpdateState {
     Idle,
     Checking,
@@ -234,7 +254,6 @@ pub(crate) enum UpdateState {
     Installing(ReleaseInfo),
     ReadyToRestart {
         release: ReleaseInfo,
-        restart_target: PathBuf,
     },
     Failed {
         release: Option<ReleaseInfo>,
@@ -242,9 +261,55 @@ pub(crate) enum UpdateState {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct InstalledUpdate {
-    pub(crate) restart_target: PathBuf,
+    pub(crate) restart_target: RestartTarget,
+}
+
+#[derive(Debug)]
+pub(crate) enum RestartTarget {
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+    ))]
+    Installed(PathBuf),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    Staged(windows::PreparedUpdate),
+}
+
+/// Work to finish after the desktop window and library close.
+#[derive(Debug)]
+pub struct RestartPlan {
+    pub(crate) target: RestartTarget,
+    pub(crate) restart: bool,
+}
+
+impl RestartPlan {
+    pub fn finish(self) -> Result<(), String> {
+        match self.target {
+            #[cfg(any(
+                all(target_os = "linux", target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64"),
+            ))]
+            RestartTarget::Installed(exe) => {
+                use std::os::unix::process::CommandExt;
+
+                if !self.restart {
+                    return Ok(());
+                }
+                log::info!("restarting Tape into updated binary {}", exe.display());
+                let error = std::process::Command::new(&exe)
+                    .args(std::env::args_os().skip(1))
+                    .exec();
+                Err(format!(
+                    "failed to restart Tape ({}): {error}",
+                    exe.display()
+                ))
+            }
+            #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+            RestartTarget::Staged(update) => update.start(self.restart),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -466,7 +531,7 @@ pub(crate) fn is_newer(
     }
 }
 
-/// Downloads, cryptographically verifies, and atomically installs `release`.
+/// Downloads and verifies a release, then installs it or stages it for shutdown.
 #[cfg(any(
     all(target_os = "linux", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64"),
@@ -475,15 +540,18 @@ pub(crate) fn install_update(release: ReleaseInfo) -> Result<InstalledUpdate, St
     install::install_update(release)
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub(crate) fn install_update(release: ReleaseInfo) -> Result<InstalledUpdate, String> {
+    windows::prepare(release)
+}
+
 #[cfg(not(any(
     all(target_os = "linux", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "windows", target_arch = "x86_64"),
 )))]
 pub(crate) fn install_update(_release: ReleaseInfo) -> Result<InstalledUpdate, String> {
-    Err(
-        "Automatic updates are currently supported on macOS (Apple Silicon) and Linux (x86_64) only."
-            .to_owned(),
-    )
+    Err("In-place updates are unavailable on this platform.".to_owned())
 }
 
 #[cfg(test)]

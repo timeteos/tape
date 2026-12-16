@@ -76,6 +76,30 @@ macos:
     paths: [dist/]
     expire_in: 14 days
 
+windows:
+  extends: .app
+  stage: build
+  tags: [saas-windows-medium-amd64]
+  allow_failure: true
+  variables:
+    CARGO_INCREMENTAL: "0"
+    TAPE_SEND_TELEMETRY: "1"
+  before_script:
+    - |
+      $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+      if (!(Get-Command rustup -ErrorAction SilentlyContinue)) {
+          $rustupInstaller = Join-Path $env:TEMP 'tape-rustup-init.exe'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe' -OutFile $rustupInstaller
+          & $rustupInstaller -y --profile minimal --default-toolchain none
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      }
+  script:
+    - ./ci/windows.ps1
+  artifacts:
+    name: "$CI_JOB_NAME-$CI_COMMIT_SHORT_SHA"
+    paths: [dist/tape-windows-x86_64.exe]
+    expire_in: 14 days
+
 # Each manual job starts a signed EAS build and submits it to testers.
 .eas:
   stage: build
@@ -150,6 +174,9 @@ release:
     - job: linux
       artifacts: true
     - job: macos
+      artifacts: true
+      optional: true
+    - job: windows
       artifacts: true
       optional: true
     - job: e2e

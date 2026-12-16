@@ -345,11 +345,15 @@ mod tests {
     }
 
     #[test]
-    fn startup_move_relocates_only_blobs_preserves_trailing_space_and_resets() {
+    fn startup_move_relocates_only_blobs_and_resets() {
         let dir = TempDir::new();
         let db_path = dir.0.join("app/device.db");
         let default = dir.0.join("app/files");
+        #[cfg(not(target_os = "windows"))]
         let custom = dir.0.join("Music ");
+        // Win32 normalizes trailing spaces in ordinary folder names.
+        #[cfg(target_os = "windows")]
+        let custom = dir.0.join("My Music");
         fs::create_dir_all(default.join("audio/ab")).unwrap();
         fs::create_dir_all(default.join("artwork/original/cd")).unwrap();
         fs::write(&db_path, b"db").unwrap();
