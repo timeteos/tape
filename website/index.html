@@ -35,8 +35,21 @@
 
             <label><input type="radio" name="platform" value="android"> Android</label>
             <div class="panel">
-              <a class="download" href="https://groups.google.com/g/get-taped">Join the beta testers ↗</a>
-              <p class="note">Then <a href="https://play.google.com/apps/testing/com.timo_obrecht.tape">get Tape on Google Play</a> with the same Google account. Pair it with Tape on your computer.</p>
+              <!-- Each link opens in a new tab, so these steps stay on screen. -->
+              <ol class="guide">
+                <li>
+                  <a class="download" href="https://groups.google.com/g/get-taped" target="_blank" rel="noopener">Join the beta testers group ↗</a>
+                  <p class="note">Click “Join group” with the Google account your phone uses.</p>
+                </li>
+                <li>
+                  <a class="download" href="https://play.google.com/apps/testing/com.timo_obrecht.tape" target="_blank" rel="noopener">Become a tester ↗</a>
+                  <p class="note">Same account. If the page says the app isn’t available, wait a few minutes and reload.</p>
+                </li>
+                <li>
+                  <a class="download" href="https://play.google.com/store/apps/details?id=com.timo_obrecht.tape" target="_blank" rel="noopener">Install Tape from Google Play ↗</a>
+                  <p class="note">On your phone, then pair it with Tape on your computer.</p>
+                </li>
+              </ol>
             </div>
 
             <label><input type="radio" name="platform" value="macos"> macOS</label>
@@ -208,6 +221,10 @@
     </section>
   </main>
   <script>
+    // Tick off an Android step once its link has been opened.
+    for (const link of document.querySelectorAll(".guide a")) {
+      link.addEventListener("click", () => link.closest("li").classList.add("done"));
+    }
     for (const button of document.querySelectorAll("[data-copy]")) {
       button.addEventListener("click", async () => {
         const text = document.getElementById(button.dataset.copy).textContent;

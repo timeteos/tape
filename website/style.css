@@ -132,6 +132,23 @@ article small { color: var(--accent); }
   text-decoration-thickness: 2px;
 }
 .download:hover { text-decoration-color: currentColor; }
+/* Numbered steps; a step turns into a tick once its link has been opened. */
+.guide { display: grid; gap: .8rem; margin: 0; padding: 0; list-style: none; counter-reset: step; text-align: left; }
+.guide li { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr); column-gap: .7rem; counter-increment: step; }
+.guide li::before {
+  content: counter(step);
+  grid-row: span 2;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  font: .75rem/1.5rem var(--mono);
+  text-align: center;
+  color: var(--text-3);
+}
+.guide li.done::before { content: "✓"; background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.guide .download { justify-self: start; }
+.guide .note { margin: .15rem 0 0; }
 /* A terminal in the app's dark colors, whatever the page's theme. One line:
    a command too long for it scrolls, fading out on the right. */
 .terminal {
