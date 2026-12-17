@@ -65,6 +65,7 @@ fn rail_rows_carry_what_a_rail_drag_shows() {
         serde_json::to_value(rows).unwrap(),
         serde_json::json!([{
             "index": 7,
+            "blob": null,
             "title": "Abba",
             "subtitle": "2 songs",
             "detail": null,

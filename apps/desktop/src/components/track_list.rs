@@ -178,8 +178,11 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        // Only a track whose file is on this device can be played.
-        let playable = matches!(track.file, tape_app::FileStatus::Local(_));
+        let preview = self
+            .catalog_view
+            .availability()
+            .map(|reports| track.blob.is_some_and(|id| reports.blobs.contains(&id)));
+        let available = preview.unwrap_or(matches!(track.file, tape_app::FileStatus::Local(_)));
         let duration = track
             .duration_ms
             .map(format_millis)
@@ -191,7 +194,7 @@ impl TapeRoot {
             .px(px(12.))
             .py(ROW_PADDING_Y)
             .bg(t.track_bg)
-            .when(!playable, |row| row.text_color(t.text_muted))
+            .when(!available, |row| row.text_color(t.text_muted))
             .hover(|style| style.bg(theme().track_bg_hover))
             .border_b_1()
             .border_color(t.border)
@@ -204,6 +207,14 @@ impl TapeRoot {
                     .flex_none()
                     .justify_center()
                     .child(mark.icon())
+                    .into_any_element(),
+                None if preview.is_some() => h_flex()
+                    .size(px(20.))
+                    .flex_none()
+                    .justify_center()
+                    .when(available, |slot| {
+                        slot.child(icon(Icon::Check, 14., t.icon_muted))
+                    })
                     .into_any_element(),
                 None => self.file_status_icon((ids[1], index), track, cx),
             })

@@ -97,6 +97,7 @@ export default function AlbumsList({
         </View>
       ) : (
         <AlbumTile
+          albumId={album.albumId}
           title={album.albumTitle}
           subtitle={album.artistName}
           artwork={album.artwork}

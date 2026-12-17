@@ -1,3 +1,4 @@
+import { useQueueAvailability } from "@/src/tape/useTarget";
 import React, {
   startTransition,
   useCallback,
@@ -1014,7 +1015,7 @@ const TracklistRow = React.memo(
   }) {
     const styles = useStyles();
     const current = role === "current";
-    const here = entry.file === "local";
+    const here = useQueueAvailability(entry.id) ?? entry.file === "local";
     // Moving and removing, for assistive technology; the long press opens the track's menu.
     const accessibilityActions = [
       ...(up != null ? [{ name: "moveUp", label: "Move up" }] : []),
@@ -1100,7 +1101,7 @@ function RowBody({ entry, role, paused }: { entry: TracklistEntryDto; role: Role
   const colors = useColors();
   const styles = useStyles();
   const current = role === "current";
-  const here = entry.file === "local";
+  const here = useQueueAvailability(entry.id) ?? entry.file === "local";
   const uri = artworkUri(entry.artwork, ROW_ARTWORK_SIZE);
   const source = useMemo(() => (uri ? { uri } : null), [uri]);
   return (

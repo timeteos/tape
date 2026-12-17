@@ -184,6 +184,7 @@ impl TapeRoot {
                     this.requested_rows = None;
                     this.scrub_settle = None;
                 }
+                let version_changed = this.catalog_view.version() != next_view.version();
                 this.catalog_view = next_view;
                 if !this.selection.holds(&this.catalog_view) {
                     this.clear_selection();
@@ -195,7 +196,7 @@ impl TapeRoot {
                     cx.notify();
                 } else {
                     this.surfaces.notify(Surface::Catalog, cx);
-                    if switched {
+                    if switched || version_changed {
                         this.surfaces.notify(Surface::Sidebar, cx);
                     }
                 }
@@ -417,6 +418,7 @@ impl TapeRoot {
         self.requested_rows = None;
         self.scrub_settle = None;
         self.row_motion = Default::default();
+        self.availability_menu_open = false;
         self.is_filter_panel_open = true;
         self.is_tracklist_panel_open = false;
         self.tracklist_drag.clear();

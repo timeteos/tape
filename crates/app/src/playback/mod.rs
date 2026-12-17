@@ -185,7 +185,7 @@ fn play_intent(
     }
 }
 
-fn tag_intent(tag: &tape_core::TagId) -> Option<ops::PlaySource> {
+pub(crate) fn tag_intent(tag: &tape_core::TagId) -> Option<ops::PlaySource> {
     ops::TagId::try_from(tag).ok().map(ops::PlaySource::Tag)
 }
 
@@ -221,7 +221,7 @@ pub(crate) async fn handle(state: &AppState, request: PlaybackRequest) -> Result
                 state.tracklist.update(|v| v.replacement = Some(id));
             } else {
                 cancel_confirmation(state);
-                play_from_view(state, source, order, intent).await?;
+                play_from_view(state, source, order, intent, None).await?;
             }
         }
         PlaybackRequest::Confirm {
@@ -244,7 +244,7 @@ pub(crate) async fn handle(state: &AppState, request: PlaybackRequest) -> Result
             if let Some((_, source, order, intent)) = pending
                 && replace
             {
-                play_from_view(state, source, order, intent).await?;
+                play_from_view(state, source, order, intent, None).await?;
             }
         }
         PlaybackRequest::PlayNext(source) => queue_source(state, source, true).await?,
@@ -286,7 +286,7 @@ pub(crate) async fn handle(state: &AppState, request: PlaybackRequest) -> Result
     Ok(())
 }
 
-fn cancel_confirmation(state: &AppState) {
+pub(crate) fn cancel_confirmation(state: &AppState) {
     state.play_confirmation.lock().unwrap().pending = None;
     state.tracklist.update(|v| v.replacement = None);
 }
@@ -327,11 +327,12 @@ async fn prepare_source(
     Ok((builder.finish().map_err(storage_error)?, start))
 }
 
-async fn play_from_view(
+pub(crate) async fn play_from_view(
     state: &AppState,
     source: TrackQuery,
     order: Order,
     intent: Option<ops::PlaySource>,
+    expected: Option<u64>,
 ) -> Result<(), AppError> {
     let selected = if let Order::StartingAt(id) = &order {
         let track = op_id(id)?;
@@ -352,6 +353,9 @@ async fn play_from_view(
         start = Some(0);
     }
     if source.is_empty() {
+        if expected.is_some() {
+            return Err(AppError::NotOnDevice);
+        }
         return Ok(());
     }
     state.tracklist_page.send_if_modified(|page| {
@@ -362,14 +366,18 @@ async fn play_from_view(
             true
         }
     });
-    state
-        .playback
-        .command(Command::PlaySource {
-            source,
-            start: start.unwrap_or(0),
-            shuffle: (order == Order::Random).then(rand::random),
-        })
-        .await;
+    let command = Command::PlaySource {
+        source,
+        start: start.unwrap_or(0),
+        shuffle: (order == Order::Random).then(rand::random),
+    };
+    if let Some(version) = expected {
+        if !state.playback.command_at_version(version, command).await {
+            return Err(AppError::Stale("tracklist changed"));
+        }
+    } else {
+        state.playback.command(command).await;
+    }
     // Off the playback worker: commands that follow must not wait for it.
     if let Some(intent) = intent {
         let written = state.clone();
@@ -686,7 +694,10 @@ async fn tracklist_view_model(
     let Some(version) = state.tracklist_versions.version_for_monotonic(raw_version) else {
         return Ok(None);
     };
-    let ids: Vec<TrackId> = entries.iter().map(|entry| TrackId::from(entry.track)).collect();
+    let ids: Vec<TrackId> = entries
+        .iter()
+        .map(|entry| TrackId::from(entry.track))
+        .collect();
     let rows = track_rows_for_queue(state, &ids).await?;
     Ok(Some((
         raw_version,
@@ -704,7 +715,7 @@ async fn tracklist_view_model(
     )))
 }
 
-async fn track_rows_for_queue(
+pub(crate) async fn track_rows_for_queue(
     state: &AppState,
     queue: &[TrackId],
 ) -> Result<Vec<TrackRowViewModel>, AppError> {

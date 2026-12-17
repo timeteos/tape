@@ -80,6 +80,22 @@ fn wait<T>(read: impl Future<Output = T>) -> MobileBridgeResult<T> {
     tag = "kind"
 )]
 pub enum LibraryCommand {
+    SelectPlayer {
+        device: Option<String>,
+    },
+    PlayerPicker {
+        open: bool,
+    },
+    SetRemoteVolume {
+        device: String,
+        session: String,
+        output: String,
+        percent: u8,
+    },
+    QuickPlayback {
+        device: String,
+        play: bool,
+    },
     /// Open a page on `stack` (ADR 0016); `version` is the stack's.
     Push {
         #[cfg_attr(test, ts(type = "NavigationVersion"))]
@@ -311,11 +327,12 @@ impl MobileBridge {
     pub fn queue_source(&self, kind: String, id: String, next: bool) -> MobileBridgeResult<()> {
         let source = match kind.as_str() {
             "track" => tape_app::QueueSource::Track(id.into()),
+            "artist" => tape_app::QueueSource::Artists(vec![id.into()]),
             "album" => tape_app::QueueSource::Albums(vec![id.into()]),
             "tag" => tape_app::QueueSource::Tag(id.into()),
             _ => {
                 return Err(MobileBridgeError::new(
-                    "queue source must be a track, album or tag",
+                    "queue source must be a track, album, artist or tag",
                 ));
             }
         };
@@ -356,6 +373,24 @@ impl MobileBridge {
         use LibraryCommand::*;
 
         let command = match command {
+            SelectPlayer { device } => return self.dispatch_app(AppCommand::SelectPlayer(device)),
+            PlayerPicker { open } => return self.dispatch_app(AppCommand::PlayerPicker(open)),
+            SetRemoteVolume {
+                device,
+                session,
+                output,
+                percent,
+            } => {
+                return self.dispatch_app(AppCommand::SetRemoteVolume {
+                    device,
+                    session,
+                    output,
+                    percent,
+                });
+            }
+            QuickPlayback { device, play } => {
+                return self.dispatch_app(AppCommand::QuickPlayback { device, play });
+            }
             Push {
                 version,
                 stack,
@@ -820,7 +855,7 @@ impl MobileBridge {
             WidgetTransport::Next => PlaybackCommand::Skip,
             WidgetTransport::Previous => PlaybackCommand::Previous,
         };
-        app.commands.dispatch(AppCommand::Playback(command))?;
+        app.commands.dispatch(AppCommand::LocalPlayback(command))?;
         let already_settled = match action {
             WidgetTransport::Play => before
                 .as_ref()

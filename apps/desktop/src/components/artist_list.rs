@@ -279,6 +279,7 @@ struct PreparedArtistRow {
     avatar: Option<Arc<RenderImage>>,
     line: Arc<LineLayout>,
     text_bounds: Bounds<Pixels>,
+    badge: Option<gpui::AnyElement>,
 }
 
 enum PreparedArtistItem {
@@ -393,10 +394,35 @@ impl DirectListRows for DirectArtistRows {
             } else {
                 load_cover_resource(avatar_res.as_ref(), window, cx)
             };
+            let available = self
+                .frame
+                .window
+                .metadata
+                .availability
+                .as_ref()
+                .map_or(artist.files.local, |reports| {
+                    reports.artists.get(&artist.id).copied().unwrap_or_default()
+                });
+            let mut badge =
+                crate::components::downloads::collection_badge(available, artist.files.tracks);
+            let reserved = if let Some(el) = &mut badge {
+                let bounds = Bounds::new(
+                    point(
+                        row_bounds.right() - px(ARTIST_ROW_PAD_X + 14.),
+                        row_bounds.center().y - px(7.),
+                    ),
+                    size(px(14.), px(14.)),
+                );
+                crate::components::track_row::prepaint_at(el, bounds, window, cx);
+                22.
+            } else {
+                0.
+            };
             let text_bounds = Bounds::new(
                 point(row_bounds.left() + px(text_left), row_bounds.top()),
                 size(
-                    (row_bounds.size.width - px(text_left + ARTIST_ROW_PAD_X)).max(px(0.)),
+                    (row_bounds.size.width - px(text_left + ARTIST_ROW_PAD_X + reserved))
+                        .max(px(0.)),
                     row_bounds.size.height - px(1.),
                 ),
             );
@@ -423,6 +449,7 @@ impl DirectListRows for DirectArtistRows {
                     avatar,
                     line,
                     text_bounds,
+                    badge,
                 }));
         }
     }
@@ -491,7 +518,7 @@ impl DirectListRows for DirectArtistRows {
         let styles = self.frame.styles.get().expect("prepaint set artist styles");
         let name_color = styles.name.color;
         window.paint_layer(|window| {
-            for item in &self.prepared {
+            for item in &mut self.prepared {
                 let PreparedArtistItem::Row(row) = item else {
                     continue;
                 };
@@ -505,6 +532,9 @@ impl DirectListRows for DirectArtistRows {
                         window,
                         cx,
                     );
+                }
+                if let Some(badge) = &mut row.badge {
+                    badge.paint(window, cx);
                 }
                 paint_truncated_line(
                     &row.line,

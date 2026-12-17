@@ -166,6 +166,7 @@ export type RailDto = {
  * reads, nothing to act on. They follow a listing's first rows, with its rail.
  */
 export type RailRowDto = {
+  blob: string | null;
   /** Its index in the listing. */
   index: number;
   title: string;
@@ -584,7 +585,24 @@ export type HomeDto = {
   libraryIsEmpty: boolean;
 };
 
+export type OutputVolume = { id: string; name: string; percent: number; muted: boolean };
+
 export type AppDto = {
+  remote: {
+    device: string | null;
+    connected: boolean;
+    available: string[];
+    summaries: Record<string, {
+      title: string; artist: string; playing: boolean;
+      session: string; outputs: OutputVolume[];
+    }>;
+  };
+  availability: {
+    device: string;
+    blobs: Record<string, boolean>;
+    albums: Record<string, number>;
+    artists: Record<string, number>;
+  } | null;
   notificationSettings: NotificationSettingsDto;
   autoDownloadLibrary: boolean;
   /** Free space automatic downloads leave, in bytes. */

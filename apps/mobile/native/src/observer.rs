@@ -414,6 +414,7 @@ impl RailRowsRef {
 }
 
 struct AppViews {
+    remote: watch::Receiver<tape_app::RemoteView>,
     library_id: LibraryId,
     catalog: watch::Receiver<CatalogViewModel>,
     last_rows: CatalogRowsRef,
@@ -458,6 +459,7 @@ impl Views {
                 () = wait(&app.catalog) => {}
                 () = wait(&app.navigation) => {}
                 () = wait(&app.detail) => {}
+                () = wait(&app.remote) => {}
                 () = wait(&app.player) => {}
                 () = wait(&app.tracklist) => {}
                 () = wait(&app.status) => {}
@@ -483,6 +485,7 @@ impl AppViews {
             last_rail_rows: RailRowsRef::of(&views.catalog.view),
             navigation: views.navigation.updates.clone(),
             detail: views.detail.updates.clone(),
+            remote: views.remote.updates.clone(),
             player: views.player.updates.clone(),
             tracklist: views.tracklist.updates.clone(),
             status: views.status.updates.clone(),
@@ -507,6 +510,10 @@ impl AppViews {
             catalog.listing().is_none().then(|| catalog.clone())
         });
         if let Some(catalog) = catalog {
+            fields.insert(
+                "availability",
+                json(Ok(crate::dto::app::AvailabilityDto::of(&catalog))),
+            );
             let local_only = tags
                 .as_ref()
                 .map_or_else(|| self.tags.borrow().local_only, |tags| tags.local_only);
@@ -541,11 +548,30 @@ impl AppViews {
         if let Some(detail) = take(&mut self.detail) {
             fields.insert("detail", json(detail.map(DetailDto::try_from).transpose()));
         }
-        if let Some(player) = take(&mut self.player) {
-            fields.insert("player", json(Ok(player.map(PlayerDto::from))));
-        }
-        if let Some(tracklist) = take(&mut self.tracklist) {
-            fields.insert("tracklist", json(TracklistDto::try_from(tracklist)));
+        let player = take(&mut self.player);
+        let queue = take(&mut self.tracklist);
+        if let Some(remote) = take(&mut self.remote) {
+            let selected = remote.status.device.is_some();
+            fields.insert("remote", json(Ok(remote.status)));
+            let p = if selected {
+                remote.player
+            } else {
+                self.player.borrow().clone()
+            };
+            let q = if selected {
+                remote.tracklist
+            } else {
+                self.tracklist.borrow().clone()
+            };
+            fields.insert("player", json(Ok(p.map(PlayerDto::from))));
+            fields.insert("tracklist", json(TracklistDto::try_from(q)));
+        } else if self.remote.borrow().status.device.is_none() {
+            if let Some(player) = player {
+                fields.insert("player", json(Ok(player.map(PlayerDto::from))));
+            }
+            if let Some(queue) = queue {
+                fields.insert("tracklist", json(TracklistDto::try_from(queue)));
+            }
         }
         let status = take(&mut self.status);
         let settings = take(&mut self.settings);

@@ -53,6 +53,8 @@ impl Shown {
 /// derived from this state; controllers never reconstruct it from them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CatalogState {
+    /// Session-wide selection, independent of remembered listing windows.
+    pub(crate) availability_device: Option<tape_core::ops::DeviceId>,
     /// Monotonic token for the current catalog view.
     /// Bumped whenever the shown listing, filter or sort changes; unchanged
     /// by `set_range`, by the stacks (unless the listing follows them) or by
@@ -82,6 +84,7 @@ impl CatalogState {
     pub(crate) fn with_window_len(window_len: usize) -> Self {
         let window_len = window_len.clamp(1, crate::MAX_ROWS);
         Self {
+            availability_device: None,
             version: CatalogVersion::next(),
             library: Listing {
                 range: 0..window_len,

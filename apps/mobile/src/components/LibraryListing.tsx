@@ -1,3 +1,4 @@
+import { useRemote } from "@/src/tape/useTarget";
 import type { AlbumSortAttributeDto, CatalogVersion, TrackSortAttributeDto } from "tape-mobile-bridge";
 import { useEffect, useEffectEvent, useRef, useState, type ComponentRef, type ReactElement, type ReactNode } from "react";
 import { useSharedValue } from "react-native-reanimated";
@@ -79,6 +80,7 @@ export default function LibraryListing({
   scrollToTop?: number;
 }) {
   const styles = useStyles();
+  const remote = useRemote();
   const picking = usePicking() != null;
   const [height, setHeight] = useState(100);
   const offset = useSharedValue(0);
@@ -139,11 +141,11 @@ export default function LibraryListing({
         {heading ?? (
           <CatalogHeading
             // A tag's summary below tells what is on this phone.
-            facts={`${plural(listing.totalCount, listing.kind)} · ${duration(header.durationSeconds)}${tag ? "" : ` · ${formatBytes(header.downloadedBytes)} on this phone`}`}
+            facts={`${plural(listing.totalCount, listing.kind)} · ${duration(header.durationSeconds)}${tag || remote?.device ? "" : ` · ${formatBytes(header.downloadedBytes)} on this phone`}`}
             tag={tag ?? null}
           >
             {picking ? null : (
-              <PlayBar disabled={header.downloadedBytes === 0}
+              <PlayBar disabled={remote?.device ? !remote.connected : header.downloadedBytes === 0}
                 onPlay={() => runAction(() => tapeMobileClient.playView(catalogVersion, false))}
                 onShuffle={() => runAction(() => tapeMobileClient.playView(catalogVersion, true))} />
             )}
@@ -213,6 +215,7 @@ function SortFilterButton({
 }) {
   const colors = useColors();
   const styles = useStyles();
+  const remote = useRemote();
   const rowStyles = usePopupMenuStyles();
   const button = useRef<ComponentRef<typeof Pressable>>(null);
   const [anchor, setAnchor] = useState<PopupAnchor | null>(null);
@@ -221,19 +224,21 @@ function SortFilterButton({
     button.current?.measureInWindow((x, y, width, height) =>
       setAnchor({ x: x + width / 2, y: y + height }),
     );
+  const showFilter = !remote?.device;
+  if (!sort && !showFilter) return null;
   return (
     <>
       <Pressable
         ref={button}
         accessibilityRole="button"
-        accessibilityLabel="Sort and filter"
-        accessibilityState={{ selected: localOnly, disabled }}
+        accessibilityLabel={showFilter ? "Sort and filter" : "Sort"}
+        accessibilityState={{ selected: showFilter && localOnly, disabled }}
         disabled={disabled}
         onPress={open}
         style={({ pressed }) => [styles.roundButton, (pressed || disabled) && styles.pressed]}
       >
         <SharedIcon name="sliders" size={18} />
-        {localOnly && <View style={styles.filterDot} />}
+        {showFilter && localOnly && <View style={styles.filterDot} />}
       </Pressable>
       <PopupMenu anchor={anchor} align="right" onClose={close}>
         <ScrollView bounces={false} style={styles.sortList}>
@@ -264,20 +269,24 @@ function SortFilterButton({
                   />
                 );
               })}
-              <Separator />
             </>
           )}
-          <Text accessibilityRole="header" style={styles.sortHeading}>Show</Text>
-          <Item
-            accessibilityRole="checkbox"
-            accessibilityState={{ checked: localOnly }}
-            icon={localOnly && <SharedIcon name="check" size={16} color={colors.accent} />}
-            text="Only on this phone"
-            onPress={() => {
-              close();
-              onLocalOnly(!localOnly);
-            }}
-          />
+          {sort && showFilter && <Separator />}
+          {showFilter && (
+            <>
+              <Text accessibilityRole="header" style={styles.sortHeading}>Show</Text>
+              <Item
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: localOnly }}
+                icon={localOnly && <SharedIcon name="check" size={16} color={colors.accent} />}
+                text="Only on this phone"
+                onPress={() => {
+                  close();
+                  onLocalOnly(!localOnly);
+                }}
+              />
+            </>
+          )}
         </ScrollView>
       </PopupMenu>
     </>

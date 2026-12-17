@@ -152,7 +152,7 @@ const ArtistRow = React.memo(function ArtistRow({
           <Text numberOfLines={1} style={styles.subtitle}>
             {plural(artist.files.tracks, "song")}
           </Text>
-          <CollectionBadge files={artist.files} />
+          <CollectionBadge artist={artist.artistId} files={artist.files} />
         </View>
       </View>
       {picking ? <PickSlot item={pick} /> : null}

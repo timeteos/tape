@@ -2,7 +2,7 @@
 
 use gpui::prelude::*;
 use gpui::{Context, MouseButton, ScrollHandle, div, px};
-use tape_app::{AlbumViewModel, DownloadScope, Page};
+use tape_app::{AlbumViewModel, Page};
 
 use crate::components::detail_header::{detail_header, header_image, title_text};
 use crate::components::rail::catalog_gutters;
@@ -101,13 +101,7 @@ impl TapeRoot {
                             .child(selectable_text("album-meta", meta.join(" · "))),
                     ),
             )
-            .children(self.render_collection_files(
-                "album-files",
-                DownloadScope::Albums(vec![album.id.clone()]),
-                format!("\"{}\"", album.name),
-                &album.files,
-                cx,
-            ))
+            .children(self.render_detail_files("album-files", &page, &album.name, &album.files, cx))
             .child(self.render_detail_actions(
                 "album-actions",
                 page.clone(),

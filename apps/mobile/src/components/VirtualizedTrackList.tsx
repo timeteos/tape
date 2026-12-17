@@ -1,3 +1,4 @@
+import { useTargetFiles, reported, targetFiles } from "@/src/tape/useTarget";
 import React, {
   createContext,
   useCallback,
@@ -19,7 +20,7 @@ import { railPadding, RAIL_WIDTH } from "./Rail";
 import { act, fileLabel, fileMark, TrackFileIcon, useCompleting } from "@/src/components/Downloads";
 import { pressFile } from "@/src/tape/downloads";
 import { artworkUri, sameArtwork } from "@/src/tape/artwork";
-import { useRailSide } from "@/src/tape/useAppSnapshot";
+import { currentApp, useRailSide } from "@/src/tape/useAppSnapshot";
 import type { RailRowDto, RailSideDto, TrackDataDto, TrackRowDto } from "@/src/tape/types";
 import { fonts, makeStyles, useColors } from "./theme";
 import { pickRowAccessibility, PickSlot, usePicking, type PickItem } from "./pick";
@@ -31,8 +32,11 @@ const TRACK_ROW_HEIGHT = 64;
 const ARTWORK_SIZE = 44;
 
 function pressTrack(track: TrackRowDto, onPlay: (track: TrackRowDto) => void) {
-  if (track.file === "local") onPlay(track);
-  else act(() => pressFile(track));
+  const app = currentApp();
+  if (app?.remote.device && !app.remote.connected) return;
+  const available = reported(targetFiles(app), track.blob);
+  if (available ?? track.file === "local") onPlay(track);
+  else if (available == null) act(() => pressFile(track));
 }
 
 type VirtualizedTrackListProps = {
@@ -84,10 +88,11 @@ PlaceholderRow.displayName = "PlaceholderRow";
 const ScrubTrackRow = React.memo<{ track: RailRowDto | undefined; index: number; railSide: RailSideDto; live?: TrackRowDto }>(
   ({ track, index, railSide, live }) => {
     const styles = useStyles();
+    const available = reported(useTargetFiles(), track?.blob);
     if (track === undefined) return <PlaceholderRow index={index} />;
     const uri = artworkUri(track.artwork, ARTWORK_SIZE);
     const status = <View style={styles.fileIcon}>{live ? <TrackFileIcon track={live} />
-      : <Text style={styles.trackSubtitle}>{track.file && fileMark[track.file]}</Text>}</View>;
+      : <Text style={styles.trackSubtitle}>{available == null ? track.file && fileMark[track.file] : available ? "✓" : ""}</Text>}</View>;
     return (
       <View style={[styles.trackRow, railPadding[railSide]]}>
         {railSide === "right" && status}
@@ -102,7 +107,7 @@ const ScrubTrackRow = React.memo<{ track: RailRowDto | undefined; index: number;
             />
           </View>
           <View style={styles.trackInfo}>
-            <Text style={[styles.trackTitle, track.file !== "local" && styles.remoteText]} numberOfLines={1}>
+            <Text style={[styles.trackTitle, !(available ?? track.file === "local") && styles.remoteText]} numberOfLines={1}>
               {track.title || "Unknown Title"}
             </Text>
             <Text style={styles.trackSubtitle} numberOfLines={1}>
@@ -131,7 +136,8 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
     const uri = artworkUri(track.artwork, ARTWORK_SIZE);
     const coverReady = nativePage && uri != null ? () => setDisplayedCover(uri) : undefined;
     const removed = removal?.removed.has(track.id) ?? false;
-    const local = track.file === "local";
+    const available = reported(useTargetFiles(), track.blob);
+    const local = available ?? track.file === "local";
     const pick = trackPick(track);
     const pickA11y = picking != null ? pickRowAccessibility(picking.picks, pick) : null;
     const completing = useCompleting(track);
@@ -146,12 +152,12 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
       <TrackSwipe trackId={track.id} enabled={picking == null && removal == null && local}>
       <Pressable
         style={[styles.trackRow, railPadding[railSide], current && styles.trackRowCurrent]}
-        // What is on this phone plays; a tap on another row acts on its file.
+        // Only a local player treats a tap on an unavailable row as a file action.
         // Picking, a tap marks it; editing a tag, it does nothing.
         {...pickA11y}
         accessibilityLabel={pickA11y != null ? pickA11y.accessibilityLabel
           : removal != null ? (removed ? `Keep ${track.title} in the tag` : `Remove ${track.title} from the tag`)
-          : `${track.title}. ${local ? "Play" : fileLabel(track)}`}
+          : `${track.title}. ${local ? "Play" : available === false ? "Unavailable" : fileLabel(track)}`}
         onPress={() => picking != null ? picking.toggle(pick)
           : removal != null ? removal.toggle(track.id)
           : pressTrack(track, ctx.onPlay)}

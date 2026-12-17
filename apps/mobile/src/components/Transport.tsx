@@ -1,3 +1,4 @@
+import PlayerPicker from "./PlayerPicker";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 
@@ -8,7 +9,6 @@ import { CatalogMenu, menuAt, type MenuTarget } from "./CatalogMenu";
 import type { OpenPage } from "@/src/navigation/routes";
 import Fade from "./Fade";
 import SharedIcon from "./SharedIcon";
-import OutputButton from "./OutputButton";
 import { makeStyles, useColors } from "./theme";
 
 /**
@@ -96,7 +96,7 @@ export default function Transport({
         >
           <SharedIcon name="tag" size={24} color={colors.secondary} />
         </Pressable>
-        <OutputButton />
+        <PlayerPicker />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={tracklistShown ? "Back to the player" : "Tracklist"}

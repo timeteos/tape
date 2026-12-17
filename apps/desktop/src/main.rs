@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 
 mod importer;
 mod library_storage;
+mod volume;
 
 #[derive(Debug, Parser)]
 #[command(author, version = tape_ui::updater::cli_version(), about = "Tape desktop app")]
@@ -79,6 +80,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             library_storage: Arc::new(library_storage::DesktopLibraryStorageService::new(
                 files_path,
             )),
+            volume: Some(Arc::new(volume::DesktopVolume(outputs.clone()))),
             player: Arc::new(DesktopPlayerFactory(outputs.clone())),
             importer: Some(Arc::new(importer::DesktopImporter)),
             notifications: tape_notifications::platform(notification_app_id()),
