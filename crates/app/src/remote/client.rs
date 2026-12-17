@@ -215,12 +215,25 @@ pub(crate) fn select(s: &AppState, id: Option<String>) -> AppResult<()> {
     }
     Ok(())
 }
+/// Why a command can't reach the selected player: it is still connecting or
+/// has dropped out, and the worker keeps retrying.
+fn unreachable(s: &AppState) -> AppError {
+    let id = s.remote.view.read(|v| v.status.device.clone());
+    let name = s.library_info.read(|v| {
+        v.devices
+            .iter()
+            .find(|d| Some(&d.id) == id.as_ref())
+            .map(|d| d.name.clone())
+    });
+    AppError::Failed(format!(
+        "Can't reach {}. Make sure Tape is open on it and it's on the same network as this device.",
+        name.as_deref().unwrap_or("the selected player")
+    ))
+}
 pub(crate) fn send(s: &AppState, c: PlaybackCommand) -> AppResult<()> {
     let guard = s.remote.selection.lock().unwrap();
     let target = guard.as_ref().ok_or(AppError::Stale("Selection changed"))?;
-    let session = target
-        .session
-        .ok_or(AppError::Stale("Player disconnected"))?;
+    let session = target.session.ok_or_else(|| unreachable(s))?;
     let action = match c {
         PlaybackCommand::Play { version, order } => s
             .read_catalog_state(|v| {
