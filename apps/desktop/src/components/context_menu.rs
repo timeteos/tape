@@ -221,7 +221,7 @@ fn track_entries(
                 .as_ref()
                 .is_some_and(|plan| plan.local_tracks > 0)
         } else {
-            menu.playable
+            menu.local
         };
     let files = [
         Entry::item(
@@ -338,18 +338,12 @@ fn track_entries(
     }
 }
 
-/// Play next and Add to queue. `files`: of what they queue, if counted;
-/// else they are offered.
-fn collection_queue_entries(
-    files: Option<&CollectionFiles>,
-    can_queue: bool,
-    has_queue: bool,
-    source: QueueSource,
-) -> Vec<Entry> {
+/// Playback availability is independent of the local download and export actions.
+fn collection_queue_entries(can_queue: bool, has_queue: bool, source: QueueSource) -> Vec<Entry> {
     let queue = |label, next| {
         Entry::item(
             label,
-            can_queue && files.is_none_or(|files| files.local > 0),
+            can_queue,
             MenuAction::Queue {
                 source: source.clone(),
                 next,
@@ -404,7 +398,6 @@ fn collection_entries(
     // A selection's files are not counted: its actions are all offered.
     let files = menu.files.as_ref();
     entries.extend(collection_queue_entries(
-        files,
         can_queue,
         has_queue,
         collections.queue_source(),
@@ -469,12 +462,8 @@ fn tag_entries(
 ) -> Vec<Entry> {
     let tag = &menu.tag;
     let name = format!("\"{}\"", tag.name);
-    let mut entries = collection_queue_entries(
-        Some(&tag.files),
-        can_queue,
-        has_queue,
-        QueueSource::Tag(tag.id.clone()),
-    );
+    let mut entries =
+        collection_queue_entries(can_queue, has_queue, QueueSource::Tag(tag.id.clone()));
     entries.push(Entry::Separator);
     entries.extend(collection_file_entries(
         Some(&tag.files),
@@ -511,8 +500,17 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
         let menu = Self::track_menu_context(track);
+        let blob = track.blob;
         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-            this.show_track_menu(menu.clone(), panel_page.as_ref(), event, window, cx);
+            let mut menu = menu.clone();
+            if this.remote.device.is_some() {
+                menu.playable = this.remote.connected
+                    && this
+                        .catalog_view
+                        .availability()
+                        .is_some_and(|r| blob.is_some_and(|b| r.blobs.contains(&b)));
+            }
+            this.show_track_menu(menu, panel_page.as_ref(), event, window, cx);
         })
     }
 
@@ -523,7 +521,9 @@ impl TapeRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_track_menu(Self::track_menu_context(track), None, event, window, cx);
+        let mut menu = Self::track_menu_context(track);
+        menu.playable = self.track_playable(track);
+        self.show_track_menu(menu, None, event, window, cx);
     }
 
     fn track_menu_context(track: &TrackRowViewModel) -> TrackContextMenuContext {
@@ -535,6 +535,7 @@ impl TapeRoot {
             artists: track.artists.clone(),
             track_title: track.title.clone(),
             tracks: Vec::new(),
+            local: matches!(track.file, FileStatus::Local(_)),
             playable: matches!(track.file, FileStatus::Local(_)),
             position: Default::default(),
             download: None,
@@ -560,7 +561,8 @@ impl TapeRoot {
             artists: track.artists.clone(),
             track_title: track.title.clone(),
             tracks: vec![track.id.clone()],
-            playable: track.local,
+            local: track.local,
+            playable: self.remote.device.is_none() && track.local,
             position: event.position,
             download: None,
             removal: None,
@@ -856,9 +858,12 @@ impl TapeRoot {
         menu: &TagContextMenu,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let available = self
+            .remote_tag_count(&menu.tag.id)
+            .unwrap_or(menu.tag.files.local);
         let entries = tag_entries(
             menu,
-            self.tracklist_view.total_count > 0,
+            self.tracklist_view.total_count > 0 && available > 0,
             self.tracklist_view.queue_len > 0,
             self.status_view.can_import,
         );
@@ -870,9 +875,25 @@ impl TapeRoot {
         menu: &CollectionContextMenu,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let available = if self.remote.device.is_some() {
+            self.remote.connected
+                && self
+                    .catalog_view
+                    .availability()
+                    .is_some_and(|reports| match &menu.collections {
+                        Collections::Albums(ids) => ids
+                            .iter()
+                            .any(|id| reports.albums.get(id).is_none_or(|count| *count > 0)),
+                        Collections::Artists(ids) => ids
+                            .iter()
+                            .any(|id| reports.artists.get(id).is_none_or(|count| *count > 0)),
+                    })
+        } else {
+            menu.files.is_none_or(|f| f.local > 0)
+        };
         let entries = collection_entries(
             menu,
-            self.tracklist_view.total_count > 0,
+            self.tracklist_view.total_count > 0 && available,
             self.tracklist_view.queue_len > 0,
             self.status_view.can_import,
         );

@@ -110,7 +110,15 @@ impl TapeRoot {
         };
         let row = || h_flex().w_full().flex_none().px(px(12.));
         let play = |cx: &mut Context<Self>| {
-            self.render_play_buttons("content-play", totals.downloaded_bytes > 0, None, cx)
+            let enabled = if self.remote.device.is_some() {
+                self.remote.connected
+                    && tag
+                        .and_then(|t| self.remote_tag_count(&t.id))
+                        .is_none_or(|n| n > 0)
+            } else {
+                totals.downloaded_bytes > 0
+            };
+            self.render_play_buttons("content-play", enabled, None, cx)
         };
         let compact_row = |folded, cx: &mut Context<Self>| {
             row()

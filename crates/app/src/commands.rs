@@ -121,8 +121,6 @@ impl From<Vec<TagId>> for TagSelection {
 
 #[derive(Debug)]
 pub enum CatalogCommand {
-    /// Preview reported file availability without selecting a player.
-    ViewAvailability(Option<tape_core::ops::DeviceId>),
     /// Read whole-library statistics once, independently of the listing.
     ShowListeningStats {
         period: crate::StatsPeriod,

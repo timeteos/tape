@@ -142,7 +142,7 @@ impl TapeRoot {
         }
         .copied()
         .unwrap_or_default();
-        let device = self.availability_device_name()?;
+        let device = self.remote_player_name()?;
         Some(
             h_flex()
                 .gap_2()
@@ -172,6 +172,19 @@ impl TapeRoot {
         files: CollectionFiles,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let playable = if self.remote.device.is_some() {
+            self.remote.connected
+                && self
+                    .catalog_view
+                    .availability()
+                    .and_then(|reports| match &page {
+                        Page::Album(id) => reports.albums.get(id),
+                        Page::Artist(id) => reports.artists.get(id),
+                    })
+                    .is_some_and(|n| *n > 0)
+        } else {
+            files.local > 0
+        };
         let play_page = page.clone();
         let more = key_strip(
             StripForm::Bordered,
@@ -196,7 +209,7 @@ impl TapeRoot {
         h_flex()
             .flex_wrap()
             .gap_2()
-            .child(self.render_play_buttons(id_prefix, files.local > 0, Some(&play_page), cx))
+            .child(self.render_play_buttons(id_prefix, playable, Some(&play_page), cx))
             .child(more)
             .into_any_element()
     }

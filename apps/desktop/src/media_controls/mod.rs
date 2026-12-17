@@ -59,7 +59,7 @@ impl Controls {
         let Some(sender) = &self.commands else {
             return false;
         };
-        if let Err(error) = sender.dispatch(AppCommand::Playback(command)) {
+        if let Err(error) = sender.dispatch(AppCommand::LocalPlayback(command)) {
             log::debug!("desktop media command: {error}");
             return false;
         }

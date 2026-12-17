@@ -30,6 +30,7 @@ fn track_menu(ids: &[&str], playable: bool) -> TrackContextMenuContext {
         artists: Vec::new(),
         track_title: "Sing".to_owned(),
         tracks,
+        local: playable,
         playable,
         position: point(px(0.), px(0.)),
         download: None,
@@ -405,4 +406,18 @@ fn track_navigation_skips_the_rows_current_detail() {
             page != artist
         );
     }
+}
+
+#[test]
+fn remote_playback_and_local_export_are_independent() {
+    let mut menu = track_menu(&["a"], true);
+    menu.local = false;
+    let labels = lines(&track_entries(&menu, true, true, true));
+    assert!(labels.contains(&"Play next".to_owned()));
+    assert!(labels.contains(&"~Export…".to_owned()));
+    menu.local = true;
+    menu.playable = false;
+    let labels = lines(&track_entries(&menu, true, true, true));
+    assert!(labels.contains(&"~Play next".to_owned()));
+    assert!(labels.contains(&"Export…".to_owned()));
 }

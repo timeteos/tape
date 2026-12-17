@@ -198,8 +198,7 @@ impl TapeRoot {
         cx.notify();
     }
 
-    /// Middle click on a track row plays it next; the app refuses a track
-    /// that is not on this device. Other rows do nothing.
+    /// Middle click queues a track on the selected player.
     pub(crate) fn play_search_row_next(&mut self, row: usize, cx: &Context<Self>) {
         let Some(search) = self.search() else {
             return;
@@ -208,6 +207,18 @@ impl TapeRoot {
         if let Some(SearchResultViewModel::Track(track)) =
             self.visible_search_items(search, input_empty).get(row)
         {
+            let playable = match &self.remote.device {
+                None => track.local,
+                Some(device) => {
+                    self.remote.connected
+                        && track
+                            .playable_on
+                            .is_some_and(|id| id.to_string() == *device)
+                }
+            };
+            if !playable || self.tracklist_view.total_count == 0 {
+                return;
+            }
             let id = track.id.clone();
             self.dispatch(AppCommand::Playback(PlaybackCommand::PlayNext(
                 QueueSource::Track(id),

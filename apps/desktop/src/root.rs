@@ -96,7 +96,7 @@ pub(crate) struct TapeRoot {
     pub(crate) onboarding_step: crate::components::onboarding::OnboardingStep,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) player_view: Option<PlayerViewModel>,
-    pub(crate) availability_menu_open: bool,
+    pub(crate) remote: tape_app::RemoteStatus,
     pub(crate) catalog_view: CatalogViewModel,
     pub(crate) tracklist_view: TracklistViewModel,
     pub(crate) search_palette_view: SearchPaletteViewModel,
@@ -260,7 +260,8 @@ pub(crate) struct TrackContextMenuContext {
     /// What downloading and removing act on: the selection, if the row is
     /// in it, else the track.
     pub(crate) tracks: Vec<TrackId>,
-    /// Whether the track's file is on this device: only then can it be queued.
+    pub(crate) local: bool,
+    /// Whether the selected player can queue this track.
     pub(crate) playable: bool,
     pub(crate) position: gpui::Point<Pixels>,
     /// What downloading and removing `tracks` would do, once counted.
@@ -356,7 +357,7 @@ impl TapeRoot {
             onboarding_step: Default::default(),
             focus_handle: cx.focus_handle(),
             player_view: None,
-            availability_menu_open: false,
+            remote: Default::default(),
             catalog_view: Default::default(),
             tracklist_view: Default::default(),
             search_palette_view: Default::default(),

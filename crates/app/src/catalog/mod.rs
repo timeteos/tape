@@ -32,12 +32,6 @@ use crate::{
 /// Listening statistics are read once on request and published directly.
 pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResult<()> {
     match command {
-        CatalogCommand::ViewAvailability(device) => {
-            state.update_catalog_state(|catalog| {
-                catalog.availability_device = device;
-                catalog.version = CatalogVersion::next();
-            });
-        }
         CatalogCommand::ShowListeningStats { period, back } => {
             crate::listening_stats::show(state, period, back).await?
         }

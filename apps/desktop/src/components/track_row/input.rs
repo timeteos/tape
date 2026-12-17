@@ -15,9 +15,7 @@ use gpui::{
     AnyTooltip, App, Bounds, DispatchPhase, Entity, EntityId, Hitbox, LineLayout, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Resource, Task, Window, px,
 };
-use tape_app::{
-    AppCommand, Artwork, ExportScope, FileStatus as TrackFile, TagCommand, TrackRowViewModel,
-};
+use tape_app::{AppCommand, Artwork, ExportScope, TagCommand, TrackRowViewModel};
 use tape_core::{BlobId, Placement, TrackId};
 
 use super::{RowHit, TrackListFrame};
@@ -513,6 +511,9 @@ impl TrackListFrame {
             }
             root.update(cx, |root, cx| match press.zone {
                 SubZone::File => {
+                    if root.remote.device.is_some() {
+                        return;
+                    }
                     let status =
                         file_status(track, &root.library_info_view.devices, &root.downloads_view);
                     root.track_file_clicked(&status, &track.id, &track.title, window, cx);
@@ -530,7 +531,7 @@ impl TrackListFrame {
                 SubZone::Body => root.track_clicked(
                     press.index,
                     &track.id,
-                    matches!(track.file, TrackFile::Local(_)),
+                    root.track_playable(track),
                     event.modifiers,
                     None,
                     cx,

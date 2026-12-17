@@ -90,6 +90,41 @@ impl TapeRoot {
                     })
                     .child(div()),
             )
+            .when(
+                self.app_mode == TapeMode::App
+                    && self.current_track_title().is_none()
+                    && self.has_player_choices(),
+                |header| {
+                    let label = match self.remote_player_name() {
+                        Some(name) if !self.remote.connected => format!("{name} · Disconnected"),
+                        Some(name) => name.to_owned(),
+                        None => "Choose player".to_owned(),
+                    };
+                    header.child(
+                        h_flex()
+                            .id("idle-player-picker")
+                            .gap_2()
+                            .px_2()
+                            .mr_2()
+                            .h(px(26.))
+                            .rounded_md()
+                            .text_xs()
+                            .text_color(if self.remote.device.is_some() {
+                                t.accent
+                            } else {
+                                t.text_muted
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme().ghost_hover))
+                            .child(icon(Icon::AudioOn, 14., t.icon_muted))
+                            .child(div().max_w(px(210.)).truncate().child(label))
+                            .child(icon(Icon::ChevronDown, 10., t.icon_muted))
+                            .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                                this.open_output_menu(event.position(), window, cx)
+                            })),
+                    )
+                },
+            )
             .children(trailing_actions)
             .when(cfg!(not(target_os = "macos")), |this| {
                 let maximize_icon = if window.is_maximized() {

@@ -25,7 +25,7 @@ impl TapeRoot {
             }))
         };
         let card = card(420.)
-            .child(dialog_header("Replace the tracklist?", None::<&str>, None))
+            .child(dialog_header(self.remote_player_name().map_or_else(|| "Replace the tracklist?".to_owned(), |name| format!("Replace the tracklist on {name}?")), None::<&str>, None))
             .child(div().id("playback-replacement-body").flex_1().min_h_0().overflow_y_scroll()
                 .child(selectable_text("playback-replacement-text", "Erase the current tracklist, including history and added tracks, and play the new selection?")))
             .child(dialog_footer(None, [

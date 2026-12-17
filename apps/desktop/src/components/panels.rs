@@ -244,21 +244,36 @@ impl TapeRoot {
                                         })
                                         .map(|row| drag::tag_drop_target(row, drop_tag_id, cx))
                                         .child(div().flex_1().min_w_0().truncate().child(tag.name))
-                                        .when(files.downloading > 0 || files.pending > 0, |row| {
-                                            if files.downloading == 0 {
-                                                row.child(spinner(
-                                                    ("tag-download-spinner", index),
-                                                    12.,
-                                                    t.accent,
-                                                ))
-                                            } else {
-                                                row.child(progress_ring(
-                                                    12.,
-                                                    Some(fraction(files.local_bytes, files.bytes)),
-                                                    t.accent,
-                                                ))
-                                            }
-                                        })
+                                        .children(self.remote_tag_count(&tag.id).and_then(
+                                            |count| {
+                                                crate::components::downloads::collection_badge(
+                                                    count,
+                                                    files.tracks,
+                                                )
+                                            },
+                                        ))
+                                        .when(
+                                            self.remote.device.is_none()
+                                                && (files.downloading > 0 || files.pending > 0),
+                                            |row| {
+                                                if files.downloading == 0 {
+                                                    row.child(spinner(
+                                                        ("tag-download-spinner", index),
+                                                        12.,
+                                                        t.accent,
+                                                    ))
+                                                } else {
+                                                    row.child(progress_ring(
+                                                        12.,
+                                                        Some(fraction(
+                                                            files.local_bytes,
+                                                            files.bytes,
+                                                        )),
+                                                        t.accent,
+                                                    ))
+                                                }
+                                            },
+                                        )
                                         .child(
                                             h_flex()
                                                 .id(("tag-panel-point", index))
@@ -296,21 +311,15 @@ impl TapeRoot {
                         )
                     }),
             )
-            .when(
-                self.library_info_view
-                    .devices
-                    .iter()
-                    .any(|d| !d.this_device)
-                    || self.catalog_view.availability().is_some(),
-                |panel| panel.child(self.render_availability_selector(cx)),
-            )
-            .child(self.render_local_only_toggle(cx))
+            .when(self.remote.device.is_none(), |panel| {
+                panel.child(self.render_local_only_toggle(cx))
+            })
             .child(resize_edge)
             .into_any_element()
     }
 
-    pub(crate) fn availability_device_name(&self) -> Option<&str> {
-        let id = self.catalog_view.availability()?.device.to_string();
+    pub(crate) fn remote_player_name(&self) -> Option<&str> {
+        let id = self.remote.device.as_deref()?;
         Some(
             self.library_info_view
                 .devices
@@ -320,76 +329,17 @@ impl TapeRoot {
         )
     }
 
-    fn render_availability_selector(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = theme();
-        let selected = self
-            .catalog_view
-            .availability()
-            .map(|reports| reports.device);
-        let devices = &self.library_info_view.devices;
-        let name = self.availability_device_name().unwrap_or("this device");
-        let open = self.availability_menu_open;
-        let mut menu = v_flex()
-            .flex_none()
-            .w_full()
-            .border_t_1()
-            .border_color(t.border)
-            .text_xs();
-        if open {
-            let options = std::iter::once((None, "This device")).chain(
-                devices.iter().filter(|d| !d.this_device).filter_map(|d| {
-                    let id = u64::from_str_radix(&d.id, 16).ok()?;
-                    Some((Some(tape_core::ops::DeviceId(id)), d.name.as_str()))
-                }),
-            );
-            for (index, (device, label)) in options.enumerate() {
-                menu = menu.child(
-                    div()
-                        .id(("availability-choice", index))
-                        .px(px(12.))
-                        .py(px(4.))
-                        .truncate()
-                        .text_color(if selected == device {
-                            t.accent
-                        } else {
-                            t.text_muted
-                        })
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(t.text_primary))
-                        .child(label.to_owned())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.availability_menu_open = false;
-                            if selected != device {
-                                this.dispatch(tape_app::AppCommand::Catalog(
-                                    tape_app::CatalogCommand::ViewAvailability(device),
-                                ));
-                            }
-                            cx.notify();
-                        })),
-                );
-            }
-        }
-        menu.child(
-            h_flex()
-                .id("availability-selector")
-                .px(px(12.))
-                .h(px(28.))
-                .gap(px(5.))
-                .cursor_pointer()
-                .text_color(if selected.is_some() {
-                    t.accent
-                } else {
-                    t.text_muted
-                })
-                .hover(|s| s.text_color(t.text_primary))
-                .child(div().min_w_0().truncate().child(format!("Files on {name}")))
-                .child(if open { "▴" } else { "▾" })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.availability_menu_open = !this.availability_menu_open;
-                    cx.notify();
-                })),
+    pub(crate) fn remote_tag_count(&self, id: &TagId) -> Option<u32> {
+        let target = self.remote.device.as_ref()?;
+        Some(
+            self.tags_view
+                .reported
+                .as_ref()
+                .filter(|(device, _)| device.to_string() == *target)
+                .and_then(|(_, counts)| counts.get(id))
+                .copied()
+                .unwrap_or(0),
         )
-        .into_any_element()
     }
 
     /// The sidebar's width: as dragged, else as saved, within its bounds.
@@ -510,7 +460,15 @@ impl TapeRoot {
         if totals.duration_seconds > 0 {
             parts.push(format_total_duration(totals.duration_seconds));
         }
-        parts.push(format_bytes(totals.downloaded_bytes));
+        if let Some(name) = self.remote_player_name() {
+            if let Some([id]) = self.listed_tags()
+                && let Some(n) = self.remote_tag_count(id)
+            {
+                parts.push(format!("{n} on {name}"));
+            }
+        } else {
+            parts.push(format_bytes(totals.downloaded_bytes));
+        }
         Some(parts)
     }
 

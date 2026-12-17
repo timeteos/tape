@@ -27,6 +27,17 @@ use crate::theme::{theme, track_row_height};
 const ROW_PADDING_Y: Pixels = px(4.);
 
 impl TapeRoot {
+    pub(crate) fn track_playable(&self, track: &TrackRowViewModel) -> bool {
+        if let Some(device) = &self.remote.device {
+            return self.remote.connected
+                && self.catalog_view.availability().is_some_and(|reports| {
+                    reports.device.to_string() == *device
+                        && track.blob.is_some_and(|id| reports.blobs.contains(&id))
+                });
+        }
+        matches!(track.file, tape_app::FileStatus::Local(_))
+    }
+
     fn track_row_height(&self) -> Pixels {
         track_row_height(self.settings.row_density, self.settings.text_size)
     }
@@ -91,8 +102,7 @@ impl TapeRoot {
     ) -> Stateful<Div> {
         let in_panel = panel_page.is_some();
         let track_id = track.id.clone();
-        // Only a track whose file is on this device can be played.
-        let playable = matches!(track.file, tape_app::FileStatus::Local(_));
+        let playable = self.track_playable(track);
         let panel_page = panel_page.cloned();
         let title = track.title.clone();
         let drag_id = track_id.clone();

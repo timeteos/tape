@@ -1,6 +1,6 @@
 # 0018. Remote playback control
 
-- Status: Accepted. Mobile controller and shared player protocol implemented.
+- Status: Accepted. Desktop and mobile controllers implemented.
 - Date: 2026-12-17
 
 ## Context
@@ -26,14 +26,20 @@ controller independently selects this device (the default) or another active
 member by library device ID. Selection changes which player the interface
 shows and controls. It leaves sound and both tracklists untouched.
 
-The first controller UI is on mobile. The primary use case is controlling
-a desktop. A single player picker is reachable even when the local player
+Both desktop and mobile can control a reachable library member. A single player picker is reachable even when the local player
 bar is hidden. It lists this device and reachable players, including idle
 ones, with the current title, artist and playback state where applicable.
 Play or pause on a row addresses that player without changing selection.
 Selecting the row changes the target throughout Tape.
 
-The mini-player and Now Playing share one device control. The picker puts
+On desktop the speaker key opens the picker. While idle, the window header
+shows it when a peer is reachable or a remote player is selected. Keep
+the selected player visible on disconnection. The player name appears
+beside the playing track. The same menu groups this computer’s system
+output and AirPlay speakers separately below the players. Native media keys
+always control local playback.
+
+On mobile the mini-player and Now Playing share one device control. The picker puts
 “This phone” first, with an Audio output row that opens the system route
 picker for this phone. Changing the output leaves the selected Tape player
 alone. When this phone is selected and no other player is reachable, the
@@ -94,8 +100,7 @@ library session ends.
 Desktop keeps listening while Tape runs. A phone withdraws its announcement
 and closes its listener on leaving the foreground. An existing connection
 can survive, but the OS may suspend the app. Mobile controllers refresh
-on foregrounding. Reliable background control of a phone, a desktop
-controller UI, playback handoff, streaming and synchronized audio across
+on foregrounding. Reliable background control of a phone, playback handoff, streaming and synchronized audio across
 devices are outside this first implementation.
 
 ### 3. Observe only what the controller needs
@@ -169,9 +174,6 @@ downloaded file can play before its acquisition report is written. Keep the
 existing local-only filter for local playback. While controlling a remote
 player, suspend that filter and hide its toggle. Restore the user's setting
 on returning to local playback. Other catalog filters and sorting still apply.
-
-The desktop “Files on” selector previews availability only. It leaves local
-playback and the local filter alone.
 
 For a remote target, trust the local catalog's `remote_storage(blob_id, device)`
 reports. No network or disk probes. A report can be stale. The UI shows

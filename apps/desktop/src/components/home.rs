@@ -201,9 +201,13 @@ impl TapeRoot {
                             panel_page == Some(Page::Artist(artist.id.clone())),
                             cx,
                         ),
-                        PlayedItem::Tag(tag) => {
-                            tag_card(("home-played", index), tag, Some(ago), cx)
-                        }
+                        PlayedItem::Tag(tag) => tag_card(
+                            ("home-played", index),
+                            tag,
+                            this.remote_tag_count(&tag.id),
+                            Some(ago),
+                            cx,
+                        ),
                     }
                 })
             },
@@ -282,7 +286,13 @@ impl TapeRoot {
                     let Some(tag) = home.tags.get(index).cloned() else {
                         return div().into_any_element();
                     };
-                    tag_card(("home-tag", index), &tag, None, cx)
+                    tag_card(
+                        ("home-tag", index),
+                        &tag,
+                        this.remote_tag_count(&tag.id),
+                        None,
+                        cx,
+                    )
                 })
             },
         )
@@ -355,6 +365,7 @@ fn with_tag_actions(
 fn tag_card(
     id: (&'static str, usize),
     tag: &TagViewModel,
+    reported: Option<u32>,
     ago: Option<String>,
     cx: &mut Context<TapeRoot>,
 ) -> gpui::AnyElement {
@@ -368,7 +379,10 @@ fn tag_card(
         .child(tag_picture(tag, square(MIN_CARD_SIZE)))
         .child(card_caption(
             title,
-            None,
+            crate::components::downloads::collection_badge(
+                reported.unwrap_or(tag.files.local),
+                tag.files.tracks,
+            ),
             tracks_text(tag.files.tracks as usize),
             ago,
         ));
