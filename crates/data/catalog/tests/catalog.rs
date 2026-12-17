@@ -1874,6 +1874,19 @@ async fn a_received_release_removes_the_holder_without_touching_on_device() {
     sync(&phone, &laptop).await;
     assert_eq!(laptop.file_holders(&blob(1)).await.unwrap().len(), 2);
 
+    let tag = laptop
+        .create_tag(
+            "mix",
+            ops::Cover {
+                blob: blob(9),
+                size: 20,
+            },
+        )
+        .await
+        .unwrap();
+    laptop.add_tag_to_tracks(&tag, &tracks).await.unwrap();
+    assert_eq!(laptop.reported_tags(PHONE).await.unwrap()[&tag], 1);
+
     let album = laptop.track(&tracks[0]).await.unwrap().unwrap().album_id;
     let reports = laptop
         .reported_availability(
@@ -1922,6 +1935,7 @@ async fn a_received_release_removes_the_holder_without_touching_on_device() {
         .await
         .unwrap();
     assert!(reports.blobs.is_empty());
+    assert!(laptop.reported_tags(PHONE).await.unwrap().is_empty());
     assert_eq!(reports.albums[&album], 0);
     assert!(reports.artists.values().all(|n| *n == 0));
     let holders = laptop.file_holders(&blob(1)).await.unwrap();

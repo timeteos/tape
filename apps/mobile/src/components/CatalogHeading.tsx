@@ -1,3 +1,5 @@
+import { useRemote, useRemoteTagCount } from "@/src/tape/useTarget";
+import { useDevices } from "@/src/tape/useAppSnapshot";
 import { useState, type ReactNode } from "react";
 import { Image, Pressable, useWindowDimensions, View } from "react-native";
 import { Text } from "./Text";
@@ -42,6 +44,9 @@ export default function CatalogHeading({
   const { width } = useWindowDimensions();
   const size = Math.round(width * COVER_SHARE);
   const cover = artworkUri(tag?.artwork, size);
+  const reported = useRemoteTagCount(tag?.id);
+  const devices = useDevices();
+  const remote = useRemote();
   return (
     <View pointerEvents="box-none">
       <View pointerEvents="box-none" style={styles.top}>
@@ -56,7 +61,9 @@ export default function CatalogHeading({
         <Text maxFontSizeMultiplier={1.3} style={[styles.facts, styles.inert]}>
           {facts}
         </Text>
-        {tag ? (
+        {tag && reported != null ? (
+          <Text style={styles.facts}>{reported}/{tag.files.tracks} on {devices.find(d => d.id === remote?.device)?.name ?? "Remote player"}</Text>
+        ) : tag ? (
           <View pointerEvents="box-none" style={styles.download}>
             {/* Told, not acted on: the tag's menu (the "…") downloads. */}
             <CollectionSummary files={tag.files} scope={tagScope(tag.id)} />

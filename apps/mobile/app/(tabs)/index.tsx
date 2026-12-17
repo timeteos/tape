@@ -1,4 +1,4 @@
-import { useRemote, useTargetFiles } from "@/src/tape/useTarget";
+import { useRemote, useRemoteTagCount, useTargetFiles } from "@/src/tape/useTarget";
 import { useCallback, useRef, useState, type ComponentRef, type Ref } from "react";
 import { ActivityIndicator, Image, Pressable, ScrollView, View } from "react-native";
 import { Text } from "@/src/components/Text";
@@ -307,9 +307,10 @@ function Card({
   const { subject } = card;
   const remote = useRemote();
   const files = useTargetFiles();
+  const tagCount = useRemoteTagCount(subject.kind === "tag" ? subject.id : undefined);
   const playable = files == null ? card.playable : remote?.connected && (
     subject.kind === "album" ? files.albums[subject.id] > 0
-      : subject.kind === "artist" ? files.artists[subject.id] > 0 : true
+      : subject.kind === "artist" ? files.artists[subject.id] > 0 : (tagCount ?? 0) > 0
   );
   const kind = subject.kind === "album" ? "Album" : subject.kind === "artist" ? "Artist" : "Tag";
   // What the card shows (a tag's # is decoration), as it is read out.

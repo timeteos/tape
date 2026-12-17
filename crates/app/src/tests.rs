@@ -10011,11 +10011,29 @@ fn phone_controls_a_paired_player_without_downloading_or_changing_its_own_queue(
     });
     let first = playing.tracklist.rows[0].id.clone();
     assert_eq!(playing.status.available.len(), 2);
+    dispatch(
+        &controller,
+        AppCommand::Catalog(crate::CatalogCommand::RecordSearchHistory(
+            crate::SearchItem::Track(first.clone()),
+        )),
+    );
+    let palette = controller.views.search_palette.updates.clone();
+    wait_for(palette.clone(), |v| {
+        matches!(
+            v.history.first(),
+            Some(crate::SearchResultViewModel::Track(track))
+                if !track.local && track.playable_on.map(|id| id.to_string()) == playing.status.device
+        )
+    });
     play(PlaybackCommand::Pause);
     wait_for(desktop.views.player.updates.clone(), |p| {
         p.as_ref()
             .is_some_and(|p| p.state == crate::PlaybackState::Paused)
     });
+    // A definite refusal must not discard the next command or change the list.
+    play(PlaybackCommand::AddToQueue(QueueSource::Albums(vec![
+        tape_core::AlbumId("unreported".into()),
+    ])));
     play(PlaybackCommand::AddToQueue(QueueSource::Track(first)));
     wait_for(remote.clone(), |v| v.tracklist.queue_len == 1);
     play(PlaybackCommand::Play {
@@ -10038,6 +10056,11 @@ fn phone_controls_a_paired_player_without_downloading_or_changing_its_own_queue(
     });
     wait_for(remote.clone(), |v| {
         v.tracklist.replacement.is_none() && v.tracklist.total_count == 3
+    });
+    // A late cancellation is harmless, even after the request was answered.
+    play(PlaybackCommand::ConfirmTracklistReplacement {
+        request_id: prompt.tracklist.replacement.unwrap(),
+        replace: false,
     });
     // A row command from the preceding page cannot remove a different entry.
     play(PlaybackCommand::RemoveTracklistEntry {
@@ -10070,6 +10093,12 @@ fn phone_controls_a_paired_player_without_downloading_or_changing_its_own_queue(
     );
     dispatch(&controller, AppCommand::SelectPlayer(None));
     wait_for(remote, |v| v.status.device.is_none());
+    wait_for(palette, |v| {
+        matches!(
+            v.history.first(),
+            Some(crate::SearchResultViewModel::Track(track)) if !track.local && track.playable_on.is_none()
+        )
+    });
     wait_for(controller.views.catalog.updates.clone(), |v| {
         v.listing().is_some_and(|l| l.local_only)
     });
@@ -10165,4 +10194,14 @@ fn picker_volume_controls_an_idle_peer_without_selecting_it() {
     assert!(level(18).status.device.is_none());
     dispatch(&controller, AppCommand::PlayerPicker(false));
     wait_for(remote, |v| v.status.summaries.is_empty());
+}
+
+#[test]
+fn tracklist_following_includes_fifty_rows_on_both_sides() {
+    use crate::playback::page_range;
+    assert_eq!(page_range(0, None, None), 0..0);
+    assert_eq!(page_range(200, Some(12), None), 0..63);
+    assert_eq!(page_range(200, Some(60), None), 10..111);
+    assert_eq!(page_range(200, Some(199), None), 149..200);
+    assert_eq!(page_range(200, Some(60), Some(0)), 0..100);
 }

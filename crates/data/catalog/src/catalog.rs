@@ -892,6 +892,8 @@ impl Catalog {
             }
         }
         if !needed.is_empty() {
+            needed.sort_unstable_by_key(|blob| blob.0);
+            needed.dedup();
             let reader = self.inner.readers.lease().await?;
             let found = files::reported_among(&reader, device, &needed).await?;
             result
@@ -901,6 +903,9 @@ impl Catalog {
         }
         let mut groups = Vec::new();
         for album in albums {
+            if result.albums.contains_key(album) {
+                continue;
+            }
             if let Some(count) = previous.and_then(|r| r.albums.get(album)) {
                 result.albums.insert(album.clone(), *count);
             } else {
@@ -913,6 +918,9 @@ impl Catalog {
         }
         groups.clear();
         for artist in artists {
+            if result.artists.contains_key(artist) {
+                continue;
+            }
             if let Some(count) = previous.and_then(|r| r.artists.get(artist)) {
                 result.artists.insert(artist.clone(), *count);
             } else {
@@ -924,6 +932,27 @@ impl Catalog {
             result.artists.insert(ArtistId(id), count);
         }
         Ok(result)
+    }
+
+    /// One count per tag for the tag grid. A track can have several
+    /// concurrent associations with the same tag, so use the distinct view.
+    pub async fn reported_tags(
+        &self,
+        device: DeviceId,
+    ) -> Result<HashMap<TagId, u32>, CatalogError> {
+        let mut rows = self.inner.readers.query(
+            "SELECT tt.tag_id, COUNT(*) FROM track_tags tt
+             JOIN tracks t ON t.id = tt.track_id
+             WHERE EXISTS (SELECT 1 FROM remote_storage r WHERE r.blob_id = t.blob_id AND r.device = ?1)
+             GROUP BY tt.tag_id", params![log::device_to_sql(device)]).await?;
+        let mut tags = HashMap::new();
+        while let Some(row) = rows.next().await? {
+            tags.insert(
+                TagId(row.get(0)?),
+                i64_to_u32(row.get(1)?, "reported_tracks")?,
+            );
+        }
+        Ok(tags)
     }
 
     async fn reported_counts(

@@ -414,6 +414,7 @@ impl RailRowsRef {
 }
 
 struct AppViews {
+    last_remote_queue: Option<TracklistViewModel>,
     remote: watch::Receiver<tape_app::RemoteView>,
     library_id: LibraryId,
     catalog: watch::Receiver<CatalogViewModel>,
@@ -485,6 +486,13 @@ impl AppViews {
             last_rail_rows: RailRowsRef::of(&views.catalog.view),
             navigation: views.navigation.updates.clone(),
             detail: views.detail.updates.clone(),
+            last_remote_queue: views
+                .remote
+                .view
+                .status
+                .device
+                .as_ref()
+                .map(|_| views.remote.view.tracklist.clone()),
             remote: views.remote.updates.clone(),
             player: views.player.updates.clone(),
             tracklist: views.tracklist.updates.clone(),
@@ -558,13 +566,20 @@ impl AppViews {
             } else {
                 self.player.borrow().clone()
             };
-            let q = if selected {
-                remote.tracklist
-            } else {
-                self.tracklist.borrow().clone()
-            };
             fields.insert("player", json(Ok(p.map(PlayerDto::from))));
-            fields.insert("tracklist", json(TracklistDto::try_from(q)));
+            // Position samples and picker summaries share the remote node.
+            // Avoid converting an unchanged page into JSON on every tick.
+            if selected {
+                if self.last_remote_queue.as_ref() != Some(&remote.tracklist) {
+                    self.last_remote_queue = Some(remote.tracklist.clone());
+                    fields.insert("tracklist", json(TracklistDto::try_from(remote.tracklist)));
+                }
+            } else if self.last_remote_queue.take().is_some() || queue.is_some() {
+                fields.insert(
+                    "tracklist",
+                    json(TracklistDto::try_from(self.tracklist.borrow().clone())),
+                );
+            }
         } else if self.remote.borrow().status.device.is_none() {
             if let Some(player) = player {
                 fields.insert("player", json(Ok(player.map(PlayerDto::from))));

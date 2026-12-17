@@ -78,7 +78,9 @@ pub(crate) fn set_volume(
         .map_err(|_| AppError::Stale("Player changed"))?;
     let state = s.clone();
     s.spawn_session_task(&tokio::runtime::Handle::current(), async move {
-        if let Err(e) = command(&state, &peer, session, Action::Volume { output, percent }).await {
+        if let Err(e) | Ok(Reply::Refused(e)) =
+            command(&state, &peer, session, Action::Volume { output, percent }).await
+        {
             state.publish_last_error(AppError::Failed(e));
         }
         state.remote.refresh_picker.notify_one();
@@ -124,7 +126,7 @@ pub(crate) fn quick(s: &AppState, id: String, play: bool) -> AppResult<()> {
         }
         .await;
         state.remote.refresh_picker.notify_one();
-        if let Err(e) = result {
+        if let Err(e) | Ok(Reply::Refused(e)) = result {
             state.publish_last_error(AppError::Failed(e))
         }
     });
@@ -143,12 +145,13 @@ pub(super) async fn picker(s: AppState) {
             continue;
         }
         let devices = s.library_info.read(|v| v.devices.clone());
+        let selected = s.remote.view.read(|v| v.status.device.clone());
         let mut tasks = tokio::task::JoinSet::new();
         let mut summaries = HashMap::new();
         for d in devices {
             if d.this_device {
                 summaries.insert(d.id, s.player.read(|p| server::summary(p.as_ref())));
-            } else if d.sync.can_provide_files() {
+            } else if d.sync.can_provide_files() || selected.as_ref() == Some(&d.id) {
                 let state = s.clone();
                 tasks.spawn(async move {
                     (d.id, call(&state, &PeerId(d.peer), Request::Summary).await)
@@ -184,11 +187,13 @@ pub(crate) fn select(s: &AppState, id: Option<String>) -> AppResult<()> {
         || s.read_catalog_state(|v| v.library.local_only),
         |v| v.local_only,
     );
+    crate::playback::cancel_confirmation(s);
     s.update_catalog_state(|v| {
         v.availability_device = device;
         v.show(v.library.shown.clone(), device.is_none() && local_only);
         v.version = crate::CatalogVersion::next();
     });
+    s.projections().refresh_search();
     s.remote.view.update(|v| {
         v.status.device = id;
         v.status.available.clear();
@@ -234,11 +239,10 @@ pub(crate) fn send(s: &AppState, c: PlaybackCommand) -> AppResult<()> {
             })
             .ok_or(AppError::Stale("Catalog changed"))?,
         PlaybackCommand::TogglePlayback => Action::Playback(
-            if s.remote.view.read(|v| {
-                v.player
-                    .as_ref()
-                    .is_some_and(|p| p.state == PlaybackState::Playing)
-            }) {
+            if s.remote
+                .view
+                .read(|v| v.player.as_ref().is_some_and(|p| p.position.moving))
+            {
                 PlaybackCommand::Pause
             } else {
                 PlaybackCommand::Resume
@@ -304,15 +308,36 @@ impl Mirror {
             revision,
             list,
             player,
-        } = call(s, p, Request::Watch { since: self.since }).await?
+            prompt,
+        } = call(
+            s,
+            p,
+            Request::Watch {
+                since: self.since,
+                prompt: self.prompt,
+            },
+        )
+        .await?
         else {
             return Err("Invalid player state".into());
         };
         if self.since.is_some_and(|(id, _)| id != session) {
             *self = Self::default();
         }
+        let catalog_revision = s.projections().availability_revision();
+        if self.since == Some((session, revision))
+            && self.list == Some(list)
+            && self.catalog_revision == Some(catalog_revision)
+            && self.prompt == prompt
+            && player.as_ref().is_none_or(|now| !now.moving)
+        {
+            return Ok(false);
+        }
+        self.prompt = prompt;
         if let Some(now) = player {
-            if self.player.as_ref().is_none_or(|(v, _)| *v != now.version) {
+            let same = self.player.as_ref().filter(|(v, _)| *v == now.version);
+            if same.is_none() || self.catalog_revision != Some(catalog_revision) {
+                let version = same.map_or_else(PlayerVersion::next, |(_, view)| view.version);
                 let row = track_rows_for_queue(s, std::slice::from_ref(&now.track))
                     .await
                     .map_err(|e| e.to_string())?
@@ -320,14 +345,10 @@ impl Mirror {
                 self.player = Some((
                     now.version,
                     PlayerViewModel {
-                        version: PlayerVersion::next(),
+                        version,
                         track_id: Some(now.track),
-                        title: now.title,
-                        artist: now.artist,
-                        album: now.album,
                         album_id: row.album_id,
                         artists: row.artists,
-                        duration_ms: now.duration,
                         artwork: row.artwork,
                         ..Default::default()
                     },
@@ -335,6 +356,10 @@ impl Mirror {
             }
             let (_, view) = self.player.as_mut().unwrap();
             view.state = now.state;
+            view.title = now.title;
+            view.artist = now.artist;
+            view.album = now.album;
+            view.duration_ms = now.duration;
             view.position = crate::Position {
                 ms: now.position,
                 at: Instant::now(),
@@ -343,7 +368,6 @@ impl Mirror {
         } else {
             self.player = None
         }
-        let catalog_revision = s.projections().availability_revision();
         if self.list != Some(list) || self.catalog_revision != Some(catalog_revision) {
             let reply = call(
                 s,
@@ -445,8 +469,24 @@ async fn run(
                     mirror.page = start;
                     mirror.list = None;
                 } else if mirror.translate(&mut action) {
+                    let replaces = matches!(&action, Action::Listing { .. } | Action::Playback(
+                        PlaybackCommand::PlayCollection(..) | PlaybackCommand::PlayTag(..)
+                        | PlaybackCommand::ConfirmTracklistReplacement { replace: true, .. }
+                    ));
+                    let answering = matches!(&action, Action::Playback(PlaybackCommand::ConfirmTracklistReplacement { .. }));
                     match command(&s, &p, session, action).await {
-                        Ok(Reply::Done(prompt)) => mirror.prompt = prompt,
+                        Ok(Reply::Done(prompt)) => {
+                            if replaces && prompt.is_none() {
+                                mirror.page = None;
+                                mirror.list = None;
+                            }
+                            if answering || replaces { mirror.prompt = prompt; }
+                        }
+                        Ok(Reply::Refused(error)) => {
+                            if rx.is_closed() { return }
+                            if answering { mirror.prompt = None; }
+                            s.publish_last_error(AppError::Failed(error));
+                        }
                         Err(e) => {
                             // Drop queued actions after an uncertain command. Require
                             // fresh state before accepting another one.

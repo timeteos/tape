@@ -1,4 +1,5 @@
 import type { AppDto } from "./types";
+import { tagCount } from "./availability";
 import { currentApp, useSnapshotValue } from "./useAppSnapshot";
 
 export function useRemote() {
@@ -26,4 +27,9 @@ export function useQueueAvailability(id: string) {
     const remote = s?.state === "home" ? s.app.remote : null;
     return remote?.device == null ? null : remote.available.includes(id);
   });
+}
+
+export function useRemoteTagCount(id?: string) {
+  return useSnapshotValue(s => s?.state === "home" && s.app.remote.device && id
+    ? tagCount(s.app, id) : null);
 }

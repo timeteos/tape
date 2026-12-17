@@ -8,6 +8,7 @@ import { act } from "@/src/components/Downloads";
 import { tapeMobileClient } from "@/src/tape/client";
 import { usePlayerPosition } from "@/src/tape/usePlayerPosition";
 import { artworkUri } from "@/src/tape/artwork";
+import type { AppDto, PlayerDto } from "@/src/tape/types";
 import { useApp } from "@/src/tape/useAppSnapshot";
 import SharedIcon from "./SharedIcon";
 import { makeStyles, useColors } from "./theme";
@@ -30,12 +31,22 @@ export type PlayerBarFrame = { bar: WindowRect; artwork: WindowRect };
  * `inert` draws it for Now playing to fade out as it grows: no button works.
  */
 export default function PlayerBar({ inert = false }: { inert?: boolean }) {
+  const app = useApp();
+  const player = app?.player;
+  // Starting playback from the sheet must not unmount the sheet itself.
+  return (
+    <>
+      {!inert && <PlayerPicker idle hidden={player?.trackId != null} />}
+      {app && player?.trackId != null && <ActiveBar app={app} player={player} inert={inert} />}
+    </>
+  );
+}
+
+function ActiveBar({ app, player, inert }: { app: AppDto; player: PlayerDto; inert: boolean }) {
   const colors = useColors();
   const styles = useStyles();
   const router = useRouter();
-  const app = useApp();
-  const target = app?.libraryInfo.devices.find(d => d.id === app.remote.device);
-  const player = app?.player ?? null;
+  const target = app.libraryInfo.devices.find(d => d.id === app.remote.device);
   const position = usePlayerPosition(player, 500);
   const bar = useRef<ComponentRef<typeof View>>(null);
   const artwork = useRef<ComponentRef<typeof View>>(null);
@@ -53,15 +64,11 @@ export default function PlayerBar({ inert = false }: { inert?: boolean }) {
     });
   };
 
-  if (player == null || player.trackId == null) {
-    return inert ? null : <PlayerPicker idle />;
-  }
-
   const progress =
     player.durationMs != null && player.durationMs > 0
       ? Math.max(0, Math.min(1, position / player.durationMs))
       : 0;
-  const isRemote = app?.remote.device != null;
+  const isRemote = app.remote.device != null;
   const remoteName = target?.name ?? "Remote player";
   const trackMeta = [player.artist, player.album].filter(Boolean).join(" · ");
   const barCover = artworkUri(player.artwork, PLAYER_BAR_ARTWORK_SIZE);

@@ -60,6 +60,7 @@ pub(crate) fn new_device_id() -> DeviceId {
 }
 
 pub(crate) struct AppPeers {
+    pub(crate) membership_changed: Notify,
     own: DeviceKey,
     trust: RwLock<Trust>,
     addresses: Mutex<HashMap<PeerId, Vec<SocketAddr>>>,
@@ -101,6 +102,7 @@ impl AppPeers {
             }
         });
         Self {
+            membership_changed: Notify::new(),
             own,
             trust: RwLock::new(Trust::default()),
             addresses: Mutex::new(addresses),
@@ -112,6 +114,7 @@ impl AppPeers {
 
     pub(crate) fn clear(&self) {
         *write(&self.trust) = Trust::default();
+        self.membership_changed.notify_waiters();
     }
 
     /// Known peers to dial and recognize through discovery.
@@ -125,7 +128,10 @@ impl AppPeers {
         trust
             .discovered
             .retain(|peer, _| !members.contains_key(peer));
-        trust.members = members;
+        if trust.members != members {
+            trust.members = members;
+            self.membership_changed.notify_waiters();
+        }
     }
 
     /// Whether the open library has an active membership for this peer.

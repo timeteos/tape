@@ -84,6 +84,7 @@ enum Reply {
         revision: u64,
         list: u64,
         player: Option<Now>,
+        prompt: Option<u64>,
     },
     Page {
         token: crate::TracklistVersion,
@@ -95,6 +96,7 @@ enum Reply {
         entries: Vec<(u64, TrackId)>,
     },
     Changed,
+    Refused(String),
     Done(Option<u64>),
 }
 #[derive(Serialize, Deserialize)]

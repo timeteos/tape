@@ -1,3 +1,4 @@
+import { availableTracks } from "@/src/tape/availability";
 import { useTargetFiles, reported, targetFiles } from "@/src/tape/useTarget";
 import React, { useCallback, useState } from "react";
 import { Image } from "expo-image";
@@ -105,7 +106,7 @@ export default function CatalogPage({
   const page = current ?? last;
   const tracks = pageTracks(page);
   const target = useTargetFiles();
-  const availableCount = tracks.filter(track => reported(target, track.blob) ?? track.file === "local").length;
+  const availableCount = availableTracks(tracks, target);
   const playable = availableCount > 0 && (target == null || app?.remote.connected);
   const player = app?.player ?? null;
   const play = (shuffled: boolean) => {
@@ -249,7 +250,7 @@ export default function CatalogPage({
                 </View>
                 {/* An album's files are told; its menu (the "…") downloads them. */}
                 {files == null || picking ? null : target ? (
-                  <Text style={styles.subtitle}>{availableCount}/{tracks.length} on {app?.libraryInfo.devices.find(d => d.id === target.device)?.name}</Text>
+                  <Text style={styles.subtitle}>{availableCount}/{tracks.length} on {app?.libraryInfo.devices.find(d => d.id === app.remote.device)?.name ?? "Remote player"}</Text>
                 ) : route.kind === "album" ? (
                   <CollectionSummary files={files} scope={scope} />
                 ) : (
@@ -273,7 +274,8 @@ export default function CatalogPage({
                 {item.albums.map((album) => (
                   <AlbumTile
                     albumId={album.album.albumId}
-                    count={album.tracks.filter(t => reported(target, t.blob)).length}
+                    count={availableTracks(album.tracks, target)}
+                    total={album.tracks.length}
                     key={album.album.albumId}
                     title={album.album.albumTitle}
                     subtitle={plural(album.tracks.length, "track")}

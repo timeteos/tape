@@ -1,3 +1,5 @@
+import { searchPlayable } from "@/src/tape/availability";
+import { useRemote } from "@/src/tape/useTarget";
 import { Image, Pressable, View } from "react-native";
 
 import { albumSubject, menuAt, trackSubject, type MenuTarget } from "./CatalogMenu";
@@ -57,6 +59,7 @@ export default function SearchResultRow({
   onPress: (item: SearchResultDto) => void;
   onMenu?: (menu: MenuTarget) => void;
 }) {
+  const remote = useRemote();
   const colors = useColors();
   const styles = useStyles();
   const thumbnailSize = item.kind === "artist" ? 44 : item.kind === "album" ? 52 : 34;
@@ -152,7 +155,7 @@ export default function SearchResultRow({
     </Pressable>
   );
   return item.kind === "track" ? (
-    <TrackSwipe trackId={item.id} enabled={!picking && item.local}>
+    <TrackSwipe trackId={item.id} enabled={!picking && searchPlayable(item, remote)}>
       {row}
     </TrackSwipe>
   ) : (

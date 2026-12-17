@@ -187,15 +187,25 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
     let files = projections.files.load(Ordering::Acquire);
     let shown = shown.filter(|shown| shown.data == data);
     let files_current = shown.as_ref().is_some_and(|shown| shown.files == files);
-    let tags = (tags_shown != Some((data, files))).then(|| {
+    let device = state.read_catalog_state(|v| v.availability_device);
+    let target_changed = state
+        .tags
+        .read(|v| v.reported.as_ref().map(|(id, _)| *id) != device);
+    let tags = (tags_shown != Some((data, files)) || target_changed).then(|| {
         let full = tags_shown.map(|(d, _)| d) != Some(data);
         let state = state.clone();
         tokio::spawn(async move {
             if full {
-                tags::refresh(&state).await
-            } else {
-                tags::refresh_files(&state).await
+                tags::refresh(&state).await?;
+            } else if tags_shown != Some((data, files)) {
+                tags::refresh_files(&state).await?;
             }
+            let reported = match device {
+                Some(id) => Some((id, state.library.catalog.reported_tags(id).await?)),
+                None => None,
+            };
+            state.tags.update(|v| v.reported = reported);
+            Ok::<_, crate::AppError>(())
         })
     });
     let tags_current = tags_shown == Some((data, files));
@@ -258,7 +268,7 @@ async fn compute_catalog(
         .filter(|_| files_current)
         .and_then(|v| v.availability.as_deref());
     let mut availability = None;
-    let view = if catalog_changed || (device.is_some() && top_changed) {
+    let view = if catalog_changed {
         let known = (!plays_changed)
             .then_some(())
             .and_then(|()| shown.as_ref())
@@ -295,6 +305,19 @@ async fn compute_catalog(
             availability =
                 Some(fill_availability(state, device, &mut view, opened.as_ref(), previous).await?);
         }
+        Some(view)
+    } else if let Some(device) = device.filter(|_| top_changed) {
+        let mut view = state.catalog.current();
+        availability = Some(
+            fill_availability(
+                state,
+                device,
+                &mut view,
+                detail.as_ref().and_then(Option::as_ref),
+                previous,
+            )
+            .await?,
+        );
         Some(view)
     } else {
         None
@@ -398,6 +421,7 @@ async fn fill_availability(
             DetailViewModel::Artist(a) => {
                 artists.push(a.id.clone());
                 for album in &a.albums {
+                    // The album menu queues the whole album, including other artists.
                     albums.push(album.id.clone());
                     blobs.extend(album.tracks.iter().filter_map(|r| r.blob));
                 }
@@ -479,7 +503,7 @@ async fn publish_rail(state: &AppState, data: u64, files: u64) -> AppResult<()> 
         }
         catalog::apply_rail_rows(&mut next, rows);
         let opened = state.detail.current();
-        fill_availability(
+        let reports = fill_availability(
             state,
             device,
             &mut next,
@@ -495,6 +519,11 @@ async fn publish_rail(state: &AppState, data: u64, files: u64) -> AppResult<()> 
                     *v = next
                 }
             });
+            if let Some(shown) = lock(&projections.shown).as_mut()
+                && shown.catalog.version == version
+            {
+                shown.availability = Some(reports);
+            }
         }
         return Ok(());
     }

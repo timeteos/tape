@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct History {
-    seen: HashMap<(PeerId, u64), u64>,
+    seen: HashMap<PeerId, std::collections::VecDeque<(u64, u64)>>,
     pending: HashMap<PeerId, Pending>,
 }
 struct Pending {
@@ -44,10 +44,17 @@ pub(super) async fn respond(
             }
             Reply::Summary(view)
         }
-        Request::Watch { since } => {
+        Request::Watch { since, prompt } => {
             let mut rx = s.remote.revision.subscribe();
             if since == Some((session, *rx.borrow_and_update())) {
-                let _ = tokio::time::timeout(Duration::from_secs(3), rx.changed()).await;
+                let peers = &s.device.network.as_ref().ok_or("Offline")?.peers;
+                let changed = peers.membership_changed.notified();
+                member(&s, &peer)?;
+                tokio::select! {
+                    _ = changed => {},
+                    _ = tokio::time::sleep(Duration::from_secs(3)) => {},
+                    _ = rx.changed() => {},
+                }
             }
             let revision = *rx.borrow();
             let list = s.playback.state().borrow().version;
@@ -65,7 +72,17 @@ pub(super) async fn respond(
                     duration: p.duration_ms,
                 })
             });
+            let prompt = prompt.filter(|id| {
+                s.remote
+                    .server
+                    .lock()
+                    .unwrap()
+                    .pending
+                    .get(&peer)
+                    .is_some_and(|p| p.id == *id && p.version == list && p.until > Instant::now())
+            });
             Reply::State {
+                prompt,
                 session,
                 revision,
                 list,
@@ -83,10 +100,7 @@ pub(super) async fn respond(
                         return Ok::<_, String>(Reply::Changed);
                     }
                     let head = t.head();
-                    let start = start
-                        .unwrap_or_else(|| head.unwrap_or(0).saturating_sub(50))
-                        .min(t.len().saturating_sub(1));
-                    let end = (start + if start == 0 { 101 } else { 100 }).min(t.len());
+                    let std::ops::Range { start, end } = playback::page_range(t.len(), head, start);
                     let token = s
                         .tracklist_versions
                         .version_for_monotonic(version)
@@ -118,16 +132,21 @@ pub(super) async fn respond(
             {
                 let mut history = s.remote.server.lock().unwrap();
                 history.pending.retain(|_, p| p.until > Instant::now());
-                let last = history.seen.entry((peer.clone(), controller)).or_default();
-                if sequence <= *last {
-                    return Err("Duplicate or stale request".into());
+                // Retain recent controller sessions across phone restarts.
+                let sessions = history.seen.entry(peer.clone()).or_default();
+                if let Some(index) = sessions.iter().position(|(id, _)| *id == controller) {
+                    if sequence <= sessions[index].1 {
+                        return Err("Duplicate or stale request".into());
+                    }
+                    sessions.remove(index);
                 }
-                *last = sequence;
+                sessions.push_front((controller, sequence));
+                sessions.truncate(32);
             }
-            let prompt = apply(&s, &peer, controller, action)
-                .await
-                .map_err(|e| e.to_string())?;
-            Reply::Done(prompt)
+            match apply(&s, &peer, controller, action).await {
+                Ok(prompt) => Reply::Done(prompt),
+                Err(error) => Reply::Refused(error.to_string()),
+            }
         }
         _ => return Err("Player session changed".into()),
     };
@@ -138,7 +157,7 @@ pub(super) fn summary(p: Option<&PlayerViewModel>) -> Summary {
     p.map(|p| Summary {
         title: p.title.clone(),
         artist: p.artist.clone(),
-        playing: p.state == PlaybackState::Playing,
+        playing: p.position.moving,
         ..Default::default()
     })
     .unwrap_or_default()
@@ -186,20 +205,22 @@ async fn apply(
             replace,
         }) => {
             let mut h = s.remote.server.lock().unwrap();
-            let pending = h
+            if !h
                 .pending
                 .get(peer)
-                .filter(|p| p.id == request_id && p.controller == controller)
-                .ok_or(stale.clone())?;
+                .is_some_and(|p| p.id == request_id && p.controller == controller)
+            {
+                return if replace { Err(stale) } else { Ok(None) };
+            }
+            let pending = h.pending.remove(peer).unwrap();
             if !replace {
-                h.pending.remove(peer);
                 return Ok(None);
             }
-            if pending.version != version || pending.until < Instant::now() {
+            if pending.version != version || pending.until <= Instant::now() {
                 return Err(stale);
             }
             confirmed = true;
-            h.pending.remove(peer).unwrap().request
+            pending.request
         }
         Action::Playback(
             PlaybackCommand::Play { .. }

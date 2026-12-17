@@ -5,7 +5,7 @@ import CatalogViewport, { type CatalogViewportHandle } from "@/src/components/Ca
 import { ScrollMemory } from "@/src/components/scrollMemory";
 import { Text } from "@/src/components/Text";
 
-import { DownloadsButton } from "@/src/components/Downloads";
+import { CollectionBadge, DownloadsButton } from "@/src/components/Downloads";
 import { CatalogLoading, GROUPS } from "@/src/components/LibraryListing";
 import type { PopupAnchor } from "@/src/components/PopupMenu";
 import ScreenHeader from "@/src/components/ScreenHeader";
@@ -26,6 +26,9 @@ const HOME_GUTTER = 19;
 export default function LibraryScreen() {
   const colors = useColors();
   const styles = useStyles();
+  const counts = useSnapshotValue(s => s?.state === "home" && s.app.remote.device
+    ? s.app.tags.reportedDevice === s.app.remote.device ? s.app.tags.reported : null
+    : undefined);
   const tags = useSnapshotValue(state => state?.state === "home" ? state.app.tags.tags : null);
   const lastError = useSnapshotValue(state => state?.state === "home" ? state.app.status.lastError : null);
   const readError = useSnapshotError();
@@ -106,7 +109,10 @@ export default function LibraryScreen() {
                     <Text style={styles.hash}>#</Text>}
                 </View>
                 <Text numberOfLines={1} style={styles.tileName}>{tag.name}</Text>
-                <Text numberOfLines={1} style={styles.tileDetail}>{plural(tag.files.tracks, "track")}</Text>
+                <View style={styles.tagFacts}>
+                  <Text numberOfLines={1} style={styles.tileDetail}>{plural(tag.files.tracks, "track")}</Text>
+                  <CollectionBadge files={tag.files} count={counts === undefined ? tag.files.local : counts?.[tag.id] ?? 0} />
+                </View>
               </Pressable>
             );
           }}
@@ -151,6 +157,7 @@ const useStyles = makeStyles((colors) => ({
   square: { aspectRatio: 1, borderRadius: COVER_RADIUS, backgroundColor: colors.raised,
     overflow: "hidden", alignItems: "center", justifyContent: "center" },
   tileName: { color: colors.text, fontWeight: "600", marginTop: 8, lineHeight: TITLE_LINE },
+  tagFacts: { flexDirection: "row", alignItems: "center", gap: 5 },
   tileDetail: { color: colors.secondary, marginTop: 2, lineHeight: SUBTITLE_LINE },
   pressed: { opacity: 0.65 },
   error: { color: colors.error, fontSize: 12, padding: 10 },

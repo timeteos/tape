@@ -11,7 +11,7 @@ import SharedIcon from "./SharedIcon";
 import { Text } from "./Text";
 import { makeStyles, useColors } from "./theme";
 
-export default function PlayerPicker({ idle = false }: { idle?: boolean }) {
+export default function PlayerPicker({ idle = false, hidden = false }: { idle?: boolean; hidden?: boolean }) {
   const [open, setOpen] = useState(false);
   const remote = useRemote();
   const devices = useDevices();
@@ -24,23 +24,24 @@ export default function PlayerPicker({ idle = false }: { idle?: boolean }) {
     picker(true);
     return () => { picker(false); };
   }, [open]);
-  if (!remote) return null;
+  if (!remote || (hidden && !open)) return null;
   // Keep the sheet open if the last peer drops out. A disconnected selection
   // still needs a way back to this phone.
   const peers = devices.filter(d => !d.thisDevice && (d.sync.canProvideFiles || d.id === remote.device));
   if (!open && !remote.device && peers.length === 0) return idle ? null : <OutputButton />;
+  const missing = Object.keys(remote.summaries).length ? "Unavailable" : "Connecting…";
   const players = [...devices.filter(d => d.thisDevice), ...peers];
   const name = devices.find(d => d.id === remote.device)?.name ?? "Remote player";
   const label = remote.device ? name + (remote.connected ? "" : " · Disconnected") : "This phone";
   const close = () => setOpen(false);
   return (
     <>
-      <Pressable accessibilityRole="button" accessibilityLabel={`Choose player, ${label}`}
+      {!hidden && <Pressable accessibilityRole="button" accessibilityLabel={`Choose player, ${label}`}
         onPress={() => setOpen(true)} style={[styles.button, styles.full]}>
         <SharedIcon name="devices" size={20} color={remote.device ? colors.accent : colors.secondary} />
         <Text numberOfLines={1} style={styles.label}>{label}</Text>
         <SharedIcon name="chevronDown" size={14} color={colors.muted} />
-      </Pressable>
+      </Pressable>}
       <Modal visible={open} transparent animationType="fade" onRequestClose={close}>
         <View style={styles.overlay}>
           <Pressable accessibilityLabel="Close" style={{ flex: 1 }} onPress={close} />
@@ -53,7 +54,7 @@ export default function PlayerPicker({ idle = false }: { idle?: boolean }) {
                 const summary = remote.summaries[d.id];
                 const reconnect = selected && device != null && !remote.connected;
                 const title = d.thisDevice ? "This phone" : d.name;
-                const detail = reconnect ? "Disconnected · Tap to reconnect" : !summary ? "Connecting…"
+                const detail = reconnect ? "Disconnected · Tap to reconnect" : !summary ? missing
                   : summary.title ? [summary.title, summary.artist].filter(Boolean).join(" · ") : "Idle";
                 return (
                   <View key={d.id} style={d.thisDevice && peers.length > 0 && styles.phone}>
@@ -78,7 +79,7 @@ export default function PlayerPicker({ idle = false }: { idle?: boolean }) {
                         </Pressable>
                       )}
                     </View>
-                    {d.thisDevice ? <OutputButton row /> : !reconnect && summary?.outputs.map(output => (
+                    {d.thisDevice ? <OutputButton row onOpen={close} /> : !reconnect && summary?.outputs.map(output => (
                       <RemoteVolume key={`${summary.session}/${output.id}`} device={d} session={summary.session} output={output} />
                     ))}
                   </View>

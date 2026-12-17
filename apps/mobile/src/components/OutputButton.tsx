@@ -8,7 +8,7 @@ import { makeStyles, useColors } from "./theme";
 const { OutputPickerView } = tapeMobileClient;
 
 /** The system routes this phone's audio independently of Tape's selected player. */
-export default function OutputButton({ row = false }: { row?: boolean }) {
+export default function OutputButton({ row = false, onOpen }: { row?: boolean; onOpen?: () => void }) {
   const colors = useColors();
   const styles = useStyles();
   const label = row && (
@@ -30,7 +30,10 @@ export default function OutputButton({ row = false }: { row?: boolean }) {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={row ? "Audio output for this phone" : "Audio output"}
-      onPress={() => tapeMobileClient.showOutputSwitcher()}
+      onPress={() => {
+        onOpen?.();
+        tapeMobileClient.showOutputSwitcher();
+      }}
       style={({ pressed }) => [row ? styles.row : styles.button, pressed && styles.pressed]}
     >
       <View style={styles.button}>

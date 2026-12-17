@@ -516,7 +516,7 @@ export default function NowPlaying({
               <MarqueeText text={player.title} lineHeight={TITLE_LINE} style={styles.title} />
               <Text numberOfLines={1} style={styles.byline}>
                 {/* One link per artist, joined as the core writes them: ", " and " & " before the last. */}
-                {player.artists.map((artist, index) => (
+                {player.artists.length === 0 ? player.artist : player.artists.map((artist, index) => (
                   <React.Fragment key={artist.id}>
                     {index === 0 ? "" : index === player.artists.length - 1 ? " & " : ", "}
                     <PageLink
@@ -553,17 +553,15 @@ export default function NowPlaying({
           </Animated.View>
         ) : null}
         {/* At the bottom, where the Tracklist has it. */}
-        {hasTrack ? (
-          <Animated.View style={contentStyle}>
-            <Transport
-              player={player}
-              onTracklist={onOpenTracklist}
-              tracklistShown={false}
-              onOpenPage={onOpenPage}
-              compact={compact}
-            />
-          </Animated.View>
-        ) : null}
+        <Animated.View style={contentStyle}>
+          <Transport
+            player={hasTrack ? player : null}
+            onTracklist={onOpenTracklist}
+            tracklistShown={false}
+            onOpenPage={onOpenPage}
+            compact={compact}
+          />
+        </Animated.View>
         {frame != null ? (
           <Animated.View
             pointerEvents="none"

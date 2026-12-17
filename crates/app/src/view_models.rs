@@ -626,6 +626,7 @@ pub struct SearchArtistViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchAlbumViewModel {
+    pub playable_on: Option<tape_core::ops::DeviceId>,
     pub id: AlbumId,
     pub title: String,
     /// The album artist, or the artist when there is none.
@@ -636,6 +637,7 @@ pub struct SearchAlbumViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchTrackViewModel {
+    pub playable_on: Option<tape_core::ops::DeviceId>,
     pub id: TrackId,
     pub title: String,
     /// Its artists, as [`tape_core::TrackArtists::display`] writes them.
@@ -653,6 +655,10 @@ pub struct SearchTrackViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TagsViewModel {
+    pub reported: Option<(
+        tape_core::ops::DeviceId,
+        std::collections::HashMap<TagId, u32>,
+    )>,
     pub tags: Vec<TagViewModel>,
     pub request: crate::RequestType,
     pub local_only: bool,

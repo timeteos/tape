@@ -130,6 +130,11 @@ impl Incoming {
         &self.payload
     }
 
+    /// Resolves when the caller stops waiting for this response.
+    pub async fn cancelled(&mut self) {
+        self.reply.closed().await;
+    }
+
     pub fn respond(self, payload: Vec<u8>) {
         // The caller may have given up already; that is its problem, not ours.
         let _ = self.reply.send(payload);

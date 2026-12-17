@@ -398,7 +398,6 @@ async fn queue_source(state: &AppState, source: QueueSource, next: bool) -> Resu
         log::error!("queue command without a tracklist");
         return Ok(());
     }
-    cancel_confirmation(state);
     let queries = match source {
         QueueSource::Track(id) => {
             ensure_here(state, op_id(&id)?).await?;
@@ -419,6 +418,12 @@ async fn queue_source(state: &AppState, source: QueueSource, next: bool) -> Resu
         ],
     };
     let (source, _) = prepare_source(state, queries, None).await?;
+    if source.is_empty() {
+        return Err(AppError::Unavailable(
+            "No tracks are available on the selected player",
+        ));
+    }
+    cancel_confirmation(state);
     state
         .playback
         .command(Command::QueueSource { source, next })
@@ -664,6 +669,23 @@ fn playback_state(status: tape_player::PlayerState) -> crate::PlaybackState {
     }
 }
 
+pub(crate) fn page_range(
+    len: usize,
+    head: Option<usize>,
+    page: Option<usize>,
+) -> std::ops::Range<usize> {
+    let head = head.unwrap_or(0);
+    let start = page
+        .unwrap_or_else(|| head.saturating_sub(TRACKLIST_ROWS))
+        .min(len.saturating_sub(1));
+    let end = if page.is_some() {
+        start + TRACKLIST_ROWS * 2
+    } else {
+        head + TRACKLIST_ROWS + 1
+    };
+    start..end.min(len)
+}
+
 async fn tracklist_view_model(
     state: &AppState,
     tape_page: Option<usize>,
@@ -671,15 +693,8 @@ async fn tracklist_view_model(
     let (raw_version, total_count, head, start, entries, queue_len, repeat) = state
         .playback
         .tracklist(|tracklist| {
-            let start = tape_page
-                .unwrap_or_else(|| tracklist.head().unwrap_or(0).saturating_sub(TRACKLIST_ROWS))
-                .min(tracklist.len().saturating_sub(1));
-            let end = if tape_page.is_some() {
-                start + TRACKLIST_ROWS * 2
-            } else {
-                tracklist.head().unwrap_or(0) + TRACKLIST_ROWS + 1
-            }
-            .min(tracklist.len());
+            let std::ops::Range { start, end } =
+                page_range(tracklist.len(), tracklist.head(), tape_page);
             (
                 tracklist.version(),
                 tracklist.len(),

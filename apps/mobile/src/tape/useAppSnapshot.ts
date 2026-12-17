@@ -60,14 +60,16 @@ let shownReplacement: string | null = null;
 function showReplacement() {
   const requestId = state?.state === "home" ? state.app.tracklist.replacement : null;
   if (requestId == null) { shownReplacement = null; return; }
-  if (shownReplacement === requestId) return;
-  shownReplacement = requestId;
+  const app = currentApp();
+  const key = JSON.stringify([app?.remote.device, requestId]);
+  if (shownReplacement === key) return;
+  shownReplacement = key;
   const answer = (replace: boolean) => {
+    if (shownReplacement !== key) return;
     void tapeMobileClient.confirmTracklistReplacement(requestId, replace).catch((failure) => {
       error = errorMessage(failure); emit();
     });
   };
-  const app = currentApp();
   const target = app?.libraryInfo.devices.find(d => d.id === app.remote.device);
   Alert.alert(target ? `Replace the tracklist on ${target.name}?` : "Replace the tracklist?", "Erase the current tracklist, including history and added tracks, and play the new selection?", [
     { text: "Cancel", style: "cancel", onPress: () => answer(false) },
@@ -159,6 +161,7 @@ export type QueueState = "none" | "tracklist" | "queue";
 export function useQueueState(): QueueState {
   return useSyncExternalStore(subscribe, () => {
     if (state?.state !== "home" || state.app.tracklist.totalCount === 0) return "none";
+    if (state.app.remote.device && !state.app.remote.connected) return "none";
     return state.app.tracklist.queueLen > 0 ? "queue" : "tracklist";
   });
 }

@@ -1,4 +1,4 @@
-import { useRemote } from "@/src/tape/useTarget";
+import { useRemote, useRemoteTagCount } from "@/src/tape/useTarget";
 import type { AlbumSortAttributeDto, CatalogVersion, TrackSortAttributeDto } from "tape-mobile-bridge";
 import { useEffect, useEffectEvent, useRef, useState, type ComponentRef, type ReactElement, type ReactNode } from "react";
 import { useSharedValue } from "react-native-reanimated";
@@ -81,6 +81,7 @@ export default function LibraryListing({
 }) {
   const styles = useStyles();
   const remote = useRemote();
+  const reported = useRemoteTagCount(tag?.id);
   const picking = usePicking() != null;
   const [height, setHeight] = useState(100);
   const offset = useSharedValue(0);
@@ -145,7 +146,7 @@ export default function LibraryListing({
             tag={tag ?? null}
           >
             {picking ? null : (
-              <PlayBar disabled={remote?.device ? !remote.connected : header.downloadedBytes === 0}
+              <PlayBar disabled={remote?.device ? !remote.connected || reported === 0 : header.downloadedBytes === 0}
                 onPlay={() => runAction(() => tapeMobileClient.playView(catalogVersion, false))}
                 onShuffle={() => runAction(() => tapeMobileClient.playView(catalogVersion, true))} />
             )}

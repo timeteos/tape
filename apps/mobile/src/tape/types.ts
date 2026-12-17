@@ -494,6 +494,8 @@ export type TagDto = TagSummaryDto & {
 };
 
 export type TagsDto = {
+  reportedDevice: string | null;
+  reported: Record<string, number>;
   tags: TagDto[];
   hasActiveFilter: boolean;
   /** The whole library's. */
@@ -519,6 +521,7 @@ export type SearchArtistDto = {
 };
 
 export type SearchAlbumDto = {
+  playableOn: string | null;
   id: string;
   title: string;
   /** The album artist, or the artist when there is none. */
@@ -528,6 +531,7 @@ export type SearchAlbumDto = {
 };
 
 export type SearchTrackDto = {
+  playableOn: string | null;
   id: string;
   title: string;
   artist: string;

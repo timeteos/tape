@@ -337,11 +337,14 @@ impl TapeApp {
     /// foreground; a report during `Loading` or an error is lost. Runs on
     /// the app's runtime: any executor may await it.
     pub async fn set_foreground(&self, foreground: bool) {
+        let mut resume = None;
         let device = match self.inner.state.current() {
             TapeState::Onboarding(state) => state.device,
             TapeState::App(state) => {
-                state.remote.foreground.send_replace(foreground);
-                if !foreground {
+                if foreground {
+                    resume = Some(state.remote.foreground.clone());
+                } else {
+                    state.remote.foreground.send_replace(false);
                     // Its code names a port that is about to close.
                     crate::devices::cancel_invitation(&state);
                 }
@@ -355,6 +358,9 @@ impl TapeApp {
             .spawn(async move {
                 if let Some(network) = &device.network {
                     network.set_foreground(foreground).await;
+                }
+                if let Some(resume) = resume {
+                    resume.send_replace(true);
                 }
             })
             .await;

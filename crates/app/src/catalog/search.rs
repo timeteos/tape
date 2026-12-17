@@ -1,7 +1,6 @@
 use tape_catalog::{SearchItem, SearchResult};
 
 use crate::state::app::AppState;
-use crate::store::Library;
 use crate::{
     AppError, SearchAlbumViewModel, SearchArtistViewModel, SearchPaletteViewModel,
     SearchResultViewModel, SearchTrackViewModel,
@@ -32,7 +31,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
         return palette(state, query).await;
     }
     let recent = state.library.catalog.search_history().await?;
-    let history = to_view_models(&state.library, recent).await?;
+    let history = to_view_models(state, recent).await?;
     let mut next = state.search_palette.read(Clone::clone);
     next.history = history;
     state.search_palette.publish(next);
@@ -48,7 +47,7 @@ pub(crate) async fn palette(state: &AppState, text: String) -> Result<(), AppErr
     let found_len = found.len();
     let mut combined = found;
     combined.extend(recent);
-    let mut views = to_view_models(library, combined).await?;
+    let mut views = to_view_models(state, combined).await?;
     let history = views.split_off(found_len);
     state.search_palette.publish(SearchPaletteViewModel {
         query: text,
@@ -59,12 +58,32 @@ pub(crate) async fn palette(state: &AppState, text: String) -> Result<(), AppErr
 }
 
 async fn to_view_models(
-    library: &Library,
+    state: &AppState,
     hits: Vec<SearchResult>,
 ) -> Result<Vec<SearchResultViewModel>, AppError> {
     if hits.is_empty() {
         return Ok(Vec::new());
     }
+    let library = &state.library;
+    let reports = if let Some(device) = state.read_catalog_state(|v| v.availability_device) {
+        let mut blobs = Vec::new();
+        let mut albums = Vec::new();
+        for hit in &hits {
+            match hit {
+                SearchResult::Track(t) => blobs.push(t.blob_id),
+                SearchResult::Album(a) => albums.push(a.id.clone()),
+                _ => {}
+            }
+        }
+        Some(
+            library
+                .catalog
+                .reported_availability(device, &blobs, &albums, &[], None)
+                .await?,
+        )
+    } else {
+        None
+    };
     let artist_ids: Vec<_> = hits
         .iter()
         .filter_map(|hit| match hit {
@@ -108,6 +127,10 @@ async fn to_view_models(
                 })
             }
             SearchResult::Album(album) => SearchResultViewModel::Album(SearchAlbumViewModel {
+                playable_on: reports
+                    .as_ref()
+                    .filter(|r| r.albums.get(&album.id).is_some_and(|n| *n > 0))
+                    .map(|r| r.device),
                 id: album.id,
                 title: album.title,
                 artist: album.artist,
@@ -115,6 +138,10 @@ async fn to_view_models(
                 artwork: artwork(album.cover_art.as_ref()),
             }),
             SearchResult::Track(track) => SearchResultViewModel::Track(SearchTrackViewModel {
+                playable_on: reports
+                    .as_ref()
+                    .filter(|r| r.blobs.contains(&track.blob_id))
+                    .map(|r| r.device),
                 local: local.path(Some(&track.blob_id)).is_some(),
                 id: track.id,
                 title: track.title,

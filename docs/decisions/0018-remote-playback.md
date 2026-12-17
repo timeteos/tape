@@ -70,11 +70,12 @@ fresh state. Closing or changing library ends the session and clears selection
 
 ### 2. Symmetric protocol, different platform lifetimes
 
-Add `crates/net/remote` (`tape-remote`) for the Rust client, server and wire
-messages over `tape-network`. Both roles are available on every platform.
-The protocol depends on the network and shared types. `tape-app` supplies
-the local playback operations through a request handler and projects the selected
-player into the UI ([0002](0002-crate-layout.md)). Keep networking out of
+`crates/net/remote` (`tape-remote`) carries requests over `tape-network`,
+bounds concurrent handlers and cancels abandoned watches. A command that
+has arrived still finishes if the controller stops waiting. Both roles are
+available on every platform. `tape-app/src/remote` defines the playback
+messages, runs the client and server, checks membership and projects the
+selected player into the UI ([0002](0002-crate-layout.md)). Keep networking out of
 `tape-player` and `tape-tracklist`.
 
 The server always reads and commands its **local** player, even while its
@@ -129,6 +130,11 @@ source. The target checks its own occurrence token for a seek and tracklist
 version for positional edits. A stale operation refreshes the UI without
 applying it to a different song or row.
 
+Serialize commands per target, including picker actions. The player remembers
+the last sequence number for each of the 32 most recent controller sessions
+per peer. A definite refusal reports the error and keeps later actions.
+A transport failure leaves the outcome uncertain.
+
 Commands are transient. Keep them out of the replicated log and never queue
 them for later delivery. Identify commands by controller, session and request
 ID so duplicate delivery cannot skip twice or insert twice. If a reply is
@@ -164,6 +170,9 @@ existing local-only filter for local playback. While controlling a remote
 player, suspend that filter and hide its toggle. Restore the user's setting
 on returning to local playback. Other catalog filters and sorting still apply.
 
+The desktop “Files on” selector previews availability only. It leaves local
+playback and the local filter alone.
+
 For a remote target, trust the local catalog's `remote_storage(blob_id, device)`
 reports. No network or disk probes. A report can be stale. The UI shows
 reported possession, and the target decides what it can play.
@@ -173,7 +182,16 @@ the existing composite key. For album and artist badges, count matching
 tracks for the requested groups, crediting each listed track artist once
 ([0017](0017-track-artists.md)). Include Home, rail samples and detail
 pages. On an artist page, count only the displayed artist's tracks within
-each album. Keep local file actions separate from remote indicators.
+each album, for both numerator and denominator. Long-pressing that album
+still addresses the entire album. Count distinct tracks per tag when the
+device or file reports change, independently of tracklist scrolling.
+Search results and history use a separate bounded lookup for swipe actions.
+
+On album, artist and tag tiles a check means all tracks are available,
+a half-disc means some, and no mark means none. Show counts on detail pages.
+Disable playback and queue actions for collections with no playable tracks.
+If reports are stale and the target resolves an empty queue source, report
+the error without modifying playback. Keep downloads and removal local.
 
 Bound additional application memory by the requested windows and any
 explicitly capped cache. Reuse overlapping rows, invalidate results when
@@ -196,7 +214,7 @@ the predicate before pagination and is deferred.
 
 ## Consequences
 
-The protocol can be tested with simulated peers and players. Cover lost
+The following are verification goals for simulated peers and players. Cover lost
 replies, duplicate delivery, competing edits, stale seeks, replacement
 confirmation, membership removal, target restarts and library changes.
 Verify that a controller cannot accidentally control itself or forward a

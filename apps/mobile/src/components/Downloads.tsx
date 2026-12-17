@@ -315,13 +315,13 @@ function useRemoving(scope: Scope | undefined) {
 }
 
 /** A small mark on an album: ✓ all here, half-disc some, nothing when none. */
-export function CollectionBadge({ files, album, artist, count }: {
-  files: CollectionFilesDto; album?: string; artist?: string; count?: number;
+export function CollectionBadge({ files, album, artist, count, total }: {
+  files: CollectionFilesDto; album?: string; artist?: string; count?: number; total?: number;
 }) {
   const target = useTargetFiles();
-  const here = target == null ? files.local : count ?? (album ? target.albums[album] : target.artists[artist ?? ""]) ?? 0;
+  const here = count ?? (target == null ? files.local : album ? target.albums[album] : target.artists[artist ?? ""]) ?? 0;
   const colors = useColors();
-  if (here > 0 && here === files.tracks) return <SharedIcon name="check" size={12} color={colors.muted} />;
+  if (here > 0 && here === (total ?? files.tracks)) return <SharedIcon name="check" size={12} color={colors.muted} />;
   if (here > 0) return <HalfDisc />;
   return null;
 }

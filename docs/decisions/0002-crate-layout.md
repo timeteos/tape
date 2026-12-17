@@ -57,7 +57,7 @@ crates/
     player/             tape-player        the tracklist driving the platform's player (0007)
   net/
     network/            tape-network       the Network trait, the simulated and the real network (0004)
-    remote/             tape-remote        player observation and control (0018)
+    remote/             tape-remote        request transport for player observation and control (0018)
     replication/        tape-replication   operation-log sync protocol (0001)
     transfer/           tape-transfer      downloading files from other devices (0005)
     lookup/             tape-lookup        explicit public metadata/artwork HTTP, desktop feature (0011)
@@ -119,6 +119,8 @@ flowchart TD
     app --> player
     app --> transfer
     app --> downloader
+    app --> remote[remote<br/>player RPC]
+    remote --> network
     app --> replication
     app --> catalog
     app --> storage
@@ -153,7 +155,10 @@ app's one other request to a server: a POST to Tape's own endpoint.
    `tape-network` ([0005](0005-downloads.md)).
 4. **Each protocol crate owns its message types**, versioned by a protocol
    identifier (e.g. `tape.replication/0`), so an old build fails cleanly
-   instead of misreading messages.
+   instead of misreading messages. For remote playback (0018), `tape-remote`
+   owns the request envelope and both sides of the transport. The playback
+   payloads use `tape-app` commands and view types and live in that crate
+   with the selection, prompt and observation logic.
 5. **Each protocol crate implements both sides** (client and server); the
    server half is fed by the network's incoming requests.
 6. **Platform differences sit behind traits.** Mobile-specific behaviour
