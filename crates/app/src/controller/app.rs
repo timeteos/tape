@@ -13,7 +13,22 @@ pub(crate) async fn handle(
     command: AppCommand,
 ) -> Result<(), AppError> {
     match command {
-        AppCommand::Playback(command) => {
+        AppCommand::SelectPlayer(id) => crate::remote::select(&state, id),
+        AppCommand::PlayerPicker(open) => {
+            state.remote.picker.send_replace(open);
+            Ok(())
+        }
+        AppCommand::SetRemoteVolume {
+            device,
+            session,
+            output,
+            percent,
+        } => crate::remote::set_volume(&state, device, session, output, percent),
+        AppCommand::QuickPlayback { device, play } => crate::remote::quick(&state, device, play),
+        AppCommand::Playback(command) if state.remote.selected() => {
+            crate::remote::send(&state, command)
+        }
+        AppCommand::Playback(command) | AppCommand::LocalPlayback(command) => {
             let request = state.read_catalog_state(|catalog| {
                 crate::playback::PlaybackRequest::capture(catalog, command)
             });

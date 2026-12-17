@@ -1,3 +1,4 @@
+import { useRemote, useTargetFiles } from "@/src/tape/useTarget";
 import { useCallback, useRef, useState, type ComponentRef, type Ref } from "react";
 import { ActivityIndicator, Image, Pressable, ScrollView, View } from "react-native";
 import { Text } from "@/src/components/Text";
@@ -304,6 +305,12 @@ function Card({
 }) {
   const styles = useStyles();
   const { subject } = card;
+  const remote = useRemote();
+  const files = useTargetFiles();
+  const playable = files == null ? card.playable : remote?.connected && (
+    subject.kind === "album" ? files.albums[subject.id] > 0
+      : subject.kind === "artist" ? files.artists[subject.id] > 0 : true
+  );
   const kind = subject.kind === "album" ? "Album" : subject.kind === "artist" ? "Artist" : "Tag";
   // What the card shows (a tag's # is decoration), as it is read out.
   const name = subject.title || "Unknown";
@@ -332,7 +339,7 @@ function Card({
       </Pressable>
       <PlayButton
         label={`Play ${kind.toLowerCase()} ${name}`}
-        disabled={!card.playable}
+        disabled={!playable}
         onPress={() => onPlay(subject)}
         style={styles.cardPlay}
       />

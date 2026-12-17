@@ -3,7 +3,7 @@
 
 use gpui::prelude::*;
 use gpui::{Context, MouseButton, ScrollHandle, div, px};
-use tape_app::{AlbumViewModel, ArtistViewModel, DownloadScope, Page};
+use tape_app::{AlbumViewModel, ArtistViewModel, Page};
 
 use crate::components::detail_header::{detail_header, header_image, is_banner, title_text};
 use crate::components::rail::catalog_gutters;
@@ -30,17 +30,16 @@ impl TapeRoot {
 
         let size = artist.artwork().map(|artwork| artwork.size);
         let banner = is_banner(size);
-        let image = header_image("artist-image", artist.artwork(), size, compact)
-            .on_mouse_down(
-                MouseButton::Right,
-                Self::collection_context_menu_opener(
-                    page.clone(),
-                    &artist.name,
-                    artist.files,
-                    true,
-                    cx.entity(),
-                ),
-            );
+        let image = header_image("artist-image", artist.artwork(), size, compact).on_mouse_down(
+            MouseButton::Right,
+            Self::collection_context_menu_opener(
+                page.clone(),
+                &artist.name,
+                artist.files,
+                true,
+                cx.entity(),
+            ),
+        );
 
         let text = v_flex()
             .child(
@@ -61,10 +60,10 @@ impl TapeRoot {
                             )),
                     ),
             )
-            .children(self.render_collection_files(
+            .children(self.render_detail_files(
                 "artist-files",
-                DownloadScope::Artists(vec![artist.id.clone()]),
-                format!("\"{}\"", artist.name),
+                &page,
+                &artist.name,
                 &artist.files,
                 cx,
             ))
@@ -128,6 +127,18 @@ impl TapeRoot {
                 .when(!compact, |cover| cover.rounded_md())
         });
 
+        // A compilation can include tracks by other artists outside this page.
+        let available = self.catalog_view.availability().map(|reports| {
+            album
+                .tracks
+                .iter()
+                .filter(|track| track.blob.is_some_and(|id| reports.blobs.contains(&id)))
+                .count()
+        });
+        let count = available.map_or_else(
+            || format!("{} tracks", album.tracks.len()),
+            |n| format!("{n}/{} tracks", album.tracks.len()),
+        );
         let cover_album_id = album.id.clone();
         let cover_album_name = album.name.clone();
         let title_album_id = album.id.clone();
@@ -174,7 +185,7 @@ impl TapeRoot {
                                 .text_color(t.text_muted)
                                 .child(selectable_text(
                                     ("artist-album-meta", index),
-                                    with_year(format!("{} tracks", album.tracks.len()), album.year),
+                                    with_year(count, album.year),
                                 )),
                         ),
                 ),

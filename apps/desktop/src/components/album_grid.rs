@@ -165,6 +165,7 @@ impl TapeRoot {
 pub(crate) fn album_card(
     id: impl Into<gpui::ElementId>,
     album: &AlbumRowViewModel,
+    available: u32,
     label: Option<String>,
     frame: impl Fn() -> gpui::Div + Clone + 'static,
     in_panel: bool,
@@ -190,7 +191,7 @@ pub(crate) fn album_card(
         ))
         .child(card_caption(
             album.title.clone(),
-            collection_badge(&album.files),
+            collection_badge(available, album.files.tracks),
             album.artist.clone(),
             label,
         ))

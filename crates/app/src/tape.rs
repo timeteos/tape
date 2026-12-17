@@ -60,6 +60,7 @@ pub struct TapeAppConfig {
 
 #[derive(Clone)]
 pub struct TapeAppServices {
+    pub volume: Option<Arc<dyn crate::VolumeControl>>,
     pub library_storage: Arc<dyn LibraryStorageService>,
     /// Reads the current system name; mobile may provide a native reader.
     pub device_name: Arc<dyn crate::DeviceNameProvider>,
@@ -78,6 +79,7 @@ impl Default for TapeAppServices {
             library_storage: Arc::new(UnavailableLibraryStorageService),
             device_name: Arc::new(tape_device_name::SystemDeviceName),
             notifications: Arc::new(tape_notifications::Unavailable),
+            volume: None,
             player: Arc::new(tape_player::SimPlayerFactory),
             importer: None,
         }
@@ -338,6 +340,7 @@ impl TapeApp {
         let device = match self.inner.state.current() {
             TapeState::Onboarding(state) => state.device,
             TapeState::App(state) => {
+                state.remote.foreground.send_replace(foreground);
                 if !foreground {
                     // Its code names a port that is about to close.
                     crate::devices::cancel_invitation(&state);
@@ -538,8 +541,8 @@ impl TapeApp {
             device,
             notifications,
             shown,
-            self.inner.config.rail_rows,
-            self.inner.config.initial_window_rows,
+            &self.inner.config,
+            self.inner.services.volume.clone(),
         );
         let (computed, name, initial_last_synced) = tokio::join!(
             crate::projection::compute_library(&state),

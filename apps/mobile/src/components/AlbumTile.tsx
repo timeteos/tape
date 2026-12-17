@@ -19,6 +19,7 @@ import { artworkUri } from "@/src/tape/artwork";
  * sheet, a ⊕ on its cover marks it, and a long press does nothing.
  */
 const AlbumTile = React.memo(function AlbumTile({
+  albumId, count,
   title,
   subtitle,
   artwork,
@@ -29,6 +30,8 @@ const AlbumTile = React.memo(function AlbumTile({
   onPress,
   onLongPress,
 }: {
+  albumId: string;
+  count?: number;
   title: string;
   subtitle: string;
   artwork: ArtworkDto | null;
@@ -72,7 +75,7 @@ const AlbumTile = React.memo(function AlbumTile({
       <Text numberOfLines={1} style={styles.title}>{title || "Unknown album"}</Text>
       <View style={styles.meta}>
         <Text numberOfLines={1} style={styles.subtitle}>{subtitle}</Text>
-        <CollectionBadge files={files} />
+        <CollectionBadge album={albumId} count={count} files={files} />
       </View>
     </Pressable>
   );

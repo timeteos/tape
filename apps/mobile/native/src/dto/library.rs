@@ -222,6 +222,7 @@ pub struct TrackRowDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RailRowDto {
+    pub blob: Option<String>,
     /// Its index in the listing.
     pub index: u32,
     pub title: String,
@@ -247,6 +248,7 @@ impl RailRowDto {
         let artwork = |artwork: &Option<tape_app::Artwork>| artwork.as_ref().map(ArtworkDto::from);
         match view {
             CatalogViewModel::Tracks(view) => rows(&view.window.rail_rows, |index, track| Self {
+                blob: track.blob.map(|b| b.to_text()),
                 index,
                 title: track.title.clone(),
                 subtitle: [Some(track.artist.as_str()), track.album.as_deref()]
@@ -260,6 +262,7 @@ impl RailRowDto {
                 file: Some((&track.file).into()),
             }),
             CatalogViewModel::Albums(view) => rows(&view.window.rail_rows, |index, album| Self {
+                blob: None,
                 index,
                 title: album.title.clone(),
                 subtitle: album.artist.clone(),
@@ -268,6 +271,7 @@ impl RailRowDto {
                 file: None,
             }),
             CatalogViewModel::Artists(view) => rows(&view.window.rail_rows, |index, artist| Self {
+                blob: None,
                 index,
                 title: artist.name.clone(),
                 subtitle: match artist.files.tracks {

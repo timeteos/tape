@@ -57,6 +57,7 @@ crates/
     player/             tape-player        the tracklist driving the platform's player (0007)
   net/
     network/            tape-network       the Network trait, the simulated and the real network (0004)
+    remote/             tape-remote        player observation and control (0018)
     replication/        tape-replication   operation-log sync protocol (0001)
     transfer/           tape-transfer      downloading files from other devices (0005)
     lookup/             tape-lookup        explicit public metadata/artwork HTTP, desktop feature (0011)

@@ -1860,7 +1860,12 @@ async fn a_received_release_removes_the_holder_without_touching_on_device() {
     let laptop = memory_catalog(LAPTOP).await;
     let phone = memory_catalog(PHONE).await;
     let tracks = laptop
-        .register_tracks(vec![new_track("One", "Album", 1)])
+        .register_tracks(vec![credited(
+            "One",
+            "Album",
+            1,
+            &[("Daft Punk", None), ("Guest", None)],
+        )])
         .await
         .unwrap();
     has(&laptop, vec![blob(1)]).await;
@@ -1869,8 +1874,56 @@ async fn a_received_release_removes_the_holder_without_touching_on_device() {
     sync(&phone, &laptop).await;
     assert_eq!(laptop.file_holders(&blob(1)).await.unwrap().len(), 2);
 
+    let album = laptop.track(&tracks[0]).await.unwrap().unwrap().album_id;
+    let reports = laptop
+        .reported_availability(
+            PHONE,
+            &[blob(1)],
+            std::slice::from_ref(&album),
+            &[
+                ArtistId("artist:Daft Punk".into()),
+                ArtistId("artist:Guest".into()),
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reports.blobs, [blob(1)].into_iter().collect());
+    assert_eq!(reports.albums[&album], 1);
+    assert_eq!(reports.artists[&ArtistId("artist:Daft Punk".into())], 1);
+    assert_eq!(reports.artists[&ArtistId("artist:Guest".into())], 1);
+
+    // A scroll retains overlaps and drops everything outside the new window.
+    let next = laptop
+        .reported_availability(PHONE, &[blob(1), blob(2)], &[], &[], Some(&reports))
+        .await
+        .unwrap();
+    assert_eq!(next.blobs, reports.blobs);
+    assert!(next.albums.is_empty() && next.artists.is_empty());
+    let last = laptop
+        .reported_availability(PHONE, &[blob(2)], &[], &[], Some(&next))
+        .await
+        .unwrap();
+    assert!(last.blobs.is_empty());
+
     phone.released_files(vec![blob(1)]).await.unwrap();
     sync(&phone, &laptop).await;
+    let reports = laptop
+        .reported_availability(
+            PHONE,
+            &[blob(1)],
+            std::slice::from_ref(&album),
+            &[
+                ArtistId("artist:Daft Punk".into()),
+                ArtistId("artist:Guest".into()),
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(reports.blobs.is_empty());
+    assert_eq!(reports.albums[&album], 0);
+    assert!(reports.artists.values().all(|n| *n == 0));
     let holders = laptop.file_holders(&blob(1)).await.unwrap();
     assert_eq!(holders.len(), 1);
     assert_eq!(holders[0].id, LAPTOP);

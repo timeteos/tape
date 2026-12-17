@@ -296,9 +296,100 @@ impl TapeRoot {
                         )
                     }),
             )
+            .when(
+                self.library_info_view
+                    .devices
+                    .iter()
+                    .any(|d| !d.this_device)
+                    || self.catalog_view.availability().is_some(),
+                |panel| panel.child(self.render_availability_selector(cx)),
+            )
             .child(self.render_local_only_toggle(cx))
             .child(resize_edge)
             .into_any_element()
+    }
+
+    pub(crate) fn availability_device_name(&self) -> Option<&str> {
+        let id = self.catalog_view.availability()?.device.to_string();
+        Some(
+            self.library_info_view
+                .devices
+                .iter()
+                .find(|d| d.id == id)
+                .map_or("Unknown device", |d| d.name.as_str()),
+        )
+    }
+
+    fn render_availability_selector(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = theme();
+        let selected = self
+            .catalog_view
+            .availability()
+            .map(|reports| reports.device);
+        let devices = &self.library_info_view.devices;
+        let name = self.availability_device_name().unwrap_or("this device");
+        let open = self.availability_menu_open;
+        let mut menu = v_flex()
+            .flex_none()
+            .w_full()
+            .border_t_1()
+            .border_color(t.border)
+            .text_xs();
+        if open {
+            let options = std::iter::once((None, "This device")).chain(
+                devices.iter().filter(|d| !d.this_device).filter_map(|d| {
+                    let id = u64::from_str_radix(&d.id, 16).ok()?;
+                    Some((Some(tape_core::ops::DeviceId(id)), d.name.as_str()))
+                }),
+            );
+            for (index, (device, label)) in options.enumerate() {
+                menu = menu.child(
+                    div()
+                        .id(("availability-choice", index))
+                        .px(px(12.))
+                        .py(px(4.))
+                        .truncate()
+                        .text_color(if selected == device {
+                            t.accent
+                        } else {
+                            t.text_muted
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(t.text_primary))
+                        .child(label.to_owned())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.availability_menu_open = false;
+                            if selected != device {
+                                this.dispatch(tape_app::AppCommand::Catalog(
+                                    tape_app::CatalogCommand::ViewAvailability(device),
+                                ));
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        menu.child(
+            h_flex()
+                .id("availability-selector")
+                .px(px(12.))
+                .h(px(28.))
+                .gap(px(5.))
+                .cursor_pointer()
+                .text_color(if selected.is_some() {
+                    t.accent
+                } else {
+                    t.text_muted
+                })
+                .hover(|s| s.text_color(t.text_primary))
+                .child(div().min_w_0().truncate().child(format!("Files on {name}")))
+                .child(if open { "▴" } else { "▾" })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.availability_menu_open = !this.availability_menu_open;
+                    cx.notify();
+                })),
+        )
+        .into_any_element()
     }
 
     /// The sidebar's width: as dragged, else as saved, within its bounds.

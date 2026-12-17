@@ -119,6 +119,49 @@ pub(crate) fn title_text(id: &'static str, text: String, compact: bool) -> Div {
 }
 
 impl TapeRoot {
+    pub(crate) fn render_detail_files(
+        &self,
+        id: &'static str,
+        page: &Page,
+        name: &str,
+        files: &CollectionFiles,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let Some(reports) = self.catalog_view.availability() else {
+            return self.render_collection_files(
+                id,
+                Collections::of(page).scope(),
+                format!("\"{name}\""),
+                files,
+                cx,
+            );
+        };
+        let count = match page {
+            Page::Album(id) => reports.albums.get(id),
+            Page::Artist(id) => reports.artists.get(id),
+        }
+        .copied()
+        .unwrap_or_default();
+        let device = self.availability_device_name()?;
+        Some(
+            h_flex()
+                .gap_2()
+                .text_xs()
+                .text_color(crate::theme::theme().text_secondary)
+                .children(crate::components::downloads::collection_badge(
+                    count,
+                    files.tracks,
+                ))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("{count}/{} on {device}", files.tracks)),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Play and Shuffle, and the menu of `page` (`title` its name, `files` its files), for a place that has the
     /// unique `id_prefix`.
     pub(crate) fn render_detail_actions(

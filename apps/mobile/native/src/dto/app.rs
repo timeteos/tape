@@ -144,11 +144,32 @@ impl From<RailSideDto> for tape_app::RailSide {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvailabilityDto {
+    device: String,
+    blobs: std::collections::HashMap<String, bool>,
+    albums: std::collections::HashMap<String, u32>,
+    artists: std::collections::HashMap<String, u32>,
+}
+impl AvailabilityDto {
+    pub fn of(view: &tape_app::CatalogViewModel) -> Option<Self> {
+        let r = view.availability()?;
+        Some(Self {
+            device: r.device.to_string(),
+            blobs: r.blobs.iter().map(|b| (b.to_text(), true)).collect(),
+            albums: r.albums.iter().map(|(k, v)| (k.0.clone(), *v)).collect(),
+            artists: r.artists.iter().map(|(k, v)| (k.0.clone(), *v)).collect(),
+        })
+    }
+}
+
 /// The app's views. Each field is sent again alone when it changes
 /// (`crate::observer`), under its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppDto {
+    pub remote: tape_app::RemoteStatus,
+    pub availability: Option<AvailabilityDto>,
     pub notification_settings: NotificationSettingsDto,
     pub auto_download_library: bool,
     pub auto_download_margin_bytes: u64,
@@ -229,6 +250,8 @@ impl TryFrom<AppView> for AppDto {
 
     fn try_from(value: AppView) -> MobileBridgeResult<Self> {
         let settings = &value.settings.view;
+        let remote = value.remote.view;
+        let selected = remote.status.device.is_some();
         Ok(Self {
             notification_settings: NotificationSettingsDto::new(
                 &value.status.view,
@@ -243,12 +266,24 @@ impl TryFrom<AppView> for AppDto {
             telemetry: settings.telemetry,
             theme: settings.theme.into(),
             rail_side: settings.rail_side.into(),
-            player: value.player.view.map(PlayerDto::from),
+            remote: remote.status,
+            availability: AvailabilityDto::of(&value.catalog.view),
+            player: if selected {
+                remote.player
+            } else {
+                value.player.view
+            }
+            .map(PlayerDto::from),
             rail_rows: RailRowDto::of(&value.catalog.view)?,
             library: LibraryViewDto::new(value.catalog.view, value.tags.view.local_only)?,
             navigation: value.navigation.view.into(),
             detail: value.detail.view.map(DetailDto::try_from).transpose()?,
-            tracklist: value.tracklist.view.try_into()?,
+            tracklist: if selected {
+                remote.tracklist
+            } else {
+                value.tracklist.view
+            }
+            .try_into()?,
             search: value.search_palette.view.into(),
             tags: TagsDto::new(
                 value.tags.view,

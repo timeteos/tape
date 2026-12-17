@@ -1,3 +1,4 @@
+import { useTargetFiles, reported } from "@/src/tape/useTarget";
 import SharedIcon from "./SharedIcon";
 import React, { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import { Alert, Pressable, StyleSheet, View } from "react-native";
@@ -266,6 +267,8 @@ export const TrackFileIcon = React.memo(function TrackFileIcon({
   const received = useReceived(transferring ? track.blob : null);
   const devices = useDevices();
   const reduced = useReducedMotion();
+  const available = reported(useTargetFiles(), track.blob);
+  if (available != null) return available ? <SharedIcon name="check" size={CHECK_SIZE} color={colors.accent} /> : null;
   switch (track.file) {
     case "local":
       if (completing && !reduced) return <Completion onDone={settle} />;
@@ -312,10 +315,14 @@ function useRemoving(scope: Scope | undefined) {
 }
 
 /** A small mark on an album: ✓ all here, half-disc some, nothing when none. */
-export function CollectionBadge({ files }: { files: CollectionFilesDto }) {
+export function CollectionBadge({ files, album, artist, count }: {
+  files: CollectionFilesDto; album?: string; artist?: string; count?: number;
+}) {
+  const target = useTargetFiles();
+  const here = target == null ? files.local : count ?? (album ? target.albums[album] : target.artists[artist ?? ""]) ?? 0;
   const colors = useColors();
-  if (files.allHere) return <SharedIcon name="check" size={12} color={colors.muted} />;
-  if (files.local > 0) return <HalfDisc />;
+  if (here > 0 && here === files.tracks) return <SharedIcon name="check" size={12} color={colors.muted} />;
+  if (here > 0) return <HalfDisc />;
   return null;
 }
 

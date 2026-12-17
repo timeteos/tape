@@ -32,6 +32,12 @@ use crate::{
 /// Listening statistics are read once on request and published directly.
 pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResult<()> {
     match command {
+        CatalogCommand::ViewAvailability(device) => {
+            state.update_catalog_state(|catalog| {
+                catalog.availability_device = device;
+                catalog.version = CatalogVersion::next();
+            });
+        }
         CatalogCommand::ShowListeningStats { period, back } => {
             crate::listening_stats::show(state, period, back).await?
         }
@@ -49,6 +55,7 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
         CatalogCommand::RecordSearchHistory(item) => search::record_history(state, item).await?,
         CatalogCommand::ClearSearchHistory => search::clear_history(state).await?,
         CatalogCommand::Show(request) => show(state, request),
+        CatalogCommand::SetLocalOnly(_) if state.remote.selected() => {}
         CatalogCommand::SetLocalOnly(local_only) => {
             state.update_catalog_state(|catalog| {
                 let shown = catalog.library.shown.clone();
@@ -398,6 +405,7 @@ fn build_metadata(
         listing.range.start
     };
     ListingMetadata {
+        availability: None,
         version,
         request: listing.request(),
         local_only: listing.local_only,

@@ -7489,6 +7489,7 @@ dependencies = [
  "ml-dsa",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-audio",
  "objc2-foundation 0.3.2",
  "objc2-media-player",
  "pkcs8",
@@ -7546,6 +7547,7 @@ dependencies = [
  "tape-notifications",
  "tape-person-name",
  "tape-player",
+ "tape-remote",
  "tape-replication",
  "tape-storage",
  "tape-transfer",
@@ -7752,6 +7754,16 @@ dependencies = [
  "tempfile",
  "tokio",
  "uniffi",
+]
+
+[[package]]
+name = "tape-remote"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tape-network",
+ "tokio",
 ]
 
 [[package]]

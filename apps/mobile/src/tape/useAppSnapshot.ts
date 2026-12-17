@@ -67,7 +67,9 @@ function showReplacement() {
       error = errorMessage(failure); emit();
     });
   };
-  Alert.alert("Replace the tracklist?", "Erase the current tracklist, including history and added tracks, and play the new selection?", [
+  const app = currentApp();
+  const target = app?.libraryInfo.devices.find(d => d.id === app.remote.device);
+  Alert.alert(target ? `Replace the tracklist on ${target.name}?` : "Replace the tracklist?", "Erase the current tracklist, including history and added tracks, and play the new selection?", [
     { text: "Cancel", style: "cancel", onPress: () => answer(false) },
     { text: "Erase and play", style: "destructive", onPress: () => answer(true) },
   ], { cancelable: false });

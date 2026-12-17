@@ -52,7 +52,7 @@ zbus.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle = "0.6"
-windows = { version = "0.61.3", features = ["Foundation", "Media", "Win32_System_WinRT"] }
+windows = { version = "0.61.3", features = ["Foundation", "Media", "Win32_System_WinRT", "Win32_Media_Audio_Endpoints", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 windows-registry = "0.6"
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
@@ -62,6 +62,7 @@ windows = { version = "0.61.3", features = ["Win32_Storage_FileSystem", "Win32_S
 block2 = "0.6"
 libc.workspace = true
 objc2 = "0.6"
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSGeometry", "NSObject", "NSString", "NSValue"] }
 objc2-media-player = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "MPMediaItem", "MPNowPlayingInfoCenter", "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent"] }

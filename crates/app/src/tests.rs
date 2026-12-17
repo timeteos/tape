@@ -1542,7 +1542,7 @@ fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
     assert_eq!(reopened_rows, track_rows(&catalog));
 }
 
-fn open_networked(dir: &Path, name: &str) -> TapeApp {
+pub(crate) fn open_networked(dir: &Path, name: &str) -> TapeApp {
     open_networked_with(dir, name, None)
 }
 
@@ -1633,7 +1633,7 @@ fn show_tracks(view: &AppCommandView) {
 
 /// The laptop creates the library "Music" with the tag "jazz", shows a code,
 /// and the phone joins with it, until the phone has the tag.
-fn create_and_join(laptop: &TapeApp, phone: &TapeApp) -> (AppCommandView, AppCommandView) {
+pub(crate) fn create_and_join(laptop: &TapeApp, phone: &TapeApp) -> (AppCommandView, AppCommandView) {
     let sessions = laptop.watch_session();
     let StateView::Onboarding(onboarding) = laptop.view_state() else {
         panic!("a fresh app starts in onboarding mode");
@@ -9955,4 +9955,214 @@ fn player_view_tracks_lyrics_and_remaining_count_across_track_changes() {
         t.total_count == 3 && t.head == Some(2)
     });
     assert_eq!(tl3.remaining_count(), 0);
+}
+
+#[test]
+fn phone_controls_a_paired_player_without_downloading_or_changing_its_own_queue() {
+    use crate::{AppCommand, Order, PlaybackCommand, QueueSource};
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let dir = laptop_dir.path();
+    let laptop = open_networked_app(
+        dir,
+        "Laptop",
+        None,
+        TapeAppServices {
+            player: Arc::new(SimPlayers::default()),
+            ..storage_services(dir, Some(Arc::default()))
+        },
+    );
+    let desktop = app_with_library(&laptop);
+    import(&desktop, &music(dir, SIMPLE), |i| i.imported == 2);
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let controller = invite_and_join(&laptop, &desktop, &phone);
+    until_reported("remote tracks", &controller, |rows| rows.len() == 2);
+    let id = desktop
+        .views
+        .library_info
+        .updates
+        .borrow()
+        .device_id
+        .clone();
+    let remote = controller.views.remote.updates.clone();
+    dispatch(&controller, AppCommand::PlayerPicker(true));
+    wait_for(remote.clone(), |v| v.status.summaries.contains_key(&id));
+    dispatch(&controller, AppCommand::PlayerPicker(false));
+    dispatch(
+        &controller,
+        AppCommand::Catalog(crate::CatalogCommand::SetLocalOnly(true)),
+    );
+    wait_for(controller.views.catalog.updates.clone(), |v| {
+        v.listing().is_some_and(|l| l.local_only)
+    });
+    dispatch(&controller, AppCommand::SelectPlayer(Some(id)));
+    wait_for(remote.clone(), |v| v.status.connected);
+    let listing = wait_for(controller.views.catalog.updates.clone(), |v| {
+        v.availability().is_some_and(|r| r.blobs.len() == 2)
+    });
+    let version = listing.listing().unwrap().version;
+    let play = |cmd| dispatch(&controller, AppCommand::Playback(cmd));
+    play(PlaybackCommand::Play {
+        version,
+        order: Order::Canonic,
+    });
+    let playing = wait_for(remote.clone(), |v| {
+        v.player.is_some() && v.tracklist.total_count == 2
+    });
+    let first = playing.tracklist.rows[0].id.clone();
+    assert_eq!(playing.status.available.len(), 2);
+    play(PlaybackCommand::Pause);
+    wait_for(desktop.views.player.updates.clone(), |p| {
+        p.as_ref()
+            .is_some_and(|p| p.state == crate::PlaybackState::Paused)
+    });
+    play(PlaybackCommand::AddToQueue(QueueSource::Track(first)));
+    wait_for(remote.clone(), |v| v.tracklist.queue_len == 1);
+    play(PlaybackCommand::Play {
+        version,
+        order: Order::Canonic,
+    });
+    let prompt = wait_for(remote.clone(), |v| v.tracklist.replacement.is_some());
+    assert!(
+        desktop
+            .views
+            .tracklist
+            .updates
+            .borrow()
+            .replacement
+            .is_none()
+    );
+    play(PlaybackCommand::ConfirmTracklistReplacement {
+        request_id: prompt.tracklist.replacement.unwrap(),
+        replace: false,
+    });
+    wait_for(remote.clone(), |v| {
+        v.tracklist.replacement.is_none() && v.tracklist.total_count == 3
+    });
+    // A row command from the preceding page cannot remove a different entry.
+    play(PlaybackCommand::RemoveTracklistEntry {
+        version: playing.tracklist.version,
+        position: 1,
+    });
+    play(PlaybackCommand::SetRepeat(crate::Repeat::One));
+    let updated = wait_for(remote.clone(), |v| v.tracklist.repeat == crate::Repeat::One);
+    assert_eq!(updated.tracklist.total_count, 3);
+    play(PlaybackCommand::RemoveTracklistEntry {
+        version: updated.tracklist.version,
+        position: 1,
+    });
+    wait_for(remote.clone(), |v| v.tracklist.total_count == 2);
+    dispatch(
+        &controller,
+        AppCommand::QuickPlayback {
+            device: updated.status.device.unwrap(),
+            play: true,
+        },
+    );
+    wait_for(remote.clone(), |v| {
+        v.player
+            .as_ref()
+            .is_some_and(|p| p.state == crate::PlaybackState::Playing)
+    });
+    dispatch(
+        &controller,
+        AppCommand::LocalPlayback(PlaybackCommand::Pause),
+    );
+    dispatch(&controller, AppCommand::SelectPlayer(None));
+    wait_for(remote, |v| v.status.device.is_none());
+    wait_for(controller.views.catalog.updates.clone(), |v| {
+        v.listing().is_some_and(|l| l.local_only)
+    });
+    assert_eq!(controller.views.tracklist.updates.borrow().total_count, 0);
+    assert_eq!(desktop.views.tracklist.updates.borrow().total_count, 2);
+    assert_eq!(downloaded(&phone).0, 0);
+}
+
+#[test]
+fn picker_volume_controls_an_idle_peer_without_selecting_it() {
+    use crate::{AppCommand, OutputVolume, VolumeControl};
+    use std::sync::atomic::{AtomicU8, Ordering};
+    struct Mixer(AtomicU8);
+    impl VolumeControl for Mixer {
+        fn outputs(&self) -> Vec<OutputVolume> {
+            vec![OutputVolume {
+                id: "output-1".into(),
+                name: "Speakers".into(),
+                percent: self.0.load(Ordering::SeqCst),
+                muted: false,
+            }]
+        }
+        fn set(&self, id: &str, percent: u8) -> Result<(), String> {
+            assert_eq!(id, "output-1");
+            self.0.store(percent, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let mixer = Arc::new(Mixer(AtomicU8::new(30)));
+    let laptop = open_networked_app(
+        a.path(),
+        "Laptop",
+        None,
+        TapeAppServices {
+            volume: Some(mixer.clone()),
+            ..storage_services(a.path(), Some(Arc::default()))
+        },
+    );
+    let phone = open_networked(b.path(), "Phone");
+    let (desktop, controller) = create_and_join(&laptop, &phone);
+    let id = desktop
+        .views
+        .library_info
+        .updates
+        .borrow()
+        .device_id
+        .clone();
+    let remote = controller.views.remote.updates.clone();
+    dispatch(&controller, AppCommand::PlayerPicker(true));
+    let level = |percent| {
+        wait_for(remote.clone(), |v| {
+            v.status
+                .summaries
+                .get(&id)
+                .is_some_and(|s| s.outputs.iter().any(|o| o.percent == percent))
+        })
+    };
+    let initial = level(30);
+    let summary = &initial.status.summaries[&id];
+    let set = |session: &str, output: &str, percent| AppCommand::SetRemoteVolume {
+        device: id.clone(),
+        session: session.into(),
+        output: output.into(),
+        percent,
+    };
+    let (_, crate::tape::TapeState::App(state)) = phone.current_session_state() else {
+        panic!("expected library")
+    };
+    for invalid in [
+        set("expired", "output-1", 90),
+        set(&summary.session, "old-output", 90),
+        set(&summary.session, "output-1", 101),
+    ] {
+        assert!(
+            phone
+                .inner
+                .runtime
+                .block_on(crate::controller::app::handle(
+                    &phone,
+                    state.clone(),
+                    invalid
+                ))
+                .is_err()
+        );
+    }
+    dispatch(&controller, set(&summary.session, "output-1", 47));
+    assert!(level(47).status.device.is_none());
+    assert_eq!(mixer.0.load(Ordering::SeqCst), 47);
+    mixer.0.store(18, Ordering::SeqCst);
+    assert!(level(18).status.device.is_none());
+    dispatch(&controller, AppCommand::PlayerPicker(false));
+    wait_for(remote, |v| v.status.summaries.is_empty());
 }

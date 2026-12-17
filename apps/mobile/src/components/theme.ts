@@ -26,6 +26,8 @@ export type Palette = {
   onAccent: string;
   /** A row the accent picks out: the search result a page opened on. */
   accentTint: string;
+  /** Subtle warm accent wash on a surface (e.g. mini-player controlling another device). */
+  accentSurface: string;
   error: string;
   /** Tint behind an error callout box. */
   errorTint: string;
@@ -59,6 +61,7 @@ const dark: Palette = {
   accent: "#A6583B",
   onAccent: "#FFF4F1",
   accentTint: "rgba(166, 88, 59, 0.22)",
+  accentSurface: "#271E19",
   error: "#E67B6F",
   errorTint: "rgba(230, 123, 111, 0.14)",
   errorBorder: "rgba(230, 123, 111, 0.45)",
@@ -83,6 +86,7 @@ const light: Palette = {
   accent: "#A6583B",
   onAccent: "#FFF4F1",
   accentTint: "rgba(166, 88, 59, 0.16)",
+  accentSurface: "#F5EBE6",
   error: "#B23A2E",
   errorTint: "rgba(178, 58, 46, 0.08)",
   errorBorder: "rgba(178, 58, 46, 0.4)",

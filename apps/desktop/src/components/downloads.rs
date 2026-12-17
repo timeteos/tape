@@ -592,12 +592,12 @@ fn time_left(bytes: u64, bytes_per_second: u64) -> String {
     }
 }
 
-/// A small mark on an album: all its files here, or some.
-pub(crate) fn collection_badge(files: &CollectionFiles) -> Option<gpui::AnyElement> {
+/// A small mark for a complete or partial collection.
+pub(crate) fn collection_badge(available: u32, tracks: u32) -> Option<gpui::AnyElement> {
     let t = theme();
-    if files.all_here() {
+    if available > 0 && available == tracks {
         Some(icon(Icon::Check, 14., t.icon_muted))
-    } else if files.local > 0 {
+    } else if available > 0 {
         Some(half_disc(11., t.icon_muted).into_any_element())
     } else {
         None

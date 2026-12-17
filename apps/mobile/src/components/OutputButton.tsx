@@ -1,41 +1,50 @@
-import { Platform, Pressable } from "react-native";
+import { Platform, Pressable, StyleSheet, View } from "react-native";
 
 import { tapeMobileClient } from "@/src/tape/client";
 import SharedIcon from "./SharedIcon";
+import { Text } from "./Text";
 import { makeStyles, useColors } from "./theme";
 
 const { OutputPickerView } = tapeMobileClient;
 
-/**
- * Where the sound goes: the system's own picker. On iOS, the system's button,
- * whose symbol follows the output in use (AirPlay, AirPods, a car…); on
- * Android, the output switcher of the media notification.
- */
-export default function OutputButton() {
+/** The system routes this phone's audio independently of Tape's selected player. */
+export default function OutputButton({ row = false }: { row?: boolean }) {
   const colors = useColors();
   const styles = useStyles();
+  const label = row && (
+    <>
+      <Text style={styles.label}>Audio output</Text>
+      <SharedIcon name="chevron" size={16} color={colors.muted} />
+    </>
+  );
   if (Platform.OS === "ios" && OutputPickerView) {
-    // The native picker is the accessible element: VoiceOver reads it as AirPlay.
-    return <OutputPickerView color={colors.secondary} activeColor={colors.accent} style={styles.button} />;
+    // The native AirPlay picker handles touches and VoiceOver across the whole row.
+    return (
+      <View style={row ? styles.row : styles.button}>
+        {row && <View pointerEvents="none" accessibilityElementsHidden style={styles.caption}>{label}</View>}
+        <OutputPickerView color={colors.secondary} activeColor={colors.accent} style={StyleSheet.absoluteFill} />
+      </View>
+    );
   }
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel="Audio output"
+      accessibilityLabel={row ? "Audio output for this phone" : "Audio output"}
       onPress={() => tapeMobileClient.showOutputSwitcher()}
-      style={({ pressed }) => [styles.button, pressed && styles.pressed]}
+      style={({ pressed }) => [row ? styles.row : styles.button, pressed && styles.pressed]}
     >
-      <SharedIcon name="speaker" size={18} color={colors.secondary} />
+      <View style={styles.button}>
+        <SharedIcon name="speaker" size={18} color={colors.secondary} />
+      </View>
+      {label}
     </Pressable>
   );
 }
 
-const useStyles = makeStyles(() => ({
-  button: {
-    width: 44,
-    height: 44,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+const useStyles = makeStyles(colors => ({
+  button: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  row: { minHeight: 44, flexDirection: "row", alignItems: "center", paddingRight: 14, marginLeft: 22 },
+  caption: { flex: 1, flexDirection: "row", alignItems: "center", paddingLeft: 44 },
+  label: { flex: 1, color: colors.secondary, fontSize: 14 },
   pressed: { opacity: 0.6 },
 }));

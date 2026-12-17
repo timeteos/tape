@@ -181,6 +181,9 @@ impl TapeRoot {
                         PlayedItem::Album(album) => album_card(
                             ("home-played", index),
                             album,
+                            home.availability.as_ref().map_or(album.files.local, |r| {
+                                r.albums.get(&album.id).copied().unwrap_or_default()
+                            }),
                             Some(ago),
                             square(MIN_CARD_SIZE),
                             panel_page == Some(Page::Album(album.id.clone())),
@@ -191,6 +194,9 @@ impl TapeRoot {
                         PlayedItem::Artist(artist) => artist_card(
                             index,
                             artist,
+                            home.availability.as_ref().map_or(artist.files.local, |r| {
+                                r.artists.get(&artist.id).copied().unwrap_or_default()
+                            }),
                             ago,
                             panel_page == Some(Page::Artist(artist.id.clone())),
                             cx,
@@ -244,6 +250,9 @@ impl TapeRoot {
                     album_card(
                         (id, index),
                         album,
+                        home.availability.as_ref().map_or(album.files.local, |r| {
+                            r.albums.get(&album.id).copied().unwrap_or_default()
+                        }),
                         Some(ago),
                         square(MIN_CARD_SIZE),
                         panel_page == Some(Page::Album(album.id.clone())),
@@ -369,6 +378,7 @@ fn tag_card(
 fn artist_card(
     index: usize,
     artist: &PlayedArtistViewModel,
+    available: u32,
     ago: String,
     selected: bool,
     cx: &mut Context<TapeRoot>,
@@ -388,7 +398,12 @@ fn artist_card(
     picture_card(("home-played", index), selected)
         .w(px(MIN_CARD_SIZE))
         .child(picture)
-        .child(card_caption(artist.name.clone(), None, subtitle, Some(ago)))
+        .child(card_caption(
+            artist.name.clone(),
+            crate::components::downloads::collection_badge(available, artist.files.tracks),
+            subtitle,
+            Some(ago),
+        ))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.open_detail(Page::Artist(id.clone()), &name, cx);
         }))

@@ -62,6 +62,7 @@ pub(crate) async fn home_view(
         tokio::try_join!(join_task(added), join_task(forgotten), join_task(tags),)?;
     let added = added?;
     Ok(HomeViewModel {
+        availability: None,
         version,
         played,
         // Every album has a track: no album, no track.

@@ -32,6 +32,13 @@ final class OutputPickerView: ExpoView {
     update()
   }
 
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    // In the device sheet the button spans the row. Keep its symbol beside the label.
+    icon.frame = CGRect(x: 0, y: 0, width: min(44, bounds.width), height: bounds.height)
+    picker.frame = bounds
+  }
+
   deinit {
     if let observer { NotificationCenter.default.removeObserver(observer) }
   }
