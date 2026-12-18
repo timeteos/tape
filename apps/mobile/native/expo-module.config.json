@@ -4,6 +4,7 @@
     "modules": ["expo.modules.tapemobilebridge.TapeMobileBridgeModule"]
   },
   "apple": {
-    "modules": ["TapeMobileBridgeModule"]
+    "modules": ["TapeMobileBridgeModule"],
+    "appDelegateSubscribers": ["TapeMobileAppDelegate"]
   }
 }
