@@ -13,6 +13,7 @@ import "react-native-reanimated";
 
 import { tapeMobileClient } from "@/src/tape/client";
 import { useSnapshotValue } from "@/src/tape/useAppSnapshot";
+import RemoteBanner from "@/src/components/RemoteBanner";
 import { useColors, type Palette } from "@/src/components/theme";
 
 export default function RootLayout() {
@@ -94,6 +95,8 @@ export default function RootLayout() {
           {Platform.OS !== "ios" ? <StatusBar style={colors.scheme === "dark" ? "light" : "dark"} /> : null}
         </ThemeProvider>
       </SafeAreaView>
+      {/* Over every screen, the modals' too. */}
+      <RemoteBanner />
     </SafeAreaProvider>
     </GestureHandlerRootView>
   );

@@ -1,7 +1,7 @@
-import { useTargetFiles, reported } from "@/src/tape/useTarget";
+import { reported, useRemoteName, useTargetFiles } from "@/src/tape/useTarget";
 import SharedIcon from "./SharedIcon";
 import React, { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
-import { Alert, Pressable, StyleSheet, View } from "react-native";
+import { Alert, Pressable, StyleSheet, View, type StyleProp, type TextStyle } from "react-native";
 import Animated, {
   cancelAnimation,
   Easing,
@@ -57,8 +57,8 @@ export function Icon({ name, size = 14, color }: { name: keyof typeof PATHS; siz
   );
 }
 
-/** No device can provide the file now. */
-function OffIcon({ size = 14 }: { size?: number }) {
+/** The file cannot be played: no device can provide it now, or the selected remote player lacks it. */
+export function OffIcon({ size = 14 }: { size?: number }) {
   const colors = useColors();
   return (
     <Svg width={size} height={size} viewBox="0 0 14 14" fill="none">
@@ -253,7 +253,8 @@ export function useCompleting({ blob, file }: TrackRowDto): Completing {
  * starting or waiting for its first byte, then a ring per byte, full until the
  * row says the file is here, which `completing` animates (not under reduced
  * motion); failed; missing; or no device can provide it. Only this icon renders
- * again as bytes arrive.
+ * again as bytes arrive. With a remote player selected, only whether that
+ * device has it: its screen, or the crossed circle.
  */
 export const TrackFileIcon = React.memo(function TrackFileIcon({
   track,
@@ -268,7 +269,7 @@ export const TrackFileIcon = React.memo(function TrackFileIcon({
   const devices = useDevices();
   const reduced = useReducedMotion();
   const available = reported(useTargetFiles(), track.blob);
-  if (available != null) return available ? <SharedIcon name="check" size={CHECK_SIZE} color={colors.accent} /> : null;
+  if (available != null) return available ? <RemoteMark /> : <OffIcon />;
   switch (track.file) {
     case "local":
       if (completing && !reduced) return <Completion onDone={settle} />;
@@ -287,6 +288,16 @@ export const TrackFileIcon = React.memo(function TrackFileIcon({
       return unavailable(track, devices) ? <OffIcon /> : <SharedIcon name="download" size={14} />;
   }
 });
+
+/**
+ * On the selected remote player: a screen in the accent colour, at the resting
+ * check's size, where this device shows ✓; `partial`, its left half filled,
+ * where it shows a half-disc.
+ */
+export function RemoteMark({ size = CHECK_SIZE, partial = false }: { size?: number; partial?: boolean }) {
+  const colors = useColors();
+  return <SharedIcon name={partial ? "monitorHalf" : "monitor"} size={size} color={colors.accent} />;
+}
 
 /** What a row's file says, for its accessibility label. */
 export function fileLabel(track: TrackRowDto) {
@@ -314,16 +325,20 @@ function useRemoving(scope: Scope | undefined) {
   return scope != null && removing != null && removing.kind === scope.kind && removing.id === scope.id;
 }
 
-/** A small mark on an album: ✓ all here, half-disc some, nothing when none. */
+/**
+ * A small mark on an album, an artist or a tag: ✓ all here, half-disc some,
+ * nothing when none; on a remote player, its screen, full or half filled.
+ */
 export function CollectionBadge({ files, album, artist, count, total }: {
   files: CollectionFilesDto; album?: string; artist?: string; count?: number; total?: number;
 }) {
   const target = useTargetFiles();
   const here = count ?? (target == null ? files.local : album ? target.albums[album] : target.artists[artist ?? ""]) ?? 0;
   const colors = useColors();
-  if (here > 0 && here === (total ?? files.tracks)) return <SharedIcon name="check" size={12} color={colors.muted} />;
-  if (here > 0) return <HalfDisc />;
-  return null;
+  if (here === 0) return null;
+  const all = here === (total ?? files.tracks);
+  if (target != null) return <RemoteMark size={12} partial={!all} />;
+  return all ? <SharedIcon name="check" size={12} color={colors.muted} /> : <HalfDisc />;
 }
 
 /** A pie: the share filled clockwise from the top, in a circle. */
@@ -372,6 +387,22 @@ export function CollectionSummary({ files, scope }: { files: CollectionFilesDto;
       )}
       <Text style={styles.summaryCount}>{`${files.local}/${files.tracks}`}</Text>
       <Text style={styles.summarySize}>{formatBytesOf(files.localBytes, files.bytes)}</Text>
+    </View>
+  );
+}
+
+/**
+ * How much of a collection the selected remote player has: its screen (full,
+ * half filled for some, unlit for none), then "4/10 on <its name>".
+ */
+export function RemoteSummary({ count, total, style }: { count: number; total: number; style: StyleProp<TextStyle> }) {
+  const colors = useColors();
+  const styles = useStyles();
+  const name = useRemoteName();
+  return (
+    <View accessible accessibilityLabel={`${count} of ${tracksText(total)} on ${name ?? "the remote player"}`} style={styles.remoteSummary}>
+      {count > 0 ? <RemoteMark size={12} partial={count < total} /> : <SharedIcon name="monitor" size={12} color={colors.muted} />}
+      <Text style={style}>{`${count}/${total} on ${name ?? "Remote player"}`}</Text>
     </View>
   );
 }
@@ -716,6 +747,8 @@ const useStyles = makeStyles((colors) => ({
   roundOn: { backgroundColor: colors.active, borderColor: colors.lineStrong },
   info: { color: colors.muted, fontSize: 12 },
   summary: { alignItems: "center", flexDirection: "row", gap: 8 },
+  // Told, never touched: over a list, a swipe on it scrolls the list.
+  remoteSummary: { alignItems: "center", flexDirection: "row", gap: 6, pointerEvents: "none" },
   summaryCount: { color: colors.text, fontFamily: fonts.mono, fontSize: 13 },
   summarySize: { color: colors.muted, fontFamily: fonts.mono, fontSize: 13 },
   overview: { gap: 14, paddingBottom: 6, paddingHorizontal: 16, paddingTop: 8 },

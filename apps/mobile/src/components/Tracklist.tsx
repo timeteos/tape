@@ -1,4 +1,4 @@
-import { useQueueAvailability, useRemote } from "@/src/tape/useTarget";
+import { useQueueAvailability, useRemote, useRemoteName } from "@/src/tape/useTarget";
 import React, {
   startTransition,
   useCallback,
@@ -1014,7 +1014,9 @@ const TracklistRow = React.memo(
   }) {
     const styles = useStyles();
     const current = role === "current";
-    const here = useQueueAvailability(entry.id) ?? entry.file === "local";
+    const onRemote = useQueueAvailability(entry.id);
+    const here = onRemote ?? entry.file === "local";
+    const remoteName = useRemoteName();
     // Moving and removing, for assistive technology; the long press opens the track's menu.
     const accessibilityActions = [
       ...(up != null ? [{ name: "moveUp", label: "Move up" }] : []),
@@ -1055,7 +1057,7 @@ const TracklistRow = React.memo(
               accessibilityLabel={[
                 entry.title,
                 entry.artist,
-                here ? null : "Not on this phone",
+                here ? null : onRemote == null ? "Not on this phone" : `Not on ${remoteName ?? "the remote player"}`,
                 current ? "Playing now" : null,
               ]
                 .filter(Boolean)

@@ -12,7 +12,8 @@ const ARTWORK_SIZE = 44;
 
 export type TrackTouch = NativeSyntheticEvent<{ id: string; longPress: boolean; pageX: number; pageY: number }>;
 type TrackTouchHandler = { onTrackTouch: (event: TrackTouch) => void };
-type Label = { mark: string; id: string; title: string; subtitle: string; duration: string; remote: boolean; current: boolean; artwork: string | null };
+/** `mark`, a character, is this device's; `onRemote` draws the selected remote player's screen instead. */
+type Label = { mark: string; onRemote: boolean; id: string; title: string; subtitle: string; duration: string; remote: boolean; current: boolean; artwork: string | null };
 type PageColors = { statusOnLeft: boolean; text: number; muted: number; surface: number; accent: number; accentTint: number };
 const androidColor = (color: string) => Number(processColor(color)) | 0;
 const NativePage = Platform.OS === "android"
@@ -30,7 +31,7 @@ const Page = memo(function Page({ first, labels, palette, rowHeight, onTrackTouc
 }, (a, b) => a.onTrackTouch === b.onTrackTouch && a.first === b.first && a.rowHeight === b.rowHeight && a.palette === b.palette &&
   a.labels.length === b.labels.length && a.labels.every((row, i) => {
     const next = b.labels[i];
-    return row.mark === next.mark && row.id === next.id && row.title === next.title && row.subtitle === next.subtitle && row.duration === next.duration &&
+    return row.mark === next.mark && row.onRemote === next.onRemote && row.id === next.id && row.title === next.title && row.subtitle === next.subtitle && row.duration === next.duration &&
       row.remote === next.remote && row.current === next.current && row.artwork === next.artwork;
   }));
 
@@ -47,7 +48,8 @@ export default memo(function TrackPages({ data, rowHeight, currentId, onTrackTou
     const groups = [];
     for (let offset = 0; offset < data.rows.length; offset += PAGE) {
       const labels = data.rows.slice(offset, offset + PAGE).map(row => ({
-        mark: files == null ? fileMark[row.file] : reported(files, row.blob) ? "✓" : "", id: row.id, title: row.title || "Unknown Title",
+        // On a remote player, a file it lacks cannot be played, as `OffIcon` says elsewhere.
+        mark: files == null ? fileMark[row.file] : reported(files, row.blob) ? "" : "⊘", onRemote: reported(files, row.blob) === true, id: row.id, title: row.title || "Unknown Title",
         subtitle: [row.artist, row.album].filter(Boolean).join(" · ") || "Unknown Artist",
         duration: row.durationLabel, remote: !(reported(files, row.blob) ?? row.file === "local"), current: row.id === currentId,
         artwork: artworkUri(row.artwork, ARTWORK_SIZE),

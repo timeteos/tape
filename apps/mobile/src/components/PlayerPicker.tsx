@@ -5,6 +5,7 @@ import { tapeMobileClient } from "@/src/tape/client";
 import { useDevices } from "@/src/tape/useAppSnapshot";
 import { useRemote } from "@/src/tape/useTarget";
 import { act } from "./Downloads";
+import { forgetPick, pickPlayer } from "./RemoteBanner";
 import RemoteVolume from "./RemoteVolume";
 import OutputButton from "./OutputButton";
 import SharedIcon from "./SharedIcon";
@@ -62,7 +63,13 @@ export default function PlayerPicker({ idle = false, hidden = false }: { idle?: 
                       <Pressable accessibilityRole="button" accessibilityState={{ selected }} style={styles.select}
                         onPress={() => {
                           close();
-                          if (!selected || reconnect) act(() => tapeMobileClient.dispatchLibrary({ kind: "selectPlayer", device }));
+                          if (reconnect) act(() => tapeMobileClient.dispatchLibrary({ kind: "selectPlayer", device }));
+                          else if (!selected) {
+                            // A pick, not a reconnection: the banner says whose files the marks now show.
+                            const pick = pickPlayer(device);
+                            act(() => tapeMobileClient.dispatchLibrary({ kind: "selectPlayer", device })
+                              .catch((error: unknown) => { forgetPick(pick); throw error; }));
+                          }
                         }}>
                         <SharedIcon name={selected ? "check" : "devices"} size={20} color={selected ? colors.accent : colors.muted} />
                         <View style={{ flex: 1 }}>

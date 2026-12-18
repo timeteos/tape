@@ -1,7 +1,8 @@
 import PlayerPicker from "./PlayerPicker";
 import { useRouter } from "expo-router";
 import { useRef, type ComponentRef } from "react";
-import { Image, Pressable, View } from "react-native";
+import { Image, Pressable, StyleSheet, View } from "react-native";
+import Svg, { Circle } from "react-native-svg";
 import { Text } from "./Text";
 
 import { act } from "@/src/components/Downloads";
@@ -83,9 +84,6 @@ function ActiveBar({ app, player, inert }: { app: AppDto; player: PlayerDto; ine
       accessibilityElementsHidden={inert}
       importantForAccessibility={inert ? "no-hide-descendants" : "auto"}
     >
-      <View style={styles.progressTrack}>
-        <View style={[styles.progressFill, { width: `${progress * 100}%` }]} />
-      </View>
       <View style={styles.playerBar}>
         <Pressable
           accessibilityRole="button"
@@ -145,10 +143,11 @@ function ActiveBar({ app, player, inert }: { app: AppDto; player: PlayerDto; ine
           ]}
         >
           <View style={styles.toggle}>
+            <ProgressRing progress={progress} />
             <SharedIcon
               name={player.positionMoving ? "pause" : "play"}
               size={18}
-              color={colors.background}
+              color={colors.text}
             />
           </View>
         </Pressable>
@@ -168,11 +167,49 @@ function ActiveBar({ app, player, inert }: { app: AppDto; player: PlayerDto; ine
   );
 }
 
+/** The play/pause button's rim, in dp: its diameter and its line. */
+const RING_SIZE = 40;
+const RING_WIDTH = 2.5;
+
+/**
+ * The track's progress, as a ring around the play/pause button: a full grey
+ * circle, and over it an accent arc clockwise from 12 o'clock. No arc while
+ * the track's length is unknown.
+ */
+function ProgressRing({ progress }: { progress: number }) {
+  const colors = useColors();
+  const styles = useStyles();
+  const center = RING_SIZE / 2;
+  const radius = (RING_SIZE - RING_WIDTH) / 2;
+  const circumference = 2 * Math.PI * radius;
+  return (
+    <Svg width={RING_SIZE} height={RING_SIZE} style={styles.ring}>
+      <Circle cx={center} cy={center} r={radius} fill="none" stroke={colors.lineStrong} strokeWidth={RING_WIDTH} />
+      {progress > 0 && (
+        <Circle
+          cx={center}
+          cy={center}
+          r={radius}
+          fill="none"
+          stroke={colors.accent}
+          strokeWidth={RING_WIDTH}
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={circumference * (1 - progress)}
+          transform={`rotate(-90 ${center} ${center})`}
+        />
+      )}
+    </Svg>
+  );
+}
+
 const useStyles = makeStyles((colors) => ({
-  player: { backgroundColor: colors.surface },
+  player: {
+    backgroundColor: colors.surface,
+    borderTopColor: colors.line,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
   playerRemote: { backgroundColor: colors.accentSurface },
-  progressTrack: { backgroundColor: colors.line, height: 2 },
-  progressFill: { backgroundColor: colors.accent, height: 2 },
   playerBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -206,12 +243,11 @@ const useStyles = makeStyles((colors) => ({
     justifyContent: "center",
   },
   toggle: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: colors.text,
+    width: RING_SIZE,
+    height: RING_SIZE,
     alignItems: "center",
     justifyContent: "center",
   },
+  ring: { position: "absolute", top: 0, left: 0 },
   pressed: { opacity: 0.6 },
 }));

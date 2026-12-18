@@ -82,7 +82,8 @@ apps/mobile/
                           # The Library's lists
       SearchResultRow.tsx # A search result's row, shared by Search and Add music
       albumGrid.ts        # The size of an album's cover in the grid, which the tag tiles share
-      Downloads.tsx       # A file's and a collection's download marks, the downloads' button and sheet
+      Downloads.tsx       # A file's and a collection's download marks (a remote player's screen while one is selected), the downloads' button and sheet
+      RemoteBanner.tsx    # "Showing <desktop>'s files", 3 s over every screen once a remote player is picked
       Sheet.tsx           # The downloads sheet frame and keyboard height hook
       SharedIcon.tsx
       theme.ts            # The desktop's light and dark colors and its fonts; Settings picks the theme, or the system's appearance
