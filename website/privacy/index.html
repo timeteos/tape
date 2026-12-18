@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tape — Privacy policy</title>
+  <meta name="description" content="How Tape handles your music, device sync, usage statistics and bug reports, and how to manage or delete your data.">
+  <link rel="canonical" href="https://tapeplayer.app/privacy/">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+</head>
+<body>
+  <header>
+    <a class="wordmark" href="../"><img src="../favicon.svg" alt="" width="36" height="36"> Tape</a>
+    <nav><a href="#contact">Privacy contact</a></nav>
+  </header>
+  <main>
+    <section class="policy">
+      <small>Last updated <time datetime="2026-12-18">18 December 2026</time></small>
+      <h1>Privacy policy</h1>
+      <div class="prose">
+        <p>This policy covers Tape (also listed as Tape Player) by Timete_OS on Android, iOS, Windows, macOS and Linux. You can use Tape without an account. Your music library lives on your devices. Tape has no ads, does not track you across apps and does not sell your data.</p>
+        <p>Usage statistics are on by default in builds that include them. To see the report or turn it off, open <strong>Settings → About Tape</strong> on each device. You can still play and sync your music with statistics off.</p>
+
+        <h2>Your library and paired devices</h2>
+        <p>Tape stores the audio you import or download, artwork, metadata, tags, play history, listening statistics and settings on your devices. When you select a picture, Tape copies it into your library. The system photo picker gives Tape access to the pictures you choose.</p>
+        <p>Tape uses the local network to discover devices, including Wi-Fi multicast on Android. Pairing with a code lets devices exchange library data, transfer files and control playback over encrypted connections (TLS 1.3). Only pair with devices you trust. Tape does not upload your library to a central sync server.</p>
+        <p>On phones, Tape uses background playback and download services. Notifications can show playback details and download problems. You can manage notification visibility in your device settings.</p>
+
+        <h2>Usage statistics</h2>
+        <p>When enabled, Tape sends a report when it opens the first library after launch. Desktop apps also send a report each day they remain open. The developer uses these reports to count active installations, understand library sizes and hardware needs, and check stability.</p>
+        <ul>
+          <li>A random installation ID connects reports from the same installation. A hash of the library ID connects reports about the same library across devices. These identifiers make the reports pseudonymous.</li>
+          <li>Library totals include track counts and sizes, local copies, changes, devices, libraries and automatic download settings.</li>
+          <li>System details can include app and operating system versions, language, time zone, device model, processor, memory, storage capacity and free space, display scale and graphics hardware and drivers. Desktop startup reports can indicate whether the previous session ended normally.</li>
+        </ul>
+        <p>The report excludes audio, artwork, listening history, names of artists, albums, tracks and tags, and file paths. Select <strong>Show what is sent</strong> to inspect the fields. Turn off <strong>Send usage statistics</strong> to stop future reports from that device.</p>
+        <p>Tape sends reports over HTTPS to Amazon Web Services (AWS) in Paris, France. The telemetry service stores each report with its receipt time and does not record your IP address. Reports have no automatic expiry. Turning off statistics leaves earlier reports in storage.</p>
+
+        <h2>Online searches and updates</h2>
+        <p>On desktop, when you request album details, tracklists, covers or artist pictures, Tape sends relevant search terms such as artist and album names, or catalog identifiers, to the services it queries. These can include MusicBrainz, Cover Art Archive, Internet Archive, Deezer, Apple’s iTunes Search, Wikidata, Wikimedia Commons, TheAudioDB, YouTube Music and their image hosts. Bulk artwork searches can query many artists. Local library scans alone do not start these searches.</p>
+        <p>Directly distributed desktop releases can contact GitLab to check for and download updates. The Microsoft Store manages updates for its version. The stores you use handle downloads and diagnostics under their own privacy policies.</p>
+        <p>Like other internet services, these providers receive your IP address and request details and may retain them under their own policies. Turning off usage statistics does not disable searches, updates or reports you choose to send.</p>
+
+        <h2>Bug reports</h2>
+        <p>If you submit a bug report from the desktop app, Tape sends your title, message, app version, platform and available operating system details over HTTPS to AWS in Paris. You can add contact details for follow-up and choose whether to include recent logs. Logs may contain file paths or other personal information.</p>
+        <p>The service creates a confidential GitLab issue for project members with access to investigate the problem. Reports have no automatic expiry. Issues you post directly on the public GitLab project may be visible to everyone.</p>
+
+        <h2>Removing your data</h2>
+        <p>To remove local copies, leave the library on each device or clear the app’s local data. Other devices, exported files, original files outside Tape and backups can retain copies. Removing local data does not delete reports already sent to the developer.</p>
+        <p>To request access, correction or deletion, contact the developer below. For statistics, include the installation ID (<code>install_id</code>) from <strong>Show what is sent</strong> before clearing your data. For a bug report, include its title and approximate date. Without enough information to identify a report, the developer may be unable to locate it.</p>
+
+        <h2>Children</h2>
+        <p>Tape is designed for a general audience and does not knowingly collect personal information from children. If you believe a child sent personal information, please contact the developer to request removal.</p>
+
+        <h2 id="contact">Contact and changes</h2>
+        <p>For privacy questions or requests, email Tape’s developer, Timothée Obrecht (Timete_OS), at <a href="mailto:timothee@obrecht.xyz">timothee@obrecht.xyz</a>. Please keep personal information out of public issues.</p>
+        <p>Changes to this policy will appear here with a revised date.</p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
