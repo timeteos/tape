@@ -368,7 +368,7 @@ impl TapeRoot {
             ("Number", TrackColumn::Number, columns.number),
             ("Artist", TrackColumn::Artist, columns.artist),
             ("Album", TrackColumn::Album, columns.album),
-            ("Year", TrackColumn::Year, columns.year),
+            ("Album year", TrackColumn::Year, columns.year),
             ("Listens", TrackColumn::Listens, columns.listens),
             ("Duration", TrackColumn::Duration, columns.duration),
         ];

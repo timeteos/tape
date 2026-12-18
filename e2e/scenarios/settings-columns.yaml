@@ -11,7 +11,7 @@ goals:
   - device: a
     task: >
       Close Settings and open Tracks. Verify it shows artist names and durations but no
-      album column (the column headed "album year" is the Year column, not Album).
+      Album column (Album year is a different column).
   - device: a
     task: >
       Open Settings, go to Browsing and turn Album back on in Track columns. Verify Album
