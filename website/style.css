@@ -40,7 +40,6 @@ a { color: inherit; text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: .3em; }
 a:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 img { display: block; width: 100%; height: auto; }
-figure { margin: 0; }
 
 header { display: flex; align-items: center; justify-content: space-between; gap: 2rem; padding-block: 1.25rem; font-size: .9rem; font-weight: 600; }
 nav { display: flex; gap: 1.75rem; }
@@ -59,17 +58,16 @@ em { font-style: normal; color: var(--accent); }
 p { max-width: 50ch; margin: .8em 0 0; color: var(--text-2); }
 .lead { font-size: 1.1rem; max-width: 42ch; }
 /* Running text is justified; hyphenation keeps the gaps between words even. */
-.prose p, .steps p, .bonus p { text-align: justify; hyphens: auto; }
+.prose p, .sync p, .features p { text-align: justify; hyphens: auto; }
 
 /* Mono capitals, as the app's section headings ("RECENTLY PLAYED"). */
 small, .label, .install legend { font: .75rem/1.4 var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--text-3); }
 section > small, section > div > small { display: block; padding-bottom: .6rem; margin-bottom: 1.5rem; border-bottom: 1px solid var(--border); }
-article small { color: var(--accent); }
 .label { margin: 0; }
 .label span { display: inline-block; width: .55em; height: .55em; margin-right: .6em; background: var(--accent); }
 
 .intro { display: grid; grid-template-columns: 4fr 6fr; align-items: center; gap: 4vw; }
-.intro > div, .gallery figure { min-width: 0; }
+.intro > div { min-width: 0; }
 
 .install { container-type: inline-size; margin: 2.25rem 0 0; padding: 0; border: 0; min-width: 0; }
 .install legend { padding: 0; margin-bottom: .7rem; }
@@ -193,19 +191,35 @@ article small { color: var(--accent); }
   cursor: zoom-in;
 }
 .screen:hover { outline: 1px solid var(--accent); outline-offset: 3px; }
+/* iPhone screenshots, cropped below the status bar, keep the device's corner
+   radius: 39 pt on a 375 × 768 pt image. */
+.phone { border-radius: 10.4% / 5.08%; }
 .showcase { position: relative; padding: 0 0 18% 10%; }
 .showcase .phone { position: absolute; width: 23%; left: 0; bottom: 0; border-color: var(--border-strong); box-shadow: 0 18px 40px -10px var(--shadow); }
 
-.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4vw; margin-top: 2.5rem; }
-#gallery-title { margin-bottom: 2.5rem; }
-/* Two desktop screenshots stacked beside one phone: the column widths make
-   the phone about as tall as the stack, so both columns start and end together. */
-.gallery { display: grid; grid-template-columns: 1.55fr 1fr; gap: 2.5rem clamp(1.75rem, 4vw, 3.5rem); }
-.library { grid-area: 1 / 2 / 3 / 3; align-self: start; }
-figcaption { margin-top: .9rem; color: var(--text-3); font-size: .9rem; }
+/* Features: sync beside a desktop and phone pair, then one phone per feature. */
+.sync { display: grid; grid-template-columns: 4fr 6fr; align-items: center; gap: 4vw; margin-top: 2.5rem; }
+/* Editing mirrors sync: two desktop screenshots, the second over the first. */
+.editing { grid-template-columns: 6fr 4fr; margin-top: clamp(4rem, 8vw, 6rem); }
+.editing > :first-child { order: 1; }
+.stack { position: relative; padding: 0 22% 24% 0; }
+.stack .screen + .screen { position: absolute; right: 0; bottom: 0; width: 62%; border-color: var(--border-strong); }
+/* Each phone is as wide as the text under it. */
+.features { display: grid; grid-template-columns: repeat(4, minmax(0, 17rem)); justify-content: space-between; gap: clamp(2rem, 4vw, 3.5rem); margin-top: clamp(3rem, 6vw, 5rem); }
+.features .screen { margin-bottom: 1.5rem; border-color: var(--border-strong); }
+/* The stats stand-in: app colours whatever the page's theme, as the screenshots. */
+.censored { position: relative; display: grid; place-items: center; aspect-ratio: 750 / 1536; background: #15120e; cursor: default; }
+.censored:hover { outline: 0; }
+.censored .blur { position: absolute; inset: 0; padding: 18% 9%; filter: blur(5px); }
+.censored b { display: block; width: 45%; height: 1.4rem; margin: 0 0 1.5rem; background: #ede8dd; opacity: .7; }
+.censored b:nth-of-type(2) { margin-top: 3rem; }
+.censored i { display: block; height: .9rem; margin-bottom: .9rem; background: #a6583b; }
+.censored span { position: relative; width: 100%; padding: .7rem 0; background: #000; color: #ede8dd; text-align: center; font: .8rem/1.4 var(--mono); text-transform: uppercase; letter-spacing: .12em; }
 .prose { max-width: 66ch; margin-top: 2rem; }
 .prose p { max-width: none; font-size: 1.05rem; line-height: 1.7; }
 .prose p:first-child { margin-top: 0; }
+/* The running timer keeps its width as the digits change. */
+#using-tape-for { font-variant-numeric: tabular-nums; }
 .prose h3 { margin-top: 2.2rem; }
 .prose li { font-size: 1.05rem; line-height: 1.6; margin-top: .35em; }
 code { font: .9em var(--mono); }
@@ -219,14 +233,66 @@ code { font: .9em var(--mono); }
 .roadmap { display: grid; grid-template-columns: repeat(3, 1fr); gap: clamp(2rem, 4vw, 3.5rem); margin-top: 2.5rem; font-size: .95rem; }
 .roadmap h3 { margin: 2rem 0 .6rem; font: .75rem/1.4 var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--text-3); }
 .roadmap h3:first-child { margin-top: 0; }
-.bonus { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: clamp(2rem, 6vw, 5rem); }
-.bonus .screen { max-width: 30rem; justify-self: end; }
 
+/* Full-screen screenshot viewer, in the app's dark colours whatever the page's theme. */
+html:has(.viewer[open]) { overflow: hidden; }
+.viewer {
+  box-sizing: border-box;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 1rem;
+  border: 0;
+  background: #0d0b09;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.viewer[open] { display: grid; }
+.viewer::backdrop { background: transparent; }
+/* Auto margins centre the image while it fits and let it scroll from its edge once it doesn't. */
+.viewer img {
+  width: auto;
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  cursor: zoom-in;
+}
+.viewer-phone img { border-radius: 10.4% / 5.08%; }
+.viewer.zoomed img { max-width: none; max-height: none; cursor: zoom-out; }
+.viewer button {
+  position: fixed;
+  top: .75rem;
+  right: .75rem;
+  z-index: 1;
+  width: 2.5rem;
+  height: 2.5rem;
+  border: 1px solid #524838;
+  border-radius: 50%;
+  background: #1d1915;
+  color: #ede8dd;
+  font: 1rem var(--sans);
+  cursor: pointer;
+}
+.viewer button:hover { background: #29241d; }
+.viewer button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+@media (max-width: 1000px) {
+  .features { grid-template-columns: repeat(2, minmax(0, 17rem)); justify-content: space-around; row-gap: 4rem; }
+}
 @media (max-width: 760px) {
   header { gap: 1rem; }
-  .intro, .steps, .gallery, .bonus, .roadmap { grid-template-columns: 1fr; gap: 2rem; }
-  .library { grid-area: auto; width: min(74%, 18rem); }
-  figure { margin-inline: auto; }
+  .intro, .sync, .roadmap { grid-template-columns: 1fr; gap: 2rem; }
+  .editing > :first-child { order: 0; }
+  /* The panels stop reserving the tallest one's height: only the one shown takes space. */
+  .platforms:has(> label :checked) > :first-child,
+  .platforms > .panel:not(:first-child, label:has(:checked) + .panel) { display: none; }
+  /* Phones stay two by two, smaller, so one screen doesn't fill the viewport. */
+  .features { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem 1.25rem; }
+  .features .screen { margin-bottom: 1rem; }
+  .features h3 { font-size: 1rem; }
+  .features p { font-size: .9rem; line-height: 1.5; }
 }
 @container (max-width: 20rem) {
   .chips > label { padding-inline: .5rem; font-size: .8rem; }
