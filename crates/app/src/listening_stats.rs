@@ -1,68 +1,94 @@
-//! Calendar selection and on-demand, whole-library listening statistics.
-use crate::{AppError, AppResult, TapeApp, state::app::AppState};
+//! On-demand, whole-library listening statistics over the last days (or
+//! since the first listen), and their listens as CSV.
+use crate::{AppResult, TapeApp, state::app::AppState};
 use chrono::{DateTime, Datelike, Duration, FixedOffset, Local, Months, NaiveDate, TimeZone};
 use tape_catalog::{ListeningStats, StatsBucket, StatsEntry};
 
+/// How far back the statistics look, today included.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum StatsPeriod {
+pub enum StatsRange {
+    /// The last 7 days.
     Week,
+    /// The last 30 days.
     #[default]
     Month,
+    /// The last 365 days.
     Year,
-    AllTime,
+    /// Since the first listen.
+    Ever,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+impl StatsRange {
+    /// Its length in days; `None` for `Ever`.
+    pub fn days(self) -> Option<i64> {
+        match self {
+            Self::Week => Some(7),
+            Self::Month => Some(30),
+            Self::Year => Some(365),
+            Self::Ever => None,
+        }
+    }
+
+    /// The ranges worth offering when the first listen was `age` days ago
+    /// (0: today, or none yet): 7 and 30 days always, a year once listens go
+    /// back further than 30 days, ever once they go back further than a
+    /// year (before, each would show the same as the shorter one).
+    pub fn offered(age: i64) -> Vec<Self> {
+        let mut ranges = vec![Self::Week, Self::Month];
+        if age >= 30 {
+            ranges.push(Self::Year);
+        }
+        if age >= 365 {
+            ranges.push(Self::Ever);
+        }
+        ranges
+    }
+}
+
+/// What a bucket of the chart is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StatsBucketing {
+    #[default]
+    Day,
+    /// Seven days, counted back from today; the oldest one takes the days
+    /// left over.
+    Week,
+    Month,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListeningStatsViewModel {
-    pub period: StatsPeriod,
-    pub back: u32,
+    pub range: StatsRange,
+    /// What to offer to choose from ([`StatsRange::offered`]); `range` is
+    /// one of them.
+    pub ranges: Vec<StatsRange>,
+    /// Its first and last day, as words.
     pub title: String,
-    pub can_go_forward: bool,
+    /// `buckets` holds every bucket of the range, empty ones too, oldest
+    /// first: `name` says it in full, `detail` short, for an axis.
     pub totals: ListeningStats,
+    pub bucketing: StatsBucketing,
+    /// The listening time of as many days just before; none for `Ever`.
     pub previous_seconds: Option<i64>,
+    /// What `previous_seconds` covers: "the 7 days before".
     pub previous_label: String,
-    pub days_in_period: Option<i64>,
+    pub days_in_range: i64,
 }
 
-struct Range {
-    start: NaiveDate,
-    end: NaiveDate,
-    previous: NaiveDate,
-}
-
-fn range(today: NaiveDate, period: StatsPeriod, back: u32) -> Option<Range> {
-    let (start, end, previous) = match period {
-        StatsPeriod::Week => {
-            let start = today.checked_sub_signed(Duration::days(
-                i64::from(today.weekday().num_days_from_monday()) + i64::from(back) * 7,
-            ))?;
-            (
-                start,
-                start.checked_add_signed(Duration::days(7))?,
-                start.checked_sub_signed(Duration::days(7))?,
-            )
+impl Default for ListeningStatsViewModel {
+    /// Before the first read: no listens, the ranges always offered.
+    fn default() -> Self {
+        Self {
+            range: StatsRange::default(),
+            ranges: StatsRange::offered(0),
+            title: String::new(),
+            totals: ListeningStats::default(),
+            bucketing: StatsBucketing::default(),
+            previous_seconds: None,
+            previous_label: String::new(),
+            days_in_range: 0,
         }
-        StatsPeriod::Month | StatsPeriod::Year => {
-            let months = if period == StatsPeriod::Year { 12 } else { 1 };
-            let base = NaiveDate::from_ymd_opt(
-                today.year(),
-                if months == 12 { 1 } else { today.month() },
-                1,
-            )?;
-            let start = base.checked_sub_months(Months::new(back.checked_mul(months)?))?;
-            (
-                start,
-                start.checked_add_months(Months::new(months))?,
-                start.checked_sub_months(Months::new(months))?,
-            )
-        }
-        StatsPeriod::AllTime => return None,
-    };
-    Some(Range {
-        start,
-        end,
-        previous,
-    })
+    }
 }
 
 fn midnight(date: NaiveDate, offset: FixedOffset) -> i64 {
@@ -73,178 +99,304 @@ fn midnight(date: NaiveDate, offset: FixedOffset) -> i64 {
         .timestamp_millis()
 }
 
-pub(crate) async fn show(state: &AppState, period: StatsPeriod, back: u32) -> AppResult<()> {
-    state
-        .listening_stats
-        .publish(read(state, period, back).await?);
+fn local_date(at_ms: i64, offset: FixedOffset) -> Option<NaiveDate> {
+    DateTime::from_timestamp_millis(at_ms).map(|d| d.with_timezone(&offset).date_naive())
+}
+
+/// The first day of `range` ending `today`, `first` being the first
+/// listen's day.
+fn first_day(range: StatsRange, today: NaiveDate, first: NaiveDate) -> NaiveDate {
+    match range.days() {
+        Some(days) => today - Duration::days(days - 1),
+        None => first.min(today),
+    }
+}
+
+/// The buckets of `[start, today]` with the time of `days` (by
+/// `YYYY-MM-DD` or, for months, `YYYY-MM`), empty ones included.
+fn buckets(
+    bucketing: StatsBucketing,
+    start: NaiveDate,
+    today: NaiveDate,
+    days: &[StatsEntry],
+) -> Vec<StatsEntry> {
+    let seconds = |key: String| days.iter().find(|b| b.name == key).map_or(0, |b| b.value);
+    let day_seconds = |date: NaiveDate| seconds(date.format("%Y-%m-%d").to_string());
+    let mut buckets = Vec::new();
+    match bucketing {
+        StatsBucketing::Day => {
+            let mut date = start;
+            while date <= today {
+                buckets.push(StatsEntry {
+                    name: date.format("%a %-d %b %Y").to_string(),
+                    detail: date.format("%b %-d").to_string(),
+                    value: day_seconds(date),
+                });
+                date += Duration::days(1);
+            }
+        }
+        StatsBucketing::Week => {
+            let mut end = today;
+            while end >= start {
+                let from = if end - Duration::days(13) < start {
+                    start
+                } else {
+                    end - Duration::days(6)
+                };
+                let mut value = 0;
+                let mut date = from;
+                while date <= end {
+                    value += day_seconds(date);
+                    date += Duration::days(1);
+                }
+                buckets.push(StatsEntry {
+                    name: format!("{} – {}", from.format("%b %-d"), end.format("%b %-d, %Y")),
+                    detail: from.format("%b %-d").to_string(),
+                    value,
+                });
+                end = from - Duration::days(1);
+            }
+            buckets.reverse();
+        }
+        StatsBucketing::Month => {
+            let mut date = start.with_day0(0).unwrap_or(start);
+            while date <= today {
+                buckets.push(StatsEntry {
+                    name: date.format("%B %Y").to_string(),
+                    detail: date.format("%b %Y").to_string(),
+                    value: seconds(date.format("%Y-%m").to_string()),
+                });
+                date = date.checked_add_months(Months::new(1)).unwrap();
+            }
+        }
+    }
+    buckets
+}
+
+pub(crate) async fn show(state: &AppState, range: StatsRange) -> AppResult<()> {
+    state.listening_stats.publish(read(state, range).await?);
     Ok(())
 }
 
 impl TapeApp {
     /// Read listening statistics without publishing a view.
-    pub async fn listening_stats(
-        &self,
-        period: StatsPeriod,
-        back: u32,
-    ) -> AppResult<ListeningStatsViewModel> {
+    pub async fn listening_stats(&self, range: StatsRange) -> AppResult<ListeningStatsViewModel> {
         let state = self.app_state()?;
-        self.on_app_runtime(async move { read(&state, period, back).await })
+        self.on_app_runtime(async move { read(&state, range).await })
             .await
+    }
+
+    /// The listens of `range` as CSV, oldest first: when each ended (RFC
+    /// 3339, local time), the track, its artists and album, the device and
+    /// the seconds heard.
+    pub async fn listens_csv(&self, range: StatsRange) -> AppResult<String> {
+        let state = self.app_state()?;
+        self.on_app_runtime(async move {
+            let now = Local::now().fixed_offset();
+            let offset = *now.offset();
+            let catalog = &state.library.catalog;
+            let today = now.date_naive();
+            let from = match range.days() {
+                Some(_) => midnight(first_day(range, today, today), offset),
+                None => i64::MIN,
+            };
+            let to = midnight(today + Duration::days(1), offset);
+            let listens = catalog.listens(from, to).await?;
+            let mut csv = String::from("ended_at,track,artists,album,device,seconds_heard\n");
+            for listen in listens {
+                let ended = DateTime::from_timestamp_millis(listen.at_ms)
+                    .map(|d| d.with_timezone(&offset).to_rfc3339())
+                    .unwrap_or_default();
+                let fields = [
+                    ended,
+                    listen.title,
+                    listen.artists,
+                    listen.album.unwrap_or_default(),
+                    listen.device,
+                    listen.seconds.to_string(),
+                ];
+                let row: Vec<String> = fields.iter().map(|f| csv_field(f)).collect();
+                csv.push_str(&row.join(","));
+                csv.push('\n');
+            }
+            Ok(csv)
+        })
+        .await
     }
 }
 
-async fn read(
-    state: &AppState,
-    period: StatsPeriod,
-    back: u32,
-) -> AppResult<ListeningStatsViewModel> {
+/// A CSV field (RFC 4180): quoted, quotes doubled, when it holds a comma,
+/// a quote or a line break.
+fn csv_field(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_owned()
+    }
+}
+
+async fn read(state: &AppState, range: StatsRange) -> AppResult<ListeningStatsViewModel> {
     let now = Local::now().fixed_offset();
     let offset = *now.offset();
     let catalog = &state.library.catalog;
-    let bucket = if matches!(period, StatsPeriod::Week | StatsPeriod::Month) {
-        StatsBucket::Day
+    let today = now.date_naive();
+    let utc_offset = offset.local_minus_utc();
+    let to = midnight(today + Duration::days(1), offset);
+    // The first listen decides where `Ever` starts and what is offered.
+    let first = catalog
+        .first_listen_at_ms()
+        .await?
+        .and_then(|at| local_date(at, offset))
+        .unwrap_or(today);
+    let ranges = StatsRange::offered((today - first).num_days());
+    // A range no longer offered shows as the longest one offered.
+    let range = if ranges.contains(&range) {
+        range
     } else {
+        ranges[ranges.len() - 1]
+    };
+    let start = first_day(range, today, first);
+    let from = midnight(start, offset);
+    let bucketing = match range {
+        StatsRange::Week | StatsRange::Month => StatsBucketing::Day,
+        StatsRange::Year => StatsBucketing::Week,
+        StatsRange::Ever => StatsBucketing::Month,
+    };
+    let bucket = if bucketing == StatsBucketing::Month {
         StatsBucket::Month
-    };
-    let back = if period == StatsPeriod::AllTime {
-        0
     } else {
-        back
+        StatsBucket::Day
     };
-    let selected = range(now.date_naive(), period, back);
-    if selected.is_none() && period != StatsPeriod::AllTime {
-        return Err(AppError::Invalid(
-            "Listening period is outside the calendar range".into(),
-        ));
-    }
-    let (from, to) = selected
-        .as_ref()
-        .map_or((i64::MIN, now.timestamp_millis()), |r| {
-            (midnight(r.start, offset), midnight(r.end, offset))
-        });
     let mut totals = catalog
-        .listening_stats(from, to, offset.local_minus_utc(), bucket)
+        .listening_stats(from, to, utc_offset, bucket)
         .await?;
-    let first = totals
-        .first_at_ms
-        .and_then(DateTime::from_timestamp_millis)
-        .map(|d| d.with_timezone(&offset).date_naive())
-        .unwrap_or(now.date_naive());
-    let title = match period {
-        StatsPeriod::Week => {
-            let r = selected.as_ref().unwrap();
-            format!(
-                "{} – {}",
-                r.start.format("%b %-d, %Y"),
-                (r.end - Duration::days(1)).format("%b %-d, %Y")
-            )
-        }
-        StatsPeriod::Month => selected.as_ref().unwrap().start.format("%B %Y").to_string(),
-        StatsPeriod::Year => selected.as_ref().unwrap().start.format("%Y").to_string(),
-        StatsPeriod::AllTime => format!("Since {}", first.format("%B %Y")),
-    };
-    let previous_seconds = if let Some(r) = &selected {
-        let previous_from = midnight(r.previous, offset);
-        // The current period is under way: compare with as much of the
-        // previous one.
-        let previous_to = if back == 0 {
-            (previous_from + now.timestamp_millis() - from).min(from)
-        } else {
-            from
-        };
-        Some(
+    totals.buckets = buckets(bucketing, start, today, &totals.buckets);
+    let previous_seconds = match range.days() {
+        Some(days) => Some(
             catalog
-                .listening_stats(previous_from, previous_to, offset.local_minus_utc(), bucket)
+                .listening_stats(
+                    midnight(start - Duration::days(days), offset),
+                    from,
+                    utc_offset,
+                    StatsBucket::Day,
+                )
                 .await?
                 .seconds,
-        )
-    } else {
-        None
+        ),
+        None => None,
     };
-    let previous_label = selected
-        .as_ref()
-        .map(|r| match period {
-            StatsPeriod::Week => "last week".into(),
-            StatsPeriod::Month => r.previous.format("%B").to_string(),
-            _ => r.previous.format("%Y").to_string(),
-        })
-        .unwrap_or_default();
-    let mut date = selected
-        .as_ref()
-        .map_or(first.with_day(1).unwrap(), |r| r.start);
-    let end = selected
-        .as_ref()
-        .map_or(now.date_naive() + Duration::days(1), |r| r.end);
-    let mut buckets = Vec::new();
-    while date < end {
-        let key = date
-            .format(if bucket == StatsBucket::Day {
-                "%Y-%m-%d"
-            } else {
-                "%Y-%m"
-            })
-            .to_string();
-        let value = totals
-            .buckets
-            .iter()
-            .find(|b| b.name == key)
-            .map_or(0, |b| b.value);
-        buckets.push(StatsEntry {
-            name: date
-                .format(if bucket == StatsBucket::Day {
-                    "%a %-d %b"
-                } else {
-                    "%b %Y"
-                })
-                .to_string(),
-            detail: date
-                .format(match period {
-                    StatsPeriod::Week => "%a",
-                    StatsPeriod::Month => "%-d",
-                    StatsPeriod::Year => "%b",
-                    StatsPeriod::AllTime => "%b %Y",
-                })
-                .to_string(),
-            value,
-        });
-        date = if bucket == StatsBucket::Day {
-            date + Duration::days(1)
-        } else {
-            date.checked_add_months(Months::new(1)).unwrap()
-        };
+    let previous_label = match range {
+        StatsRange::Week => "the 7 days before",
+        StatsRange::Month => "the 30 days before",
+        StatsRange::Year => "the year before",
+        StatsRange::Ever => "",
     }
-    totals.buckets = buckets;
+    .to_owned();
+    let title = if range == StatsRange::Ever {
+        format!("Since {}", start.format("%B %-d, %Y"))
+    } else {
+        format!(
+            "{} – {}",
+            start.format("%b %-d, %Y"),
+            today.format("%b %-d, %Y")
+        )
+    };
     Ok(ListeningStatsViewModel {
-        period,
-        back,
+        range,
+        ranges,
         title,
-        can_go_forward: back > 0,
         totals,
+        bucketing,
         previous_seconds,
         previous_label,
-        days_in_period: selected.map(|r| (r.end - r.start).num_days()),
+        days_in_range: (today - start).num_days() + 1,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     fn day(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
     }
+
     #[test]
-    fn calendar_ranges() {
-        let r = range(day(2026, 1, 1), StatsPeriod::Week, 0).unwrap();
-        assert_eq!((r.start, r.end), (day(2025, 12, 29), day(2026, 1, 5)));
+    fn longer_ranges_are_offered_once_listens_go_back_further() {
+        use StatsRange::*;
+        assert_eq!(StatsRange::offered(0), vec![Week, Month]);
+        assert_eq!(StatsRange::offered(29), vec![Week, Month]);
+        assert_eq!(StatsRange::offered(30), vec![Week, Month, Year]);
+        assert_eq!(StatsRange::offered(364), vec![Week, Month, Year]);
+        assert_eq!(StatsRange::offered(365), vec![Week, Month, Year, Ever]);
+    }
+
+    #[test]
+    fn ranges_end_today_and_ever_starts_at_the_first_listen() {
+        let today = day(2026, 3, 1);
+        assert_eq!(first_day(StatsRange::Week, today, today), day(2026, 2, 23));
+        assert_eq!(first_day(StatsRange::Year, today, today), day(2025, 3, 2));
         assert_eq!(
-            range(day(2026, 1, 1), StatsPeriod::Week, 1).unwrap().start,
-            day(2025, 12, 22)
+            first_day(StatsRange::Ever, today, day(2024, 5, 9)),
+            day(2024, 5, 9)
         );
-        for (year, days) in [(2024, 29), (2025, 28)] {
-            let r = range(day(year, 3, 12), StatsPeriod::Month, 1).unwrap();
-            assert_eq!((r.end - r.start).num_days(), days);
-        }
-        let r = range(day(2026, 1, 1), StatsPeriod::Year, 1).unwrap();
-        assert_eq!((r.start, r.end), (day(2025, 1, 1), day(2026, 1, 1)));
+    }
+
+    #[test]
+    fn buckets_cover_the_range_with_empty_ones() {
+        let entry = |name: &str, value| StatsEntry {
+            name: name.into(),
+            detail: String::new(),
+            value,
+        };
+        let days = [entry("2026-02-24", 60), entry("2026-03-01", 30)];
+        let daily = buckets(
+            StatsBucketing::Day,
+            day(2026, 2, 23),
+            day(2026, 3, 1),
+            &days,
+        );
+        assert_eq!(
+            daily.iter().map(|b| b.value).collect::<Vec<_>>(),
+            vec![0, 60, 0, 0, 0, 0, 30]
+        );
+        assert_eq!(daily[0].detail, "Feb 23");
+
+        // 16 days: the oldest week takes the two days left over.
+        let weekly = buckets(
+            StatsBucketing::Week,
+            day(2026, 2, 14),
+            day(2026, 3, 1),
+            &days,
+        );
+        assert_eq!(
+            weekly
+                .iter()
+                .map(|b| (b.detail.as_str(), b.value))
+                .collect::<Vec<_>>(),
+            vec![("Feb 14", 0), ("Feb 23", 90)]
+        );
+
+        let months = [entry("2026-01", 10), entry("2026-03", 5)];
+        let monthly = buckets(
+            StatsBucketing::Month,
+            day(2026, 1, 20),
+            day(2026, 3, 1),
+            &months,
+        );
+        assert_eq!(
+            monthly
+                .iter()
+                .map(|b| (b.detail.as_str(), b.value))
+                .collect::<Vec<_>>(),
+            vec![("Jan 2026", 10), ("Feb 2026", 0), ("Mar 2026", 5)]
+        );
+    }
+
+    #[test]
+    fn csv_fields_are_quoted_when_needed() {
+        assert_eq!(csv_field("Naima"), "Naima");
+        assert_eq!(csv_field("Coltrane, John"), "\"Coltrane, John\"");
+        assert_eq!(csv_field("12\" mix"), "\"12\"\" mix\"");
     }
 }

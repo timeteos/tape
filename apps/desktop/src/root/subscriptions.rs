@@ -11,6 +11,7 @@ use tokio::sync::watch;
 
 use super::scroll::ListingScroll;
 use super::{Overlay, Surface, TapeRoot};
+use crate::components::settings_modal::SettingsPage;
 
 impl TapeRoot {
     /// Rebuild the view whenever the app core transitions to a new session
@@ -212,7 +213,10 @@ impl TapeRoot {
                         .as_ref()
                         .is_some_and(|player| player.position.moving);
                     let duel = this.duel_preview_playing()
-                        && matches!(this.overlays.last(), Some(Overlay::LibraryInfo));
+                        && matches!(
+                            this.overlays.last(),
+                            Some(Overlay::Settings(SettingsPage::Ranking))
+                        );
                     if playing && this.lyrics_overlay_follows_playback() {
                         cx.notify();
                     } else {
@@ -436,6 +440,7 @@ impl TapeRoot {
         self.library_info_view = Default::default();
         self.set_ranking_view(Default::default());
         self.downloads_view = Default::default();
+        self.listening_stats_view = Default::default();
         self.app_commands = None;
         self.onboarding_commands = None;
         self.joining = JoiningViewModel::Idle;

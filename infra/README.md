@@ -77,7 +77,7 @@ Only builds compiled with `TAPE_SEND_TELEMETRY` set send it
 publishes, and `apps/mobile/eas.json` for the production builds. A desktop
 build without a release tag reports its version as `dev`; the mobile app
 reports its version and build, e.g. `1.0.0 (42)`. The user turns it off in
-Settings (desktop: Help; mobile: Usage statistics), where "Show what is
+Settings → About Tape, where "Show what is
 sent" shows the ping.
 
 The `tape-telemetry` Lambda checks the ping and stores it as one JSON object

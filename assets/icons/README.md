@@ -22,5 +22,7 @@ are in `apps/desktop/src/icons.rs`; mobile renders the same files through
 - **Sources**: Zed's icon set first, then Lucide redrawn on the 16 grid
   (licenses in `LICENSES`).
 - OS brand marks may be filled. Linux, Apple and Android come from Simple Icons 13.21.0.
+- `broom` is filled too: IonutNeagu's public-domain broom from SVG Repo,
+  scaled from its 50 grid, with its dust circles redrawn as one spark.
 - A file not declared in `src/icons.rs` fails the tests. Delete icons the
   app no longer draws, and their variant.

@@ -116,13 +116,14 @@ pub(crate) struct TapeRoot {
     pub(crate) files_dir_error: Option<String>,
     pub(crate) library_info_view: LibraryInfoViewModel,
     pub(crate) listening_stats_view: tape_app::ListeningStatsViewModel,
-    pub(crate) stats_period: tape_app::StatsPeriod,
+    pub(crate) stats_range: tape_app::StatsRange,
     pub(crate) ranking_view: tape_app::RankingViewModel,
     /// The Ranking section's list: only its visible rows are drawn.
     pub(crate) ranking_list: gpui::ListState,
     /// Where the pointer is over a duel track's waveform.
     pub(crate) duel_pointer: Option<crate::components::ranking::DuelPointer>,
-    pub(crate) library_section: usize,
+    /// The scroll position of the Settings or Listening page shown.
+    pub(crate) page_scroll: crate::components::sidebar_modal::PageScroll,
     pub(crate) downloads_view: DownloadsViewModel,
     /// The modals and menus shown over the window, bottom to top.
     pub(crate) overlays: Vec<Overlay>,
@@ -374,11 +375,11 @@ impl TapeRoot {
             library_info_view: Default::default(),
             downloads_view: Default::default(),
             listening_stats_view: Default::default(),
-            stats_period: Default::default(),
+            stats_range: Default::default(),
             ranking_view: Default::default(),
             ranking_list: gpui::ListState::new(1, gpui::ListAlignment::Top, px(400.)),
             duel_pointer: None,
-            library_section: 0,
+            page_scroll: Default::default(),
             overlays: Vec::new(),
             leave_armed_at: None,
             is_leaving_library: false,

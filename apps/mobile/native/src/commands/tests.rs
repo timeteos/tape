@@ -41,7 +41,7 @@ fn joining_with_an_invalid_code_exposes_the_app_error_in_the_onboarding_snapshot
     assert!(bridge.download(DownloadScope::Library).is_err());
     assert!(bridge.plan_download(DownloadScope::Library).is_err());
     assert!(bridge.storage(CollectionKind::Album).is_err());
-    assert!(bridge.listening_stats(StatsPeriodDto::Week, 0).is_err());
+    assert!(bridge.listening_stats(StatsRangeDto::Week).is_err());
     assert!(bridge.play_track("1:1").is_err());
     assert!(
         bridge
@@ -502,7 +502,7 @@ fn home_replaces_the_listing_and_its_cards_open_pages_and_play_tags() {
 }
 
 #[test]
-fn listening_stats_read_resolves_periods_and_serializes_the_chart_data() {
+fn listening_stats_read_resolves_ranges_and_serializes_the_chart_data() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = tape_app::TapeAppConfig::new("stats-test", dir.path().join("app.db"));
     config.files_path = dir.path().join("files");
@@ -511,31 +511,24 @@ fn listening_stats_read_resolves_periods_and_serializes_the_chart_data() {
     create_fixture_library(&bridge, "Test");
     wait_for_snapshot(&bridge, "library", |s| matches!(s, AppStateDto::Home(_)));
 
-    let week = bridge.listening_stats(StatsPeriodDto::Week, 1).unwrap();
+    let week = bridge.listening_stats(StatsRangeDto::Week).unwrap();
     let json = serde_json::to_value(week).unwrap();
-    assert_eq!(json["period"], "week");
-    assert_eq!(json["back"], 1);
-    assert_eq!(json["canGoForward"], true);
+    assert_eq!(json["range"], "week");
+    assert_eq!(json["ranges"], serde_json::json!(["week", "month"]));
+    assert_eq!(json["bucketing"], "day");
     assert_eq!(json["previousSeconds"], 0);
-    assert_eq!(json["daysInPeriod"], 7);
+    assert_eq!(json["daysInRange"], 7);
     assert_eq!(json["totals"]["buckets"].as_array().unwrap().len(), 7);
-    assert_eq!(json["totals"]["hours"].as_array().unwrap().len(), 168);
     assert_eq!(json["totals"]["topTracks"], serde_json::json!([]));
 
-    let all_time = bridge
-        .listening_stats(StatsPeriodDto::parse("allTime").unwrap(), 1)
+    let ever = bridge
+        .listening_stats(StatsRangeDto::parse("ever").unwrap())
         .unwrap();
-    let json = serde_json::to_value(all_time).unwrap();
-    assert_eq!(json["period"], "allTime");
-    assert_eq!(json["back"], 0);
-    assert_eq!(json["canGoForward"], false);
-    assert_eq!(json["previousSeconds"], serde_json::Value::Null);
-    assert!(
-        bridge
-            .listening_stats(StatsPeriodDto::Year, u32::MAX)
-            .is_err()
-    );
-    assert!(StatsPeriodDto::parse("day").is_err());
+    let json = serde_json::to_value(ever).unwrap();
+    // No listen yet: a year or ever would show the same as 30 days.
+    assert_eq!(json["range"], "month");
+    assert_eq!(json["previousSeconds"], 0);
+    assert!(StatsRangeDto::parse("day").is_err());
 }
 
 #[test]

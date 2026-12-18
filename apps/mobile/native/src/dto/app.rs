@@ -258,8 +258,9 @@ impl TryFrom<AppView> for AppDto {
                 settings.notifications,
             ),
             auto_download_library: settings
-                .auto_download_libraries
-                .contains(&value.library_info.view.library_id),
+                .auto_downloads
+                .get(&value.library_info.view.library_id)
+                == Some(&tape_app::AutoDownload::All),
             auto_download_margin_bytes: settings.auto_download_margin_bytes,
             volume_normalization: settings.volume_normalization,
             duel_local_only: settings.duel_local_only,
@@ -288,7 +289,7 @@ impl TryFrom<AppView> for AppDto {
             tags: TagsDto::new(
                 value.tags.view,
                 settings
-                    .auto_download_tags
+                    .auto_downloads
                     .get(&value.library_info.view.library_id),
             ),
             track_tags: value.track_tags.view.into(),

@@ -19,7 +19,8 @@ pub struct StatsEntry {
     pub name: String,
     /// What else names it (an album's artist), or empty.
     pub detail: String,
-    /// Listens for the rankings, seconds for buckets and devices.
+    /// Listens for the rankings, seconds for buckets, devices and
+    /// `top_tracks_by_time`.
     pub value: i64,
 }
 
@@ -32,16 +33,28 @@ pub struct ListeningStats {
     /// Distinct local days with any play.
     pub days: i64,
     pub library_tracks: i64,
-    /// The first play in the library, in any range.
-    pub first_at_ms: Option<i64>,
     /// Named `YYYY-MM-DD` or `YYYY-MM`, in order; empty ones are missing.
     pub buckets: Vec<StatsEntry>,
     pub artists: Vec<StatsEntry>,
     pub albums: Vec<StatsEntry>,
+    /// By listens.
     pub top_tracks: Vec<StatsEntry>,
-    /// Seconds by local weekday and hour: `weekday * 24 + hour`, Monday 0.
-    pub hours: Vec<i64>,
+    /// By seconds heard: a long track listened to a few times can lead.
+    pub top_tracks_by_time: Vec<StatsEntry>,
     pub devices: Vec<StatsEntry>,
+}
+
+/// One listen, for an export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listen {
+    /// When the play ended.
+    pub at_ms: i64,
+    /// Heard.
+    pub seconds: i64,
+    pub title: String,
+    pub artists: String,
+    pub album: Option<String>,
+    pub device: String,
 }
 
 impl Catalog {
@@ -59,8 +72,7 @@ impl Catalog {
                 r#"SELECT COALESCE(SUM(seconds), 0), COUNT(*),
                           COUNT(DISTINCT track_id),
                           COUNT(DISTINCT date(at_ms / 1000 + ?3, 'unixepoch')),
-                          (SELECT COUNT(*) FROM tracks),
-                          (SELECT MIN(at_ms) FROM plays)
+                          (SELECT COUNT(*) FROM tracks)
                    FROM plays WHERE at_ms >= ?1 AND at_ms < ?2"#,
                 params![from_ms, to_ms, utc_offset_seconds],
             )
@@ -72,8 +84,6 @@ impl Catalog {
             tracks: row.get(2)?,
             days: row.get(3)?,
             library_tracks: row.get(4)?,
-            first_at_ms: row.get(5)?,
-            hours: vec![0; 7 * 24],
             ..ListeningStats::default()
         };
         drop(rows);
@@ -119,27 +129,8 @@ impl Catalog {
             params![from_ms, to_ms],
         )
         .await?;
-        let mut rows = reader
-            .query(
-                &format!(
-                    r#"SELECT t.title, COUNT(*), {}
-                       FROM plays p JOIN tracks t ON t.id = p.track_id
-                       WHERE p.at_ms >= ?1 AND p.at_ms < ?2
-                       GROUP BY t.id
-                       ORDER BY 2 DESC, 1 LIMIT 5"#,
-                    crate::util::track_artist_columns("t")
-                ),
-                params![from_ms, to_ms],
-            )
-            .await?;
-        while let Some(row) = rows.next().await? {
-            stats.top_tracks.push(StatsEntry {
-                name: row.get(0)?,
-                detail: crate::util::read_track_artists(&row, 2)?.display(),
-                value: row.get(1)?,
-            });
-        }
-        drop(rows);
+        stats.top_tracks = top_tracks(&reader, "COUNT(*)", from_ms, to_ms).await?;
+        stats.top_tracks_by_time = top_tracks(&reader, "SUM(p.seconds)", from_ms, to_ms).await?;
         stats.devices = entries(
             &reader,
             r#"SELECT COALESCE(d.name, 'Unknown device'), '', SUM(p.seconds)
@@ -151,24 +142,79 @@ impl Catalog {
         )
         .await?;
 
-        // strftime('%w') counts from Sunday.
-        let mut rows = reader
-            .query(
-                r#"SELECT (CAST(strftime('%w', at_ms / 1000 + ?3, 'unixepoch') AS INTEGER) + 6) % 7,
-                          CAST(strftime('%H', at_ms / 1000 + ?3, 'unixepoch') AS INTEGER),
-                          SUM(seconds)
-                   FROM plays WHERE at_ms >= ?1 AND at_ms < ?2
-                   GROUP BY 1, 2"#,
-                params![from_ms, to_ms, utc_offset_seconds],
-            )
-            .await?;
-        while let Some(row) = rows.next().await? {
-            let weekday: i64 = row.get(0)?;
-            let hour: i64 = row.get(1)?;
-            stats.hours[(weekday * 24 + hour) as usize] = row.get(2)?;
-        }
         Ok(stats)
     }
+
+    /// When the library's first listen ended.
+    pub async fn first_listen_at_ms(&self) -> Result<Option<i64>, CatalogError> {
+        let reader = self.inner.readers.lease().await?;
+        let mut rows = reader.query("SELECT MIN(at_ms) FROM plays", ()).await?;
+        let row = rows.next().await?.expect("an aggregate gives one row");
+        Ok(row.get(0)?)
+    }
+
+    /// Every listen of `[from_ms, to_ms)`, oldest first.
+    pub async fn listens(&self, from_ms: i64, to_ms: i64) -> Result<Vec<Listen>, CatalogError> {
+        let reader = self.inner.readers.lease().await?;
+        let mut rows = reader
+            .query(
+                &format!(
+                    r#"SELECT p.at_ms, p.seconds, t.title, t.album,
+                              COALESCE(d.name, 'Unknown device'), {}
+                       FROM plays p JOIN tracks t ON t.id = p.track_id
+                       LEFT JOIN devices d ON d.id = p.device
+                       WHERE p.at_ms >= ?1 AND p.at_ms < ?2
+                       ORDER BY p.at_ms, p.id"#,
+                    crate::util::track_artist_columns("t")
+                ),
+                params![from_ms, to_ms],
+            )
+            .await?;
+        let mut listens = Vec::new();
+        while let Some(row) = rows.next().await? {
+            listens.push(Listen {
+                at_ms: row.get(0)?,
+                seconds: row.get(1)?,
+                title: row.get(2)?,
+                album: row.get(3)?,
+                device: row.get(4)?,
+                artists: crate::util::read_track_artists(&row, 5)?.display(),
+            });
+        }
+        Ok(listens)
+    }
+}
+
+/// The five tracks with the most `value` (an aggregate over `plays p`), with
+/// their artists.
+async fn top_tracks(
+    connection: &Connection,
+    value: &str,
+    from_ms: i64,
+    to_ms: i64,
+) -> Result<Vec<StatsEntry>, CatalogError> {
+    let mut rows = connection
+        .query(
+            &format!(
+                r#"SELECT t.title, {value}, {}
+                   FROM plays p JOIN tracks t ON t.id = p.track_id
+                   WHERE p.at_ms >= ?1 AND p.at_ms < ?2
+                   GROUP BY t.id
+                   ORDER BY 2 DESC, 1 LIMIT 5"#,
+                crate::util::track_artist_columns("t")
+            ),
+            params![from_ms, to_ms],
+        )
+        .await?;
+    let mut tracks = Vec::new();
+    while let Some(row) = rows.next().await? {
+        tracks.push(StatsEntry {
+            name: row.get(0)?,
+            detail: crate::util::read_track_artists(&row, 2)?.display(),
+            value: row.get(1)?,
+        });
+    }
+    Ok(tracks)
 }
 
 /// The rows of a query giving name, detail and value.

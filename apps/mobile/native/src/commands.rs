@@ -13,7 +13,7 @@ use tape_core::{AlbumSort, AlbumSortOrder, Placement, TagId, TrackId, TrackSort,
 
 use crate::dto::{
     AlbumSortAttributeDto, AppStateDto, DownloadPlanDto, ListeningStatsDto, RailSideDto,
-    RemovalPlanDto, RepeatDto, RouteDto, StackDto, StatsPeriodDto, StorageDto, ThemeDto,
+    RemovalPlanDto, RepeatDto, RouteDto, StackDto, StatsRangeDto, StorageDto, ThemeDto,
     TrackSortAttributeDto, WidgetPlayerDto, WidgetTransport,
 };
 use crate::observer::{ObserverHandle, SnapshotCallback, WidgetPlayerCallback};
@@ -317,10 +317,7 @@ impl MobileBridge {
     }
     pub fn set_notification_preferences(&self, download_errors: bool) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::UpdateDeviceSettings(
-            DeviceSettingsChange::Notifications {
-                download_errors: Some(download_errors),
-                now_playing: None,
-            },
+            DeviceSettingsChange::SetDownloadErrorNotifications(download_errors),
         ))
     }
 
@@ -821,12 +818,8 @@ impl MobileBridge {
         Ok(wait(self.shell.storage(kind))??.into())
     }
 
-    pub fn listening_stats(
-        &self,
-        period: StatsPeriodDto,
-        back: u32,
-    ) -> MobileBridgeResult<ListeningStatsDto> {
-        Ok(wait(self.shell.listening_stats(period.into(), back))??.into())
+    pub fn listening_stats(&self, range: StatsRangeDto) -> MobileBridgeResult<ListeningStatsDto> {
+        Ok(wait(self.shell.listening_stats(range.into()))??.into())
     }
 
     pub fn next_track(&self) -> MobileBridgeResult<()> {

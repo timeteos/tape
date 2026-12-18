@@ -475,29 +475,6 @@ pub(crate) fn chip(
     clickable(this, Some(on_click), t.ghost_hover, None).into_any_element()
 }
 
-/// A text button of the headers and dialogs; `bg_active` when `active`.
-/// The click is not stopped.
-pub(crate) fn header_button(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    active: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let t = theme();
-    div()
-        .id(id)
-        .px(px(12.))
-        .py(px(8.))
-        .bg(if active { t.bg_active } else { t.bg_base })
-        .hover(|style| style.bg(theme().bg_muted))
-        .rounded_sm()
-        .cursor_pointer()
-        .text_color(t.text_primary)
-        .child(label.into())
-        .on_click(on_click)
-        .into_any_element()
-}
-
 /// A 20px ghost button of the window controls (as Zed's on Linux).
 pub(crate) fn window_button(
     id: &'static str,

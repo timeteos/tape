@@ -103,7 +103,7 @@ impl TapeRoot {
                 .pt_3()
                 .border_t_1()
                 .border_color(t.border_modal)
-                .child(Self::modal_section_title(
+                .child(crate::components::sidebar_modal::section_title(
                     "Ranking",
                     Some(muted_text("ranking-totals", totals).into_any_element()),
                 ))
@@ -125,6 +125,9 @@ impl TapeRoot {
         h_flex()
             .w_full()
             .px(px(10.))
+            // The list scrolls to the page's top edge: its first item keeps
+            // the page's margin.
+            .when(item == 0, |row| row.pt(px(18.)))
             .justify_center()
             .child(content)
             .into_any_element()

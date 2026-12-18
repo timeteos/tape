@@ -30,7 +30,8 @@ export type ImageSizeDto = {
   height: number;
 };
 
-export type StatsPeriodDto = "week" | "month" | "year" | "allTime";
+/** The last 7, 30 or 365 days, today included, or since the first listen. */
+export type StatsRangeDto = "week" | "month" | "year" | "ever";
 
 export type StatsEntryDto = {
   name: string;
@@ -49,20 +50,22 @@ export type ListeningStatsTotalsDto = {
   artists: StatsEntryDto[];
   albums: StatsEntryDto[];
   topTracks: StatsEntryDto[];
-  /** Seconds at weekday * 24 + hour, with Monday at index 0. */
-  hours: number[];
+  /** Seconds heard per track. */
+  topTracksByTime: StatsEntryDto[];
   devices: StatsEntryDto[];
 };
 
 export type ListeningStatsDto = {
-  period: StatsPeriodDto;
-  /** Number of periods before the current one, always 0 for allTime. */
-  back: number;
+  range: StatsRangeDto;
+  /** The ranges worth offering: a longer one once listens go back further. */
+  ranges: StatsRangeDto[];
   title: string;
-  canGoForward: boolean;
+  /** What a bucket of `totals.buckets` is. */
+  bucketing: "day" | "week" | "month";
+  /** The listening time of as many days before; null for ever. */
   previousSeconds: number | null;
   previousLabel: string;
-  daysInPeriod: number | null;
+  daysInRange: number;
   totals: ListeningStatsTotalsDto;
 };
 

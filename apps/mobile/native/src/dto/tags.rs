@@ -1,7 +1,7 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
-use tape_app::{TagViewModel, TagsViewModel, TrackTagsViewModel};
+use tape_app::{AutoDownload, TagViewModel, TagsViewModel, TrackTagsViewModel};
 use tape_core::TagId;
 
 use crate::dto::{ArtworkDto, CollectionFilesDto};
@@ -55,7 +55,7 @@ impl From<TrackTagsViewModel> for TrackTagsDto {
 }
 
 impl TagsDto {
-    pub(crate) fn new(value: TagsViewModel, auto_download_tags: Option<&BTreeSet<TagId>>) -> Self {
+    pub(crate) fn new(value: TagsViewModel, auto_download: Option<&AutoDownload>) -> Self {
         let selected = value.request.selected_tags();
         let has_active_filter = selected.is_some();
         let selected_tags = selected.map(|tags| tags.iter().cloned().collect::<HashSet<_>>());
@@ -72,7 +72,7 @@ impl TagsDto {
             tags: value
                 .tags
                 .into_iter()
-                .map(|tag| TagDto::new(tag, selected_tags.as_ref(), auto_download_tags))
+                .map(|tag| TagDto::new(tag, selected_tags.as_ref(), auto_download))
                 .collect(),
             has_active_filter,
             library_files: value.library_files.into(),
@@ -84,10 +84,10 @@ impl TagDto {
     fn new(
         value: TagViewModel,
         selected_tags: Option<&HashSet<TagId>>,
-        auto_download_tags: Option<&BTreeSet<TagId>>,
+        auto_download: Option<&AutoDownload>,
     ) -> Self {
         let selected = selected_tags.is_some_and(|tags| tags.contains(&value.id));
-        let auto_download = auto_download_tags.is_some_and(|tags| tags.contains(&value.id));
+        let auto_download = auto_download.is_some_and(|choice| choice.keeps_tag(&value.id));
         Self {
             summary: value.into(),
             selected,

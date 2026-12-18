@@ -17,20 +17,19 @@ use crate::components::bug_report_modal::BugReportModal;
 use crate::components::confirmation::Confirmation;
 use crate::components::cover_viewer::CoverViewer;
 use crate::components::library_care::LibraryCare;
-use crate::components::library_info_modal::RANKING_SECTION;
 use crate::components::lyrics_modal::LyricsModal;
 use crate::components::metadata_editor::{EditorOrigin, MetadataEditor};
 use crate::components::output_menu::OutputMenu;
 use crate::components::removal_modal::RemovalModal;
+use crate::components::settings_modal::SettingsPage;
 use crate::components::text_input::TextInput;
 
 /// What is shown over the window, bottom to top. Only the last one takes input.
 pub(crate) enum Overlay {
     Search(SearchPalette),
     NewTag(NewTag),
-    Settings,
+    Settings(SettingsPage),
     ConfirmFilesDir(std::path::PathBuf),
-    LibraryInfo,
     /// The downloads' popover, at this point under the header.
     Downloads(Point<Pixels>),
     /// The import's popover, at this point under the header.
@@ -208,13 +207,11 @@ impl TapeRoot {
             Overlay::Downloads(_) => {
                 self.dispatch(AppCommand::Files(FileCommand::ClearDownloadFailures));
             }
-            Overlay::Settings => {
+            Overlay::Settings(page) => {
                 self.files_dir_error = None;
                 self.telemetry_preview = None;
-            }
-            Overlay::LibraryInfo => {
                 self.leave_armed_at = None;
-                if self.library_section == RANKING_SECTION {
+                if page == SettingsPage::Ranking {
                     self.stop_duel_preview();
                 }
             }
@@ -290,9 +287,8 @@ impl TapeRoot {
         match overlay {
             Overlay::Search(search) => self.render_search_modal(search, window, cx),
             Overlay::NewTag(tag) => self.render_new_tag_modal(tag, cx),
-            Overlay::Settings => self.render_settings_modal(cx),
+            Overlay::Settings(page) => self.render_settings_modal(*page, cx),
             Overlay::ConfirmFilesDir(target) => self.render_files_dir_modal(target, cx),
-            Overlay::LibraryInfo => self.render_library_info_modal(cx),
             Overlay::Downloads(position) => self.render_downloads_popover(*position, cx),
             Overlay::Import(position) => self.render_import_popover(*position, cx),
             Overlay::LibraryOnboarding(onboarding) => {

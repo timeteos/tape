@@ -7,7 +7,7 @@ use tape_app::TapeMode;
 
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
-    WindowCorners, ghost_icon_button, h_flex, icon, link_button, v_flex, window_button,
+    WindowCorners, ghost_icon_button, h_flex, icon, v_flex, window_button,
 };
 use crate::icons::Icon;
 use crate::root::{LibraryOnboardingModal, Overlay, TapeRoot};
@@ -161,10 +161,9 @@ impl TapeRoot {
             .into_any_element()
     }
 
-    /// App settings, music import, library care and the library: the same order on every
+    /// Settings, music import and library care: the same order on every
     /// platform, whichever end of the header they sit at.
     fn render_header_actions(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = theme();
         // The library actions need an open library: none in onboarding.
         let library_open = self.app_mode == TapeMode::App;
         // Only a device with an importer can import (ADR 0006).
@@ -188,17 +187,21 @@ impl TapeRoot {
             .when(
                 matches!(self.app_mode, TapeMode::App | TapeMode::Onboarding),
                 |d| {
-                    d.child(ghost_icon_button(
+                    d.child(header_icon_button(
                         "header-app-settings",
                         Icon::Settings,
-                        cx.listener(|this, _, window, cx| this.open_settings_modal(window, cx)),
+                        "Settings",
+                        cx.listener(|this, _, window, cx| {
+                            this.open_settings_modal(window, cx)
+                        }),
                     ))
                 },
             )
             .when(can_import, |d| {
-                d.child(ghost_icon_button(
+                d.child(header_icon_button(
                     "header-import-music",
                     Icon::FolderPlus,
+                    "Import music",
                     cx.listener(|this, _, window, cx| {
                         this.open_library_onboarding_modal(
                             LibraryOnboardingModal::ImportMusic,
@@ -209,39 +212,12 @@ impl TapeRoot {
                 ))
             })
             .when(library_open, |d| {
-                d.child(link_button(
+                d.child(header_icon_button(
                     "header-library-care",
+                    Icon::Broom,
                     "Library care",
-                    Some(Box::new(cx.listener(|this, _, window, cx| {
-                        this.open_library_care(window, cx);
-                    }))),
+                    cx.listener(|this, _, window, cx| this.open_library_care(window, cx)),
                 ))
-            })
-            // The library name with a chevron, so it reads as a button that
-            // opens the library settings.
-            .when(library_open, |d| {
-                d.child(
-                    h_flex()
-                        .id("header-library-settings")
-                        .flex_none()
-                        .h(px(22.))
-                        .pl(px(6.))
-                        .pr(px(4.))
-                        .gap(px(6.))
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(t.text_primary)
-                        .hover(|style| style.bg(theme().ghost_hover))
-                        .active(|style| style.bg(theme().ghost_selected))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_library_info_modal(window, cx);
-                        }))
-                        .child(icon(Icon::RecordStack, 14., t.icon))
-                        .child(self.library_info_view.library_name.clone())
-                        .child(icon(Icon::ChevronDown, 12., t.icon)),
-                )
             })
             .when(importing && !macos, |d| {
                 d.child(self.render_import_button(cx))
@@ -284,6 +260,24 @@ impl TapeRoot {
                 .into_any_element(),
         )
     }
+}
+
+/// A header action: an icon, named by its tooltip.
+fn header_icon_button(
+    id: &'static str,
+    glyph: Icon,
+    name: &'static str,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::AnyElement {
+    h_flex()
+        .id(id)
+        .child(ghost_icon_button(
+            SharedString::from(format!("{id}-icon")),
+            glyph,
+            on_click,
+        ))
+        .tooltip(Tooltip::builder(name.into(), Vec::new()))
+        .into_any_element()
 }
 
 /// A header button showing how far something is, the downloads or the

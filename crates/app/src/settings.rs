@@ -1,13 +1,13 @@
 //! Local preferences shared by onboarding and every library on one device.
 
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 use tape_core::{LibraryId, SortOrder, TagId, TrackSort};
 
 use crate::{AlbumSortSpec, GroupBy, TagSelection, TrackSortSpec};
 
-const SETTINGS_VERSION: u32 = 2;
+const SETTINGS_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct SettingsEnvelope<T> {
@@ -50,8 +50,27 @@ pub struct DeviceSettings {
         deserialize_with = "deserialize_tag_sorts"
     )]
     pub(crate) tag_sorts: BTreeMap<TagSelection, TrackSortSpec>,
-    pub auto_download_tags: BTreeMap<LibraryId, BTreeSet<TagId>>,
-    pub auto_download_libraries: BTreeSet<LibraryId>,
+    /// What this device keeps of each library. A library it keeps nothing of
+    /// has no entry.
+    pub auto_downloads: BTreeMap<LibraryId, AutoDownload>,
+}
+
+/// The tracks of one library that this device downloads by itself (ADR 0005,
+/// "Automatic downloads").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AutoDownload {
+    /// Every track.
+    All,
+    /// The tracks carrying any of these tags. Never empty: choosing no tag is
+    /// no entry at all.
+    Tags(BTreeSet<TagId>),
+}
+
+impl AutoDownload {
+    /// Whether this choice keeps the tracks of `tag` because of that tag.
+    pub fn keeps_tag(&self, tag: &TagId) -> bool {
+        matches!(self, Self::Tags(tags) if tags.contains(tag))
+    }
 }
 
 impl Default for DeviceSettings {
@@ -75,8 +94,7 @@ impl Default for DeviceSettings {
             all_music_track_sort: None,
             all_music_album_sort: None,
             tag_sorts: BTreeMap::new(),
-            auto_download_tags: BTreeMap::new(),
-            auto_download_libraries: BTreeSet::new(),
+            auto_downloads: BTreeMap::new(),
         }
     }
 }
@@ -178,10 +196,7 @@ pub enum DeviceSettingsChange {
     SetTheme(ThemeChoice),
     SetRowDensity(RowDensity),
     SetTextSize(TextSize),
-    SetTrackColumn {
-        column: TrackColumn,
-        visible: bool,
-    },
+    SetTrackColumn { column: TrackColumn, visible: bool },
     SetRailSide(RailSide),
     SetSidebarWidth(u16),
     SetPlayerFileInfo(bool),
@@ -191,10 +206,8 @@ pub enum DeviceSettingsChange {
     SetDuelLocalOnly(bool),
     SetTelemetry(bool),
     SetAutoDownloadMargin(u64),
-    Notifications {
-        download_errors: Option<bool>,
-        now_playing: Option<bool>,
-    },
+    SetDownloadErrorNotifications(bool),
+    SetNowPlayingNotifications(bool),
 }
 
 impl DeviceSettings {
@@ -225,14 +238,11 @@ impl DeviceSettings {
             DeviceSettingsChange::SetAutoDownloadMargin(bytes) => {
                 self.auto_download_margin_bytes = bytes
             }
-            DeviceSettingsChange::Notifications {
-                download_errors,
-                now_playing,
-            } => {
-                let notifications = &mut self.notifications;
-                notifications.download_errors =
-                    download_errors.unwrap_or(notifications.download_errors);
-                notifications.now_playing = now_playing.unwrap_or(notifications.now_playing);
+            DeviceSettingsChange::SetDownloadErrorNotifications(on) => {
+                self.notifications.download_errors = on
+            }
+            DeviceSettingsChange::SetNowPlayingNotifications(on) => {
+                self.notifications.now_playing = on
             }
         }
     }
@@ -246,31 +256,43 @@ impl DeviceSettings {
         }
     }
 
+    /// Keep, or stop keeping, the tracks of `tag` in `library`. While the
+    /// whole library is kept, every tag already is: nothing changes.
     pub(crate) fn set_auto_download_tag(&mut self, library: &LibraryId, tag: &TagId, keep: bool) {
-        if keep {
-            self.auto_download_tags
-                .entry(library.clone())
-                .or_default()
-                .insert(tag.clone());
-        } else if let Entry::Occupied(mut entry) = self.auto_download_tags.entry(library.clone()) {
-            entry.get_mut().remove(tag);
-            if entry.get().is_empty() {
-                entry.remove();
+        match (self.auto_downloads.get_mut(library), keep) {
+            (Some(AutoDownload::All), _) => {}
+            (Some(AutoDownload::Tags(tags)), true) => {
+                tags.insert(tag.clone());
             }
+            (Some(AutoDownload::Tags(tags)), false) => {
+                tags.remove(tag);
+                if tags.is_empty() {
+                    self.auto_downloads.remove(library);
+                }
+            }
+            (None, true) => {
+                self.auto_downloads.insert(
+                    library.clone(),
+                    AutoDownload::Tags(BTreeSet::from([tag.clone()])),
+                );
+            }
+            (None, false) => {}
         }
     }
 
+    /// Keep the whole of `library`, or nothing of it: turning it on replaces
+    /// the tags chosen before, so turning it off again keeps nothing.
     pub(crate) fn set_auto_download_library(&mut self, library: &LibraryId, keep: bool) {
         if keep {
-            self.auto_download_libraries.insert(library.clone());
-        } else {
-            self.auto_download_libraries.remove(library);
+            self.auto_downloads
+                .insert(library.clone(), AutoDownload::All);
+        } else if self.auto_downloads.get(library) == Some(&AutoDownload::All) {
+            self.auto_downloads.remove(library);
         }
     }
 
     pub(crate) fn forget_library(&mut self, library: &LibraryId) {
-        self.auto_download_tags.remove(library);
-        self.auto_download_libraries.remove(library);
+        self.auto_downloads.remove(library);
     }
 }
 

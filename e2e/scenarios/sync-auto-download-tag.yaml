@@ -8,8 +8,8 @@ goals:
   - verify_b
   - device: b
     task: >
-      Open Settings on B. Under Downloads, turn on Fixture Picks under Keep these tags,
-      then close Settings.
+      Open Settings on B and go to Storage. Under Automatic downloads, turn on Fixture
+      Picks under Keep these tags, then close Settings.
   - device: b
     task: >
       Allow up to 30 seconds for automatic download. Switch to Only show local data on B

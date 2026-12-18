@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "expo-router";
 import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
 import { Text } from "@/src/components/Text";
@@ -8,17 +8,20 @@ import { SheetPull, useSettingsSheet } from "@/src/components/SettingsSheet";
 import SharedIcon from "@/src/components/SharedIcon";
 import { tapeMobileClient } from "@/src/tape/client";
 import { plural } from "@/src/tape/format";
-import type { ListeningStatsDto, StatsEntryDto, StatsPeriodDto } from "@/src/tape/types";
+import type { ListeningStatsDto, StatsEntryDto, StatsRangeDto } from "@/src/tape/types";
 import { errorMessage } from "@/src/tape/useAppSnapshot";
 import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
-const PERIODS: { period: StatsPeriodDto; label: string }[] = [
-  { period: "week", label: "Week" },
-  { period: "month", label: "Month" },
-  { period: "year", label: "Year" },
-  { period: "allTime", label: "All time" },
-];
-const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const RANGE_LABELS: Record<StatsRangeDto, string> = {
+  week: "7 days",
+  month: "30 days",
+  year: "1 year",
+  ever: "Ever",
+};
+/** What the screen counts (ADR 0001, "What counts as a listen"). */
+const LISTEN_RULE =
+  "A listen is a track heard for half its length or 4 minutes, whichever is shorter. " +
+  "Listening time adds up the time heard in listens; pauses and skipped parts don't count.";
 const BAR_HEIGHT = 96;
 
 /** "1 h 05 min", "12 min", "40 s". */
@@ -36,8 +39,7 @@ export default function ListeningScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const sheet = useSettingsSheet();
-  const [period, setPeriod] = useState<StatsPeriodDto>("week");
-  const [back, setBack] = useState(0);
+  const [range, setRange] = useState<StatsRangeDto>("month");
   const [stats, setStats] = useState<ListeningStatsDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -46,7 +48,7 @@ export default function ListeningScreen() {
     let current = true;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true);
-    tapeMobileClient.listeningStats(period, back).then(
+    tapeMobileClient.listeningStats(range).then(
       (next) => {
         if (!current) return;
         setStats(next);
@@ -62,12 +64,11 @@ export default function ListeningScreen() {
     return () => {
       current = false;
     };
-  }, [period, back]);
+  }, [range]);
 
-  const choose = (next: StatsPeriodDto) => {
-    setPeriod(next);
-    setBack(0);
-  };
+  // The ranges worth offering; the core shows another one as the longest of them.
+  const ranges: StatsRangeDto[] = stats ? stats.ranges : ["week", "month"];
+  const shown = stats ? stats.range : range;
 
   return (
     <View style={styles.screen}>
@@ -88,57 +89,33 @@ export default function ListeningScreen() {
       <ScrollView {...sheet.scroll} contentContainerStyle={[styles.content, { paddingBottom: 40 + insets.bottom }]}>
         <Text accessibilityRole="header" style={styles.title}>Listening</Text>
         <View accessibilityRole="tablist" style={styles.segments}>
-          {PERIODS.map((option) => (
+          {ranges.map((option) => (
             <Pressable
-              key={option.period}
+              key={option}
               accessibilityRole="tab"
-              accessibilityLabel={option.label}
-              accessibilityState={{ selected: option.period === period }}
-              onPress={() => choose(option.period)}
-              style={[styles.segment, option.period === period && styles.segmentOn]}
+              accessibilityLabel={RANGE_LABELS[option]}
+              accessibilityState={{ selected: option === shown }}
+              onPress={() => setRange(option)}
+              style={[styles.segment, option === shown && styles.segmentOn]}
             >
-              <Text style={[styles.segmentText, option.period === period && styles.text]}>{option.label}</Text>
+              <Text style={[styles.segmentText, option === shown && styles.text]}>{RANGE_LABELS[option]}</Text>
             </Pressable>
           ))}
         </View>
-
         {stats ? (
-          <View style={styles.navigation}>
-            {period !== "allTime" ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Previous ${periodNoun(period)}`}
-                hitSlop={8}
-                // From the period asked for, not the last one loaded.
-                onPress={() => setBack((value) => value + 1)}
-                style={({ pressed }) => [styles.step, pressed && styles.pressed]}
-              >
-                <SharedIcon name="chevronLeft" size={20} />
-              </Pressable>
-            ) : null}
-            <Text accessibilityLiveRegion="polite" numberOfLines={1} style={styles.period}>{stats.title}</Text>
-            {period !== "allTime" ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Next ${periodNoun(period)}`}
-                accessibilityState={{ disabled: back === 0 }}
-                disabled={back === 0}
-                hitSlop={8}
-                onPress={() => setBack((value) => Math.max(0, value - 1))}
-                style={({ pressed }) => [styles.step, back === 0 && styles.disabled, pressed && styles.pressed]}
-              >
-                <SharedIcon name="chevron" size={20} />
-              </Pressable>
-            ) : null}
-          </View>
+          <Text accessibilityLiveRegion="polite" numberOfLines={1} style={styles.period}>{stats.title}</Text>
         ) : null}
+        <View style={styles.info}>
+          <SharedIcon name="info" size={16} color={colors.muted} />
+          <Text style={styles.infoText}>{LISTEN_RULE}</Text>
+        </View>
 
         {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
         {stats == null ? (
           error ? null : <ActivityIndicator accessibilityLabel="Loading" color={colors.text} />
         ) : (
           <View style={loading && styles.stale}>
-            <Statistics key={`${stats.period}:${stats.back}`} stats={stats} />
+            <Statistics key={stats.range} stats={stats} />
           </View>
         )}
       </ScrollView>
@@ -146,13 +123,15 @@ export default function ListeningScreen() {
   );
 }
 
-const periodNoun = (period: StatsPeriodDto) => (period === "allTime" ? "period" : period);
-
 function Statistics({ stats }: { stats: ListeningStatsDto }) {
   const styles = useStyles();
   const { totals } = stats;
   if (totals.seconds === 0 && totals.listens === 0) {
-    return <Text style={styles.muted}>No listening in this period.</Text>;
+    return (
+      <Text style={styles.muted}>
+        {stats.range === "ever" ? "No listening yet." : "No listening in this period."}
+      </Text>
+    );
   }
   const comparison =
     stats.previousSeconds != null && stats.previousSeconds > 0
@@ -167,11 +146,10 @@ function Statistics({ stats }: { stats: ListeningStatsDto }) {
     { label: "Tracks played", value: String(totals.tracks), detail: `${share}% of the library` },
     {
       label: "Days with music",
-      value: stats.daysInPeriod != null ? `${totals.days} / ${stats.daysInPeriod}` : String(totals.days),
+      value: `${totals.days} / ${stats.daysInRange}`,
       detail: "",
     },
   ];
-  const perDay = stats.period === "week" || stats.period === "month";
 
   return (
     <View style={styles.sections}>
@@ -185,13 +163,13 @@ function Statistics({ stats }: { stats: ListeningStatsDto }) {
         ))}
       </View>
       <BarChart
-        title={perDay ? "Listening time per day" : "Listening time per month"}
+        title={`Listening time per ${stats.bucketing}`}
         buckets={totals.buckets}
       />
       <Ranking title="Top artists" entries={totals.artists} unit="listen" />
       <Ranking title="Top albums" entries={totals.albums} unit="listen" />
-      <Ranking title="Top tracks" entries={totals.topTracks} unit="listen" />
-      <Heatmap hours={totals.hours} />
+      <Ranking title="Tracks by listens" entries={totals.topTracks} unit="listen" />
+      <Ranking title="Tracks by time" entries={totals.topTracksByTime} time />
       <Ranking title="On which device" entries={totals.devices} time />
     </View>
   );
@@ -295,62 +273,6 @@ function Ranking({
   );
 }
 
-/** Seconds listened per weekday (Monday first) and hour. */
-function Heatmap({ hours }: { hours: number[] }) {
-  const colors = useColors();
-  const styles = useStyles();
-  const [selected, setSelected] = useState<number | null>(null);
-  const max = Math.max(1, ...hours);
-  const busiest = useMemo(() => {
-    let best = -1;
-    hours.forEach((value, index) => {
-      if (value > 0 && (best < 0 || value > hours[best])) best = index;
-    });
-    return best;
-  }, [hours]);
-  const slot = (index: number) => `${WEEKDAYS[Math.floor(index / 24)]} ${index % 24}:00–${(index % 24) + 1}:00`;
-  const summary =
-    selected != null
-      ? `${slot(selected)} · ${duration(hours[selected] ?? 0)}`
-      : busiest >= 0
-        ? `Busiest: ${slot(busiest)}`
-        : "";
-  return (
-    <View style={styles.card}>
-      <Text accessibilityRole="header" style={styles.cardTitle}>When you listen</Text>
-      <Text accessibilityLiveRegion="polite" style={styles.small}>{summary}</Text>
-      {/* Its 168 cells are for sight; the busiest slot above says it. */}
-      <View importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={styles.heat}>
-        {WEEKDAYS.map((day, dayIndex) => (
-          <View key={day} style={styles.heatRow}>
-            <Text style={styles.heatDay}>{day}</Text>
-            {Array.from({ length: 24 }, (_, hour) => {
-              const index = dayIndex * 24 + hour;
-              const value = hours[index] ?? 0;
-              return (
-                <Pressable
-                  key={hour}
-                  onPress={() => setSelected(selected === index ? null : index)}
-                  style={[
-                    styles.heatCell,
-                    { backgroundColor: colors.accent, opacity: 0.08 + (0.92 * value) / max },
-                    selected === index && styles.heatSelected,
-                  ]}
-                />
-              );
-            })}
-          </View>
-        ))}
-        <View style={styles.heatScale}>
-          {["0h", "6h", "12h", "18h", "24h"].map((label) => (
-            <Text key={label} style={styles.axisLabelStatic}>{label}</Text>
-          ))}
-        </View>
-      </View>
-    </View>
-  );
-}
-
 const useStyles = makeStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
   topBar: { borderBottomColor: colors.line, borderBottomWidth: 1, paddingHorizontal: 10, paddingVertical: 8 },
@@ -363,9 +285,9 @@ const useStyles = makeStyles((colors) => ({
   segmentOn: { backgroundColor: colors.active },
   segmentText: { color: colors.muted, fontSize: 14 },
   text: { color: colors.text },
-  navigation: { alignItems: "center", flexDirection: "row", gap: 8, justifyContent: "center" },
-  step: { alignItems: "center", height: 40, justifyContent: "center", width: 40 },
-  period: { color: colors.secondary, flexShrink: 1, fontSize: 15, textAlign: "center" },
+  period: { color: colors.secondary, fontSize: 15, textAlign: "center" },
+  info: { backgroundColor: colors.raised, borderRadius: 8, flexDirection: "row", gap: 8, padding: 10 },
+  infoText: { color: colors.muted, flex: 1, fontSize: 12, lineHeight: 17 },
   sections: { gap: 12 },
   cards: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
   card: {
@@ -405,14 +327,6 @@ const useStyles = makeStyles((colors) => ({
   entryValue: { color: colors.secondary, fontSize: 13, fontFamily: fonts.mono, fontVariant: ["tabular-nums"] },
   track: { backgroundColor: colors.raised, height: 3 },
   fill: { backgroundColor: colors.accent, height: 3 },
-  heat: { gap: 3 },
-  heatRow: { alignItems: "center", flexDirection: "row", gap: 2 },
-  heatDay: { color: colors.muted, fontSize: 10, width: 28 },
-  heatCell: { borderRadius: 2, flex: 1, height: 14 },
-  heatSelected: { borderColor: colors.text, borderWidth: 1 },
-  heatScale: { flexDirection: "row", justifyContent: "space-between", paddingLeft: 30 },
-  axisLabelStatic: { color: colors.muted, fontSize: 10 },
   stale: { opacity: 0.5 },
-  disabled: { opacity: 0.3 },
   pressed: { opacity: 0.6 },
 }));

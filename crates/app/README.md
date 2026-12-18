@@ -119,16 +119,21 @@ App mode publishes granular nodes:
 
 There is no root app view node.
 
-`CatalogCommand::ShowListeningStats { period, back }` publishes whole-library
-statistics on `listening_stats`, once per request. `StatsPeriod` selects Monday
-weeks, calendar months, calendar years or all time; `back` selects earlier periods.
-`ListeningStatsViewModel` carries totals, comparison seconds, labeled buckets,
-top five artists/albums/tracks, Monday-first hourly cells and named devices.
-It ignores listing filters and does not refresh on data changes.
-`TapeApp::listening_stats(period, back)` reads the same view model once and returns it, without
-publishing a node (the mobile statistics screen reads it so). Calendar and SQL
-grouping use the current local UTC offset for the entire range, so historical
-hours and days across DST are approximate.
+`CatalogCommand::ShowListeningStats { range }` publishes whole-library
+statistics on `listening_stats`, once per request. `StatsRange` is the last 7,
+30 or 365 days, today included, or everything since the first listen;
+`ranges` lists those worth offering: 7 and 30 days always, a year once listens
+go back further than 30 days, ever once they go back further than a year; a
+range not offered is read as the longest one offered. `ListeningStatsViewModel` carries totals, the
+seconds of as many days just before, every bucket of the range (days for 7
+and 30 days, weeks counted back from today for a year, months since the first
+listen), top five artists, albums, tracks by listens and by time, and named
+devices. It ignores listing filters and does not refresh on data changes.
+`TapeApp::listening_stats(range)` reads the same view model once and returns it, without
+publishing a node (the mobile statistics screen reads it so).
+`TapeApp::listens_csv(range)` gives the range's listens as CSV, one row each.
+Grouping by day uses the current local UTC offset for the entire range, so
+days across DST are approximate.
 
 `CatalogCommand::ShowRanking` picks a duel and publishes it on `ranking` with
 the `RANKING_ROWS` best-rated tracks, once per request (`src/ranking/`).
@@ -429,13 +434,14 @@ enter app mode; a catalog command only needs `AppState`.
   sources: failures are not shown, the next sync asks again;
 - `FileCommand::SetAutoDownloadTag { tag, keep }` chooses a tag to keep on this
   device. `FileCommand::SetAutoDownloadLibrary { keep }` chooses every track
-  in the open library and takes precedence over tags. The chosen audio is queued
+  in the open library instead of tags: a tag changes nothing while it is on,
+  and turning it off keeps nothing. The chosen audio is queued
   automatically (`src/files/auto_download.rs`, ADR 0005, "Automatic downloads")
   when the library opens, after a sync round, when other devices change the
   catalog and when the choices or the margin change. Each batch leaves
   `DeviceSettings::auto_download_margin_bytes` of free space.
-  `DeviceSettings::auto_download_tags` and
-  `DeviceSettings::auto_download_libraries` publish the choices by library, and
+  `DeviceSettings::auto_downloads` publishes the choice of each library
+  (`AutoDownload::All` or `AutoDownload::Tags`, never empty), and
   `DownloadsViewModel::auto_download_stopped` publishes
   the bytes left out for lack of space;
   removing files keeps audio used by any track chosen for automatic download,

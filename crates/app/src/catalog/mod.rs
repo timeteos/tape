@@ -32,8 +32,8 @@ use crate::{
 /// Listening statistics are read once on request and published directly.
 pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResult<()> {
     match command {
-        CatalogCommand::ShowListeningStats { period, back } => {
-            crate::listening_stats::show(state, period, back).await?
+        CatalogCommand::ShowListeningStats { range } => {
+            crate::listening_stats::show(state, range).await?
         }
         CatalogCommand::ShowRanking => crate::ranking::show(state).await?,
         CatalogCommand::DecideDuel {

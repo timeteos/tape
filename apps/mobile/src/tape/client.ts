@@ -3,7 +3,7 @@ import type {
   DownloadPlanDto,
   ListeningStatsDto,
   RemovalPlanDto,
-  StatsPeriodDto,
+  StatsRangeDto,
   StorageDto,
 } from "./types";
 import * as bridge from "tape-mobile-bridge";
@@ -36,7 +36,7 @@ export const tapeMobileClient = {
   async storage(kind: StorageKind): Promise<StorageDto> {
     return JSON.parse(await bridge.storageJson(kind)) as StorageDto;
   },
-  async listeningStats(period: StatsPeriodDto, back: number): Promise<ListeningStatsDto> {
-    return JSON.parse(await bridge.listeningStatsJson(period, back)) as ListeningStatsDto;
+  async listeningStats(range: StatsRangeDto): Promise<ListeningStatsDto> {
+    return JSON.parse(await bridge.listeningStatsJson(range)) as ListeningStatsDto;
   },
 };

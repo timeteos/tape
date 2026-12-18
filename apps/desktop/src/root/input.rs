@@ -5,8 +5,8 @@ use tape_app::{DeviceSettingsChange, TapeMode};
 
 use super::overlays::{LibraryOnboarding, Overlay};
 use super::{ProgressInteractionState, Surface, TapeRoot};
-use crate::components::library_info_modal::RANKING_SECTION;
 use crate::components::library_onboarding_modal::pairing_code;
+use crate::components::settings_modal::SettingsPage;
 use crate::{OpenSearch, ToggleFilters, TogglePlayback, ToggleTracklist};
 
 impl TapeRoot {
@@ -24,9 +24,10 @@ impl TapeRoot {
             cx.stop_propagation();
             return;
         }
-        let duel = matches!(self.overlays.last(), Some(Overlay::LibraryInfo))
-            && self.library_section == RANKING_SECTION
-            && !event.keystroke.modifiers.modified()
+        let duel = matches!(
+            self.overlays.last(),
+            Some(Overlay::Settings(SettingsPage::Ranking))
+        ) && !event.keystroke.modifiers.modified()
             // A held key would decide the next duels unseen.
             && !event.is_held;
         if duel && self.duel_key(key) {

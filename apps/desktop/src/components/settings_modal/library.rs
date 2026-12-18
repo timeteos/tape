@@ -1,36 +1,200 @@
-//! Library information with selectable device details, paths and invitation codes.
+//! The open library's pages of Settings: its devices, syncing and leaving
+//! it (Devices & sync), and what it keeps on this device (Storage).
 
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Datelike, Local};
 use gpui::prelude::*;
-use gpui::{Context, SharedString, Window, div, px, rems};
+use gpui::{Context, SharedString, div, px, rems};
 
-use tape_app::{AppCommand, DeviceCommand, DevicePlatform, Reachability, SyncState};
-
-use crate::components::library_export::Export;
-use crate::components::selectable_text::selectable_text;
-use crate::components::ui::{
-    OnClick, dialog_header, h_flex, icon, link_button, modal_card, modal_layer, mono, muted_text,
-    primary_button, secondary_button, sidebar_row, v_flex,
+use tape_app::{
+    AppCommand, AutoDownload, DeviceCommand, DevicePlatform, DeviceSettingsChange, DownloadScope,
+    FileCommand, Reachability, SyncState, TapeMode,
 };
+
+use super::{SettingsPage, check_row, chips, page, row, section};
+use crate::components::selectable_text::selectable_text;
+use crate::components::sidebar_modal::section_title;
+use crate::components::ui::{
+    OnClick, chip, h_flex, icon, link_button, mono, muted_text, primary_button, secondary_button,
+    v_flex, warning_note,
+};
+use crate::helpers::format_bytes;
 use crate::icons::Icon;
-use crate::root::{Overlay, TapeRoot};
+use crate::root::TapeRoot;
 use crate::theme::theme;
 
 /// A second click on "Leave library" counts only this long after the first,
 /// so that a double click does not skip the warning.
 const LEAVE_CONFIRM_DELAY: Duration = Duration::from_millis(600);
 
-/// The section of the duel and the ranking.
-pub(crate) const RANKING_SECTION: usize = 2;
+/// The free space automatic downloads can leave.
+const MARGINS: [(&str, u64); 5] = [
+    ("1 GB", 1_000_000_000),
+    ("2 GB", 2_000_000_000),
+    ("5 GB", 5_000_000_000),
+    ("10 GB", 10_000_000_000),
+    ("20 GB", 20_000_000_000),
+];
 
 impl TapeRoot {
-    pub(crate) fn open_library_info_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_overlay(Overlay::LibraryInfo, window, cx);
-        self.library_section = 0;
-        self.leave_armed_at = None;
-        self.dispatch(AppCommand::Devices(DeviceCommand::RefreshDeviceName));
+    pub(super) fn devices_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        v_flex()
+            .gap_5()
+            .child(super::super::sidebar_modal::page_title(
+                SettingsPage::Devices.label(),
+                format!(
+                    "Shared by every device in {}",
+                    self.library_info_view.library_name
+                ),
+            ))
+            .child(self.devices_section(cx))
+            .child(self.leave_section(cx))
+            .into_any_element()
+    }
+
+    /// What this device keeps of the library by itself, its files, where
+    /// they go and the export. Without a library: the files folder and the
+    /// free space to leave.
+    pub(super) fn storage_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let library = self.app_mode == TapeMode::App;
+        let margin = self.settings.auto_download_margin_bytes;
+        let margin_row = row(
+            "Free space to leave",
+            Some("Automatic downloads stop before less is left"),
+            self.setting_choices(
+                margin,
+                MARGINS,
+                DeviceSettingsChange::SetAutoDownloadMargin,
+                cx,
+            ),
+        );
+        let mut sections = Vec::new();
+        let scope = if library {
+            let choice = self
+                .settings
+                .auto_downloads
+                .get(&self.library_info_view.library_id);
+            let whole_library = choice == Some(&AutoDownload::All);
+            let mut rows = vec![check_row(
+                "auto-download-library",
+                "Keep the whole library",
+                Some("Download every track to this computer"),
+                whole_library,
+                Box::new(cx.listener(move |this, _, _, _| {
+                    this.dispatch(AppCommand::Files(FileCommand::SetAutoDownloadLibrary {
+                        keep: !whole_library,
+                    }));
+                })),
+            )];
+            if !whole_library {
+                rows.push(row(
+                    "Keep these tags",
+                    Some("Their tracks download to this computer"),
+                    self.auto_download_tags(choice, cx),
+                ));
+            }
+            rows.push(margin_row);
+            sections.push(section(Some("Automatic downloads"), rows).children(
+                self.downloads_view.auto_download_stopped.map(|bytes| {
+                    warning_note(format!(
+                        "Stopped: {} more would leave less than {} free.",
+                        format_bytes(bytes),
+                        format_bytes(margin)
+                    ))
+                }),
+            ));
+            sections.push(
+                section(
+                    Some("Files"),
+                    self.library_files_row(cx)
+                        .into_iter()
+                        .chain([self.files_dir_row(cx)])
+                        .chain(self.export_row(cx)),
+                )
+                .children(
+                    self.downloads_view
+                        .message
+                        .clone()
+                        .map(|message| muted_text("files-message", message).w_full()),
+                )
+                .children(self.export.as_ref().map(|export| export.render()))
+                .children(self.files_dir_error.clone().map(warning_note)),
+            );
+            format!(
+                "What {} keeps on this computer",
+                self.library_info_view.library_name
+            )
+        } else {
+            sections.push(
+                section(None, [self.files_dir_row(cx), margin_row])
+                    .children(self.files_dir_error.clone().map(warning_note)),
+            );
+            "This computer, every library".to_owned()
+        };
+        page(SettingsPage::Storage.label(), scope, sections)
+    }
+
+    /// The tags whose tracks this device keeps, each a chip on or off.
+    fn auto_download_tags(
+        &self,
+        choice: Option<&AutoDownload>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let tags = &self.tags_view.tags;
+        if tags.is_empty() {
+            return muted_text("auto-download-empty", "No tags yet.").into_any_element();
+        }
+        chips(tags.iter().map(|tag| {
+            let id = tag.id.clone();
+            let keep = choice.is_some_and(|choice| choice.keeps_tag(&id));
+            chip(
+                // Its own id: a tag may be named like another chip.
+                SharedString::from(id.0.clone()),
+                tag.name.clone(),
+                keep,
+                Box::new(cx.listener(move |this, _, _, _| {
+                    this.dispatch(AppCommand::Files(FileCommand::SetAutoDownloadTag {
+                        tag: id.clone(),
+                        keep: !keep,
+                    }));
+                })),
+            )
+        }))
+    }
+
+    /// How many of the library's tracks this device has, with downloading,
+    /// cancelling or removing them all; nothing while the library is empty.
+    fn library_files_row(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let files = self.render_collection_files(
+            "library-files",
+            DownloadScope::Library,
+            "this library's files".to_owned(),
+            &self.tags_view.library_files,
+            cx,
+        )?;
+        Some(row("Tracks on this computer", None, files))
+    }
+
+    /// Copying the library's tracks out, for a device with an importer
+    /// (ADR 0006): exporting needs it, as importing does.
+    fn export_row(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use crate::components::library_export::Export;
+        if !self.status_view.can_import {
+            return None;
+        }
+        let running = matches!(self.export, Some(Export::Choosing | Export::Running(..)));
+        Some(row(
+            "Export",
+            Some("Copy the library's tracks to a folder, with their tags"),
+            secondary_button(
+                "export-library",
+                if running { "Exporting…" } else { "Export…" },
+                (!running).then(|| {
+                    Box::new(cx.listener(|this, _, _, cx| this.export_library(cx))) as OnClick
+                }),
+            ),
+        ))
     }
 
     /// A click on the leave button: the first arms it, a second one, after
@@ -55,127 +219,8 @@ impl TapeRoot {
         }
     }
 
-    pub(crate) fn render_library_info_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = theme();
-        let mut navigation = v_flex()
-            .id("library-navigation")
-            .w(px(138.))
-            .max_w(gpui::relative(0.4))
-            .min_h_0()
-            .overflow_y_scroll()
-            .border_r_1()
-            .border_color(t.border_modal)
-            .flex_none()
-            .py(px(8.))
-            .gap_1();
-        for (section, (label, glyph)) in [
-            ("Devices", Icon::MonitorSmartphone),
-            ("Listening", Icon::ChartBar),
-            ("Ranking", Icon::Trophy),
-            ("Files", Icon::FolderOpen),
-            ("Leave library", Icon::LogOut),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let leave = section == 4;
-            if leave {
-                navigation = navigation.child(div().flex_1());
-            }
-            navigation = navigation.child(
-                sidebar_row(
-                    ("library-section", section),
-                    self.library_section == section,
-                    icon(glyph, 14., if leave { t.danger_text } else { t.icon_muted }),
-                )
-                .when(leave, |row| row.text_color(t.danger_text))
-                .child(div().min_w_0().truncate().child(label))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.library_section == RANKING_SECTION && section != RANKING_SECTION {
-                        this.stop_duel_preview();
-                    }
-                    this.library_section = section;
-                    match section {
-                        1 => this.request_listening_stats(this.stats_period, 0),
-                        RANKING_SECTION => this.request_ranking(),
-                        _ => {}
-                    }
-                    this.surfaces.notify(crate::root::Surface::Overlay, cx);
-                })),
-            );
-        }
-        let pane = match self.library_section {
-            0 => self.render_devices_section(cx),
-            1 => self.render_listening_stats(cx),
-            RANKING_SECTION => self.render_ranking_section(cx),
-            3 => self.render_files_section(cx),
-            _ => self.render_leave_section(cx),
-        };
-        let card = modal_card(690.)
-            .h(px(760.))
-            .py(px(4.))
-            .child(
-                dialog_header(
-                    self.library_info_view.library_name.clone(),
-                    None::<&str>,
-                    Some(Box::new(cx.listener(|this, _, window, cx| {
-                        this.close_overlay(window, cx)
-                    }))),
-                )
-                .px(px(10.))
-                .h(px(40.)),
-            )
-            .child(Self::sidebar_divider())
-            .child(
-                div().flex().flex_1().min_h_0().child(navigation).child(
-                    div()
-                        .id("library-pane")
-                        .flex_1()
-                        .min_w_0()
-                        .p(px(12.))
-                        // The ranking is a list that scrolls itself.
-                        .map(|pane| {
-                            if self.library_section == RANKING_SECTION {
-                                pane.flex().flex_col()
-                            } else {
-                                pane.overflow_y_scroll()
-                            }
-                        })
-                        .child(pane),
-                ),
-            );
-
-        modal_layer(
-            "library-info-modal",
-            card,
-            Some(Box::new(cx.listener(|this, _, window, cx| {
-                this.close_overlay(window, cx)
-            }))),
-        )
-    }
-
-    /// A section's title line: the title, and what acts on the section at
-    /// its end.
-    pub(crate) fn modal_section_title(
-        title: &'static str,
-        end_slot: Option<gpui::AnyElement>,
-    ) -> gpui::AnyElement {
-        h_flex()
-            .w_full()
-            .h(px(32.))
-            .flex_none()
-            .justify_between()
-            .gap_2()
-            .text_size(rems(13. / 16.))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(theme().text_primary)
-            .child(title)
-            .children(end_slot)
-            .into_any_element()
-    }
-
     /// The members of the library, manual sync, and adding one with a pairing code.
-    fn render_devices_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn devices_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let info = &self.library_info_view;
         let sync_now = secondary_button(
@@ -206,11 +251,7 @@ impl TapeRoot {
                 .child(add_device)
                 .into_any_element(),
         );
-        let mut section = v_flex()
-            .px(px(10.))
-            .pb(px(4.))
-            .gap_2()
-            .child(Self::modal_section_title("Devices", actions));
+        let mut section = v_flex().gap_2().child(section_title("Devices", actions));
         if let Some(code) = &info.invitation_code {
             section = section.child(
                 v_flex()
@@ -324,51 +365,9 @@ impl TapeRoot {
         section.into_any_element()
     }
 
-    /// The library's files on this device: downloading, cancelling or
-    /// removing them all, and what came of the last request.
-    fn render_files_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let muted = |id: &'static str, text: String| muted_text(id, text).w_full().truncate();
-        // Exporting needs the importer, as importing does (ADR 0006).
-        let export = self.status_view.can_import.then(|| {
-            let running = matches!(self.export, Some(Export::Choosing | Export::Running(..)));
-            link_button(
-                "export-library",
-                if running { "Exporting…" } else { "Export…" },
-                Some(Box::new(
-                    cx.listener(|this, _, _, cx| this.export_library(cx)),
-                )),
-            )
-        });
-        let export_message = self.export.as_ref().map(Export::render);
-        v_flex()
-            .px(px(10.))
-            .pb(px(4.))
-            .gap_1()
-            .child(Self::modal_section_title("Files", export))
-            .child(muted(
-                "files-path",
-                self.library_info_view.files_path.display().to_string(),
-            ))
-            .children(self.render_collection_files(
-                "library-files",
-                tape_app::DownloadScope::Library,
-                "this library's files".to_owned(),
-                &self.tags_view.library_files,
-                cx,
-            ))
-            .children(
-                self.downloads_view
-                    .message
-                    .clone()
-                    .map(|message| muted("files-message", message)),
-            )
-            .children(export_message)
-            .into_any_element()
-    }
-
     /// Leaving the library: a first click arms the button and shows what is
     /// lost, a second one leaves.
-    fn render_leave_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn leave_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let leaving = self.is_leaving_library;
         let armed = self.leave_armed_at.is_some() && !leaving;
@@ -423,9 +422,11 @@ impl TapeRoot {
                 cx.notify();
             }));
         v_flex()
-            .px(px(10.))
-            .py(px(8.))
             .gap_2()
+            .pt_4()
+            .border_t_1()
+            .border_color(t.border_modal)
+            .child(section_title("Leave library", None))
             .when(armed, |this| {
                 this.child(
                     div()

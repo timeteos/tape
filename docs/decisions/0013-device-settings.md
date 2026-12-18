@@ -47,8 +47,7 @@ It is stored as JSON in the device database
 | `all_music_group_by` | the last All Music grouping |
 | `all_music_track_sort`, `all_music_album_sort` | the sorts used by the two sortable All Music views |
 | `tag_sorts` | the track sort for each tag selection |
-| `auto_download_tags` | per `LibraryId`: the tags whose tracks this device keeps |
-| `auto_download_libraries` | the library IDs this device keeps in full |
+| `auto_downloads` | per `LibraryId`, what this device keeps: `AutoDownload::All` or `AutoDownload::Tags` (never empty); no entry keeps nothing |
 
 A device is one person's: these settings say how that person likes to see and
 keep their music, whichever library they open. They are not per library. The
@@ -84,8 +83,8 @@ The stored text is an envelope:
 ### Edits
 
 Every edit goes through `Device` as a closure that edits the current value.
-Settings commands carry a `DeviceSettingsChange` (such as `SetTheme` or
-`SetTrackColumn`), which the controller applies via `Device::update_settings`.
+Settings commands carry a `DeviceSettingsChange` (such as `SetTheme`,
+`SetTrackColumn` or `SetNowPlayingNotifications`), which the controller applies via `Device::update_settings`.
 Internal callers use `Device::update_settings` when they wait for durability
 (automatic downloads, leaving a library), and `Device::edit_settings` for
 high-frequency navigation preferences (All Music grouping and listing sorts) so
@@ -124,7 +123,7 @@ sequenceDiagram
 
 Who sends edits:
 
-- the settings modal: `AppCommand::UpdateDeviceSettings`, or
+- the Settings modal: `AppCommand::UpdateDeviceSettings`, or
   `SetupCommand::UpdateDeviceSettings` on the setup screen;
 - the catalog: changing the All Music grouping or a view’s sort remembers it
   (`catalog/mod.rs`);
@@ -158,11 +157,12 @@ On desktop, the root view keeps the last settings and renders from them:
 - **Columns and rail side.** Read by the track list header and rows, and by the
   rail of each listing.
 
-The settings modal (gear button, Ctrl/Cmd+, and the macOS app menu) edits every
-display and notification preferences. The catalog edits grouping and sort
-preferences as the person browses. The
-Downloads section shows the open library's Whole library switch and lists tags
-when the switch is off. Removing downloaded files keeps the audio of tracks
+The Settings modal (gear button, Ctrl/Cmd+, the macOS app menu) edits every display and notification preference,
+in pages grouped by what they apply to: the open library (Devices & sync,
+Storage, and the Listening stats and Ranking duels, which edit no setting), this computer (Appearance, Browsing, Playback, Notifications) and
+About. The catalog edits grouping and sort preferences as the person browses.
+The Storage page shows the open library's Whole library switch and lists tags
+when the switch is off, with the free space to leave and the files folder. Removing downloaded files keeps the audio of tracks
 chosen for automatic download ([0005](0005-downloads.md), "Automatic downloads").
 
 ## Alternatives considered

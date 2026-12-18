@@ -7,15 +7,15 @@ goals:
   - verify_b
   - device: b
     task: >
-      Open Probe Library's settings on B. Under Devices, verify two devices are listed.
-      Switch to Leave library, click Leave library once to arm confirmation, verify the
+      Open Settings on B. Under Devices & sync, verify two devices are
+      listed. Below them, click Leave library once to arm confirmation, verify the
       warning appears, wait one second and click Click again to leave. Verify B returns
       to Set up a library showing Create library and Join a library.
   - device: a
     task: >
-      Open Probe Library's settings on A and view Devices. Allow up to 30 seconds (click
+      Open Settings on A and view Devices & sync. Allow up to 30 seconds (click
       Sync now if needed) and verify B is no longer listed, leaving only this device.
-      Close library settings.
+      Close Settings.
   - device: a
     task: >
       Create a tag named Rejoin Picks from the tag button on Hyper-Ballad on A. Open
@@ -24,5 +24,5 @@ goals:
   - verify_b
   - device: b
     task: >
-      Open Rejoin Picks on B and verify it contains only Hyper-Ballad. Open Probe
-      Library's settings under Devices and verify two devices are listed again.
+      Open Rejoin Picks on B and verify it contains only Hyper-Ballad. Open
+      Settings, go to Devices & sync and verify two devices are listed again.

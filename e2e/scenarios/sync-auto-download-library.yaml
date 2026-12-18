@@ -7,8 +7,8 @@ goals:
   - verify_b
   - device: b
     task: >
-      Open Settings on B. Under Downloads, enable Keep the whole library, then close
-      Settings. Allow up to 30 seconds for automatic download, enable Only show local
+      Open Settings on B and go to Storage. Under Automatic downloads, enable Keep the
+      whole library, then close Settings. Allow up to 30 seconds for automatic download, enable Only show local
       data and verify both Hyper-Ballad and Dive are local on B.
   - device: a
     network: partition
@@ -23,5 +23,6 @@ goals:
       With Only show local data enabled on B, verify all five tracks are now local.
   - device: b
     task: >
-      Open Settings on B, disable Keep the whole library and close Settings. Verify all
+      Open Settings on B, go to Storage, disable Keep the whole library and close
+      Settings. Verify all
       five tracks remain local in Only show local data.

@@ -21,7 +21,7 @@ tag_dive:
 pair:
   device: a
   task: >
-    On A click Probe Library in the title bar and select Devices, then Add a device. Switch to B,
+    On A open Settings (gear in the title bar), go to Devices & sync, then Add a device. Switch to B,
     join with that invitation (type the complete hyphenated code in one action),
     and finish onboarding. Verify Probe Library opens on B. Leave A's invitation
     dialog closed and finish on B.

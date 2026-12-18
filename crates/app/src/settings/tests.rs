@@ -7,7 +7,7 @@ fn default_envelope_has_a_stable_json_format() {
     // Changing this string means bumping SETTINGS_VERSION.
     assert_eq!(
         DeviceSettings::default().encode().unwrap(),
-        r#"{"version":2,"settings":{"theme":"System","row_density":"Comfortable","text_size":"Default","columns":{"number":true,"artist":true,"album":true,"year":true,"listens":false,"duration":true},"rail_side":"Left","sidebar_width":240,"player_file_info":true,"side_panel":true,"side_panel_width":420,"volume_normalization":true,"duel_local_only":false,"notifications":{"download_errors":true,"now_playing":true},"telemetry":true,"auto_download_margin_bytes":5000000000,"all_music_group_by":"Album","all_music_track_sort":null,"all_music_album_sort":null,"tag_sorts":[],"auto_download_tags":{},"auto_download_libraries":[]}}"#
+        r#"{"version":3,"settings":{"theme":"System","row_density":"Comfortable","text_size":"Default","columns":{"number":true,"artist":true,"album":true,"year":true,"listens":false,"duration":true},"rail_side":"Left","sidebar_width":240,"player_file_info":true,"side_panel":true,"side_panel_width":420,"volume_normalization":true,"duel_local_only":false,"notifications":{"download_errors":true,"now_playing":true},"telemetry":true,"auto_download_margin_bytes":5000000000,"all_music_group_by":"Album","all_music_track_sort":null,"all_music_album_sort":null,"tag_sorts":[],"auto_downloads":{}}}"#
     );
 }
 
@@ -54,11 +54,13 @@ fn invalid_stored_sorts_are_ignored_without_losing_other_preferences() {
 fn forgetting_a_library_removes_only_its_download_choices() {
     let tag = TagId("tag".into());
     let mut settings = DeviceSettings {
-        auto_download_tags: BTreeMap::from([
-            ("first".into(), BTreeSet::from([tag.clone()])),
-            ("second".into(), BTreeSet::from([tag.clone()])),
+        auto_downloads: BTreeMap::from([
+            ("first".into(), AutoDownload::All),
+            (
+                "second".into(),
+                AutoDownload::Tags(BTreeSet::from([tag.clone()])),
+            ),
         ]),
-        auto_download_libraries: BTreeSet::from(["first".into(), "second".into()]),
         ..DeviceSettings::default()
     };
     assert_eq!(
@@ -67,13 +69,43 @@ fn forgetting_a_library_removes_only_its_download_choices() {
     );
     settings.forget_library(&"first".into());
     assert_eq!(
-        settings.auto_download_tags,
-        BTreeMap::from([("second".into(), BTreeSet::from([tag]))])
+        settings.auto_downloads,
+        BTreeMap::from([("second".into(), AutoDownload::Tags(BTreeSet::from([tag])))])
     );
+}
+
+#[test]
+fn automatic_downloads_keep_the_whole_library_or_some_tags() {
+    let library = LibraryId::from("library");
+    let (first, second) = (TagId("first".into()), TagId("second".into()));
+    let mut settings = DeviceSettings::default();
+    let choice = |settings: &DeviceSettings| settings.auto_downloads.get(&library).cloned();
+
+    settings.set_auto_download_tag(&library, &first, true);
+    settings.set_auto_download_tag(&library, &second, true);
     assert_eq!(
-        settings.auto_download_libraries,
-        BTreeSet::from(["second".into()])
+        choice(&settings),
+        Some(AutoDownload::Tags(BTreeSet::from([
+            first.clone(),
+            second.clone()
+        ])))
     );
+    // Turning off a whole library that is not kept leaves the tags.
+    settings.set_auto_download_library(&library, false);
+    assert!(matches!(choice(&settings), Some(AutoDownload::Tags(_))));
+
+    settings.set_auto_download_library(&library, true);
+    assert_eq!(choice(&settings), Some(AutoDownload::All));
+    // Every tag is already kept: a tag changes nothing.
+    settings.set_auto_download_tag(&library, &first, false);
+    assert_eq!(choice(&settings), Some(AutoDownload::All));
+
+    settings.set_auto_download_library(&library, false);
+    assert_eq!(choice(&settings), None);
+    settings.set_auto_download_tag(&library, &first, true);
+    settings.set_auto_download_tag(&library, &first, false);
+    // No tag left is no entry, never an empty set.
+    assert_eq!(choice(&settings), None);
 }
 
 #[test]

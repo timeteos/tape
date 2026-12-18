@@ -7,14 +7,11 @@ import { SheetPull, useSettingsSheet } from "@/src/components/SettingsSheet";
 import { LinkRow, Row, Section, Segmented, StackedRow, SwitchRow } from "@/src/components/SettingsList";
 import { tapeMobileClient } from "@/src/tape/client";
 import { formatBytes } from "@/src/tape/downloads";
-import { errorMessage, useApp, useDownloads } from "@/src/tape/useAppSnapshot";
+import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
 import type { NotificationSettingsDto, RailSideDto, ThemeChoiceDto } from "@/src/tape/types";
 import SharedIcon from "@/src/components/SharedIcon";
 import { fonts, makeStyles, useColors } from "@/src/components/theme";
 
-const GB = 1_000_000_000;
-/** The free-space margins to choose from, as on desktop with 2 GB added. */
-const MARGINS = [1, 2, 5, 10, 20].map((gb) => gb * GB);
 /** The themes, as on desktop: "System" follows the phone's appearance. */
 const THEMES: { value: ThemeChoiceDto; label: string }[] = [
   { value: "system", label: "System" },
@@ -44,8 +41,9 @@ function permissionText(permission: NotificationSettingsDto["permission"]) {
 }
 
 /**
- * Settings, in the desktop's sections: the library and what it holds, then
- * appearance, downloads, notifications and usage statistics.
+ * Settings, in the desktop's order and with its icons: the library's pages
+ * (devices, storage, listening, ranking), then this phone's settings by the
+ * desktop page they are on, then About.
  */
 export default function Settings() {
   const styles = useStyles();
@@ -53,7 +51,6 @@ export default function Settings() {
   const insets = useSafeAreaInsets();
   const sheet = useSettingsSheet();
   const app = useApp();
-  const stopped = useDownloads().autoDownloadStopped;
   const [error, setError] = useState<string | null>(null);
 
   useFocusEffect(useCallback(() => {
@@ -67,9 +64,6 @@ export default function Settings() {
   };
 
   const notifications = app?.notificationSettings ?? null;
-  const margins = app == null || MARGINS.includes(app.autoDownloadMarginBytes)
-    ? MARGINS
-    : [...MARGINS, app.autoDownloadMarginBytes].sort((a, b) => a - b);
 
   return (
     <View style={styles.screen}>
@@ -92,32 +86,35 @@ export default function Settings() {
           <Text style={styles.muted}>Open a library to see its settings.</Text>
         ) : (
           <>
-            <Section title="Library">
+            <Section title={app.libraryInfo.libraryName}>
               <LinkRow
-                label={app.libraryInfo.libraryName}
-                detail="Devices and sync"
+                icon="devices"
+                label="Devices & sync"
                 hint="Manage devices, trigger sync, or leave the library"
                 onPress={() => router.push("/settings/library-info")}
               />
               <LinkRow
+                icon="storage"
+                label="Storage"
+                detail={`${formatBytes(app.tags.libraryFiles.localBytes)} of music on this phone`}
+                hint="Automatic downloads, and what is on this phone to remove some of it"
+                onPress={() => router.push("/settings/storage")}
+              />
+              <LinkRow
+                icon="listening"
                 label="Listening"
                 detail="By week, month or year"
                 onPress={() => router.push("/settings/listening")}
               />
               <LinkRow
+                icon="ranking"
                 label="Ranking"
                 detail="Your tracks by Elo, from duels"
                 onPress={() => router.push("/settings/ranking")}
               />
-              <LinkRow
-                label="Storage"
-                detail={`${formatBytes(app.tags.libraryFiles.localBytes)} of music on this phone`}
-                hint="Shows what is on this phone, to remove some of it"
-                onPress={() => router.push("/settings/storage")}
-              />
             </Section>
 
-            <Section title="Appearance">
+            <Section title="Appearance" icon="appearance">
               <StackedRow label="Theme">
                 <Segmented
                   label="Theme"
@@ -126,9 +123,12 @@ export default function Settings() {
                   onChange={(theme) => void run(() => tapeMobileClient.setTheme(theme))}
                 />
               </StackedRow>
-              <StackedRow label="Catalog scrollbar">
+            </Section>
+
+            <Section title="Browsing" icon="sliders">
+              <StackedRow label="Scrollbar side">
                 <Segmented
-                  label="Catalog scrollbar"
+                  label="Scrollbar side"
                   options={RAIL_SIDES}
                   value={app.railSide}
                   onChange={(side) => void run(() => tapeMobileClient.setRailSide(side))}
@@ -136,7 +136,7 @@ export default function Settings() {
               </StackedRow>
             </Section>
 
-            <Section title="Playback">
+            <Section title="Playback" icon="playing">
               <SwitchRow
                 label="Normalize volume"
                 detail="Plays loud albums quieter, so every album sounds about as loud."
@@ -145,49 +145,8 @@ export default function Settings() {
               />
             </Section>
 
-            <Section
-              title="Downloads"
-              footer={stopped != null ? (
-                <Text accessibilityRole="alert" style={styles.warning}>
-                  {`Stopped: ${formatBytes(stopped)} more would leave less than ${formatBytes(app.autoDownloadMarginBytes)} free.`}
-                </Text>
-              ) : undefined}
-            >
-              <SwitchRow
-                label="Keep the whole library"
-                detail="Download every track to this phone"
-                value={app.autoDownloadLibrary}
-                onChange={(keep) => void run(() => tapeMobileClient.setAutoDownloadLibrary(keep))}
-              />
-              {/* The whole library is kept: a tag's choice would change nothing. */}
-              {!app.autoDownloadLibrary ? (
-                <Row
-                  label="Keep these tags"
-                  detail={app.tags.tags.length === 0 ? "No tags yet" : "Their tracks download to this phone"}
-                />
-              ) : null}
-              {!app.autoDownloadLibrary
-                ? app.tags.tags.map((tag) => (
-                    <SwitchRow
-                      key={tag.id}
-                      label={tag.name}
-                      value={tag.autoDownload}
-                      onChange={(keep) => void run(() => tapeMobileClient.setAutoDownloadTag(tag.id, keep))}
-                    />
-                  ))
-                : null}
-              <StackedRow label="Free space to leave" detail="Downloads stop before less is left">
-                <Segmented
-                  label="Free space to leave"
-                  options={margins.map((bytes) => ({ value: bytes, label: formatBytes(bytes) }))}
-                  value={app.autoDownloadMarginBytes}
-                  onChange={(bytes) => void run(() => tapeMobileClient.setAutoDownloadMargin(bytes))}
-                />
-              </StackedRow>
-            </Section>
-
             {notifications != null ? (
-              <Section title="Notifications">
+              <Section title="Notifications" icon="notifications">
                 <Row label="Permission">
                   {notifications.permission === "notDetermined" ? (
                     <Pressable
@@ -210,7 +169,7 @@ export default function Settings() {
               </Section>
             ) : null}
 
-            <Section title="Usage statistics">
+            <Section title="About Tape" icon="info">
               <SwitchRow
                 label="Send usage statistics"
                 value={app.telemetry}
@@ -268,7 +227,6 @@ const useStyles = makeStyles((colors) => ({
   allow: { backgroundColor: colors.accent, borderRadius: 16, minHeight: 32, justifyContent: "center", paddingHorizontal: 14 },
   allowText: { color: colors.onAccent, fontSize: 15, fontWeight: "600" },
   error: { color: colors.error, fontSize: 15 },
-  warning: { color: colors.warning, fontSize: 13, paddingHorizontal: 4 },
   disclosure: { alignItems: "center", flexDirection: "row", gap: 12, minHeight: 52, paddingHorizontal: 16, paddingVertical: 10 },
   disclosureText: { color: colors.text, flex: 1, fontSize: 16 },
   json: { color: colors.secondary, fontFamily: fonts.mono, fontSize: 12, paddingBottom: 12, paddingHorizontal: 16 },

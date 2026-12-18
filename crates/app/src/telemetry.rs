@@ -194,15 +194,15 @@ async fn library_counts(state: &AppState) -> AppResult<LibraryCounts> {
     let operations = catalog.operation_count().await?;
     let store = &state.device.store;
     let library = &state.library.info.library_id;
-    let (auto_download_library, auto_download_tags) = state.device.settings.read(|settings| {
-        (
-            settings.auto_download_libraries.contains(library),
-            settings
-                .auto_download_tags
-                .get(library)
-                .map_or(0, |tags| tags.len()),
-        )
-    });
+    let (auto_download_library, auto_download_tags) =
+        state
+            .device
+            .settings
+            .read(|settings| match settings.auto_downloads.get(library) {
+                Some(crate::AutoDownload::All) => (true, 0),
+                Some(crate::AutoDownload::Tags(tags)) => (false, tags.len()),
+                None => (false, 0),
+            });
     let folder = crate::files::downloads::files_folder(&state.library);
     Ok(LibraryCounts {
         install_id: store.telemetry_install_id().await?,
