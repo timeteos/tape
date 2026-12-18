@@ -2,7 +2,7 @@
 
 Every push to `main`, merges included, starts the [GitLab pipeline](https://gitlab.com/timete_OS/tape/-/pipelines?ref=main).
 Pushes to `develop` and other branches run no pipeline.
-Once the build and E2E jobs pass on `main`, the `release` job signs `SHA512SUMS`
+Once the build jobs pass on `main`, the `release` job signs `SHA512SUMS`
 with ML-DSA-87 (`TAPE_RELEASE_SIGNING_KEY_B64`, CNSA 2.0 / FIPS 204) and an
 RSA-8192 fallback (`TAPE_RELEASE_SIGNING_RSA_KEY_B64`, PSS + SHA-512, for
 OpenSSL < 3.5), uploads the binaries to the GitLab Generic Package Registry,
@@ -129,7 +129,19 @@ The project's Pages access setting controls who can see it.
 
 ## E2E
 
-On `main`, the `e2e` job runs in stage `test` after `linux` finishes. It unpacks
+On `main`, the `e2e` job is manual: start it from the pipeline once `linux` has
+finished. The release does not wait for it, because replays time out on the
+shared runners. Run it locally instead, as `main` would:
+
+```sh
+gitlab-ci-local --variable CI_COMMIT_BRANCH=main --variable CI_PIPELINE_SOURCE=push \
+  --privileged --volume %gcl-cert%:/certs --needs e2e
+```
+
+`--privileged` lets Docker run inside the job, and the `%gcl-cert%` volume
+shares the Docker-in-Docker TLS certificates between the job and its service.
+
+The job unpacks
 the Linux archive built by `linux`, builds the `tape-ui-e2e` Docker image, validates
 all scenario YAML files and Python types, runs the Docker desktop test, and replays
 every recording in [e2e/recordings](../e2e/recordings) offline via `e2e-test`.
