@@ -166,6 +166,7 @@ export type RailDto = {
  * reads, nothing to act on. They follow a listing's first rows, with its rail.
  */
 export type RailRowDto = {
+  blob: string | null;
   /** Its index in the listing. */
   index: number;
   title: string;
@@ -303,6 +304,42 @@ export type LibraryViewDto = {
 
 export type StatusDto = {
   lastError: string | null;
+};
+
+/** A track of the Elo ranking or of a duel. */
+export type RankedTrackDto = {
+  id: string;
+  title: string;
+  artist: string;
+  albumId: string;
+  album: string | null;
+  /** Its cover; only in a duel. */
+  artwork: ArtworkDto | null;
+  /** Its audio file is on this phone. */
+  local: boolean;
+  /** Its Elo rating; `null` until its first duel. */
+  rating: number | null;
+  duels: number;
+  durationMs: number;
+  /** Where its preview is (ms); only in a duel. It moves from there while `previewPlaying`. */
+  previewMs: number;
+  previewPlaying: boolean;
+};
+
+export type DuelDto = { left: RankedTrackDto; right: RankedTrackDto };
+
+/** A duel between two tracks and the tracks ranked by Elo, read on `showRanking`. */
+export type RankingDto = {
+  /** Whether it was read since the library opened. */
+  loaded: boolean;
+  /** `null` with fewer than two tracks. */
+  duel: DuelDto | null;
+  /** The best-rated tracks, best first. */
+  ranking: RankedTrackDto[];
+  /** How many tracks have a rating. */
+  rated: number;
+  /** How many duels were decided. */
+  duels: number;
 };
 
 export type LibraryInfoDto = {
@@ -457,6 +494,8 @@ export type TagDto = TagSummaryDto & {
 };
 
 export type TagsDto = {
+  reportedDevice: string | null;
+  reported: Record<string, number>;
   tags: TagDto[];
   hasActiveFilter: boolean;
   /** The whole library's. */
@@ -482,6 +521,7 @@ export type SearchArtistDto = {
 };
 
 export type SearchAlbumDto = {
+  playableOn: string | null;
   id: string;
   title: string;
   /** The album artist, or the artist when there is none. */
@@ -491,6 +531,7 @@ export type SearchAlbumDto = {
 };
 
 export type SearchTrackDto = {
+  playableOn: string | null;
   id: string;
   title: string;
   artist: string;
@@ -548,13 +589,32 @@ export type HomeDto = {
   libraryIsEmpty: boolean;
 };
 
+export type OutputVolume = { id: string; name: string; percent: number; muted: boolean };
+
 export type AppDto = {
+  remote: {
+    device: string | null;
+    connected: boolean;
+    available: string[];
+    summaries: Record<string, {
+      title: string; artist: string; playing: boolean;
+      session: string; outputs: OutputVolume[];
+    }>;
+  };
+  availability: {
+    device: string;
+    blobs: Record<string, boolean>;
+    albums: Record<string, number>;
+    artists: Record<string, number>;
+  } | null;
   notificationSettings: NotificationSettingsDto;
   autoDownloadLibrary: boolean;
   /** Free space automatic downloads leave, in bytes. */
   autoDownloadMarginBytes: number;
   /** Loud albums play quieter. */
   volumeNormalization: boolean;
+  /** Duels draw only tracks on this phone. */
+  duelLocalOnly: boolean;
   /** The phone sends the telemetry ping at startup. */
   telemetry: boolean;
   /** The theme this device chose, as the desktop's setting. */
@@ -572,6 +632,8 @@ export type AppDto = {
   trackTags: TrackTagsDto;
   libraryInfo: LibraryInfoDto;
   downloads: DownloadsDto;
+  /** A duel and the tracks ranked by their Elo ratings. */
+  ranking: RankingDto;
   status: StatusDto;
 };
 

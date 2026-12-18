@@ -112,6 +112,15 @@ impl TapeRoot {
         );
     }
 
+    fn apply_queue(&mut self, queue: tape_app::TracklistViewModel) {
+        if self.tracklist_view != queue {
+            self.tracklist_drag
+                .on_version_changed(queue.version, queue.total_count);
+            self.tracklist_view = queue;
+            self.requested_tracklist_page = None;
+        }
+    }
+
     fn spawn_app_subscriptions(&mut self, app: AppView, cx: &mut Context<Self>) {
         self.listening_stats_view = app.listening_stats.view;
         self.watch(
@@ -132,9 +141,55 @@ impl TapeRoot {
             cx,
         );
 
+        // Native media controls keep watching the local nodes. Restore their
+        // latest values immediately when returning to this computer.
+        let local_player = app.player.updates.clone();
+        let local_queue = app.tracklist.updates.clone();
+        self.watch(
+            app.remote.updates,
+            move |this, view, cx| {
+                let switched = this.remote.device != view.status.device;
+                let reconnected = view.status.connected && !this.remote.connected;
+                if !switched
+                    && this.remote.connected == view.status.connected
+                    && (view.status.device.is_none()
+                        || (this.player_view == view.player
+                            && this.tracklist_view == view.tracklist))
+                {
+                    this.remote = view.status;
+                    this.surfaces.notify(Surface::Overlay, cx);
+                    return;
+                }
+                this.remote = view.status;
+                if switched {
+                    this.progress_interaction = super::ProgressInteractionState::Idle;
+                    this.tracklist_drag.clear();
+                }
+                if this.remote.device.is_some() {
+                    this.player_view = view.player;
+                    this.apply_queue(view.tracklist);
+                } else {
+                    this.player_view = local_player.borrow().clone();
+                    this.apply_queue(local_queue.borrow().clone());
+                }
+                if (switched || reconnected)
+                    && this.is_tracklist_panel_open
+                    && this.tracklist_view.head.is_some()
+                {
+                    this.scroll_tracklist_to_current();
+                }
+                this.sync_lyrics_overlay();
+                cx.notify();
+            },
+            cx,
+        );
+
         self.watch(
             app.player.updates,
             |this, next_view, cx| {
+                if this.remote.device.is_some() {
+                    return;
+                }
                 this.player_view = next_view;
                 this.sync_lyrics_overlay();
                 this.local_error = None;
@@ -184,6 +239,7 @@ impl TapeRoot {
                     this.requested_rows = None;
                     this.scrub_settle = None;
                 }
+                let version_changed = this.catalog_view.version() != next_view.version();
                 this.catalog_view = next_view;
                 if !this.selection.holds(&this.catalog_view) {
                     this.clear_selection();
@@ -195,7 +251,7 @@ impl TapeRoot {
                     cx.notify();
                 } else {
                     this.surfaces.notify(Surface::Catalog, cx);
-                    if switched {
+                    if switched || version_changed {
                         this.surfaces.notify(Surface::Sidebar, cx);
                     }
                 }
@@ -215,10 +271,10 @@ impl TapeRoot {
         self.watch(
             app.tracklist.updates,
             |this, next_view, cx| {
-                this.tracklist_drag
-                    .on_version_changed(next_view.version, next_view.total_count);
-                this.tracklist_view = next_view;
-                this.requested_tracklist_page = None;
+                if this.remote.device.is_some() {
+                    return;
+                }
+                this.apply_queue(next_view);
                 this.local_error = None;
                 cx.notify();
             },
@@ -275,7 +331,8 @@ impl TapeRoot {
                 if this.pending_local_only == Some(next_view.local_only) {
                     this.pending_local_only = None;
                 }
-                let tags_or_files_changed = this.tags_view.tags != next_view.tags
+                let tags_or_files_changed = this.tags_view.reported != next_view.reported
+                    || this.tags_view.tags != next_view.tags
                     || this.tags_view.library_files != next_view.library_files;
                 this.tags_view = next_view;
                 let had_error = this.local_error.take().is_some();
@@ -365,6 +422,7 @@ impl TapeRoot {
     }
 
     pub(super) fn apply_state_snapshot(&mut self, state: &StateView) {
+        self.remote = Default::default();
         self.player_view = None;
         self.catalog_view = Default::default();
         self.side_panel = Default::default();
@@ -400,6 +458,11 @@ impl TapeRoot {
                 self.player_view = app.views.player.view.clone();
                 self.catalog_view = app.views.catalog.view.clone();
                 self.tracklist_view = app.views.tracklist.view.clone();
+                self.remote = app.views.remote.view.status.clone();
+                if self.remote.device.is_some() {
+                    self.player_view = app.views.remote.view.player.clone();
+                    self.tracklist_view = app.views.remote.view.tracklist.clone();
+                }
                 self.search_palette_view = app.views.search_palette.view.clone();
                 self.tags_view = app.views.tags.view.clone();
                 self.status_view = app.views.status.view.clone();
@@ -417,6 +480,7 @@ impl TapeRoot {
         self.requested_rows = None;
         self.scrub_settle = None;
         self.row_motion = Default::default();
+
         self.is_filter_panel_open = true;
         self.is_tracklist_panel_open = false;
         self.tracklist_drag.clear();

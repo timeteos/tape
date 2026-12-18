@@ -49,6 +49,7 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
         CatalogCommand::RecordSearchHistory(item) => search::record_history(state, item).await?,
         CatalogCommand::ClearSearchHistory => search::clear_history(state).await?,
         CatalogCommand::Show(request) => show(state, request),
+        CatalogCommand::SetLocalOnly(_) if state.remote.selected() => {}
         CatalogCommand::SetLocalOnly(local_only) => {
             state.update_catalog_state(|catalog| {
                 let shown = catalog.library.shown.clone();
@@ -398,6 +399,7 @@ fn build_metadata(
         listing.range.start
     };
     ListingMetadata {
+        availability: None,
         version,
         request: listing.request(),
         local_only: listing.local_only,

@@ -36,6 +36,7 @@ export type {
   RailSideDto,
   TrackSortAttributeDto,
   AlbumSortAttributeDto,
+  DuelOutcomeDto,
   LibraryCommand,
   PlaybackCommand,
 } from "./library-command";
@@ -354,6 +355,6 @@ export async function confirmTracklistReplacement(requestId: string, replace: bo
   await TapeMobileBridgeModule.confirmTracklistReplacement(requestId, replace);
 }
 
-export async function queueSource(kind: "track" | "album" | "tag", id: string, next: boolean): Promise<void> {
+export async function queueSource(kind: "track" | "album" | "artist" | "tag", id: string, next: boolean): Promise<void> {
   await TapeMobileBridgeModule.queueSource(kind, id, next);
 }

@@ -201,6 +201,9 @@ impl TapeRoot {
     /// What closing an overlay leaves to do.
     fn closed(&mut self, overlay: Overlay) {
         match overlay {
+            Overlay::OutputMenu(_) => {
+                self.dispatch(AppCommand::PlayerPicker(false));
+            }
             // The failures it showed are seen.
             Overlay::Downloads(_) => {
                 self.dispatch(AppCommand::Files(FileCommand::ClearDownloadFailures));

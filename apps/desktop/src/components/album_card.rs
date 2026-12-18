@@ -22,7 +22,7 @@ use gpui::{
     Point, RenderImage, TextStyle, Window, point, px, rems, size,
 };
 use smallvec::SmallVec;
-use tape_app::{AlbumRowViewModel, CollectionAvailability, CollectionFiles, ListingWindow, Page};
+use tape_app::{AlbumRowViewModel, CollectionFiles, ListingWindow, Page};
 use tape_core::AlbumId;
 
 use crate::assets::MONO_FONT_FAMILY;
@@ -505,7 +505,16 @@ impl DirectGridItems for DirectAlbumGrid {
                 let cover = load_cover_resource(cover_res.as_ref(), window, cx);
 
                 let caption_top = card_bounds.top() + cover_side + px(CAPTION_TOP_PAD);
-                let (badge, badge_reserved) = if album.files.all_here() {
+                let available = self
+                    .frame
+                    .window
+                    .metadata
+                    .availability
+                    .as_ref()
+                    .map_or(album.files.local, |reports| {
+                        reports.albums.get(&album.id).copied().unwrap_or_default()
+                    });
+                let (badge, badge_reserved) = if available > 0 && available == album.files.tracks {
                     let badge_bounds = Bounds::new(
                         point(
                             card_bounds.right() - px(BADGE_SIZE),
@@ -517,7 +526,7 @@ impl DirectGridItems for DirectAlbumGrid {
                         Some(BadgeGraphic::Check(badge_bounds)),
                         px(BADGE_SIZE + BADGE_GAP),
                     )
-                } else if album.files.local > 0 {
+                } else if available > 0 {
                     let badge_bounds = Bounds::new(
                         point(
                             card_bounds.right() - px(BADGE_SIZE),

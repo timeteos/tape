@@ -1,3 +1,4 @@
+import { useTargetFiles, reported } from "@/src/tape/useTarget";
 import { memo, useMemo } from "react";
 import { requireNativeView } from "expo";
 import { Platform, processColor, type NativeSyntheticEvent, type ViewProps } from "react-native";
@@ -41,19 +42,20 @@ export default memo(function TrackPages({ data, rowHeight, currentId, onTrackTou
     statusOnLeft, text: androidColor(colors.text), muted: androidColor(colors.muted), surface: androidColor(colors.surface),
     accent: androidColor(colors.accent), accentTint: androidColor(colors.accentTint),
   }), [colors, statusOnLeft]);
+  const files = useTargetFiles();
   const pages = useMemo(() => {
     const groups = [];
     for (let offset = 0; offset < data.rows.length; offset += PAGE) {
       const labels = data.rows.slice(offset, offset + PAGE).map(row => ({
-        mark: fileMark[row.file], id: row.id, title: row.title || "Unknown Title",
+        mark: files == null ? fileMark[row.file] : reported(files, row.blob) ? "✓" : "", id: row.id, title: row.title || "Unknown Title",
         subtitle: [row.artist, row.album].filter(Boolean).join(" · ") || "Unknown Artist",
-        duration: row.durationLabel, remote: row.file !== "local", current: row.id === currentId,
+        duration: row.durationLabel, remote: !(reported(files, row.blob) ?? row.file === "local"), current: row.id === currentId,
         artwork: artworkUri(row.artwork, ARTWORK_SIZE),
       }));
       groups.push({ first: data.visibleStart + offset, labels });
     }
     return groups;
-  }, [data.visibleStart, data.rows, currentId]);
+  }, [data.visibleStart, data.rows, currentId, files]);
   return pages.map(({ first, labels }) => (
     <Page key={first} first={first} labels={labels} palette={palette} rowHeight={rowHeight} onTrackTouch={onTrackTouch} />
   ));

@@ -82,18 +82,21 @@ fn detects_macos_app_bundle_paths() {
 #[cfg(any(
     all(target_os = "linux", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "windows", target_arch = "x86_64"),
 ))]
 mod e2e {
-    use super::install::{
-        InstallTarget, RELEASE_SIGNING_PUB, ensure_dir_writable, install_update_into,
-    };
+    use super::install::RELEASE_SIGNING_PUB;
+    #[cfg(unix)]
+    use super::install::{InstallTarget, ensure_dir_writable, install_update_into};
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     use super::install::verify_macos_codesign;
     use super::*;
     use std::collections::HashMap;
     use std::fmt::Write as _;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     use std::process::Command;
     use std::sync::Arc;
     use ml_dsa::{MlDsa87, Seed, SigningKey, VerifyingKey, signature::Keypair};
@@ -108,6 +111,7 @@ mod e2e {
             .expect("committed ci/release-signing.pub must decode as ML-DSA-87 SPKI PEM");
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_probe_does_not_follow_symlinks() {
         let tmp = tempfile::tempdir().unwrap();
@@ -192,6 +196,68 @@ mod e2e {
             let _ = write!(&mut hex, "{b:02x}");
         }
         hex
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn windows_verifies_a_signed_download_before_replacing_the_executable() {
+        use super::install::download_and_verify_archive;
+        use super::windows::replace_executable;
+
+        let install = tempfile::tempdir().unwrap();
+        let target = install.path().join("tape.exe");
+        let library = install.path().join("device.db");
+        let old_binary = b"old tape";
+        let new_binary = b"new tape";
+        fs::write(&target, old_binary).unwrap();
+        fs::write(&library, b"library data").unwrap();
+
+        let release_tag = "v2026.12.16-20";
+        let current_tag = "v2026.12.15-18";
+        let signed = sign_manifest(
+            7,
+            &format!(
+                "# tape-release: {release_tag} newcommit\n{}  {PLATFORM_ARCHIVE_NAME}\n",
+                sha512_hex(new_binary)
+            ),
+        );
+        let release = ReleaseInfo {
+            tag: release_tag.into(),
+            commit_sha: Some("newcommit".into()),
+            released_at: None,
+            release_url: String::new(),
+            has_platform_package: true,
+        };
+        let routes = |binary: Vec<u8>| {
+            let prefix = format!("/{release_tag}/downloads");
+            HashMap::from([
+                (format!("{prefix}/SHA512SUMS"), (200, signed.sums.clone())),
+                (format!("{prefix}/SHA512SUMS.sig"), (200, signed.sig.clone())),
+                (format!("{prefix}/{PLATFORM_ARCHIVE_NAME}"), (200, binary)),
+            ])
+        };
+        let stage = tempfile::tempdir_in(install.path()).unwrap();
+
+        let corrupt = spawn_http_server(routes(b"corrupt tape".to_vec())).await;
+        let result = download_and_verify_archive(
+            &release, current_tag, "oldcommit", &corrupt, &signed.pub_pem,
+            PLATFORM_ARCHIVE_NAME, stage.path(),
+        ).await;
+        assert!(result.unwrap_err().contains("checksum mismatch"));
+        assert_eq!(fs::read(&target).unwrap(), old_binary);
+
+        let valid = spawn_http_server(routes(new_binary.to_vec())).await;
+        let (download, hash) = download_and_verify_archive(
+            &release, current_tag, "oldcommit", &valid, &signed.pub_pem,
+            PLATFORM_ARCHIVE_NAME, stage.path(),
+        ).await.unwrap();
+
+        let installed_hash = sha512_hex(old_binary);
+        replace_executable(&download, &target, &installed_hash, &hash).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), new_binary);
+        assert_eq!(fs::read(&library).unwrap(), b"library data");
+        let stale = replace_executable(&download, &target, &installed_hash, &hash);
+        assert!(stale.unwrap_err().contains("checksum mismatch"));
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -302,7 +368,8 @@ mod e2e {
                 icon_path: Some(&icon_path),
             };
             let installed = install_update_into(&found, &target).await.unwrap();
-            assert_eq!(installed.restart_target, exe_path);
+            let super::super::RestartTarget::Installed(path) = installed.restart_target;
+            assert_eq!(path, exe_path);
             assert_eq!(
                 fs::read_to_string(&exe_path).unwrap(),
                 "#!/bin/sh\necho new-version\n"
@@ -563,7 +630,8 @@ mod e2e {
                 app_bundle: &app_bundle,
             };
             let installed = install_update_into(&found, &target).await.unwrap();
-            assert_eq!(installed.restart_target, app_bundle);
+            let super::super::RestartTarget::Installed(path) = installed.restart_target;
+            assert_eq!(path, app_bundle);
             assert_eq!(
                 fs::read_to_string(app_bundle.join("Contents/MacOS/tape")).unwrap(),
                 "#!/bin/sh\necho new-macos-version\n"

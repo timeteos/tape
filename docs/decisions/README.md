@@ -27,6 +27,7 @@ yet says so in its status.
 | [0015](0015-state-versioned-commands.md) | State-versioned commands | Accepted, implemented |
 | [0016](0016-navigation.md) | Navigation: page stacks in the core, for both apps | Accepted, implemented; phone checked on Android, desktop not checked visually |
 | [0017](0017-track-artists.md) | The artists of a track: up to eight, stored in slots | Accepted; implemented |
+| [0018](0018-remote-playback.md) | Remote playback control | Accepted and implemented |
 
 ## Template
 

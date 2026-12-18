@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use super::{ConfigStore, CreateLibraryInput, DEVICE_SETTINGS_KEY, LibraryRow, PeerId, SocketAddr};
 use crate::{
     DeviceSettings, GroupBy, NotificationPreferences, RailSide, RowDensity, TapeAppConfig,
@@ -85,7 +87,14 @@ async fn unreadable_device_settings_use_defaults() {
         &incomplete,
     ] {
         store.set_meta(DEVICE_SETTINGS_KEY, json).await.unwrap();
-        assert_eq!(store.device_settings().await, DeviceSettings::default());
+        // The defaults, except telemetry: it may have been turned off.
+        assert_eq!(
+            store.device_settings().await,
+            DeviceSettings {
+                telemetry: false,
+                ..DeviceSettings::default()
+            }
+        );
     }
 }
 
@@ -138,27 +147,32 @@ async fn raw_db_path(store: &ConfigStore) -> String {
         .db_path
 }
 
-#[tokio::test]
-async fn a_library_record_follows_the_data_folder_when_it_moves() {
+#[test]
+fn a_library_record_follows_the_data_folder_when_it_moves() {
     let tempdir = tempfile::tempdir().unwrap();
     let old = tempdir.path().join("old");
     let new = tempdir.path().join("new");
-    let store = ConfigStore::open(old.join("device.db")).await.unwrap();
-    let created = library(&store, ID, 1).await;
-    std::fs::write(&created.db_path, b"catalog").unwrap();
-    assert_eq!(
-        raw_db_path(&store).await,
-        format!("libraries/{ID}/0000000000000001/catalog.db")
-    );
-    drop(store);
+    let relative_catalog = PathBuf::from(format!("libraries/{ID}/0000000000000001/catalog.db"));
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    runtime().block_on(async {
+        let store = ConfigStore::open(old.join("device.db")).await.unwrap();
+        let created = library(&store, ID, 1).await;
+        std::fs::write(&created.db_path, b"catalog").unwrap();
+        assert_eq!(PathBuf::from(raw_db_path(&store).await), relative_catalog);
+    });
+    // Drop the database runtime as a real quit would, releasing Windows file handles.
     std::fs::rename(&old, &new).unwrap();
 
-    let store = ConfigStore::open(new.join("device.db")).await.unwrap();
-    let active = store.active_library().await.unwrap().unwrap();
-    assert_eq!(
-        active.db_path,
-        new.join(format!("libraries/{ID}/0000000000000001/catalog.db"))
-    );
+    runtime().block_on(async {
+        let store = ConfigStore::open(new.join("device.db")).await.unwrap();
+        let active = store.active_library().await.unwrap().unwrap();
+        assert_eq!(active.db_path, new.join(relative_catalog));
+    });
 }
 
 #[tokio::test]

@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, watch};
 
 #[derive(Clone)]
 pub struct AppView {
+    pub remote: ViewNode<crate::RemoteView>,
     pub settings: ViewNode<crate::DeviceSettings>,
     pub listening_stats: ViewNode<crate::ListeningStatsViewModel>,
     /// A duel and the Elo ranking, read on request.
@@ -47,6 +48,8 @@ impl std::ops::Deref for AppState {
 }
 
 pub(crate) struct LibrarySession {
+    pub(crate) remote: crate::remote::Remote,
+    pub(crate) volume: Option<Arc<dyn crate::VolumeControl>>,
     pub(crate) listening_stats: RuntimeNode<crate::ListeningStatsViewModel>,
     pub(crate) ranking: RuntimeNode<crate::RankingViewModel>,
     /// Recent duels, upcoming prefetched pairs and cached waveforms.
@@ -67,7 +70,7 @@ pub(crate) struct LibrarySession {
     /// What the catalog should show. Source of truth for the catalog query
     /// and the tag selection; never exposed directly to frontends.
     catalog_state: Mutex<CatalogState>,
-    player: RuntimeNode<Option<PlayerViewModel>>,
+    pub(crate) player: RuntimeNode<Option<PlayerViewModel>>,
     pub(crate) catalog: RuntimeNode<CatalogViewModel>,
     navigation: RuntimeNode<Navigation>,
     pub(crate) detail: RuntimeNode<Option<Detail>>,
@@ -117,10 +120,10 @@ impl AppState {
         device: Arc<Device>,
         notifications: crate::notifications::AppNotifications,
         shown: crate::state::catalog_state::Shown,
-        rail_rows: usize,
-        initial_window_rows: usize,
+        config: &crate::TapeAppConfig,
+        volume: Option<Arc<dyn crate::VolumeControl>>,
     ) -> Self {
-        let mut catalog_state = CatalogState::with_window_len(initial_window_rows);
+        let mut catalog_state = CatalogState::with_window_len(config.initial_window_rows);
         catalog_state.show(shown, false);
         let navigation = catalog_state.navigation.clone();
         let library_info = LibraryInfoViewModel {
@@ -136,6 +139,8 @@ impl AppState {
         let (playback_commands, playback_receiver) = mpsc::unbounded_channel();
         let (file_commands, file_receiver) = mpsc::unbounded_channel();
         Self(Arc::new(LibrarySession {
+            volume,
+            remote: Default::default(),
             playback_commands,
             playback_inbox: Mutex::new(Some(playback_receiver)),
             file_commands,
@@ -160,7 +165,7 @@ impl AppState {
             track_tags: RuntimeNode::named("app.track_tags", TrackTagsViewModel::default()),
             status: RuntimeNode::named("app.status", StatusViewModel::default()),
             notifications,
-            rail_rows,
+            rail_rows: config.rail_rows,
             library_info: RuntimeNode::named("app.library_info", library_info),
             listening_stats: RuntimeNode::named(
                 "app.listening_stats",
@@ -200,6 +205,7 @@ impl AppState {
     /// later commands, not the controller.
     pub(crate) fn start_command_workers(&self, runtime: &Handle) {
         self.spawn_worker(runtime, &self.playback_inbox, |state, command| async move {
+            let _guard = state.remote.commands.lock().await;
             crate::playback::handle(&state, command).await
         });
         self.spawn_worker(runtime, &self.file_inbox, |state, command| async move {
@@ -242,6 +248,7 @@ impl AppState {
         runtime: &Handle,
         importer: Option<Arc<dyn crate::files::importer::Importer>>,
     ) {
+        crate::remote::start(self, runtime);
         let (writes, receiver) = mpsc::unbounded_channel();
         self.accounting_done.send_replace(false);
         let writer_done = self.accounting_done.clone();
@@ -317,6 +324,7 @@ impl AppState {
     pub(crate) fn to_view(&self) -> AppView {
         AppView {
             settings: self.device.settings.view_node(),
+            remote: self.remote.view.view_node(),
             player: self.player.view_node(),
             catalog: self.catalog.view_node(),
             navigation: self.navigation.view_node(),

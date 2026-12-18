@@ -30,6 +30,8 @@ pub use metadata::{
 };
 mod playback;
 mod projection;
+mod remote;
+pub use remote::{OutputVolume, RemoteStatus, RemoteView, VolumeControl};
 mod runtime;
 mod settings;
 mod state;

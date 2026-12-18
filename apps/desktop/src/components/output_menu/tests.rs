@@ -62,3 +62,21 @@ fn without_speakers_the_menu_says_so() {
         ]
     );
 }
+
+#[test]
+fn players_include_reachable_phones_and_keep_a_disconnected_selection() {
+    let mut device = tape_app::DeviceViewModel {
+        platform: Some(tape_core::ops::DevicePlatform::Android),
+        id: "phone".into(),
+        name: "Phone".into(),
+        peer: "peer".into(),
+        this_device: false,
+        sync: Default::default(),
+    };
+    assert!(!offered(&device, None));
+    assert!(offered(&device, Some("phone")));
+    device.sync.reachability = tape_app::Reachability::Reachable;
+    assert!(offered(&device, None));
+    device.this_device = true;
+    assert!(!offered(&device, None));
+}

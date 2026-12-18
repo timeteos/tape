@@ -121,12 +121,16 @@ impl DuelState {
 /// A new duel, and the ranking.
 pub(crate) async fn show(state: &AppState) -> AppResult<()> {
     preview::stop(state).await;
+    let on_device = state
+        .device
+        .settings
+        .read(|settings| settings.duel_local_only);
     let candidates = state
         .duels
         .model
         .lock()
         .await
-        .candidates(&state.library.catalog)
+        .candidates(&state.library.catalog, on_device)
         .await?;
     let pair = {
         let valid: HashSet<&TrackId> = candidates.iter().map(|c| &c.id).collect();

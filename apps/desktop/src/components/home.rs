@@ -181,6 +181,9 @@ impl TapeRoot {
                         PlayedItem::Album(album) => album_card(
                             ("home-played", index),
                             album,
+                            home.availability.as_ref().map_or(album.files.local, |r| {
+                                r.albums.get(&album.id).copied().unwrap_or_default()
+                            }),
                             Some(ago),
                             square(MIN_CARD_SIZE),
                             panel_page == Some(Page::Album(album.id.clone())),
@@ -191,13 +194,20 @@ impl TapeRoot {
                         PlayedItem::Artist(artist) => artist_card(
                             index,
                             artist,
+                            home.availability.as_ref().map_or(artist.files.local, |r| {
+                                r.artists.get(&artist.id).copied().unwrap_or_default()
+                            }),
                             ago,
                             panel_page == Some(Page::Artist(artist.id.clone())),
                             cx,
                         ),
-                        PlayedItem::Tag(tag) => {
-                            tag_card(("home-played", index), tag, Some(ago), cx)
-                        }
+                        PlayedItem::Tag(tag) => tag_card(
+                            ("home-played", index),
+                            tag,
+                            this.remote_tag_count(&tag.id),
+                            Some(ago),
+                            cx,
+                        ),
                     }
                 })
             },
@@ -244,6 +254,9 @@ impl TapeRoot {
                     album_card(
                         (id, index),
                         album,
+                        home.availability.as_ref().map_or(album.files.local, |r| {
+                            r.albums.get(&album.id).copied().unwrap_or_default()
+                        }),
                         Some(ago),
                         square(MIN_CARD_SIZE),
                         panel_page == Some(Page::Album(album.id.clone())),
@@ -273,7 +286,13 @@ impl TapeRoot {
                     let Some(tag) = home.tags.get(index).cloned() else {
                         return div().into_any_element();
                     };
-                    tag_card(("home-tag", index), &tag, None, cx)
+                    tag_card(
+                        ("home-tag", index),
+                        &tag,
+                        this.remote_tag_count(&tag.id),
+                        None,
+                        cx,
+                    )
                 })
             },
         )
@@ -346,6 +365,7 @@ fn with_tag_actions(
 fn tag_card(
     id: (&'static str, usize),
     tag: &TagViewModel,
+    reported: Option<u32>,
     ago: Option<String>,
     cx: &mut Context<TapeRoot>,
 ) -> gpui::AnyElement {
@@ -359,7 +379,10 @@ fn tag_card(
         .child(tag_picture(tag, square(MIN_CARD_SIZE)))
         .child(card_caption(
             title,
-            None,
+            crate::components::downloads::collection_badge(
+                reported.unwrap_or(tag.files.local),
+                tag.files.tracks,
+            ),
             tracks_text(tag.files.tracks as usize),
             ago,
         ));
@@ -369,6 +392,7 @@ fn tag_card(
 fn artist_card(
     index: usize,
     artist: &PlayedArtistViewModel,
+    available: u32,
     ago: String,
     selected: bool,
     cx: &mut Context<TapeRoot>,
@@ -388,7 +412,12 @@ fn artist_card(
     picture_card(("home-played", index), selected)
         .w(px(MIN_CARD_SIZE))
         .child(picture)
-        .child(card_caption(artist.name.clone(), None, subtitle, Some(ago)))
+        .child(card_caption(
+            artist.name.clone(),
+            crate::components::downloads::collection_badge(available, artist.files.tracks),
+            subtitle,
+            Some(ago),
+        ))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.open_detail(Page::Artist(id.clone()), &name, cx);
         }))

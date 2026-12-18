@@ -1,3 +1,5 @@
+import { availableTracks } from "@/src/tape/availability";
+import { useTargetFiles, reported, targetFiles } from "@/src/tape/useTarget";
 import React, { useCallback, useState } from "react";
 import { Image } from "expo-image";
 import {
@@ -37,7 +39,7 @@ import type { Entry, OpenPage, Route } from "@/src/navigation/routes";
 import { pressFile } from "@/src/tape/downloads";
 import { plural } from "@/src/tape/format";
 import { artworkUri } from "@/src/tape/artwork";
-import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
+import { currentApp, errorMessage, useApp } from "@/src/tape/useAppSnapshot";
 import type {
   ArtistAlbumDto,
   ArtworkDto,
@@ -103,7 +105,9 @@ export default function CatalogPage({
   if (current != null && current !== last) setLast(current);
   const page = current ?? last;
   const tracks = pageTracks(page);
-  const playable = tracks.some((track) => track.file === "local");
+  const target = useTargetFiles();
+  const availableCount = availableTracks(tracks, target);
+  const playable = availableCount > 0 && (target == null || app?.remote.connected);
   const player = app?.player ?? null;
   const play = (shuffled: boolean) => {
     setPlayError(null);
@@ -112,8 +116,9 @@ export default function CatalogPage({
       .catch((failure) => setPlayError(errorMessage(failure)));
   };
   const playTrack = useCallback((track: TrackRowDto) => {
-    // Rows that are not on this phone have no play action (never streams).
-    if (track.file !== "local") return;
+    const app = currentApp();
+    if (app?.remote.device && !app.remote.connected) return;
+    if (!(reported(targetFiles(app), track.blob) ?? track.file === "local")) return;
     setPlayError(null);
     tapeMobileClient.playTrack(track.id).catch((failure) => setPlayError(errorMessage(failure)));
   }, []);
@@ -244,7 +249,9 @@ export default function CatalogPage({
                   {subtitle ? <Text numberOfLines={1} style={styles.subtitle}>{subtitle}</Text> : null}
                 </View>
                 {/* An album's files are told; its menu (the "…") downloads them. */}
-                {files == null || picking ? null : route.kind === "album" ? (
+                {files == null || picking ? null : target ? (
+                  <Text style={styles.subtitle}>{availableCount}/{tracks.length} on {app?.libraryInfo.devices.find(d => d.id === app.remote.device)?.name ?? "Remote player"}</Text>
+                ) : route.kind === "album" ? (
                   <CollectionSummary files={files} scope={scope} />
                 ) : (
                   <CollectionButton scope={scope} name={title} files={files} />
@@ -266,6 +273,9 @@ export default function CatalogPage({
               <View style={styles.albumLine}>
                 {item.albums.map((album) => (
                   <AlbumTile
+                    albumId={album.album.albumId}
+                    count={availableTracks(album.tracks, target)}
+                    total={album.tracks.length}
                     key={album.album.albumId}
                     title={album.album.albumTitle}
                     subtitle={plural(album.tracks.length, "track")}
@@ -365,7 +375,8 @@ const TrackRow = React.memo(function TrackRow({
   const colors = useColors();
   const styles = useStyles();
   const picking = usePicking();
-  const local = track.file === "local";
+  const available = reported(useTargetFiles(), track.blob);
+  const local = available ?? track.file === "local";
   const pick = trackPick(track);
   const pickA11y = picking != null ? pickRowAccessibility(picking.picks, pick) : null;
   const completing = useCompleting(track);
@@ -377,13 +388,13 @@ const TrackRow = React.memo(function TrackRow({
   return (
     <TrackSwipe trackId={track.id} enabled={picking == null && local}>
     <Pressable
-      // What is on this phone plays; a tap on another row acts on its file.
+      // Only a local player treats a tap on an unavailable row as a file action.
       // In the Add music sheet, a tap marks it.
       {...pickA11y}
       accessibilityLabel={pickA11y != null ? pickA11y.accessibilityLabel
-        : `${track.title}. ${local ? "Play" : fileLabel(track)}`}
+        : `${track.title}. ${local ? "Play" : available === false ? "Unavailable" : fileLabel(track)}`}
       onPress={() => picking != null ? picking.toggle(pick)
-        : local ? onPlay(track) : act(() => pressFile(track))}
+        : local ? onPlay(track) : available == null && act(() => pressFile(track))}
       onLongPress={picking != null ? undefined : (event) => onLongPress(menuAt(trackSubject(track), event))}
       style={({ pressed }) => [
         styles.trackRow,

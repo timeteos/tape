@@ -182,9 +182,7 @@ impl TapeRoot {
             cx.notify();
         }
 
-        if let Some(menu) = self.output_menu_mut() {
-            menu.dragging = None;
-        }
+        self.finish_output_volume();
 
         if matches!(
             self.progress_interaction,

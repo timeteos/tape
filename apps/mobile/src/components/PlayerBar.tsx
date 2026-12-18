@@ -1,3 +1,4 @@
+import PlayerPicker from "./PlayerPicker";
 import { useRouter } from "expo-router";
 import { useRef, type ComponentRef } from "react";
 import { Image, Pressable, View } from "react-native";
@@ -7,12 +8,13 @@ import { act } from "@/src/components/Downloads";
 import { tapeMobileClient } from "@/src/tape/client";
 import { usePlayerPosition } from "@/src/tape/usePlayerPosition";
 import { artworkUri } from "@/src/tape/artwork";
+import type { AppDto, PlayerDto } from "@/src/tape/types";
 import { useApp } from "@/src/tape/useAppSnapshot";
 import SharedIcon from "./SharedIcon";
 import { makeStyles, useColors } from "./theme";
 
-/** The bar's cover, in dp: the player opens from it (`NowPlaying`). */
-export const PLAYER_BAR_ARTWORK_SIZE = 44;
+/** The bar's cover, in dp: full mini-player height; the player opens from it (`NowPlaying`). */
+export const PLAYER_BAR_ARTWORK_SIZE = 64;
 
 /** A view's place in the window, in px. */
 export type WindowRect = { x: number; y: number; width: number; height: number };
@@ -29,10 +31,22 @@ export type PlayerBarFrame = { bar: WindowRect; artwork: WindowRect };
  * `inert` draws it for Now playing to fade out as it grows: no button works.
  */
 export default function PlayerBar({ inert = false }: { inert?: boolean }) {
+  const app = useApp();
+  const player = app?.player;
+  // Starting playback from the sheet must not unmount the sheet itself.
+  return (
+    <>
+      {!inert && <PlayerPicker idle hidden={player?.trackId != null} />}
+      {app && player?.trackId != null && <ActiveBar app={app} player={player} inert={inert} />}
+    </>
+  );
+}
+
+function ActiveBar({ app, player, inert }: { app: AppDto; player: PlayerDto; inert: boolean }) {
   const colors = useColors();
   const styles = useStyles();
   const router = useRouter();
-  const player = useApp()?.player ?? null;
+  const target = app.libraryInfo.devices.find(d => d.id === app.remote.device);
   const position = usePlayerPosition(player, 500);
   const bar = useRef<ComponentRef<typeof View>>(null);
   const artwork = useRef<ComponentRef<typeof View>>(null);
@@ -50,21 +64,19 @@ export default function PlayerBar({ inert = false }: { inert?: boolean }) {
     });
   };
 
-  if (player == null || player.trackId == null) {
-    return null;
-  }
-
   const progress =
     player.durationMs != null && player.durationMs > 0
       ? Math.max(0, Math.min(1, position / player.durationMs))
       : 0;
-  const subtitle = [player.artist, player.album].filter(Boolean).join(" · ");
+  const isRemote = app.remote.device != null;
+  const remoteName = target?.name ?? "Remote player";
+  const trackMeta = [player.artist, player.album].filter(Boolean).join(" · ");
   const barCover = artworkUri(player.artwork, PLAYER_BAR_ARTWORK_SIZE);
 
   return (
     <View
       ref={bar}
-      style={styles.player}
+      style={[styles.player, isRemote && styles.playerRemote]}
       pointerEvents={inert ? "none" : "auto"}
       accessibilityElementsHidden={inert}
       importantForAccessibility={inert ? "no-hide-descendants" : "auto"}
@@ -75,7 +87,7 @@ export default function PlayerBar({ inert = false }: { inert?: boolean }) {
       <View style={styles.playerBar}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Now playing: ${player.title}. Open the player`}
+          accessibilityLabel={`Now playing${isRemote ? ` on ${remoteName}` : ""}: ${player.title}. Open the player`}
           onPress={open}
           style={({ pressed }) => [styles.open, pressed && styles.pressed]}
         >
@@ -87,7 +99,7 @@ export default function PlayerBar({ inert = false }: { inert?: boolean }) {
               />
             ) : (
               <View style={styles.artwork}>
-                <SharedIcon name="waveform" size={20} color={colors.faint} />
+                <SharedIcon name="waveform" size={24} color={colors.faint} />
               </View>
             )}
           </View>
@@ -96,7 +108,17 @@ export default function PlayerBar({ inert = false }: { inert?: boolean }) {
               {player.title}
             </Text>
             <Text numberOfLines={1} style={styles.playerSubtitle}>
-              {subtitle}
+              {isRemote ? (
+                <>
+                  <Text style={styles.remoteDevice}>
+                    {remoteName}
+                    {app?.remote.connected === false ? " · Disconnected" : ""}
+                  </Text>
+                  {trackMeta ? ` · ${trackMeta}` : ""}
+                </>
+              ) : (
+                trackMeta
+              )}
             </Text>
           </View>
         </Pressable>
@@ -146,34 +168,35 @@ export default function PlayerBar({ inert = false }: { inert?: boolean }) {
 
 const useStyles = makeStyles((colors) => ({
   player: { backgroundColor: colors.surface },
+  playerRemote: { backgroundColor: colors.accentSurface },
   progressTrack: { backgroundColor: colors.line, height: 2 },
   progressFill: { backgroundColor: colors.accent, height: 2 },
   playerBar: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    paddingLeft: 10,
+    paddingLeft: 0,
     paddingRight: 6,
-    height: 64,
+    height: PLAYER_BAR_ARTWORK_SIZE,
   },
   open: {
     flex: 1,
     minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
-    height: 64,
+    height: PLAYER_BAR_ARTWORK_SIZE,
   },
   artwork: {
     width: PLAYER_BAR_ARTWORK_SIZE,
     height: PLAYER_BAR_ARTWORK_SIZE,
-    borderRadius: 4,
     backgroundColor: colors.raised,
     alignItems: "center",
     justifyContent: "center",
   },
-  playerText: { flex: 1, minWidth: 0, marginLeft: 8, gap: 2 },
+  playerText: { flex: 1, minWidth: 0, marginLeft: 12, gap: 2 },
   playerTitle: { color: colors.text, fontSize: 14, fontWeight: "600" },
   playerSubtitle: { color: colors.muted, fontSize: 12 },
+  remoteDevice: { color: colors.accent, fontWeight: "600" },
   playerButton: {
     width: 44,
     height: 48,

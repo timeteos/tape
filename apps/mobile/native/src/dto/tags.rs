@@ -30,6 +30,8 @@ pub struct TagDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TagsDto {
+    pub reported_device: Option<String>,
+    pub reported: std::collections::HashMap<String, u32>,
     pub tags: Vec<TagDto>,
     pub has_active_filter: bool,
     /// The whole library's.
@@ -59,6 +61,14 @@ impl TagsDto {
         let selected_tags = selected.map(|tags| tags.iter().cloned().collect::<HashSet<_>>());
 
         Self {
+            reported_device: value
+                .reported
+                .as_ref()
+                .map(|(device, _)| device.to_string()),
+            reported: value
+                .reported
+                .map(|(_, counts)| counts.into_iter().map(|(id, n)| (id.0, n)).collect())
+                .unwrap_or_default(),
             tags: value
                 .tags
                 .into_iter()

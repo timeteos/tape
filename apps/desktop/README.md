@@ -39,6 +39,32 @@ Lancement depuis la racine :
 - `cargo run tape --db ./device.db` (each device database is its own device: two `--db` give two devices on one machine)
 - `cargo run tape --offline` (pas de synchronisation avec les autres appareils ; il n'y a pas d'option de port : le réseau demande son port à l'OS)
 
+### Windows
+
+Avec Visual Studio Build Tools et le SDK Windows installés, compiler depuis
+PowerShell. Si `fxc.exe` est absent du `PATH`, indiquer son chemin à GPUI.
+
+```powershell
+$env:GPUI_FXC_PATH = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe'
+cargo build --release --locked -p tape
+```
+
+Par défaut, Tape utilise `%LOCALAPPDATA%\tape\device.db` et garde le dossier
+`files` à côté. `--db` permet d'ouvrir une autre base, avec un dossier de
+fichiers voisin. Les commandes média Windows suivent la lecture de Tape via
+les contrôles multimédias système (SMTC).
+
+Un build de développement lit les ressources dans le dossier `assets` du dépôt.
+Le binaire Windows compilé avec `--release` embarque ses icônes et ses polices.
+Pour préparer l’exécutable de distribution, lancer `./ci/windows.ps1` depuis
+la racine du dépôt.
+
+Une version publiée de Tape x64 recherche les mises à jour au démarrage,
+télécharge le binaire et vérifie le manifeste signé ainsi que son empreinte
+SHA-512. Le remplacement de l’exécutable se fait après la fermeture de Tape.
+Le bouton de redémarrage rouvre Tape avec les mêmes arguments. Les bibliothèques
+restent dans le dossier de données de l’appareil.
+
 ## Dépendances
 
 - `tape-app`, `tape-core`, `tape-import-export`, `tape-network`, `tape-notifications`, `tape-player`

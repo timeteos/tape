@@ -8,7 +8,7 @@ mod helpers;
 mod http;
 mod icons;
 pub mod logging;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod media_controls;
 mod menus;
 pub(crate) mod root;
@@ -16,7 +16,6 @@ mod telemetry;
 mod theme;
 pub mod updater;
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use gpui::prelude::*;
@@ -86,28 +85,31 @@ actions!(
 #[cfg(feature = "frame-overlay")]
 actions!(tape_ui, [ToggleFrameOverlay, ResetFrameOverlayStats]);
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub use crate::assets::local_app_data;
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub use crate::assets::xdg_data_home;
 pub const DESKTOP_APP_ID: &str = "com.timo_obrecht.tape";
 
 /// Runs the window. `speakers` must live as long as the app does.
-/// Returns the executable path to relaunch when the user restarts to apply an
-/// installed update.
+/// Returns any pending update work after the window closes.
 pub fn run(
     app_shell: TapeApp,
     files_dir: files_dir::FilesDirConfig,
     outputs: OutputSelection,
     speakers: Option<AirPlaySpeakers>,
     check_updates: bool,
-) -> Result<Option<PathBuf>, UiError> {
+) -> Result<Option<updater::RestartPlan>, UiError> {
     if let Some(data_dir) = app_shell.config().db_path.parent() {
         telemetry::start_run(data_dir);
     }
-    let restart_target = Arc::new(Mutex::new(None::<PathBuf>));
+    let restart_target = Arc::new(Mutex::new(None));
     let restart_slot = restart_target.clone();
     gpui_platform::application()
         .with_assets(UiAssets::new())
         .run(move |cx: &mut App| {
+            #[cfg(target_os = "windows")]
+            cx.set_app_identity(DESKTOP_APP_ID, "Tape");
             assets::load_fonts(cx);
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             media_controls::start(app_shell.clone(), cx);
@@ -194,6 +196,9 @@ pub fn run(
                     ..Default::default()
                 },
                 move |window, cx| {
+                    #[cfg(target_os = "windows")]
+                    let media_controls =
+                        media_controls::start_windows(app_shell.clone(), window, cx);
                     #[cfg(all(feature = "frame-overlay", debug_assertions))]
                     window.set_debug_frame_overlay_mode(gpui::DebugFrameOverlayMode::Full);
                     app_shell.set_window_active(window.is_window_active());
@@ -212,6 +217,8 @@ pub fn run(
                     // Restore focus to the nearest surviving ancestor when
                     // an input or selectable text leaves the element tree.
                     view.update(cx, |_, cx| {
+                        #[cfg(target_os = "windows")]
+                        cx.on_release(move |_, _| drop(media_controls)).detach();
                         cx.observe_window_activation(window, |this, window, _| {
                             this.app_shell.set_window_active(window.is_window_active());
                         })

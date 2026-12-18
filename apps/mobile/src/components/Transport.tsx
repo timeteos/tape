@@ -1,3 +1,4 @@
+import PlayerPicker from "./PlayerPicker";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 
@@ -8,7 +9,6 @@ import { CatalogMenu, menuAt, type MenuTarget } from "./CatalogMenu";
 import type { OpenPage } from "@/src/navigation/routes";
 import Fade from "./Fade";
 import SharedIcon from "./SharedIcon";
-import OutputButton from "./OutputButton";
 import { makeStyles, useColors } from "./theme";
 
 /**
@@ -26,8 +26,7 @@ export default function Transport({
   onOpenPage,
   compact = false,
 }: {
-  /** A player with a track loaded. */
-  player: PlayerDto;
+  player: PlayerDto | null;
   onTracklist: () => void;
   tracklistShown: boolean;
   onOpenPage: OpenPage;
@@ -38,12 +37,12 @@ export default function Transport({
   const styles = useStyles();
   const [menu, setMenu] = useState<MenuTarget | null>(null);
   // Interrupted (a call, an AirPlay speaker gone), nothing is heard: Play.
-  const playing = player.positionMoving;
+  const playing = player?.positionMoving;
   return (
     <View style={[styles.bar, compact && styles.barCompact, tracklistShown && styles.barFaded]}>
       {/* Opaque before the buttons: they stay sharp. */}
       {tracklistShown ? <Fade id="transportFade" clear={0} opaque={0.4} /> : null}
-      <View style={[styles.controls, compact && styles.controlsCompact]}>
+      {player && <View style={[styles.controls, compact && styles.controlsCompact]}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Previous track"
@@ -69,9 +68,9 @@ export default function Transport({
         >
           <SharedIcon name="next" size={compact ? 32 : 40} />
         </Pressable>
-      </View>
-      <View style={[styles.extras, compact && styles.extrasCompact]}>
-        <Pressable
+      </View>}
+      <View style={[styles.extras, compact && styles.extrasCompact, !player && styles.idle]}>
+        {player && <Pressable
           accessibilityRole="button"
           accessibilityLabel="Tags"
           onPress={(event) =>
@@ -95,9 +94,9 @@ export default function Transport({
           style={({ pressed }) => [styles.side, pressed && styles.pressed]}
         >
           <SharedIcon name="tag" size={24} color={colors.secondary} />
-        </Pressable>
-        <OutputButton />
-        <Pressable
+        </Pressable>}
+        <PlayerPicker idle={!player} />
+        {player && <Pressable
           accessibilityRole="button"
           accessibilityLabel={tracklistShown ? "Back to the player" : "Tracklist"}
           accessibilityState={{ selected: tracklistShown }}
@@ -105,7 +104,7 @@ export default function Transport({
           style={({ pressed }) => [styles.side, pressed && styles.pressed]}
         >
           <SharedIcon name="queue" size={24} color={tracklistShown ? colors.accent : colors.secondary} />
-        </Pressable>
+        </Pressable>}
       </View>
       <CatalogMenu target={menu} onOpen={onOpenPage} onClose={() => setMenu(null)} />
     </View>
@@ -147,6 +146,7 @@ const useStyles = makeStyles((colors) => ({
   controlsCompact: {
     height: COMPACT_CONTROLS_HEIGHT,
   },
+  idle: { justifyContent: "center" },
   extras: {
     flexDirection: "row",
     alignItems: "center",

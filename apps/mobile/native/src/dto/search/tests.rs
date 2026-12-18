@@ -14,6 +14,7 @@ fn the_answer_keeps_its_query_ids_and_order() {
                 artwork: None,
             }),
             SearchResultViewModel::Album(SearchAlbumViewModel {
+                playable_on: None,
                 id: "Björk\0Post".into(),
                 title: "Post".into(),
                 artist: "Björk".into(),
@@ -28,6 +29,7 @@ fn the_answer_keeps_its_query_ids_and_order() {
                 }),
             }),
             SearchResultViewModel::Track(SearchTrackViewModel {
+                playable_on: None,
                 id: "1:1".into(),
                 title: "Army of Me".into(),
                 artist: "Björk".into(),
@@ -42,6 +44,7 @@ fn the_answer_keeps_its_query_ids_and_order() {
                 local: true,
             }),
             SearchResultViewModel::Track(SearchTrackViewModel {
+                playable_on: None,
                 id: "1:2".into(),
                 title: "Single".into(),
                 artist: "Björk".into(),

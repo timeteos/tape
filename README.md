@@ -96,13 +96,13 @@ See also the instructions for [mobile apps](apps/mobile/README.md), [desktop UI 
 - [x] Accurate sync indicators (pairing, syncing, last synced, failed)
 - [x] Drag and drop files for both import and export
 - [x] Distribution (installation and updates)
-- [ ] Basic telemetry and bug reports (should be ok now)
+- [x] Basic telemetry and bug reports (should be ok now)
 - [ ] Replace the automatic “The” sorting hack with a Library care rule that suggests a real sort name (e.g. `Cure, The` for The Cure), exported like any other metadata
 
 ### After release
 
 - [ ] Sort out the mess in Settings
-- [ ] Remote control
+- [x] Remote control
 - [ ] better tracklist autoscroll (on both mobile and desktop)
 - [ ] Fix the playing order when we "play next" on a tag (should depend on the view)
 - [ ] add the origin on the tracklist (I get what I mean here)

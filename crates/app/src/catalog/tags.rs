@@ -213,6 +213,7 @@ async fn read_tags_view(
     let library_files = library.catalog.collection_files(&all).await?;
     Ok((
         TagsViewModel {
+            reported: None,
             tags,
             request: Default::default(),
             local_only: false,

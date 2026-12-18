@@ -32,6 +32,7 @@ pub struct SearchArtistDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchAlbumDto {
+    pub playable_on: Option<String>,
     pub id: String,
     pub title: String,
     pub artist: String,
@@ -42,6 +43,7 @@ pub struct SearchAlbumDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchTrackDto {
+    pub playable_on: Option<String>,
     pub id: String,
     pub title: String,
     pub artist: String,
@@ -63,6 +65,7 @@ fn result_dto(hit: SearchResultViewModel) -> SearchResultDto {
             artwork: artwork(artist.artwork),
         }),
         SearchResultViewModel::Album(album) => SearchResultDto::Album(SearchAlbumDto {
+            playable_on: album.playable_on.map(|id| id.to_string()),
             id: album.id.0,
             title: album.title,
             artist: album.artist,
@@ -70,6 +73,7 @@ fn result_dto(hit: SearchResultViewModel) -> SearchResultDto {
             artwork: artwork(album.artwork),
         }),
         SearchResultViewModel::Track(track) => SearchResultDto::Track(SearchTrackDto {
+            playable_on: track.playable_on.map(|id| id.to_string()),
             id: track.id.0,
             title: track.title,
             artist: track.artist,

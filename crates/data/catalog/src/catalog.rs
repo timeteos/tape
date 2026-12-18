@@ -26,6 +26,17 @@ use crate::util::{
 };
 use crate::{CatalogError, files, grouping, log, projection, query_sql, schema, search};
 
+/// A snapshot for one selected library member. Counts include each track
+/// even when several tracks refer to the same audio file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportedAvailability {
+    pub device: DeviceId,
+    pub blobs: HashSet<BlobId>,
+    missing: HashSet<BlobId>,
+    pub albums: HashMap<AlbumId, u32>,
+    pub artists: HashMap<ArtistId, u32>,
+}
+
 /// A search keeps hits scoring at least this share of the best hit.
 const SEARCH_SCORE_CUT: f64 = 0.5;
 /// How many recently clicked search items this device keeps.
@@ -849,6 +860,135 @@ impl Catalog {
     pub async fn file_holders(&self, blob: &BlobId) -> Result<Vec<Device>, CatalogError> {
         let mut holders = self.file_holders_among(std::slice::from_ref(blob)).await?;
         Ok(holders.remove(blob).unwrap_or_default())
+    }
+
+    /// Reuse only overlaps with the previous window of the same revision.
+    /// The report includes negative lookups so scrolling past missing files
+    /// does not keep querying them.
+    pub async fn reported_availability(
+        &self,
+        device: DeviceId,
+        blobs: &[BlobId],
+        albums: &[AlbumId],
+        artists: &[ArtistId],
+        previous: Option<&ReportedAvailability>,
+    ) -> Result<ReportedAvailability, CatalogError> {
+        let previous = previous.filter(|v| v.device == device);
+        let mut result = ReportedAvailability {
+            device,
+            blobs: HashSet::new(),
+            missing: HashSet::new(),
+            albums: HashMap::new(),
+            artists: HashMap::new(),
+        };
+        let mut needed = Vec::new();
+        for blob in blobs {
+            if previous.is_some_and(|p| p.blobs.contains(blob)) {
+                result.blobs.insert(*blob);
+            } else if previous.is_some_and(|p| p.missing.contains(blob)) {
+                result.missing.insert(*blob);
+            } else {
+                needed.push(*blob)
+            }
+        }
+        if !needed.is_empty() {
+            needed.sort_unstable_by_key(|blob| blob.0);
+            needed.dedup();
+            let reader = self.inner.readers.lease().await?;
+            let found = files::reported_among(&reader, device, &needed).await?;
+            result
+                .missing
+                .extend(needed.into_iter().filter(|b| !found.contains(b)));
+            result.blobs.extend(found);
+        }
+        let mut groups = Vec::new();
+        for album in albums {
+            if result.albums.contains_key(album) {
+                continue;
+            }
+            if let Some(count) = previous.and_then(|r| r.albums.get(album)) {
+                result.albums.insert(album.clone(), *count);
+            } else {
+                groups.push(album.0.clone());
+                result.albums.insert(album.clone(), 0);
+            }
+        }
+        for (id, count) in self.reported_counts(device, &groups, false).await? {
+            result.albums.insert(AlbumId(id), count);
+        }
+        groups.clear();
+        for artist in artists {
+            if result.artists.contains_key(artist) {
+                continue;
+            }
+            if let Some(count) = previous.and_then(|r| r.artists.get(artist)) {
+                result.artists.insert(artist.clone(), *count);
+            } else {
+                groups.push(artist.0.clone());
+                result.artists.insert(artist.clone(), 0);
+            }
+        }
+        for (id, count) in self.reported_counts(device, &groups, true).await? {
+            result.artists.insert(ArtistId(id), count);
+        }
+        Ok(result)
+    }
+
+    /// One count per tag for the tag grid. A track can have several
+    /// concurrent associations with the same tag, so use the distinct view.
+    pub async fn reported_tags(
+        &self,
+        device: DeviceId,
+    ) -> Result<HashMap<TagId, u32>, CatalogError> {
+        let mut rows = self.inner.readers.query(
+            "SELECT tt.tag_id, COUNT(*) FROM track_tags tt
+             JOIN tracks t ON t.id = tt.track_id
+             WHERE EXISTS (SELECT 1 FROM remote_storage r WHERE r.blob_id = t.blob_id AND r.device = ?1)
+             GROUP BY tt.tag_id", params![log::device_to_sql(device)]).await?;
+        let mut tags = HashMap::new();
+        while let Some(row) = rows.next().await? {
+            tags.insert(
+                TagId(row.get(0)?),
+                i64_to_u32(row.get(1)?, "reported_tracks")?,
+            );
+        }
+        Ok(tags)
+    }
+
+    async fn reported_counts(
+        &self,
+        device: DeviceId,
+        ids: &[String],
+        artists: bool,
+    ) -> Result<Vec<(String, u32)>, CatalogError> {
+        let mut counts = Vec::new();
+        for chunk in ids.chunks(400) {
+            let keys = (2..chunk.len() + 2)
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let source = if artists {
+                grouping::artist_tracks("credits", Some(&keys))
+            } else {
+                format!(
+                    "(SELECT album_id AS artist_key, blob_id FROM tracks WHERE album_id IN ({keys})) AS credits"
+                )
+            };
+            let sql=format!("SELECT artist_key, COUNT(*) FROM {source}
+                WHERE EXISTS (SELECT 1 FROM remote_storage r WHERE r.blob_id = credits.blob_id AND r.device = ?1)
+                GROUP BY artist_key");
+            let mut values = vec![turso::Value::Integer(log::device_to_sql(device))];
+            values.extend(chunk.iter().cloned().map(turso::Value::Text));
+            let mut rows = self
+                .inner
+                .readers
+                .query(&sql, params_from_iter(values))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                counts.push((row.get(0)?, i64_to_u32(row.get(1)?, "reported_tracks")?));
+            }
+        }
+        Ok(counts)
     }
 
     /// The members that reported having each of `blobs`, by blob. A blob

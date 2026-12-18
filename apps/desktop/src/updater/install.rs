@@ -4,18 +4,20 @@ use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 
 use ml_dsa::{MlDsa87, Signature, VerifyingKey};
 use pkcs8::DecodePublicKey;
 use sha2::{Digest, Sha512};
 
+#[cfg(unix)]
+use super::{
+    CURRENT_COMMIT_SHA, CURRENT_RELEASE_TAG, InstalledUpdate, PLATFORM_ARCHIVE_NAME, RestartTarget,
+};
+use super::{ReleaseInfo, is_newer, parse_tag};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use super::{is_read_only_macos_bundle, macos_app_bundle_path};
-use super::{
-    CURRENT_COMMIT_SHA, CURRENT_RELEASE_TAG, InstalledUpdate, PLATFORM_ARCHIVE_NAME, ReleaseInfo,
-    is_newer, parse_tag,
-};
 
 const DEFAULT_DOWNLOAD_BASE_URL: &str = "https://gitlab.com/timete_OS/tape/-/releases";
 const MAX_MANIFEST_BYTES: u64 = 512 * 1024;
@@ -24,7 +26,7 @@ const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 
 pub(super) const RELEASE_SIGNING_PUB: &str = include_str!("../../../../ci/release-signing.pub");
 
-fn download_base_url() -> String {
+pub(super) fn download_base_url() -> String {
     std::env::var("TAPE_UPDATE_DOWNLOAD_BASE_URL")
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -100,7 +102,7 @@ pub(super) fn install_update(release: ReleaseInfo) -> Result<InstalledUpdate, St
     crate::http::block_on(install_update_into(&release, &target))
 }
 
-async fn download_and_verify_archive(
+pub(super) async fn download_and_verify_archive(
     release: &ReleaseInfo,
     current_tag: &str,
     current_commit: &str,
@@ -108,7 +110,7 @@ async fn download_and_verify_archive(
     mldsa_pub_pem: &str,
     archive_name: &str,
     tmp_dir: &Path,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, String), String> {
     if parse_tag(&release.tag).is_none() {
         return Err(format!("invalid release tag: {}", release.tag));
     }
@@ -165,7 +167,7 @@ async fn download_and_verify_archive(
     .await?;
     verify_file_sha512(&archive_path, &expected_hash, archive_name)?;
 
-    Ok(archive_path)
+    Ok((archive_path, expected_hash))
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -186,7 +188,7 @@ pub(super) async fn install_update_into(
 
     let tmp = private_tempdir(".tape-update-", None)
         .map_err(|error| format!("failed to create temporary directory: {error}"))?;
-    let archive_path = download_and_verify_archive(
+    let (archive_path, _) = download_and_verify_archive(
         release,
         target.current_tag,
         target.current_commit,
@@ -207,7 +209,7 @@ pub(super) async fn install_update_into(
     )?;
 
     Ok(InstalledUpdate {
-        restart_target: target.exe_path.to_path_buf(),
+        restart_target: RestartTarget::Installed(target.exe_path.to_path_buf()),
     })
 }
 
@@ -229,7 +231,7 @@ pub(super) async fn install_update_into(
 
     let tmp = private_tempdir(".tape-update-", None)
         .map_err(|error| format!("failed to create temporary directory: {error}"))?;
-    let archive_path = download_and_verify_archive(
+    let (archive_path, _) = download_and_verify_archive(
         release,
         target.current_tag,
         target.current_commit,
@@ -244,15 +246,16 @@ pub(super) async fn install_update_into(
     mount_and_replace_macos(&archive_path, &mount_dir, target.app_bundle)?;
 
     Ok(InstalledUpdate {
-        restart_target: target.app_bundle.to_path_buf(),
+        restart_target: RestartTarget::Installed(target.app_bundle.to_path_buf()),
     })
 }
 
 fn verify_mldsa87(pub_pem: &str, message: &[u8], signature: &[u8]) -> Result<(), String> {
     let verifying_key = VerifyingKey::<MlDsa87>::from_public_key_pem(pub_pem)
         .map_err(|error| format!("invalid ML-DSA-87 public key: {error}"))?;
-    let sig = Signature::<MlDsa87>::try_from(signature)
-        .map_err(|_| "ML-DSA-87 signature verification failed: invalid signature encoding".to_owned())?;
+    let sig = Signature::<MlDsa87>::try_from(signature).map_err(|_| {
+        "ML-DSA-87 signature verification failed: invalid signature encoding".to_owned()
+    })?;
     if !verifying_key.verify_with_context(message, b"", &sig) {
         return Err("ML-DSA-87 signature verification failed".to_owned());
     }
@@ -353,19 +356,25 @@ fn expected_sha512_from_manifest<'a>(
         .ok_or_else(|| format!("{archive_name} was not listed in SHA512SUMS"))
 }
 
-fn verify_file_sha512(
+pub(super) fn verify_file_sha512(
     archive_path: &Path,
     expected: &str,
     archive_name: &str,
 ) -> Result<(), String> {
-    let mut file = File::open(archive_path)
-        .map_err(|error| format!("failed opening downloaded archive: {error}"))?;
+    let actual = file_sha512(archive_path)
+        .map_err(|error| format!("failed hashing {archive_name}: {error}"))?;
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(format!("SHA-512 checksum mismatch for {archive_name}"));
+    }
+    Ok(())
+}
+
+pub(super) fn file_sha512(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
     let mut hasher = Sha512::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let read = file
-            .read(&mut buf)
-            .map_err(|error| format!("failed reading downloaded archive: {error}"))?;
+        let read = file.read(&mut buf)?;
         if read == 0 {
             break;
         }
@@ -377,19 +386,20 @@ fn verify_file_sha512(
         let _ = write!(&mut actual, "{byte:02x}");
     }
 
-    if !actual.eq_ignore_ascii_case(expected) {
-        return Err(format!("SHA-512 checksum mismatch for {archive_name}"));
-    }
-    Ok(())
+    Ok(actual)
 }
 
-fn private_tempdir(prefix: &str, parent: Option<&Path>) -> io::Result<tempfile::TempDir> {
+pub(super) fn private_tempdir(
+    prefix: &str,
+    parent: Option<&Path>,
+) -> io::Result<tempfile::TempDir> {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     let mut builder = tempfile::Builder::new();
-    builder
-        .prefix(prefix)
-        .permissions(fs::Permissions::from_mode(0o700));
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    builder.permissions(fs::Permissions::from_mode(0o700));
     match parent {
         Some(dir) => builder.tempdir_in(dir),
         None => builder.tempdir(),
@@ -397,17 +407,20 @@ fn private_tempdir(prefix: &str, parent: Option<&Path>) -> io::Result<tempfile::
 }
 
 pub(super) fn ensure_dir_writable(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
-    let probe = tempfile::Builder::new()
-        .prefix(".tape-update-probe.")
-        .permissions(fs::Permissions::from_mode(0o600))
-        .tempfile_in(dir)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".tape-update-probe.");
+    #[cfg(unix)]
+    builder.permissions(fs::Permissions::from_mode(0o600));
+    let probe = builder.tempfile_in(dir)?;
     drop(probe);
     Ok(())
 }
 
 /// Ensures every path component from `root` to `root/rel` exists and is not a symlink.
+#[cfg(unix)]
 fn verify_no_symlinks(root: &Path, rel: &Path, expect_file: bool) -> Result<PathBuf, String> {
     let mut current = root.to_path_buf();
     let components: Vec<_> = rel.components().collect();

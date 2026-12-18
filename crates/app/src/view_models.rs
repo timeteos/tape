@@ -120,7 +120,7 @@ pub(crate) fn duration_ms(duration_seconds: u32) -> u64 {
     u64::from(duration_seconds) * 1_000
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum PlaybackState {
     #[default]
     Stopped,
@@ -227,6 +227,7 @@ pub const HOME_ITEMS: u32 = 40;
 /// whole library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HomeViewModel {
+    pub availability: Option<Arc<tape_catalog::ReportedAvailability>>,
     pub version: crate::CatalogVersion,
     /// Newest first, at most [`HOME_ITEMS`].
     pub played: Vec<PlayedViewModel>,
@@ -281,6 +282,14 @@ impl Default for CatalogViewModel {
 }
 
 impl CatalogViewModel {
+    /// Detail pages follow the device selected on the underlying screen.
+    pub fn availability(&self) -> Option<&tape_catalog::ReportedAvailability> {
+        match self {
+            Self::Home(home) => home.availability.as_deref(),
+            _ => self.listing()?.availability.as_deref(),
+        }
+    }
+
     /// Version of the catalog state that produced this view (ADR 0015).
     pub fn version(&self) -> crate::CatalogVersion {
         match self {
@@ -324,6 +333,8 @@ impl Default for ListingRail {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListingMetadata {
+    /// Display only. File actions and playback continue to use local storage.
+    pub availability: Option<Arc<tape_catalog::ReportedAvailability>>,
     /// Version of the catalog state that produced this listing (ADR 0015).
     pub version: crate::CatalogVersion,
     pub request: crate::RequestType,
@@ -615,6 +626,7 @@ pub struct SearchArtistViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchAlbumViewModel {
+    pub playable_on: Option<tape_core::ops::DeviceId>,
     pub id: AlbumId,
     pub title: String,
     /// The album artist, or the artist when there is none.
@@ -625,6 +637,7 @@ pub struct SearchAlbumViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchTrackViewModel {
+    pub playable_on: Option<tape_core::ops::DeviceId>,
     pub id: TrackId,
     pub title: String,
     /// Its artists, as [`tape_core::TrackArtists::display`] writes them.
@@ -642,6 +655,10 @@ pub struct SearchTrackViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TagsViewModel {
+    pub reported: Option<(
+        tape_core::ops::DeviceId,
+        std::collections::HashMap<TagId, u32>,
+    )>,
     pub tags: Vec<TagViewModel>,
     pub request: crate::RequestType,
     pub local_only: bool,

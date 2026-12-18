@@ -11,6 +11,11 @@ macro_rules! icons {
             #[cfg(test)]
             const ALL: &[Icon] = &[$(Self::$variant,)*];
 
+            #[cfg(all(target_os = "windows", not(debug_assertions)))]
+            pub(crate) const EMBEDDED: &[(&str, &[u8])] = &[
+                $((concat!($file, ".svg"), include_bytes!(concat!("../../../assets/icons/", $file, ".svg"))),)*
+            ];
+
             pub(crate) const fn asset_path(self) -> &'static str {
                 match self {
                     $(Self::$variant => concat!("icons/", $file, ".svg"),)*

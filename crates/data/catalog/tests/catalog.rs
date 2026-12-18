@@ -1860,7 +1860,12 @@ async fn a_received_release_removes_the_holder_without_touching_on_device() {
     let laptop = memory_catalog(LAPTOP).await;
     let phone = memory_catalog(PHONE).await;
     let tracks = laptop
-        .register_tracks(vec![new_track("One", "Album", 1)])
+        .register_tracks(vec![credited(
+            "One",
+            "Album",
+            1,
+            &[("Daft Punk", None), ("Guest", None)],
+        )])
         .await
         .unwrap();
     has(&laptop, vec![blob(1)]).await;
@@ -1869,8 +1874,70 @@ async fn a_received_release_removes_the_holder_without_touching_on_device() {
     sync(&phone, &laptop).await;
     assert_eq!(laptop.file_holders(&blob(1)).await.unwrap().len(), 2);
 
+    let tag = laptop
+        .create_tag(
+            "mix",
+            ops::Cover {
+                blob: blob(9),
+                size: 20,
+            },
+        )
+        .await
+        .unwrap();
+    laptop.add_tag_to_tracks(&tag, &tracks).await.unwrap();
+    assert_eq!(laptop.reported_tags(PHONE).await.unwrap()[&tag], 1);
+
+    let album = laptop.track(&tracks[0]).await.unwrap().unwrap().album_id;
+    let reports = laptop
+        .reported_availability(
+            PHONE,
+            &[blob(1)],
+            std::slice::from_ref(&album),
+            &[
+                ArtistId("artist:Daft Punk".into()),
+                ArtistId("artist:Guest".into()),
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reports.blobs, [blob(1)].into_iter().collect());
+    assert_eq!(reports.albums[&album], 1);
+    assert_eq!(reports.artists[&ArtistId("artist:Daft Punk".into())], 1);
+    assert_eq!(reports.artists[&ArtistId("artist:Guest".into())], 1);
+
+    // A scroll retains overlaps and drops everything outside the new window.
+    let next = laptop
+        .reported_availability(PHONE, &[blob(1), blob(2)], &[], &[], Some(&reports))
+        .await
+        .unwrap();
+    assert_eq!(next.blobs, reports.blobs);
+    assert!(next.albums.is_empty() && next.artists.is_empty());
+    let last = laptop
+        .reported_availability(PHONE, &[blob(2)], &[], &[], Some(&next))
+        .await
+        .unwrap();
+    assert!(last.blobs.is_empty());
+
     phone.released_files(vec![blob(1)]).await.unwrap();
     sync(&phone, &laptop).await;
+    let reports = laptop
+        .reported_availability(
+            PHONE,
+            &[blob(1)],
+            std::slice::from_ref(&album),
+            &[
+                ArtistId("artist:Daft Punk".into()),
+                ArtistId("artist:Guest".into()),
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(reports.blobs.is_empty());
+    assert!(laptop.reported_tags(PHONE).await.unwrap().is_empty());
+    assert_eq!(reports.albums[&album], 0);
+    assert!(reports.artists.values().all(|n| *n == 0));
     let holders = laptop.file_holders(&blob(1)).await.unwrap();
     assert_eq!(holders.len(), 1);
     assert_eq!(holders[0].id, LAPTOP);
@@ -5518,8 +5585,16 @@ async fn a_duel_rates_both_tracks_and_ranks_them() {
     assert_eq!(peer.read_duels(&mut cursor).await.unwrap(), decisions[..1]);
     peer.append(vec![last]).await.unwrap();
     assert_eq!(peer.read_duels(&mut cursor).await.unwrap(), decisions[1..]);
-    let candidates = catalog.duel_candidates().await.unwrap();
+    let candidates = catalog.duel_candidates(false).await.unwrap();
     assert_eq!(candidates.len(), 3);
+    // On this device only: the tracks whose file is here.
+    assert!(catalog.duel_candidates(true).await.unwrap().is_empty());
+    let here = catalog.track(&ids[2]).await.unwrap().unwrap().blob_id;
+    catalog.set_on_device(&[here], true).await.unwrap();
+    assert_eq!(
+        catalog.duel_candidates(true).await.unwrap(),
+        [ids[2].clone()]
+    );
 
     // A track that was deleted duels no more; nothing is written.
     catalog.delete_track(&ids[0]).await.unwrap();

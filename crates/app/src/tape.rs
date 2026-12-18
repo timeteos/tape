@@ -60,6 +60,7 @@ pub struct TapeAppConfig {
 
 #[derive(Clone)]
 pub struct TapeAppServices {
+    pub volume: Option<Arc<dyn crate::VolumeControl>>,
     pub library_storage: Arc<dyn LibraryStorageService>,
     /// Reads the current system name; mobile may provide a native reader.
     pub device_name: Arc<dyn crate::DeviceNameProvider>,
@@ -78,6 +79,7 @@ impl Default for TapeAppServices {
             library_storage: Arc::new(UnavailableLibraryStorageService),
             device_name: Arc::new(tape_device_name::SystemDeviceName),
             notifications: Arc::new(tape_notifications::Unavailable),
+            volume: None,
             player: Arc::new(tape_player::SimPlayerFactory),
             importer: None,
         }
@@ -335,10 +337,14 @@ impl TapeApp {
     /// foreground; a report during `Loading` or an error is lost. Runs on
     /// the app's runtime: any executor may await it.
     pub async fn set_foreground(&self, foreground: bool) {
+        let mut resume = None;
         let device = match self.inner.state.current() {
             TapeState::Onboarding(state) => state.device,
             TapeState::App(state) => {
-                if !foreground {
+                if foreground {
+                    resume = Some(state.remote.foreground.clone());
+                } else {
+                    state.remote.foreground.send_replace(false);
                     // Its code names a port that is about to close.
                     crate::devices::cancel_invitation(&state);
                 }
@@ -352,6 +358,9 @@ impl TapeApp {
             .spawn(async move {
                 if let Some(network) = &device.network {
                     network.set_foreground(foreground).await;
+                }
+                if let Some(resume) = resume {
+                    resume.send_replace(true);
                 }
             })
             .await;
@@ -538,8 +547,8 @@ impl TapeApp {
             device,
             notifications,
             shown,
-            self.inner.config.rail_rows,
-            self.inner.config.initial_window_rows,
+            &self.inner.config,
+            self.inner.services.volume.clone(),
         );
         let (computed, name, initial_last_synced) = tokio::join!(
             crate::projection::compute_library(&state),

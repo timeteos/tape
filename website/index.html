@@ -35,8 +35,21 @@
 
             <label><input type="radio" name="platform" value="android"> Android</label>
             <div class="panel">
-              <a class="download" href="https://groups.google.com/g/get-taped">Join the beta testers ↗</a>
-              <p class="note">Then <a href="https://play.google.com/apps/testing/com.timo_obrecht.tape">get Tape on Google Play</a> with the same Google account. Pair it with Tape on your computer.</p>
+              <!-- Each link opens in a new tab, so these steps stay on screen. -->
+              <ol class="guide">
+                <li>
+                  <a class="download" href="https://groups.google.com/g/get-taped" target="_blank" rel="noopener">Join the beta testers group ↗</a>
+                  <p class="note">Click “Join group” with the Google account your phone uses.</p>
+                </li>
+                <li>
+                  <a class="download" href="https://play.google.com/apps/testing/com.timo_obrecht.tape" target="_blank" rel="noopener">Become a tester ↗</a>
+                  <p class="note">Same account. If the page says the app isn’t available, wait a few minutes and reload.</p>
+                </li>
+                <li>
+                  <a class="download" href="https://play.google.com/store/apps/details?id=com.timo_obrecht.tape" target="_blank" rel="noopener">Install Tape from Google Play ↗</a>
+                  <p class="note">On your phone, then pair it with Tape on your computer.</p>
+                </li>
+              </ol>
             </div>
 
             <label><input type="radio" name="platform" value="macos"> macOS</label>
@@ -64,7 +77,10 @@
             </div>
 
             <label><input type="radio" name="platform" value="windows"> Windows</label>
-            <p class="panel soon">Windows is coming soon.</p>
+            <div class="panel">
+              <a class="download" href="https://gitlab.com/timete_OS/tape/-/releases/permalink/latest/downloads/tape-windows-x86_64.exe">Download the .exe ↓</a>
+              <p class="note">For x86-64 Windows. Put it in a folder you can write to for automatic updates. No idea how this operating system works, you are on your own.</p>
+            </div>
           </div>
         </fieldset>
       </div>
@@ -74,7 +90,7 @@
                alt="Tape Home on desktop, with recently played albums and Pink Floyd’s Animals open">
         </a>
         <a class="screen phone" href="screenshots/mobile_player.PNG">
-          <img src="previews/mobile_player.avif" width="750" height="1624"
+          <img src="previews/mobile_player.avif" width="750" height="1536"
                alt="Tape playing Atoms for Peace by Four Tet on a phone">
         </a>
       </div>
@@ -84,59 +100,88 @@
       <h2>I just wanted my music on my phone.</h2>
       <div class="prose">
         <p>I started listening to music on an old iPod of my dad’s. A first-generation iPod shuffle with 512&nbsp;MB of storage, enough for about 300 songs back then. To choose what went on it, I had to sync it from the family iMac. I had my own playlist that I kept updating as I explored the computer’s main music library.</p>
-        <p>Over the years, I went through a few devices before I got my first phone. A Samsung Galaxy Trend Lite, a horrible single-core CPU, 512&nbsp;MB of RAM. Pure misery. To keep my music in sync, I switched to Google Play Music. It was brilliant. You could upload your own audio files and Google would host them for free, so you could get to them on all your devices.</p>
+        <p>Years go by. I go through a few devices before I get my first phone. A Samsung Galaxy Trend Lite, a horrible single-core CPU, 512&nbsp;MB of RAM. Pure misery. To keep my music in sync, I switch to Google Play Music. It’s brilliant. You can upload your own audio files and Google hosts them for free, so you can get to them on all your devices.</p>
         <p>Years go by. Google Play Music dies. I have an iPhone and I’m back to using iTunes to sync my music. I run Linux on my computer, so once again I have to wait until I’m back at the family iMac to add songs to my phone. And iTunes is absolute garbage at syncing. Everything barely works and feels half-baked. You can tell the paid streaming service takes priority.</p>
         <p>Years go by and I’m sick of it. Sick of putting up with Apple’s ugly, illegible, inconsistent UI, sick of iTunes bugs and sick of having to use macOS as the platform turns into a permanent circus designed for people who don’t like using a computer.</p>
         <p>Years go by, science and venture capital give us tireless demigods that code better than I ever will. Now I can build the software I’ve been missing by whispering into their ears for a few pennies, and it fills me with joy, wonder and a mild urge to shoot Luddites.</p>
+        <p>I’ve been using Tape for <span id="using-tape-for">a few days</span> now. I’ve spent a lot of time on my desktop editing my library, I listen to it on my phone, and I think I like it.</p>
       </div>
     </section>
-    <section>
-      <small>How it works</small>
-      <h2>One library, wherever I listen.</h2>
-      <div class="steps">
-        <article><small>01 / Import</small><h3>Start with your files</h3><p>Pick a music folder on your computer. Tape makes its own copies and leaves your originals alone.</p></article>
-        <article><small>02 / Pair</small><h3>Connect over Wi-Fi</h3><p>Enter a pairing code on your phone. Your devices share track details and tags directly over your local network, with no server in between.</p></article>
-        <article><small>03 / Listen</small><h3>Pack a mixtape</h3><p>Tag your favourite albums, then tell your phone to keep that tag downloaded. Add a song and it joins the mix on the next sync.</p></article>
-      </div>
-    </section>
-    <section aria-labelledby="gallery-title">
-      <small>Screenshots</small>
-      <h2 id="gallery-title">What it looks like.</h2>
-      <div class="gallery">
-        <figure>
-          <a class="screen" href="screenshots/album_catalog_view.png">
-            <img src="previews/album_catalog_view.avif" width="1800" height="1092" loading="lazy"
-                 alt="Desktop album grid with Massive Attack’s 100th Window open beside the play queue">
+    <section aria-labelledby="features-title">
+      <small>Features</small>
+      <h2 id="features-title">What it does.</h2>
+      <div class="sync">
+        <div>
+          <h3>Sync your library</h3>
+          <p>Pair your phone with a code; your devices talk directly over your local network, with no server in between. Tag an album on your computer and it shows up on your phone, with the same cover, description and track order, and the phone keeps the tags you choose downloaded for offline listening.</p>
+        </div>
+        <div class="showcase">
+          <a class="screen" href="screenshots/tag-and-tracklist.png">
+            <img src="previews/tag_and_tracklist.avif" width="1800" height="1092" loading="lazy"
+                 alt="The lendemain tag on desktop with its cover, description and tracks, beside the tracklist playing Rewind by Sylvan Esso">
           </a>
-          <figcaption>Browse albums while keeping the queue in view.</figcaption>
-        </figure>
-        <figure>
-          <a class="screen" href="screenshots/tag.png">
-            <img src="previews/tag.avif" width="1800" height="1200" loading="lazy"
-                 alt="The lendemain tag on desktop with its cover, description and tracks">
-          </a>
-          <figcaption>A tag gets its own cover, description and track order.</figcaption>
-        </figure>
-        <figure class="library">
           <a class="screen phone" href="screenshots/mobile_library.PNG">
-            <img src="previews/mobile_library.avif" width="750" height="1624" loading="lazy"
+            <img src="previews/mobile_library.avif" width="750" height="1536" loading="lazy"
                  alt="Mobile library showing the same lendemain cover alongside the amis tag">
           </a>
-          <figcaption>The same tags on the phone.</figcaption>
-        </figure>
+        </div>
       </div>
-    </section>
-    <section class="bonus">
-      <div>
-        <small>Bonus</small>
-        <h2>Rank your tracks, two at a time.</h2>
-        <p>Tape puts two of your tracks face to face and asks which one you prefer. Every answer moves both in an Elo ranking, until your true favourites rise to the top.</p>
-        <p>Along the way, you get to experience the feeling of having to choose one of your children to sacrifice to the autism gods.</p>
+      <div class="features">
+        <article>
+          <a class="screen phone" href="screenshots/remote-player.PNG">
+            <img src="previews/remote_player.avif" width="750" height="1536" loading="lazy"
+                 alt="The Choose player sheet on a phone, listing this phone, an iPhone 17, BatLaptop playing Radioactivity by Kraftwerk and a Mac, with a volume slider under each computer">
+          </a>
+          <h3>Control any player</h3>
+          <p>Control any device from any device. It works well (provided your network isn’t shitty).</p>
+        </article>
+        <article>
+          <a class="screen phone" href="screenshots/fulltext-search.PNG">
+            <img src="previews/fulltext_search.avif" width="750" height="1536" loading="lazy"
+                 alt="Mobile search for “rhe neatles” listing Tomorrow Never Knows, the Beatles, Revolver and Abbey Road">
+          </a>
+          <h3>Find it anyway</h3>
+          <p>Good full-text search (for real, I spent time evaluating it).</p>
+        </article>
+        <article>
+          <a class="screen phone" href="screenshots/elo-ranking.PNG">
+            <img src="previews/elo_ranking.avif" width="750" height="1536" loading="lazy"
+                 alt="A duel between Close To Me by the Cure and Calling All The Gods by Feist, above the ranking led by Home by LCD Soundsystem">
+          </a>
+          <h3>Rank your tracks, two at a time</h3>
+          <p>You get to experience the feeling of having to choose one of your children to sacrifice in order to finally create a mathematically correct ranking of your songs.</p>
+        </article>
+        <article>
+          <!-- No screenshot yet: a blurred stand-in for the stats screen, censored. -->
+          <div class="screen phone censored" role="img" aria-label="A blurred, censored stats screen marked “ugly for now”">
+            <div class="blur">
+              <b></b>
+              <i style="width: 85%"></i><i style="width: 62%"></i><i style="width: 48%"></i><i style="width: 37%"></i><i style="width: 30%"></i>
+              <b></b>
+              <i style="width: 78%"></i><i style="width: 55%"></i><i style="width: 41%"></i><i style="width: 26%"></i>
+            </div>
+            <span>Ugly for now</span>
+          </div>
+          <h3>Listening stats</h3>
+          <p>You’ll finally be able to answer “So, what kind of music are you into?”</p>
+        </article>
       </div>
-      <a class="screen" href="screenshots/elo_ranking.png">
-        <img src="previews/elo_ranking.avif" width="908" height="1104" loading="lazy"
-             alt="A duel between Wish You Were Here by Pink Floyd and Lady (Hear Me Tonight) by Modjo, above the ranking led by Björk’s Hyper-Ballad">
-      </a>
+      <div class="sync editing">
+        <div>
+          <h3>Powerful metadata editing</h3>
+          <p>Edit titles, albums, covers, and several artists per track with their sort names. Library care goes through your whole library for what needs fixing: artist names that hold two artists, missing sort names, missing info and covers, split albums, duplicates. One click fixes it, and the change syncs to your other devices.</p>
+        </div>
+        <div class="stack">
+          <a class="screen" href="screenshots/library-care.png">
+            <img src="previews/library_care.avif" width="1800" height="1282" loading="lazy"
+                 alt="Library care on desktop: 353 things to look at in 7057 tracks, suggesting to split “The Velvet Underground &amp; Nico” into two artists and to set sort names">
+          </a>
+          <a class="screen" href="screenshots/metadata-edition.png">
+            <img src="previews/metadata_edition.avif" width="1800" height="1282" loading="lazy"
+                 alt="The Edit track dialog on desktop for Laugh Track by the National and Phoebe Bridgers, with its cover, two artists and their sort names">
+          </a>
+        </div>
+      </div>
     </section>
     <section aria-labelledby="roadmap-title">
       <small>Roadmap</small>
@@ -160,7 +205,9 @@
             <li>Drag and drop files for both import and export</li>
             <li>Correct onboarding information</li>
             <li>Accurate sync indicators (pairing, syncing, last synced, failed)</li>
-            <li>Installation and updates (not tested for now)</li>
+            <li>Installation and updates</li>
+            <li>Bug reports and basic telemetry: counts and system details, never names, titles or paths. One switch in Settings turns it off, and Settings shows exactly what is sent.</li>
+            <li>Remote control</li>
           </ul>
         </div>
         <div>
@@ -168,13 +215,11 @@
           <ul class="todo">
             <li>Make track switching fast on the A3</li>
             <li>Agent-driven tests</li>
-            <li>Basic telemetry and bug reports</li>
             <li>A real sort name for “The” bands (<code>Cure, The</code>) instead of a hack</li>
           </ul>
           <h3>After release</h3>
           <ul class="todo">
             <li>Sort out the mess in Settings</li>
-            <li>Remote control</li>
             <li>Save the playback position (mobile systems kill the app quickly)</li>
             <li>Rework the home screen</li>
             <li>Theme customization</li>
@@ -204,7 +249,65 @@
       </div>
     </section>
   </main>
+  <dialog class="viewer" aria-label="Screenshot">
+    <button type="button" aria-label="Close">✕</button>
+    <img alt="">
+  </dialog>
   <script>
+    // How long I've been using Tape, counted from 10 December 2026, to the second.
+    const usingFor = document.getElementById("using-tape-for");
+    const since = new Date(2026, 11, 10);
+    const units = [["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]];
+    function showUsingFor() {
+      let left = Math.max(0, Math.floor((Date.now() - since) / 1000));
+      const parts = units.map(([name, size]) => {
+        const count = Math.floor(left / size);
+        left -= count * size;
+        return `${count}\u00a0${name}${count === 1 ? "" : "s"}`;
+      });
+      usingFor.textContent = `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+    }
+    showUsingFor();
+    setInterval(showUsingFor, 1000);
+
+    // Screenshots open full screen over the page instead of navigating to
+    // the file; clicking the image switches between fitted and full size.
+    // Modified clicks still follow the link, and so does the page without JS.
+    const viewer = document.querySelector(".viewer");
+    const large = viewer.querySelector("img");
+    for (const link of document.querySelectorAll("a.screen")) {
+      link.addEventListener("click", (event) => {
+        if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        const preview = link.querySelector("img");
+        viewer.classList.remove("zoomed");
+        viewer.classList.toggle("viewer-phone", link.classList.contains("phone"));
+        // Show the preview at once, then swap in the full-size file once it has loaded.
+        large.src = preview.currentSrc;
+        large.alt = preview.alt;
+        const full = new Image();
+        full.src = link.href;
+        full.decode().then(() => { if (large.alt === preview.alt) large.src = full.src; }, () => {});
+        viewer.showModal();
+      });
+    }
+    large.addEventListener("click", (event) => {
+      const x = event.offsetX / large.clientWidth;
+      const y = event.offsetY / large.clientHeight;
+      if (viewer.classList.toggle("zoomed")) {
+        // Keep the clicked point in the middle of the screen.
+        viewer.scrollLeft = x * large.offsetWidth - viewer.clientWidth / 2;
+        viewer.scrollTop = y * large.offsetHeight - viewer.clientHeight / 2;
+      }
+    });
+    viewer.addEventListener("click", (event) => {
+      if (event.target !== large) viewer.close();
+    });
+
+    // Tick off an Android step once its link has been opened.
+    for (const link of document.querySelectorAll(".guide a")) {
+      link.addEventListener("click", () => link.closest("li").classList.add("done"));
+    }
     for (const button of document.querySelectorAll("[data-copy]")) {
       button.addEventListener("click", async () => {
         const text = document.getElementById(button.dataset.copy).textContent;

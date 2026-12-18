@@ -37,6 +37,7 @@ import type {
   TrackRowDto,
 } from "@/src/tape/types";
 import { artworkUri } from "@/src/tape/artwork";
+import { remotePlayable } from "@/src/tape/availability";
 import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
 
 /** The cover in the menu's heading, in dp. */
@@ -49,6 +50,7 @@ export type MenuSubject =
       id: string;
       title: string;
       artist: string;
+      blob?: string | null;
       /** Empty when the row does not say (a search result). */
       album: string;
       albumId: string | null;
@@ -58,7 +60,6 @@ export type MenuSubject =
     }
   | { kind: "album"; id: string; title: string; artist: string; artwork: ArtworkDto | null }
   | { kind: "tag"; id: string; title: string; trackCount: number; artwork: ArtworkDto | null }
-  /** An artist's files only: the core queues no artist and tags none. */
   | { kind: "artist"; id: string; title: string; albumCount: number; artwork: null };
 
 /**
@@ -79,6 +80,7 @@ export function trackSubject(track: TrackRowDto | SearchTrackDto | TracklistEntr
   return {
     kind: "track",
     id: track.id,
+    blob: "blob" in track ? track.blob : null,
     title: track.title,
     artist: track.artist,
     album: "album" in track ? (track.album ?? "") : "",
@@ -310,7 +312,7 @@ function Actions({
   // while the card opens, which crashes Android's drawing.
   const noFiles = subject.kind === "tag" && subject.trackCount === 0;
   // Something plays: the queue is there to add to.
-  const canQueue = local && (app?.tracklist.totalCount ?? 0) > 0;
+  const canQueue = (app?.remote.device ? remotePlayable(app, subject) : local) && (app?.tracklist.totalCount ?? 0) > 0;
   const scope = subjectScope(subject);
   // A track or an album: it has tags, and its tracks can be deleted.
   const ofTracks = subject.kind === "track" || subject.kind === "album";
@@ -320,7 +322,7 @@ function Actions({
     ? subject.artists.filter((artist) => !(page?.kind === "artist" && page.id === artist.id))
     : [];
   // On the tracklist, the track is queued already.
-  const queueKind = subject.kind === "artist" || tracklist != null ? null : subject.kind;
+  const queueKind = tracklist != null ? null : subject.kind;
   const removeFromTracklist = tracklist?.onRemove ?? null;
   const queue = (next: boolean) => () => {
     if (queueKind == null) return;

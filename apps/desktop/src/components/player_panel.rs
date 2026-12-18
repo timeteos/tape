@@ -42,12 +42,13 @@ impl TapeRoot {
         let album = self
             .current_track_album()
             .map(|title| (title, player.album_id.clone().map(Page::Album)));
-        let separator = !artists.is_empty() && album.is_some();
+        let separator = !player.artist.is_empty() && album.is_some();
         let artist_album = h_flex()
             .flex_1()
             .min_w_0()
             .text_size(rems(13. / 16.))
             .text_color(t.text_muted)
+            .when(artists.is_empty(), |row| row.child(player.artist.clone()))
             .children(artists.iter().enumerate().flat_map(|(index, artist)| {
                 let join = match index {
                     0 => None,
@@ -88,7 +89,11 @@ impl TapeRoot {
         let duration_ms = player.duration_ms;
         let position_ms = self.progress_display_position_ms();
 
-        let playing = matches!(player.state, PlaybackState::Playing);
+        let playing = if self.remote.device.is_some() {
+            player.position.moving
+        } else {
+            matches!(player.state, PlaybackState::Playing)
+        };
         let play_icon = if playing {
             Icon::PlayerPause
         } else {
@@ -169,6 +174,14 @@ impl TapeRoot {
                                     .child(title),
                             )
                             .child(artist_album)
+                            .children(self.remote_player_name().map(|name| {
+                                div()
+                                    .max_w(px(160.))
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(t.accent)
+                                    .child(name.to_owned())
+                            }))
                             .children(file_info.map(|info| {
                                 mono(div())
                                     .flex_none()
@@ -236,8 +249,9 @@ impl TapeRoot {
                         ))),
                     )
                     .icon(Icon::AudioOn)
+                    .tooltip("Choose player and audio output")
                     .down(matches!(self.overlays.last(), Some(Overlay::OutputMenu(_))))
-                    .led(!self.outputs.speakers().is_empty()),
+                    .led(self.remote.device.is_some() || !self.outputs.speakers().is_empty()),
                     Key::new(
                         "repeat-toggle",
                         Some(Box::new(cx.listener(|this, _, _, cx| {

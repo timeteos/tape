@@ -96,6 +96,7 @@ pub(crate) struct TapeRoot {
     pub(crate) onboarding_step: crate::components::onboarding::OnboardingStep,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) player_view: Option<PlayerViewModel>,
+    pub(crate) remote: tape_app::RemoteStatus,
     pub(crate) catalog_view: CatalogViewModel,
     pub(crate) tracklist_view: TracklistViewModel,
     pub(crate) search_palette_view: SearchPaletteViewModel,
@@ -212,8 +213,8 @@ pub(crate) struct TapeRoot {
     pub(crate) update_state: crate::updater::UpdateState,
     /// Running update check or download/install task.
     update_task: Option<Task<()>>,
-    /// Filled right before `cx.quit()` when restarting into an updated binary.
-    restart_target: Arc<Mutex<Option<PathBuf>>>,
+    /// What to do with a verified update when the application closes.
+    restart_target: Arc<Mutex<Option<crate::updater::RestartPlan>>>,
     /// The cached views of the window's regions; `root/surfaces.rs`.
     pub(crate) surfaces: Surfaces,
     /// Draws every surface again when the root is notified.
@@ -259,7 +260,8 @@ pub(crate) struct TrackContextMenuContext {
     /// What downloading and removing act on: the selection, if the row is
     /// in it, else the track.
     pub(crate) tracks: Vec<TrackId>,
-    /// Whether the track's file is on this device: only then can it be queued.
+    pub(crate) local: bool,
+    /// Whether the selected player can queue this track.
     pub(crate) playable: bool,
     pub(crate) position: gpui::Point<Pixels>,
     /// What downloading and removing `tracks` would do, once counted.
@@ -340,7 +342,7 @@ impl TapeRoot {
         outputs: tape_player::desktop::OutputSelection,
         speakers: Option<tape_player::desktop::AirPlaySpeakers>,
         check_updates: bool,
-        restart_target: Arc<Mutex<Option<PathBuf>>>,
+        restart_target: Arc<Mutex<Option<crate::updater::RestartPlan>>>,
         cx: &mut Context<Self>,
     ) -> Self {
         // Subscribe before reading the initial state so no transition is missed.
@@ -355,6 +357,7 @@ impl TapeRoot {
             onboarding_step: Default::default(),
             focus_handle: cx.focus_handle(),
             player_view: None,
+            remote: Default::default(),
             catalog_view: Default::default(),
             tracklist_view: Default::default(),
             search_palette_view: Default::default(),
@@ -531,10 +534,15 @@ impl TapeRoot {
                 this.update_task = None;
                 match result {
                     Ok(installed) => {
-                        this.update_state = UpdateState::ReadyToRestart {
-                            release,
-                            restart_target: installed.restart_target,
-                        };
+                        *this
+                            .restart_target
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner()) =
+                            Some(crate::updater::RestartPlan {
+                                target: installed.restart_target,
+                                restart: false,
+                            });
+                        this.update_state = UpdateState::ReadyToRestart { release };
                     }
                     Err(message) => {
                         if silent {
@@ -553,26 +561,30 @@ impl TapeRoot {
     }
 
     pub(crate) fn restart_for_update(&mut self, cx: &mut Context<Self>) {
-        if let crate::updater::UpdateState::ReadyToRestart { restart_target, .. } =
-            &self.update_state
+        let mut pending = self
+            .restart_target
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(plan) = pending.as_mut() else { return };
+        plan.restart = true;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let crate::updater::RestartTarget::Installed(target) = &plan.target;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let target = target.clone();
+        drop(pending);
+
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
-            let target = restart_target.clone();
-            if let Ok(mut guard) = self.restart_target.lock() {
-                *guard = Some(target.clone());
-            }
-            #[cfg(target_os = "macos")]
-            {
-                let args = std::env::args_os()
-                    .skip(1)
-                    .filter(|arg| !arg.to_string_lossy().starts_with("-psn_"))
-                    .collect();
-                cx.set_restart_path(target);
-                cx.set_restart_arguments(args);
-                cx.restart();
-            }
-            #[cfg(not(target_os = "macos"))]
-            cx.quit();
+            let args = std::env::args_os()
+                .skip(1)
+                .filter(|arg| !arg.to_string_lossy().starts_with("-psn_"))
+                .collect();
+            cx.set_restart_path(target);
+            cx.set_restart_arguments(args);
+            cx.restart();
         }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        cx.quit();
     }
 }
 

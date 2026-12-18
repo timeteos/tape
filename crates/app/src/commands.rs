@@ -8,7 +8,7 @@ use tape_core::{
 };
 
 /// An album or artist detail, shown as a page or beside the listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Page {
     Album(AlbumId),
     Artist(ArtistId),
@@ -26,6 +26,19 @@ pub enum ArtistImageSlot {
 /// What a frontend asks of the app, grouped by who handles it.
 #[derive(Debug)]
 pub enum AppCommand {
+    SelectPlayer(Option<String>),
+    PlayerPicker(bool),
+    SetRemoteVolume {
+        device: String,
+        session: String,
+        output: String,
+        percent: u8,
+    },
+    QuickPlayback {
+        device: String,
+        play: bool,
+    },
+    LocalPlayback(PlaybackCommand),
     Playback(PlaybackCommand),
     Catalog(CatalogCommand),
     Files(FileCommand),
@@ -220,7 +233,7 @@ pub enum ExportScope {
 }
 
 /// How to traverse the current view's complete, ordered list of local tracks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Order {
     Canonic,
     Random,
@@ -229,7 +242,7 @@ pub enum Order {
 }
 
 /// What may be added explicitly, independently of the current view.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueueSource {
     Track(TrackId),
     /// These albums' tracks, album after album in this order.
@@ -239,7 +252,7 @@ pub enum QueueSource {
     Tag(TagId),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum PlaybackCommand {
     /// Play the catalog view at `version`. The app verifies `version` and
     /// captures its source before queueing work; stale commands are dropped.

@@ -13,7 +13,22 @@ pub(crate) async fn handle(
     command: AppCommand,
 ) -> Result<(), AppError> {
     match command {
-        AppCommand::Playback(command) => {
+        AppCommand::SelectPlayer(id) => crate::remote::select(&state, id),
+        AppCommand::PlayerPicker(open) => {
+            state.remote.picker.send_replace(open);
+            Ok(())
+        }
+        AppCommand::SetRemoteVolume {
+            device,
+            session,
+            output,
+            percent,
+        } => crate::remote::set_volume(&state, device, session, output, percent),
+        AppCommand::QuickPlayback { device, play } => crate::remote::quick(&state, device, play),
+        AppCommand::Playback(command) if state.remote.selected() => {
+            crate::remote::send(&state, command)
+        }
+        AppCommand::Playback(command) | AppCommand::LocalPlayback(command) => {
             let request = state.read_catalog_state(|catalog| {
                 crate::playback::PlaybackRequest::capture(catalog, command)
             });
@@ -54,6 +69,12 @@ pub(crate) async fn handle(
             }
             if previous.volume_normalization != next.volume_normalization {
                 state.playback.refresh_items().await;
+            }
+            // The duel shown may not be on this device: a new one is drawn.
+            if previous.duel_local_only != next.duel_local_only
+                && state.ranking.read(|view| view.loaded)
+            {
+                crate::ranking::show(&state).await?;
             }
             Ok(())
         }

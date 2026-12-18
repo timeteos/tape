@@ -113,6 +113,7 @@ impl TrackListFrame {
 }
 
 enum IndicatorGraphic {
+    Empty,
     Static {
         icon: Icon,
         color: Rgba,
@@ -282,7 +283,14 @@ impl DirectListRows for DirectTrackRows {
                 (lines, cover)
             };
 
-            let is_local = matches!(track.file, TrackFile::Local(_));
+            let preview = self
+                .frame
+                .window
+                .metadata
+                .availability
+                .as_ref()
+                .map(|reports| track.blob.is_some_and(|id| reports.blobs.contains(&id)));
+            let is_local = preview.unwrap_or(matches!(track.file, TrackFile::Local(_)));
             let cells = build_cells(&lines, layout, inner, is_local, text_style);
             let artwork = load_cover_resource(cover_res.as_ref(), window, cx);
             let playing = self
@@ -291,6 +299,17 @@ impl DirectListRows for DirectTrackRows {
                 .filter(|(id, _)| *id == track.id)
                 .map(|(_, mark)| *mark);
 
+            let preview_icon = |present| {
+                if present {
+                    IndicatorGraphic::Static {
+                        icon: Icon::Check,
+                        color: theme().icon_muted,
+                        bounds: centered_icon(status_bounds, px(14.)),
+                    }
+                } else {
+                    IndicatorGraphic::Empty
+                }
+            };
             if self.scrubbing {
                 let indicator = match playing {
                     Some(mark) => {
@@ -301,6 +320,7 @@ impl DirectListRows for DirectTrackRows {
                             bounds: centered_icon(status_bounds, px(sz)),
                         }
                     }
+                    None if preview.is_some() => preview_icon(is_local),
                     None => match scrub_static_icon(track, &self.providing_devices) {
                         Ok((icon, color, sz)) => IndicatorGraphic::Static {
                             icon,
@@ -344,7 +364,7 @@ impl DirectListRows for DirectTrackRows {
                     root.tag_picker_on(&track.id),
                 )
             };
-            let file_acts = playing.is_none() && status.acts();
+            let file_acts = preview.is_none() && playing.is_none() && status.acts();
             let hitbox = window.insert_hitbox(row_bounds, HitboxBehavior::Normal);
 
             let tag_size = layout
@@ -377,7 +397,7 @@ impl DirectListRows for DirectTrackRows {
                         Some(ContentMask { bounds: visible }),
                     );
                 }
-                if playing.is_none() {
+                if preview.is_none() && playing.is_none() {
                     self.frame.input.prepaint_tooltip(
                         &track.id,
                         status_bounds.intersect(&visible),
@@ -396,6 +416,8 @@ impl DirectListRows for DirectTrackRows {
                     color,
                     bounds: centered_icon(status_bounds, px(sz)),
                 }
+            } else if let Some(present) = preview {
+                preview_icon(present)
             } else {
                 let completing = self.frame.input.check_completing(
                     index,
@@ -422,20 +444,22 @@ impl DirectListRows for DirectTrackRows {
                 }
             };
 
-            let cancel =
-                (status.is_transferring() && status_bounds.contains(&position)).then(|| {
-                    if let Some((icon, color, sz)) = status.static_icon(true) {
-                        IndicatorGraphic::Static {
-                            icon,
-                            color,
-                            bounds: centered_icon(status_bounds, px(sz)),
-                        }
-                    } else {
-                        let (mut el, sz) = status.indicator(("track-status", index).into(), true);
-                        prepaint_at(&mut el, centered_icon(status_bounds, px(sz)), window, cx);
-                        IndicatorGraphic::Element(el)
+            let cancel = (preview.is_none()
+                && status.is_transferring()
+                && status_bounds.contains(&position))
+            .then(|| {
+                if let Some((icon, color, sz)) = status.static_icon(true) {
+                    IndicatorGraphic::Static {
+                        icon,
+                        color,
+                        bounds: centered_icon(status_bounds, px(sz)),
                     }
-                });
+                } else {
+                    let (mut el, sz) = status.indicator(("track-status", index).into(), true);
+                    prepaint_at(&mut el, centered_icon(status_bounds, px(sz)), window, cx);
+                    IndicatorGraphic::Element(el)
+                }
+            });
 
             self.frame.hits.borrow_mut().push(RowHit {
                 index,
@@ -605,6 +629,7 @@ impl DirectListRows for DirectTrackRows {
 
 fn paint_indicator(indicator: &mut IndicatorGraphic, window: &mut Window, cx: &mut App) {
     match indicator {
+        IndicatorGraphic::Empty => {}
         IndicatorGraphic::Static {
             icon,
             color,

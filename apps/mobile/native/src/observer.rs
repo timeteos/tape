@@ -15,16 +15,16 @@ use serde_json::{Map, Value};
 use tape_app::{
     AppView, CatalogVersion, CatalogViewModel, Detail, DeviceSettings, DownloadsViewModel,
     JoiningViewModel, LibraryInfoViewModel, ListingRail, ListingTotals, Navigation,
-    PlayerViewModel, SearchPaletteViewModel, StateView, StatusViewModel, TagsViewModel, TapeApp,
-    TrackTagsViewModel, TracklistViewModel,
+    PlayerViewModel, RankingViewModel, SearchPaletteViewModel, StateView, StatusViewModel,
+    TagsViewModel, TapeApp, TrackTagsViewModel, TracklistViewModel,
 };
 use tape_core::LibraryId;
 use tokio::sync::watch;
 
 use crate::dto::{
     AppStateDto, DetailDto, DownloadsDto, LibraryInfoDto, LibraryViewDto, NavigationDto,
-    NotificationSettingsDto, PlayerDto, RailDto, RailRowDto, RailSideDto, SearchDto, StatusDto,
-    TagsDto, ThemeDto, TrackTagsDto, TracklistDto, WidgetPlayerDto,
+    NotificationSettingsDto, PlayerDto, RailDto, RailRowDto, RailSideDto, RankingDto, SearchDto,
+    StatusDto, TagsDto, ThemeDto, TrackTagsDto, TracklistDto, WidgetPlayerDto,
 };
 
 /// Called with each message, a JSON text.
@@ -414,6 +414,8 @@ impl RailRowsRef {
 }
 
 struct AppViews {
+    last_remote_queue: Option<TracklistViewModel>,
+    remote: watch::Receiver<tape_app::RemoteView>,
     library_id: LibraryId,
     catalog: watch::Receiver<CatalogViewModel>,
     last_rows: CatalogRowsRef,
@@ -430,6 +432,7 @@ struct AppViews {
     tags: watch::Receiver<TagsViewModel>,
     track_tags: watch::Receiver<TrackTagsViewModel>,
     search: watch::Receiver<SearchPaletteViewModel>,
+    ranking: watch::Receiver<RankingViewModel>,
 }
 
 impl Views {
@@ -457,6 +460,7 @@ impl Views {
                 () = wait(&app.catalog) => {}
                 () = wait(&app.navigation) => {}
                 () = wait(&app.detail) => {}
+                () = wait(&app.remote) => {}
                 () = wait(&app.player) => {}
                 () = wait(&app.tracklist) => {}
                 () = wait(&app.status) => {}
@@ -466,6 +470,7 @@ impl Views {
                 () = wait(&app.tags) => {}
                 () = wait(&app.track_tags) => {}
                 () = wait(&app.search) => {}
+                () = wait(&app.ranking) => {}
             },
         }
     }
@@ -481,6 +486,14 @@ impl AppViews {
             last_rail_rows: RailRowsRef::of(&views.catalog.view),
             navigation: views.navigation.updates.clone(),
             detail: views.detail.updates.clone(),
+            last_remote_queue: views
+                .remote
+                .view
+                .status
+                .device
+                .as_ref()
+                .map(|_| views.remote.view.tracklist.clone()),
+            remote: views.remote.updates.clone(),
             player: views.player.updates.clone(),
             tracklist: views.tracklist.updates.clone(),
             status: views.status.updates.clone(),
@@ -490,6 +503,7 @@ impl AppViews {
             tags: views.tags.updates.clone(),
             track_tags: views.track_tags.updates.clone(),
             search: views.search_palette.updates.clone(),
+            ranking: views.ranking.updates.clone(),
         }
     }
 
@@ -504,6 +518,10 @@ impl AppViews {
             catalog.listing().is_none().then(|| catalog.clone())
         });
         if let Some(catalog) = catalog {
+            fields.insert(
+                "availability",
+                json(Ok(crate::dto::app::AvailabilityDto::of(&catalog))),
+            );
             let local_only = tags
                 .as_ref()
                 .map_or_else(|| self.tags.borrow().local_only, |tags| tags.local_only);
@@ -538,11 +556,37 @@ impl AppViews {
         if let Some(detail) = take(&mut self.detail) {
             fields.insert("detail", json(detail.map(DetailDto::try_from).transpose()));
         }
-        if let Some(player) = take(&mut self.player) {
-            fields.insert("player", json(Ok(player.map(PlayerDto::from))));
-        }
-        if let Some(tracklist) = take(&mut self.tracklist) {
-            fields.insert("tracklist", json(TracklistDto::try_from(tracklist)));
+        let player = take(&mut self.player);
+        let queue = take(&mut self.tracklist);
+        if let Some(remote) = take(&mut self.remote) {
+            let selected = remote.status.device.is_some();
+            fields.insert("remote", json(Ok(remote.status)));
+            let p = if selected {
+                remote.player
+            } else {
+                self.player.borrow().clone()
+            };
+            fields.insert("player", json(Ok(p.map(PlayerDto::from))));
+            // Position samples and picker summaries share the remote node.
+            // Avoid converting an unchanged page into JSON on every tick.
+            if selected {
+                if self.last_remote_queue.as_ref() != Some(&remote.tracklist) {
+                    self.last_remote_queue = Some(remote.tracklist.clone());
+                    fields.insert("tracklist", json(TracklistDto::try_from(remote.tracklist)));
+                }
+            } else if self.last_remote_queue.take().is_some() || queue.is_some() {
+                fields.insert(
+                    "tracklist",
+                    json(TracklistDto::try_from(self.tracklist.borrow().clone())),
+                );
+            }
+        } else if self.remote.borrow().status.device.is_none() {
+            if let Some(player) = player {
+                fields.insert("player", json(Ok(player.map(PlayerDto::from))));
+            }
+            if let Some(queue) = queue {
+                fields.insert("tracklist", json(TracklistDto::try_from(queue)));
+            }
         }
         let status = take(&mut self.status);
         let settings = take(&mut self.settings);
@@ -571,6 +615,7 @@ impl AppViews {
                 "volumeNormalization",
                 json(Ok(settings.volume_normalization)),
             );
+            fields.insert("duelLocalOnly", json(Ok(settings.duel_local_only)));
             fields.insert("telemetry", json(Ok(settings.telemetry)));
             fields.insert("theme", json(Ok(ThemeDto::from(settings.theme))));
             fields.insert("railSide", json(Ok(RailSideDto::from(settings.rail_side))));
@@ -601,6 +646,9 @@ impl AppViews {
         }
         if let Some(search) = take(&mut self.search) {
             fields.insert("search", json(Ok(SearchDto::from(search))));
+        }
+        if let Some(ranking) = take(&mut self.ranking) {
+            fields.insert("ranking", json(Ok(RankingDto::from(ranking))));
         }
         sent.patch(fields)
     }

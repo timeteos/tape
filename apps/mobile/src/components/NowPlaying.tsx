@@ -69,8 +69,6 @@ const GROW_STEP_MS = 1000 / 60;
  * status bar's and the down button's): dragged, it starts at its cover.
  */
 const TOP_FADE = 80;
-/** The corners of the artwork in the player above the tab bar. */
-const BAR_ARTWORK_RADIUS = 4;
 
 /**
  * The track a swipe went to, until the core says both the tracklist head and
@@ -385,7 +383,8 @@ export default function NowPlaying({
 
   // Where the page starts: its top on the bar's, or under the screen.
   const from = frame != null && origin != null ? frame.bar.y - origin.y : (pageHeight ?? windowHeight);
-  const startColor = frame != null ? colors.surface : colors.background;
+  const startColor =
+    frame != null ? (app?.remote.device != null ? colors.accentSurface : colors.surface) : colors.background;
   // What of the page is drawn: from its top down to the bar's bottom at the
   // start, so that the tab bar stays, and to the screen's bottom once grown.
   const fullHeight = pageHeight ?? windowHeight;
@@ -440,7 +439,6 @@ export default function NowPlaying({
     return {
       opacity: g < 1 || covered.get() === 0 ? 1 : 0,
       height: coverSize,
-      borderRadius: (BAR_ARTWORK_RADIUS / flight.fromScale) * (1 - g),
       transform: [
         { translateX: flight.fromX + (flight.toX - flight.fromX) * g },
         { translateY: flight.fromY + (flight.toY - flight.fromY) * g },
@@ -518,7 +516,7 @@ export default function NowPlaying({
               <MarqueeText text={player.title} lineHeight={TITLE_LINE} style={styles.title} />
               <Text numberOfLines={1} style={styles.byline}>
                 {/* One link per artist, joined as the core writes them: ", " and " & " before the last. */}
-                {player.artists.map((artist, index) => (
+                {player.artists.length === 0 ? player.artist : player.artists.map((artist, index) => (
                   <React.Fragment key={artist.id}>
                     {index === 0 ? "" : index === player.artists.length - 1 ? " & " : ", "}
                     <PageLink
@@ -555,17 +553,15 @@ export default function NowPlaying({
           </Animated.View>
         ) : null}
         {/* At the bottom, where the Tracklist has it. */}
-        {hasTrack ? (
-          <Animated.View style={contentStyle}>
-            <Transport
-              player={player}
-              onTracklist={onOpenTracklist}
-              tracklistShown={false}
-              onOpenPage={onOpenPage}
-              compact={compact}
-            />
-          </Animated.View>
-        ) : null}
+        <Animated.View style={contentStyle}>
+          <Transport
+            player={hasTrack ? player : null}
+            onTracklist={onOpenTracklist}
+            tracklistShown={false}
+            onOpenPage={onOpenPage}
+            compact={compact}
+          />
+        </Animated.View>
         {frame != null ? (
           <Animated.View
             pointerEvents="none"

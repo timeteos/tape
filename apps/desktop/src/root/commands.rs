@@ -10,6 +10,12 @@ use super::TapeRoot;
 impl TapeRoot {
     /// Whether the command was sent; a failure is shown in `local_error`.
     pub(crate) fn dispatch(&mut self, command: AppCommand) -> bool {
+        if matches!(command, AppCommand::Playback(_))
+            && self.remote.device.is_some()
+            && !self.remote.connected
+        {
+            return false;
+        }
         // Dispatch only enqueues: the command runs on the app's controller task,
         // results arrive through the view-model subscriptions and failures are
         // reported in `status_view.last_error`.
