@@ -63,8 +63,8 @@ impl TapeRoot {
 
     /// How much of a collection is on this device: a mark, what is
     /// happening to its files, its tracks here of all ("4/10") and their
-    /// size of all ("120/300 MB"). It only tells; nothing for a collection
-    /// without tracks.
+    /// size of all ("120/300 MB", only "300 MB" when all are here). It only
+    /// tells; nothing for a collection without tracks.
     pub(crate) fn render_collection_status(
         &self,
         id: &'static str,
@@ -117,9 +117,14 @@ impl TapeRoot {
                         .text_color(t.text_secondary)
                         .child(selectable_text((id, 10usize), format!("{local}/{tracks}"))),
                 )
+                // All here, the whole is the part.
                 .child(mono(div()).child(selectable_text(
                     (id, 14usize),
-                    format_bytes_of(local_bytes, bytes),
+                    if local == tracks {
+                        format_bytes(local_bytes)
+                    } else {
+                        format_bytes_of(local_bytes, bytes)
+                    },
                 ))),
         )
     }
