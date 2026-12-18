@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use gpui::{Context, Focusable, Pixels, Point, ScrollEvent, Window, div, ease_in_out, px, rems};
 
 use tape_app::{
-    AppCommand, CatalogViewModel, Order, Page, TagCommand, TracksViewModel, clicked_sort,
+    AppCommand, CatalogViewModel, DownloadScope, Order, Page, TagCommand, TagViewModel,
+    TracksViewModel, clicked_sort,
 };
 use tape_core::{TrackSort, TrackSortOrder};
 
@@ -18,7 +19,7 @@ use crate::components::sort_header::{
 };
 use crate::components::tooltip::Tooltip;
 use crate::components::ui::{
-    Key, OnClick, StripForm, artwork_img, ghost_icon_button, h_flex, key_strip, mono, v_flex,
+    Key, OnClick, StripForm, artwork_img, ghost_icon_button, h_flex, icon, key_strip, mono, v_flex,
 };
 use crate::icons::Icon;
 use crate::root::scroll::ScrollAnchor;
@@ -129,6 +130,9 @@ impl TapeRoot {
                 })
                 .child(heading(false))
                 .children(self.render_listing_summary())
+                .when(folded, |row| {
+                    row.children(tag.and_then(|tag| self.render_tag_status(tag)))
+                })
                 .child(div().flex_1())
                 .child(play(cx))
         };
@@ -138,7 +142,7 @@ impl TapeRoot {
             if let Some((tag, header)) = tag.zip(self.tag_header.as_ref()) {
                 let size = self.tag_artwork_size(window);
                 row.child(self.render_tag_artwork(tag, size, cx))
-                    .child(self.render_tag_header_edit(header, play, window, cx))
+                    .child(self.render_tag_header_edit(tag, header, play, window, cx))
             } else {
                 row.child(
                     v_flex()
@@ -147,6 +151,7 @@ impl TapeRoot {
                         .gap_2()
                         .child(heading(true))
                         .children(self.render_listing_summary())
+                        .children(tag.and_then(|tag| self.render_tag_files(tag, cx)))
                         .child(play),
                 )
             }
@@ -304,6 +309,90 @@ impl TapeRoot {
         }
     }
 
+    /// Whether this device's automatic downloads keep `tag`'s tracks.
+    fn keeps_tag(&self, tag: &TagViewModel) -> bool {
+        self.settings
+            .auto_downloads
+            .get(&self.library_info_view.library_id)
+            .is_some_and(|choice| choice.keeps_tag(&tag.id))
+    }
+
+    /// A tag's files on this computer, in its open header: how many are
+    /// here, downloading or removing them, and whether automatic downloads
+    /// keep them. Nothing while a remote player is chosen: the summary says
+    /// how many it has.
+    fn render_tag_files(
+        &self,
+        tag: &TagViewModel,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if self.remote_player_name().is_some() {
+            return None;
+        }
+        let t = theme();
+        let files = self.render_collection_files(
+            "tag-files",
+            DownloadScope::Tags(vec![tag.id.clone()]),
+            format!("\"{}\"", tag.name),
+            &tag.files,
+            cx,
+        );
+        let kept = self.keeps_tag(tag).then(|| {
+            h_flex()
+                .id("tag-kept")
+                .flex_none()
+                .gap_1()
+                .text_xs()
+                .text_color(t.accent)
+                .tooltip(Tooltip::builder(
+                    "Its tracks download to this computer automatically".into(),
+                    Vec::new(),
+                ))
+                .child(icon(Icon::TrayDown, 12., t.accent))
+                .child("Kept")
+        });
+        if files.is_none() && kept.is_none() {
+            return None;
+        }
+        Some(
+            h_flex()
+                .flex_wrap()
+                .gap_x_3()
+                .gap_y_1()
+                .children(files)
+                .children(kept)
+                .into_any_element(),
+        )
+    }
+
+    /// A tag's files on this computer, in its folded header: only how many
+    /// are here, with a mark when automatic downloads keep them.
+    fn render_tag_status(&self, tag: &TagViewModel) -> Option<gpui::AnyElement> {
+        if self.remote_player_name().is_some() {
+            return None;
+        }
+        let t = theme();
+        let status = self.render_collection_status(
+            "tag-files-folded",
+            &DownloadScope::Tags(vec![tag.id.clone()]),
+            &tag.files,
+        );
+        let kept = self
+            .keeps_tag(tag)
+            .then(|| icon(Icon::TrayDown, 12., t.accent));
+        if status.is_none() && kept.is_none() {
+            return None;
+        }
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .children(status)
+                .children(kept)
+                .into_any_element(),
+        )
+    }
+
     /// The tag's picture in the minimized header: small, and not editable.
     fn render_tag_thumbnail(&self, tag: &tape_app::TagViewModel) -> gpui::AnyElement {
         let t = theme();
@@ -404,6 +493,7 @@ impl TapeRoot {
     /// The editable title and description beside the tag artwork.
     fn render_tag_header_edit(
         &self,
+        tag: &TagViewModel,
         header: &crate::root::tags::TagHeader,
         play: gpui::AnyElement,
         window: &Window,
@@ -483,6 +573,7 @@ impl TapeRoot {
                     .child(div().flex_1().min_w_0().child(header.name.clone())),
             )
             .children(self.render_listing_summary())
+            .children(self.render_tag_files(tag, cx))
             .child(div().max_w(px(480.)).child(description))
             .child(play)
             .into_any_element()

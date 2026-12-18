@@ -88,30 +88,54 @@ pub(crate) fn format_total_duration(value_seconds: u64) -> String {
     }
 }
 
-/// A file size in decimal units, like the macOS Finder: "820 KB", "1.2 GB".
-pub(crate) fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    // One decimal under 100 (but none for bytes), rounded before choosing
-    // the unit so that 999.95 MB reads "1.0 GB", not "1000 MB".
-    let shown = |value: f64, unit: usize| {
-        if unit == 0 || value >= 99.95 {
-            value.round()
-        } else {
-            (value * 10.0).round() / 10.0
-        }
-    };
-    let mut value = bytes as f64;
+const BYTE_UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+
+/// `bytes` in `BYTE_UNITS[unit]`, rounded as shown: to one decimal under
+/// 100, to a whole number above it and for bytes.
+fn rounded(bytes: u64, unit: usize) -> f64 {
+    let value = bytes as f64 / 1000_f64.powi(unit as i32);
+    if unit == 0 || value >= 99.95 {
+        value.round()
+    } else {
+        (value * 10.0).round() / 10.0
+    }
+}
+
+/// `bytes` in `BYTE_UNITS[unit]`, without the unit: "820", "1.2".
+fn amount(bytes: u64, unit: usize) -> String {
+    let value = rounded(bytes, unit);
+    if unit == 0 || value >= 100.0 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.1}")
+    }
+}
+
+/// The unit `bytes` reads best in, chosen after rounding so that 999.95 MB
+/// reads "1.0 GB", not "1000 MB".
+fn unit_of(bytes: u64) -> usize {
     let mut unit = 0;
-    while unit < UNITS.len() - 1 && shown(value, unit) >= 1000.0 {
-        value /= 1000.0;
+    while unit < BYTE_UNITS.len() - 1 && rounded(bytes, unit) >= 1000.0 {
         unit += 1;
     }
-    let value = shown(value, unit);
-    if unit == 0 || value >= 100.0 {
-        format!("{value:.0} {}", UNITS[unit])
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
+    unit
+}
+
+/// A file size in decimal units, like the macOS Finder: "820 KB", "1.2 GB".
+pub(crate) fn format_bytes(bytes: u64) -> String {
+    let unit = unit_of(bytes);
+    format!("{} {}", amount(bytes, unit), BYTE_UNITS[unit])
+}
+
+/// A part of a whole, in the whole's unit: "494/657 MB".
+pub(crate) fn format_bytes_of(part: u64, whole: u64) -> String {
+    let unit = unit_of(whole);
+    format!(
+        "{}/{} {}",
+        amount(part, unit),
+        amount(whole, unit),
+        BYTE_UNITS[unit]
+    )
 }
 
 /// A transfer rate in decimal units: "820 KB/s", "12.4 MB/s".
@@ -204,6 +228,9 @@ mod tests {
         assert_eq!(format_bytes(99_960_000), "100 MB");
         assert_eq!(format_bytes(999_950_000), "1.0 GB");
         assert_eq!(format_bytes(999_499), "999 KB");
+        assert_eq!(format_bytes_of(494_000_000, 657_000_000), "494/657 MB");
+        assert_eq!(format_bytes_of(0, 1_234_000_000), "0.0/1.2 GB");
+        assert_eq!(format_bytes_of(1_234_000_000, 1_234_000_000), "1.2/1.2 GB");
         assert_eq!(format_speed(820_000), "820 KB/s");
         assert_eq!(format_speed(12_400_000), "12.4 MB/s");
     }
