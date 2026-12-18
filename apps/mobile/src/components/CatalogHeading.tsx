@@ -1,9 +1,8 @@
-import { useRemote, useRemoteTagCount } from "@/src/tape/useTarget";
-import { useDevices } from "@/src/tape/useAppSnapshot";
+import { useRemoteTagCount } from "@/src/tape/useTarget";
 import { useState, type ReactNode } from "react";
 import { Image, Pressable, useWindowDimensions, View } from "react-native";
 import { Text } from "./Text";
-import { CollectionSummary } from "./Downloads";
+import { CollectionSummary, RemoteSummary } from "./Downloads";
 import { GUTTER } from "./ScreenHeader";
 import SharedIcon from "./SharedIcon";
 import { artworkUri } from "@/src/tape/artwork";
@@ -45,8 +44,6 @@ export default function CatalogHeading({
   const size = Math.round(width * COVER_SHARE);
   const cover = artworkUri(tag?.artwork, size);
   const reported = useRemoteTagCount(tag?.id);
-  const devices = useDevices();
-  const remote = useRemote();
   return (
     <View pointerEvents="box-none">
       <View pointerEvents="box-none" style={styles.top}>
@@ -62,7 +59,7 @@ export default function CatalogHeading({
           {facts}
         </Text>
         {tag && reported != null ? (
-          <Text style={styles.facts}>{reported}/{tag.files.tracks} on {devices.find(d => d.id === remote?.device)?.name ?? "Remote player"}</Text>
+          <RemoteSummary count={reported} total={tag.files.tracks} style={styles.facts} />
         ) : tag ? (
           <View pointerEvents="box-none" style={styles.download}>
             {/* Told, not acted on: the tag's menu (the "…") downloads. */}

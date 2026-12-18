@@ -18,7 +18,7 @@ use crate::components::ui::{
 use crate::components::window_header::{
     header_popover, header_popover_footer, header_progress_button,
 };
-use crate::helpers::{format_bytes, format_speed, tracks_text};
+use crate::helpers::{format_bytes, format_bytes_of, format_speed, tracks_text};
 use crate::icons::Icon;
 use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
@@ -56,6 +56,79 @@ impl TapeRoot {
         .detach();
     }
 
+    /// Whether `scope`'s files are being removed from this device.
+    fn removing(&self, scope: &DownloadScope) -> bool {
+        self.downloads_view.removing.as_ref() == Some(scope)
+    }
+
+    /// How much of a collection is on this device: a mark, what is
+    /// happening to its files, its tracks here of all ("4/10") and their
+    /// size of all ("120/300 MB", only "300 MB" when all are here). It only
+    /// tells; nothing for a collection without tracks.
+    pub(crate) fn render_collection_status(
+        &self,
+        id: &'static str,
+        scope: &DownloadScope,
+        files: &CollectionFiles,
+    ) -> Option<gpui::Div> {
+        let t = theme();
+        let CollectionFiles {
+            local,
+            tracks,
+            local_bytes,
+            bytes,
+            ..
+        } = *files;
+        let (indicator, status) = if self.removing(scope) {
+            (
+                spinner((id, 4usize), 12., t.icon_muted).into_any_element(),
+                Some("Removing…"),
+            )
+        } else {
+            match files.download_state() {
+                CollectionState::Empty => return None,
+                CollectionState::Partial { .. } => (
+                    progress_ring(12., Some(fraction(local.into(), tracks.into())), t.accent)
+                        .into_any_element(),
+                    None,
+                ),
+                CollectionState::Pending => (
+                    spinner((id, 3usize), 12., t.accent).into_any_element(),
+                    Some("Starting…"),
+                ),
+                CollectionState::Downloading => (
+                    progress_ring(12., Some(fraction(local_bytes, bytes)), t.accent)
+                        .into_any_element(),
+                    Some("Downloading"),
+                ),
+                CollectionState::AllHere => (icon(Icon::Check, 12., t.icon_muted), None),
+            }
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .text_xs()
+                .text_color(t.text_muted)
+                .child(indicator)
+                .children(status)
+                .child(
+                    mono(div())
+                        .text_color(t.text_secondary)
+                        .child(selectable_text((id, 10usize), format!("{local}/{tracks}"))),
+                )
+                // All here, the whole is the part.
+                .child(mono(div()).child(selectable_text(
+                    (id, 14usize),
+                    if local == tracks {
+                        format_bytes(local_bytes)
+                    } else {
+                        format_bytes_of(local_bytes, bytes)
+                    },
+                ))),
+        )
+    }
+
     /// A collection's files under its title: how many are here, and
     /// downloading, cancelling or removing them. `name` names it in the
     /// removal's title.
@@ -67,13 +140,7 @@ impl TapeRoot {
         files: &CollectionFiles,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let t = theme();
-        let CollectionFiles {
-            local,
-            tracks,
-            local_bytes,
-            ..
-        } = *files;
+        let status = self.render_collection_status(id, &scope, files)?;
         let download = |label: String, cx: &mut Context<Self>| {
             let scope = scope.clone();
             link_button(
@@ -96,51 +163,40 @@ impl TapeRoot {
                 }))),
             )
         };
-        let state = files.download_state();
-        let (indicator, status) = match state {
-            CollectionState::Empty => return None,
-            CollectionState::Partial { .. } => (
-                progress_ring(12., Some(fraction(local.into(), tracks.into())), t.accent)
-                    .into_any_element(),
-                None,
-            ),
-            CollectionState::Pending => (
-                spinner((id, 3usize), 12., t.accent).into_any_element(),
-                Some("Starting…"),
-            ),
-            CollectionState::Downloading => (
-                progress_ring(12., Some(fraction(local_bytes, files.bytes)), t.accent)
-                    .into_any_element(),
-                Some("Downloading"),
-            ),
-            CollectionState::AllHere => (icon(Icon::Check, 12., t.icon_muted), None),
-        };
         let actions = h_flex().flex_wrap().ml(px(-6.));
-        let actions = match state {
-            CollectionState::Empty => unreachable!(),
-            CollectionState::Partial {
-                missing_tracks,
-                missing_bytes,
-            } => actions
-                .child(download(
-                    format!(
-                        "Download {missing_tracks} · {}",
-                        format_bytes(missing_bytes)
-                    ),
-                    cx,
-                ))
-                .when(local > 0, |row| row.child(remove(cx))),
-            CollectionState::Pending | CollectionState::Downloading => actions.child(link_button(
-                (id, 2usize),
-                "Cancel",
-                Some(Box::new(cx.listener(move |this, _, _, cx| {
-                    this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
-                        scope.clone(),
-                    )));
-                    cx.notify();
-                }))),
-            )),
-            CollectionState::AllHere => actions.child(remove(cx)),
+        // Removing: nothing to do but wait.
+        let actions = if self.removing(&scope) {
+            None
+        } else {
+            Some(match files.download_state() {
+                CollectionState::Empty => unreachable!(),
+                CollectionState::Partial {
+                    missing_tracks,
+                    missing_bytes,
+                } => actions
+                    .child(download(
+                        format!(
+                            "Download {missing_tracks} · {}",
+                            format_bytes(missing_bytes)
+                        ),
+                        cx,
+                    ))
+                    .when(files.local > 0, |row| row.child(remove(cx))),
+                CollectionState::Pending | CollectionState::Downloading => {
+                    let scope = scope.clone();
+                    actions.child(link_button(
+                        (id, 2usize),
+                        "Cancel",
+                        Some(Box::new(cx.listener(move |this, _, _, cx| {
+                            this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
+                                scope.clone(),
+                            )));
+                            cx.notify();
+                        }))),
+                    ))
+                }
+                CollectionState::AllHere => actions.child(remove(cx)),
+            })
         };
 
         Some(
@@ -148,28 +204,8 @@ impl TapeRoot {
                 .flex_wrap()
                 .gap_2()
                 .text_xs()
-                .text_color(t.text_muted)
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .gap_2()
-                        .child(indicator)
-                        .children(status)
-                        .child(
-                            mono(div())
-                                .text_color(t.text_secondary)
-                                .child(selectable_text((id, 10usize), format!("{local}/{tracks}"))),
-                        )
-                        .when(local_bytes > 0, |row| {
-                            row.child(
-                                mono(div()).child(selectable_text(
-                                    (id, 14usize),
-                                    format_bytes(local_bytes),
-                                )),
-                            )
-                        }),
-                )
-                .child(actions)
+                .child(status)
+                .children(actions)
                 .into_any_element(),
         )
     }

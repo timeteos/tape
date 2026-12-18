@@ -1,6 +1,8 @@
 import argparse
 import os
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
@@ -41,14 +43,30 @@ def resolve_fixtures(
     if source in cache:
         return cache[source]
     if source == "testdata":
-        resolved = (ROOT / "testdata").resolve()
+        testdata = ROOT / "testdata"
+        if not testdata.is_dir():
+            raise ValueError(f"missing {source} fixtures directory: {testdata}")
+        (E2E / "artifacts").mkdir(exist_ok=True)
+        resolved = Path(tempfile.mkdtemp(prefix="testdata-", dir=E2E / "artifacts")) / "testdata"
+        shutil.copytree(testdata, resolved)
     else:
         directory = subprocess.check_output([E2E / "fixtures.sh"], text=True).strip()
         resolved = (E2E / directory).resolve()
     if not resolved.is_dir():
         raise ValueError(f"missing {source} fixtures directory: {resolved}")
+    pin_mtimes(resolved)
     cache[source] = resolved
     return resolved
+
+
+FIXTURE_MTIME = 978350400  # 2001-01-01 12:00 UTC
+
+
+def pin_mtimes(directory: Path) -> None:
+    """The file chooser shows modification times relative to today, so a fixture
+    checked out or generated on another day would change the recorded screens."""
+    for path in [*directory.rglob("*"), directory]:
+        os.utime(path, (FIXTURE_MTIME, FIXTURE_MTIME), follow_symlinks=False)
 
 
 def test() -> None:

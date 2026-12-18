@@ -92,13 +92,18 @@ windows:
     TAPE_SEND_TELEMETRY: "1"
     # GitLab only caches folders inside the project.
     CARGO_HOME: '$CI_PROJECT_DIR\.cargo-ci'
+    # The cache holds gigabytes of compiled dependencies: archive it quickly.
+    FF_USE_FASTZIP: "true"
+    CACHE_COMPRESSION_LEVEL: fastest
   # Each run starts on a clean machine: GitLab restores these folders before
-  # the job and saves them after a successful one. As for Linux, the key
-  # changes with the dependencies and the toolchain.
+  # the job and saves them after it, even a failed one, so that a failure
+  # after the build doesn't cost the next run another hour. As for Linux, the
+  # key changes with the dependencies and the toolchain.
   cache:
     key:
       files: [Cargo.lock, rust-toolchain.toml]
       prefix: "$CI_JOB_NAME-build"
+    when: always
     paths:
       - .cargo-ci/registry/index/
       - .cargo-ci/registry/cache/
@@ -120,6 +125,8 @@ windows:
     # The release job publishes the executable; upload the Store package
     # (dist/store/) to Partner Center by hand.
     paths: [dist/tape-windows-x86_64.exe, dist/store/]
+    # Kept after a failure too, to try the executable by hand.
+    when: always
     expire_in: 14 days
 
 # Each manual job starts a signed EAS build that reaches testers on its own.

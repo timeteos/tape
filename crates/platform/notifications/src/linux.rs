@@ -68,15 +68,20 @@ impl Notifications for Linux {
             validate(&notification)?;
             let mut ids = self.ids.lock().await;
             let proxy = self.proxy().await?;
-            let mut hints = HashMap::from([("desktop-entry", Value::from(self.app_id.as_str()))]);
-            if let Some(image) = &notification.image {
-                hints.insert("image-path", Value::from(image.to_string_lossy()));
+            // Close the previous notification and post a new one (`replaces_id = 0`)
+            // rather than replacing in place. GNOME Shell's MessageTray crashes
+            // when a `replaces_id` update arrives while the previous banner is
+            // hiding, leaving `_updatingState` stuck true and blocking all
+            // banners for the rest of the session.
+            if let Some(previous) = ids.remove(&notification.id) {
+                let _ = proxy.close_notification(previous).await;
             }
+            let hints = build_hints(&self.app_id, &notification);
             let body = escape(&notification.body);
-            let notify = |replaces_id, hints| {
-                proxy.notify(
+            let id = proxy
+                .notify(
                     "Tape",
-                    replaces_id,
+                    0,
                     &self.app_id,
                     &notification.title,
                     &body,
@@ -84,18 +89,8 @@ impl Notifications for Linux {
                     hints,
                     -1,
                 )
-            };
-            let previous = ids.get(&notification.id).copied().unwrap_or_default();
-            let result = notify(previous, hints.clone()).await;
-            // Some servers reject replacement IDs after dismissal or restart.
-            let id = match result {
-                Err(zbus::Error::MethodError(..)) if previous != 0 => {
-                    ids.remove(&notification.id);
-                    notify(0, hints).await
-                }
-                result => result,
-            }
-            .map_err(platform_error)?;
+                .await
+                .map_err(platform_error)?;
             ids.insert(notification.id, id);
             Ok(())
         })
@@ -116,6 +111,17 @@ impl Notifications for Linux {
     }
 }
 
+fn build_hints<'a>(app_id: &'a str, notification: &'a Notification) -> HashMap<&'a str, Value<'a>> {
+    let mut hints = HashMap::from([("desktop-entry", Value::from(app_id))]);
+    if notification.transient {
+        hints.insert("transient", Value::from(true));
+    }
+    if let Some(image) = &notification.image {
+        hints.insert("image-path", Value::from(image.to_string_lossy()));
+    }
+    hints
+}
+
 fn platform_error(error: zbus::Error) -> Error {
     Error::Platform(error.to_string())
 }
@@ -124,4 +130,38 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hints_include_desktop_entry_transient_and_image_path() {
+        let ephemeral = Notification {
+            id: "tape.now-playing".into(),
+            title: "Song".into(),
+            body: "Artist".into(),
+            image: Some(PathBuf::from("/tmp/cover.jpg")),
+            transient: true,
+        };
+        let hints = build_hints("com.timo_obrecht.tape", &ephemeral);
+        assert_eq!(
+            hints.get("desktop-entry"),
+            Some(&Value::from("com.timo_obrecht.tape"))
+        );
+        assert_eq!(hints.get("transient"), Some(&Value::from(true)));
+        assert_eq!(hints.get("image-path"), Some(&Value::from("/tmp/cover.jpg")));
+
+        let persistent = Notification {
+            id: "tape.download-errors".into(),
+            title: "Download failed".into(),
+            body: "Offline".into(),
+            image: None,
+            transient: false,
+        };
+        let hints = build_hints("com.timo_obrecht.tape", &persistent);
+        assert!(!hints.contains_key("transient"));
+        assert!(!hints.contains_key("image-path"));
+    }
 }

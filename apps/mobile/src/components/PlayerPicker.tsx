@@ -5,6 +5,7 @@ import { tapeMobileClient } from "@/src/tape/client";
 import { useDevices } from "@/src/tape/useAppSnapshot";
 import { useRemote } from "@/src/tape/useTarget";
 import { act } from "./Downloads";
+import { forgetPick, pickPlayer } from "./RemoteBanner";
 import RemoteVolume from "./RemoteVolume";
 import OutputButton from "./OutputButton";
 import SharedIcon from "./SharedIcon";
@@ -32,7 +33,7 @@ export default function PlayerPicker({ idle = false, hidden = false }: { idle?: 
   const missing = Object.keys(remote.summaries).length ? "Unavailable" : "Connecting…";
   const players = [...devices.filter(d => d.thisDevice), ...peers];
   const name = devices.find(d => d.id === remote.device)?.name ?? "Remote player";
-  const label = remote.device ? name + (remote.connected ? "" : " · Disconnected") : "This phone";
+  const label = remote.device ? name + (remote.connected ? "" : " · Disconnected") : "This device";
   const close = () => setOpen(false);
   return (
     <>
@@ -53,7 +54,7 @@ export default function PlayerPicker({ idle = false, hidden = false }: { idle?: 
                 const selected = remote.device === device;
                 const summary = remote.summaries[d.id];
                 const reconnect = selected && device != null && !remote.connected;
-                const title = d.thisDevice ? "This phone" : d.name;
+                const title = d.thisDevice ? "This device" : d.name;
                 const detail = reconnect ? "Disconnected · Tap to reconnect" : !summary ? missing
                   : summary.title ? [summary.title, summary.artist].filter(Boolean).join(" · ") : "Idle";
                 return (
@@ -62,7 +63,13 @@ export default function PlayerPicker({ idle = false, hidden = false }: { idle?: 
                       <Pressable accessibilityRole="button" accessibilityState={{ selected }} style={styles.select}
                         onPress={() => {
                           close();
-                          if (!selected || reconnect) act(() => tapeMobileClient.dispatchLibrary({ kind: "selectPlayer", device }));
+                          if (reconnect) act(() => tapeMobileClient.dispatchLibrary({ kind: "selectPlayer", device }));
+                          else if (!selected) {
+                            // A pick, not a reconnection: the banner says whose files the marks now show.
+                            const pick = pickPlayer(device);
+                            act(() => tapeMobileClient.dispatchLibrary({ kind: "selectPlayer", device })
+                              .catch((error: unknown) => { forgetPick(pick); throw error; }));
+                          }
                         }}>
                         <SharedIcon name={selected ? "check" : "devices"} size={20} color={selected ? colors.accent : colors.muted} />
                         <View style={{ flex: 1 }}>

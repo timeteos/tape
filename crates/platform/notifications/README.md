@@ -18,8 +18,13 @@ The default build has no native dependencies. Enable `native` and call
   their banners have expired (iOS shares the scheme).
 - Linux: the desktop D-Bus notification service, with a persistent connection
   and the installed desktop entry as the application identity. Titles are plain
-  text and body markup is escaped. There is no runtime authorization
-  prompt, but the desktop environment may suppress delivery.
+  text and body markup is escaped. Reusing an ID closes the previous
+  notification and posts a new one (`replaces_id = 0`) instead of replacing in
+  place, avoiding a GNOME Shell `MessageTray` crash when a replacement arrives
+  while the previous banner is hiding. Ephemeral notices (`transient`) set the
+  FreeDesktop `transient` hint so they do not stay in the notification panel
+  once their banner hides. There is no runtime authorization prompt, but the
+  desktop environment may suppress delivery.
 - Windows: WinRT toast notifications. Registers the supplied AppUserModelID
   for the current user and uses stable tags/groups to replace and remove
   notifications. Windows 10 may

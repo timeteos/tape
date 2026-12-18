@@ -52,6 +52,7 @@ async fn native_permission_callback_is_async_cancellation_safe_and_delivery_chec
         title: "Failed".into(),
         body: "Offline".into(),
         image: None,
+        transient: false,
     };
     assert_eq!(
         MobileNotifications.show(notice.clone()).await,

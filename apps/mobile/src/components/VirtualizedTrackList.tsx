@@ -1,4 +1,4 @@
-import { useTargetFiles, reported, targetFiles } from "@/src/tape/useTarget";
+import { onRemoteLabel, reported, targetFiles, useRemoteName, useTargetFiles } from "@/src/tape/useTarget";
 import React, {
   createContext,
   useCallback,
@@ -17,7 +17,7 @@ import type { MenuPress } from "./CatalogMenu";
 import TrackPages, { type TrackTouch } from "./TrackPages";
 import CatalogViewport from "./CatalogViewport";
 import { railPadding, RAIL_WIDTH } from "./Rail";
-import { act, fileLabel, fileMark, TrackFileIcon, useCompleting } from "@/src/components/Downloads";
+import { act, fileLabel, fileMark, OffIcon, RemoteMark, TrackFileIcon, useCompleting } from "@/src/components/Downloads";
 import { pressFile } from "@/src/tape/downloads";
 import { artworkUri, sameArtwork } from "@/src/tape/artwork";
 import { currentApp, useRailSide } from "@/src/tape/useAppSnapshot";
@@ -92,7 +92,8 @@ const ScrubTrackRow = React.memo<{ track: RailRowDto | undefined; index: number;
     if (track === undefined) return <PlaceholderRow index={index} />;
     const uri = artworkUri(track.artwork, ARTWORK_SIZE);
     const status = <View style={styles.fileIcon}>{live ? <TrackFileIcon track={live} />
-      : <Text style={styles.trackSubtitle}>{available == null ? track.file && fileMark[track.file] : available ? "✓" : ""}</Text>}</View>;
+      : available != null ? available ? <RemoteMark /> : <OffIcon />
+      : <Text style={styles.trackSubtitle}>{track.file && fileMark[track.file]}</Text>}</View>;
     return (
       <View style={[styles.trackRow, railPadding[railSide]]}>
         {railSide === "right" && status}
@@ -137,6 +138,7 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
     const coverReady = nativePage && uri != null ? () => setDisplayedCover(uri) : undefined;
     const removed = removal?.removed.has(track.id) ?? false;
     const available = reported(useTargetFiles(), track.blob);
+    const remoteName = useRemoteName();
     const local = available ?? track.file === "local";
     const pick = trackPick(track);
     const pickA11y = picking != null ? pickRowAccessibility(picking.picks, pick) : null;
@@ -157,7 +159,7 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean; rail
         {...pickA11y}
         accessibilityLabel={pickA11y != null ? pickA11y.accessibilityLabel
           : removal != null ? (removed ? `Keep ${track.title} in the tag` : `Remove ${track.title} from the tag`)
-          : `${track.title}. ${local ? "Play" : available === false ? "Unavailable" : fileLabel(track)}`}
+          : `${track.title}. ${available != null ? (available ? `${onRemoteLabel(remoteName)}. Play` : `Not on ${remoteName ?? "the remote player"}`) : local ? "Play" : fileLabel(track)}`}
         onPress={() => picking != null ? picking.toggle(pick)
           : removal != null ? removal.toggle(track.id)
           : pressTrack(track, ctx.onPlay)}

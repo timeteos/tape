@@ -466,7 +466,8 @@ impl TapeRoot {
             {
                 parts.push(format!("{n} on {name}"));
             }
-        } else {
+        } else if !matches!(self.listed_tags(), Some([_])) {
+            // A tag's header tells its files here itself.
             parts.push(format_bytes(totals.downloaded_bytes));
         }
         Some(parts)

@@ -109,6 +109,7 @@ impl AppNotifications {
                             .as_ref()
                             .and_then(|artwork| artwork.path(SYSTEM_ARTWORK_EDGE))
                             .map(Path::to_path_buf),
+                        transient: true,
                     }),
                 );
             }
@@ -129,6 +130,7 @@ impl AppNotifications {
                         },
                         body: reason,
                         image: None,
+                        transient: false,
                     }),
                 );
             }
