@@ -2,3 +2,12 @@
 # Match the Expo pods' minimum deployment target for Rust and native C code.
 # Rust's default iOS 10 target lacks symbols used by current LLVM output.
 IPHONEOS_DEPLOYMENT_TARGET = "16.4"
+
+# TODO: uncomment in a commit that also changes Cargo.lock. Linking the C
+# runtime into tape.exe lets it start on PCs without the Visual C++
+# Redistributable (VCRUNTIME140.dll). It recompiles everything, and the Windows
+# CI cache is only replaced when its key, Cargo.lock, changes. Then remove
+# vcruntime140.dll from the allowed imports in ci/windows.ps1 and the VCLibs
+# PackageDependency from apps/desktop/windows/AppxManifest.xml.
+# [target.x86_64-pc-windows-msvc]
+# rustflags = ["-C", "target-feature=+crt-static"]
