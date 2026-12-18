@@ -15,7 +15,7 @@ library. Use the same commit on devices you intend to pair.
 | --- | --- | --- |
 | Linux | x86-64 archive with the executable and assets | `./ci/linux.sh` |
 | macOS | Apple Silicon app in a DMG, Developer ID signed and notarized | `bash apps/desktop/scripts/bundle-macos.sh --dmg` (ad hoc signed) |
-| Windows | x86-64 executable with embedded assets | `./ci/windows.ps1` in PowerShell with the MSVC Rust target and Windows SDK installed |
+| Windows | x86-64 executable with embedded assets, and an unsigned Microsoft Store package (MSIX) | `./ci/windows.ps1` in PowerShell with the MSVC Rust target and Windows SDK installed |
 | Play Store | Signed ARM64 bundle for the Google Play closed test (manual) | `cd apps/mobile && bunx eas-cli build -p android --profile production --auto-submit` |
 | iOS | TestFlight build, built and signed on EAS Build (manual) | `cd apps/mobile && bunx eas-cli build -p ios --profile production --auto-submit` |
 | Website | Static files in `public/` | Open [website/index.html](../website/index.html) |
@@ -71,8 +71,21 @@ The release job includes `tape-windows-x86_64.exe` in the same signed manifest
 as the Linux and macOS packages when the Windows job succeeds. Run the
 executable from a folder writable by your Windows user to enable in-place
 updates. The installed app replaces the executable on exit after verifying
-the release signature and checksum. The Windows SDK supplies `fxc.exe`. Set
-`GPUI_FXC_PATH` if it is installed outside the standard SDK location.
+the release signature and checksum. The Windows SDK supplies `fxc.exe`,
+`makepri.exe` and `makeappx.exe`. Set `GPUI_FXC_PATH` if `fxc.exe` is
+installed outside the standard SDK location.
+
+The job also packs the same executable into
+`dist/store/tape-windows-x86_64.msix` for the Microsoft Store, from
+[apps/desktop/windows](../apps/desktop/windows). The release job does not
+publish it. Download it from the `windows` job's artifacts and upload it to a
+new submission in Partner Center (product `9P0HC7DXSVBG`), which signs it.
+Its version comes from the release tag: `v2026.12.18-123` becomes
+`2026.1218.123.0`. The manifest's identity must match Partner Center's
+"Product identity" page. Its restricted capabilities need a justification in
+the submission: `runFullTrust` because Tape is a desktop app, and
+`unvirtualizedResources` so the library in `%LOCALAPPDATA%\tape` is shared
+with the standalone executable and kept when the Store app is uninstalled.
 
 ## Mobile store builds
 

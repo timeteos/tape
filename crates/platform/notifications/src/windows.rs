@@ -4,16 +4,25 @@ use ::windows::{
     UI::Notifications::{
         NotificationSetting, ToastNotification, ToastNotificationManager, ToastNotifier,
     },
-    Win32::Foundation::ERROR_NOT_FOUND,
+    Win32::{
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_FOUND},
+        Storage::Packaging::Appx::GetCurrentPackageFullName,
+    },
     core::HSTRING,
 };
 pub(super) struct Windows {
-    app_id: String,
+    /// The sender an unpackaged app registers; `None` in a package, whose own
+    /// identity sends its notifications.
+    app_id: Option<String>,
 }
 impl Windows {
     pub(super) fn new(app_id: &str) -> Self {
+        let mut length = 0;
+        // SAFETY: a zero length with no buffer only asks for the name's size.
+        let packaged =
+            unsafe { GetCurrentPackageFullName(&mut length, None) } == ERROR_INSUFFICIENT_BUFFER;
         Self {
-            app_id: app_id.into(),
+            app_id: (!packaged).then(|| app_id.into()),
         }
     }
 }
@@ -26,7 +35,10 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
-fn notifier(app_id: &str) -> Result<ToastNotifier, Error> {
+fn notifier(app_id: Option<&str>) -> Result<ToastNotifier, Error> {
+    let Some(app_id) = app_id else {
+        return ToastNotificationManager::CreateToastNotifier().map_err(error);
+    };
     // An unpackaged app needs a registered identity even when launched directly.
     let key = windows_registry::CURRENT_USER
         .create(format!(r"Software\Classes\AppUserModelId\{app_id}"))
@@ -53,7 +65,7 @@ impl Notifications for Windows {
     fn permission_status(&self) -> NotificationFuture<'_, Permission> {
         let app_id = self.app_id.clone();
         background(move || {
-            let notifier = notifier(&app_id)?;
+            let notifier = notifier(app_id.as_deref())?;
             Ok(if enabled(&notifier)? {
                 Permission::NotRequired
             } else {
@@ -68,7 +80,7 @@ impl Notifications for Windows {
         let app_id = self.app_id.clone();
         background(move || {
             validate(&notification)?;
-            let notifier = notifier(&app_id)?;
+            let notifier = notifier(app_id.as_deref())?;
             if !enabled(&notifier)? {
                 return Err(Error::PermissionDenied);
             }
@@ -96,14 +108,15 @@ impl Notifications for Windows {
     fn dismiss(&self, id: String) -> NotificationFuture<'_, ()> {
         let app_id = self.app_id.clone();
         background(move || {
-            ToastNotificationManager::History()
-                .map_err(error)?
-                .RemoveGroupedTagWithId(
-                    &HSTRING::from(tag(&id)),
-                    &HSTRING::from("Tape"),
-                    &HSTRING::from(&app_id),
-                )
-                .map_err(error)
+            let history = ToastNotificationManager::History().map_err(error)?;
+            let (tag, group) = (HSTRING::from(tag(&id)), HSTRING::from("Tape"));
+            match app_id {
+                Some(app_id) => {
+                    history.RemoveGroupedTagWithId(&tag, &group, &HSTRING::from(app_id))
+                }
+                None => history.RemoveGroupedTag(&tag, &group),
+            }
+            .map_err(error)
         })
     }
 }

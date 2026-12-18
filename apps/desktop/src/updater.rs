@@ -5,7 +5,8 @@
 //! and macOS (`aarch64`), newer releases are downloaded, verified with
 //! pure-Rust CNSA 2.0 ML-DSA-87 + SHA-512, checked against a signed
 //! `# tape-release:` header to prevent rollback attacks, and atomically
-//! installed without touching user library data.
+//! installed without touching user library data. The Microsoft Store updates
+//! its own package, so that copy neither checks nor installs releases.
 
 #[cfg(any(
     all(target_os = "linux", target_arch = "x86_64"),
@@ -19,6 +20,14 @@ mod windows;
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub use windows::handle_startup as windows_startup;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub(crate) use windows::store_managed;
+
+/// Whether a store installed this copy and keeps it up to date.
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+pub(crate) fn store_managed() -> bool {
+    false
+}
 
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 use std::path::Path;
@@ -228,7 +237,7 @@ fn is_read_only_macos_bundle(app_bundle: &Path) -> bool {
 
 /// Whether Tape should automatically check for updates at startup.
 pub(crate) fn should_check_on_startup(enabled: bool) -> bool {
-    if !enabled || std::env::var_os("TAPE_NO_UPDATE_CHECK").is_some() {
+    if !enabled || store_managed() || std::env::var_os("TAPE_NO_UPDATE_CHECK").is_some() {
         return false;
     }
     !CURRENT_RELEASE_TAG.is_empty()

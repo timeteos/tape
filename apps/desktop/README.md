@@ -56,14 +56,22 @@ les contrôles multimédias système (SMTC).
 
 Un build de développement lit les ressources dans le dossier `assets` du dépôt.
 Le binaire Windows compilé avec `--release` embarque ses icônes et ses polices.
-Pour préparer l’exécutable de distribution, lancer `./ci/windows.ps1` depuis
-la racine du dépôt.
+Pour préparer l’exécutable de distribution et le paquet du Microsoft Store,
+lancer `./ci/windows.ps1` depuis la racine du dépôt.
 
 Une version publiée de Tape x64 recherche les mises à jour au démarrage,
 télécharge le binaire et vérifie le manifeste signé ainsi que son empreinte
 SHA-512. Le remplacement de l’exécutable se fait après la fermeture de Tape.
 Le bouton de redémarrage rouvre Tape avec les mêmes arguments. Les bibliothèques
 restent dans le dossier de données de l’appareil.
+
+Le paquet MSIX du Microsoft Store contient le même `tape.exe`. Lancé depuis ce
+paquet, Tape le détecte : il laisse le Store faire les mises à jour et envoie
+ses notifications sous l’identité du paquet. Le manifeste
+(`windows/AppxManifest.xml`) désactive la virtualisation des écritures dans
+AppData, si bien que les deux installations partagent `%LOCALAPPDATA%\tape`
+et qu’une désinstallation depuis le Store garde la bibliothèque. Les logos de
+`windows/Assets` sont produits par `assets/brand/generate.mjs`.
 
 ## Dépendances
 

@@ -26,10 +26,22 @@ impl TapeRoot {
     fn update_settings_section(&self, cx: &mut Context<Self>) -> gpui::Div {
         use crate::updater::{
             UpdateState, can_install_release, current_version_summary, format_release_summary,
-            manual_update_note,
+            manual_update_note, store_managed,
         };
 
         let current_version = current_version_summary();
+        if store_managed() {
+            return section(
+                Some("Updates"),
+                [row(
+                    "Current version",
+                    Some(&format!(
+                        "{current_version} · Updated by the Microsoft Store"
+                    )),
+                    div().into_any_element(),
+                )],
+            );
+        }
         let check_button = |cx: &mut Context<Self>| {
             secondary_button(
                 "check-updates",
