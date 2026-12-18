@@ -300,3 +300,9 @@ html:has(.viewer[open]) { overflow: hidden; }
   .chips > .panel { padding: .6rem; }
   .platforms > label { padding-inline: .15rem; font-size: .78rem; }
 }
+
+footer { border-top: 1px solid var(--border); padding-block: 1.5rem; }
+footer a, .policy a { text-decoration: underline; text-underline-offset: .2em; }
+.policy { max-width: 66ch; margin-inline: auto; }
+.policy h2 { margin-top: 2em; font-size: 1.35rem; }
+.policy .prose p { text-align: start; overflow-wrap: anywhere; }
