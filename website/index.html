@@ -7,6 +7,8 @@
   <meta name="description" content="Play your music files on your computer, sync the albums you want to your phone over Wi-Fi and listen offline with Tape.">
   <link rel="stylesheet" href="style.css">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="en" href="https://tapeplayer.app/">
+  <link rel="alternate" hreflang="fr" href="https://tapeplayer.app/fr/">
 </head>
 <body>
   <header>
@@ -14,6 +16,7 @@
     <nav>
       <a href="https://gitlab.com/timete_OS/tape/-/issues">Report an issue ↗</a>
       <a href="https://gitlab.com/timete_OS/tape">GitLab ↗</a>
+      <a href="fr/" hreflang="fr" lang="fr" title="Version française">FR</a>
     </nav>
   </header>
   <main>
@@ -69,7 +72,7 @@
             <label><input type="radio" name="platform" value="linux" id="linux"> Linux</label>
             <div class="panel">
               <div class="terminal">
-                <button type="button" data-copy="install-command">Copy</button>
+                <button type="button" data-copy="install-command" data-copied="Copied" data-fallback="Press Ctrl+C">Copy</button>
                 <span class="prompt" aria-hidden="true">$</span>
                 <code id="install-command">curl -fsSL https://tapeplayer.app/install.sh | sh</code>
               </div>
@@ -253,74 +256,6 @@
     <button type="button" aria-label="Close">✕</button>
     <img alt="">
   </dialog>
-  <script>
-    // How long I've been using Tape, counted from 10 December 2026, to the second.
-    const usingFor = document.getElementById("using-tape-for");
-    const since = new Date(2026, 11, 10);
-    const units = [["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]];
-    function showUsingFor() {
-      let left = Math.max(0, Math.floor((Date.now() - since) / 1000));
-      const parts = units.map(([name, size]) => {
-        const count = Math.floor(left / size);
-        left -= count * size;
-        return `${count}\u00a0${name}${count === 1 ? "" : "s"}`;
-      });
-      usingFor.textContent = `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
-    }
-    showUsingFor();
-    setInterval(showUsingFor, 1000);
-
-    // Screenshots open full screen over the page instead of navigating to
-    // the file; clicking the image switches between fitted and full size.
-    // Modified clicks still follow the link, and so does the page without JS.
-    const viewer = document.querySelector(".viewer");
-    const large = viewer.querySelector("img");
-    for (const link of document.querySelectorAll("a.screen")) {
-      link.addEventListener("click", (event) => {
-        if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        const preview = link.querySelector("img");
-        viewer.classList.remove("zoomed");
-        viewer.classList.toggle("viewer-phone", link.classList.contains("phone"));
-        // Show the preview at once, then swap in the full-size file once it has loaded.
-        large.src = preview.currentSrc;
-        large.alt = preview.alt;
-        const full = new Image();
-        full.src = link.href;
-        full.decode().then(() => { if (large.alt === preview.alt) large.src = full.src; }, () => {});
-        viewer.showModal();
-      });
-    }
-    large.addEventListener("click", (event) => {
-      const x = event.offsetX / large.clientWidth;
-      const y = event.offsetY / large.clientHeight;
-      if (viewer.classList.toggle("zoomed")) {
-        // Keep the clicked point in the middle of the screen.
-        viewer.scrollLeft = x * large.offsetWidth - viewer.clientWidth / 2;
-        viewer.scrollTop = y * large.offsetHeight - viewer.clientHeight / 2;
-      }
-    });
-    viewer.addEventListener("click", (event) => {
-      if (event.target !== large) viewer.close();
-    });
-
-    // Tick off an Android step once its link has been opened.
-    for (const link of document.querySelectorAll(".guide a")) {
-      link.addEventListener("click", () => link.closest("li").classList.add("done"));
-    }
-    for (const button of document.querySelectorAll("[data-copy]")) {
-      button.addEventListener("click", async () => {
-        const text = document.getElementById(button.dataset.copy).textContent;
-        try {
-          await navigator.clipboard.writeText(text);
-          button.textContent = "Copied";
-        } catch {
-          getSelection().selectAllChildren(document.getElementById(button.dataset.copy));
-          button.textContent = "Press Ctrl+C";
-        }
-        setTimeout(() => (button.textContent = "Copy"), 2000);
-      });
-    }
-  </script>
+  <script src="site.js"></script>
 </body>
 </html>
