@@ -9,10 +9,19 @@ goals:
       Tracks contains 80 tracks.
   - device: a
     task: >
-      Set row density to Comfortable in Settings. Close Settings, open Tracks, sort by title
-      ascending and scroll until Track 040 is the first fully visible row.
+      In Settings go to Appearance, set Row density to Comfortable and close Settings.
   - device: a
     task: >
-      In Settings switch row density to Compact. Close Settings without scrolling Tracks. Check
-      Track 040 is still at or near the top and the title sort is still ascending. Reopen Settings and
-      verify Compact remains selected.
+      Open Tracks, sort by title ascending and scroll down until Track 040 is among the
+      first ten visible rows. Stop as soon as it is.
+  - device: a
+    task: >
+      In Settings under Appearance switch Row density to Compact, then close Settings
+      without scrolling Tracks.
+  - device: a
+    task: >
+      Without scrolling, check Track 040 is still visible near the top of Tracks and the
+      title sort is still ascending.
+  - device: a
+    task: >
+      Open Settings, go to Appearance and verify Compact is selected, then close Settings.

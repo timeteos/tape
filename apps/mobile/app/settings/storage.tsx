@@ -7,7 +7,7 @@ import { SheetPull, useSettingsSheet } from "@/src/components/SettingsSheet";
 import Svg, { Path } from "react-native-svg";
 
 import { act, Icon } from "@/src/components/Downloads";
-import { Row, Section, Segmented, StackedRow, SwitchRow } from "@/src/components/SettingsList";
+import { Section, Segmented, StackedRow, SwitchRow, ToggleChips } from "@/src/components/SettingsList";
 import { tagScope, tapeMobileClient, type StorageKind } from "@/src/tape/client";
 import { confirmRemoval, formatBytes, tracksText } from "@/src/tape/downloads";
 import type { StorageDto } from "@/src/tape/types";
@@ -175,6 +175,13 @@ export default function StorageScreen() {
   );
 }
 
+/** What the tags' row says: none yet, or what the kept ones weigh. */
+function keptText(tags: number, kept: number | undefined) {
+  if (tags === 0) return "No tags yet";
+  const what = "Their tracks download to this phone";
+  return kept != null ? `${what} · ${formatBytes(kept)} kept` : what;
+}
+
 /** What downloads to this phone by itself, and the free space it leaves. */
 function AutomaticDownloads() {
   const styles = useStyles();
@@ -195,27 +202,28 @@ function AutomaticDownloads() {
     >
       <SwitchRow
         label="Keep the whole library"
-        detail="Download every track to this phone"
+        detail={`Download every track to this phone · ${formatBytes(app.tags.libraryFiles.bytes)}`}
         value={app.autoDownloadLibrary}
         onChange={(keep) => act(() => tapeMobileClient.setAutoDownloadLibrary(keep))}
       />
       {/* The whole library is kept: a tag's choice would change nothing. */}
       {!app.autoDownloadLibrary ? (
-        <Row
-          label="Keep these tags"
-          detail={app.tags.tags.length === 0 ? "No tags yet" : "Their tracks download to this phone"}
-        />
-      ) : null}
-      {!app.autoDownloadLibrary
-        ? app.tags.tags.map((tag) => (
-            <SwitchRow
-              key={tag.id}
-              label={tag.name}
-              value={tag.autoDownload}
-              onChange={(keep) => act(() => tapeMobileClient.setAutoDownloadTag(tag.id, keep))}
+        <StackedRow label="Keep these tags" detail={keptText(app.tags.tags.length, app.tags.keptFiles?.bytes)}>
+          {app.tags.tags.length > 0 ? (
+            <ToggleChips
+              items={[...app.tags.tags]
+                .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
+                .map((tag) => ({
+                  key: tag.id,
+                  label: tag.name,
+                  detail: formatBytes(tag.files.bytes),
+                  on: tag.autoDownload,
+                  onPress: () => act(() => tapeMobileClient.setAutoDownloadTag(tag.id, !tag.autoDownload)),
+                }))}
             />
-          ))
-        : null}
+          ) : null}
+        </StackedRow>
+      ) : null}
       <StackedRow label="Free space to leave" detail="Automatic downloads stop before less is left">
         <Segmented
           label="Free space to leave"

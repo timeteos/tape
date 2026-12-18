@@ -3,7 +3,8 @@
   Microsoft Store package manifest. ci/windows.ps1 replaces __VERSION__ and
   packs it with tape.exe and Assets/ into dist/store/tape-windows-x86_64.msix.
   Identity and PublisherDisplayName must equal Partner Center's
-  "Product identity" values, and DisplayName a name reserved there.
+  "Product identity" values, and Properties/DisplayName a name reserved there
+  ("Tape" was taken). Windows shows users VisualElements/DisplayName.
 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -19,7 +20,7 @@
     ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>Tape</DisplayName>
+    <DisplayName>tape player</DisplayName>
     <PublisherDisplayName>Timete_OS</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
     <!-- The library stays in %LOCALAPPDATA%\tape, shared with the standalone

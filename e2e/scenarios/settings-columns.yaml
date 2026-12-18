@@ -5,10 +5,18 @@ goals:
   - import
   - device: a
     task: >
-      In Settings under Browsing, turn off Album and turn on Artist and Duration in Track
-      columns. Close Settings. Verify Tracks shows artist names and durations but no Album
-      header.
+      Open Settings and go to Browsing. In Track columns, turn Album off and make sure
+      Artist and Duration are on (checked). Verify Album is unchecked while Artist and
+      Duration are checked.
   - device: a
     task: >
-      Turn Album back on. Verify Post is in the album column for Hyper-Ballad and Dive is in
-      that column for Dive.
+      Close Settings and open Tracks. Verify it shows artist names and durations but no
+      Album column (Album year is a different column).
+  - device: a
+    task: >
+      Open Settings, go to Browsing and turn Album back on in Track columns. Verify Album
+      is checked.
+  - device: a
+    task: >
+      Close Settings. In Tracks, verify Post is in the album column for Hyper-Ballad and
+      Dive is in that column for Dive.

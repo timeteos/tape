@@ -26,13 +26,13 @@ goals:
     fixture: tags
     task: >
       Press Escape to close the cover viewer. Click the folder-plus Import icon in the
-      top-left bar (right next to the gear Settings icon, to the left of Library care) to
+      top-left bar (right next to the gear Settings icon, to the left of Library care (the broom icon in the title bar)) to
       open Import music, and import the tags folder from Tape fixtures. Wait for the import
       to finish and confirm the summary reports 253 tracks imported, 3 tag images restored
       and 35 already in the library. Leave the import dialog open.
   - device: a
     task: >
-      Click Done to close the import dialog, then click Library care in the top bar, run a
+      Click Done to close the import dialog, then click Library care (the broom icon) in the top bar, run a
       scan if needed, and filter to Duplicates. Verify You Wanted A Hit by LCD Soundsystem
       appears as a duplicate finding, then click Compare and verify both versions appear
       side by side.

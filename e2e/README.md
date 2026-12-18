@@ -58,7 +58,7 @@ uv run --locked e2e-test
 This runs every ZIP in recordings on fresh desktops, generates synthetic
 fixtures once, and exits nonzero for an empty suite, a broken recording or
 any failed replay. It never loads .env or contacts a model. For one test,
-pass its path, e.g. `uv run e2e-test recordings/browse-meta-muse-ember-1.1-free.zip`.
+pass its path, e.g. `uv run e2e-test recordings/browse-meta-muse-ember-1.1.zip`.
 Pass --binary or --fixtures to override the defaults.
 
 A successful live run with no bug reports replaces the ZIP for that scenario
@@ -73,7 +73,7 @@ as test code. They can include typed text and screenshots of the test library.
 Set OPENROUTER_API_KEY in the environment or in e2e/.env. Live runs send
 screenshots, goal text and recent actions to OpenRouter and the selected
 provider. These can include music metadata and temporary pairing codes.
-Use disposable libraries and synthetic fixtures. Paid model overrides can incur costs.
+Use disposable libraries and synthetic fixtures. Live runs are billed by OpenRouter.
 
 ```sh
 uv run --locked e2e scenarios/browse.yaml
@@ -95,7 +95,7 @@ stable because the file chooser is part of the recording. To reuse a custom
 fixture directory, pass the same --fixtures path during recording and replay.
 
 Each scenario and model combination gets fresh containers. The default model
-is `meta/muse-ember-1.1:free`. Repeat --model to compare providers. The suite validates
+is `meta/muse-ember-1.1` (paid). Repeat --model to compare providers. The suite validates
 all files before starting, continues after individual failures and exits
 nonzero if any goal fails or a run errors. A report_bug action records
 evidence and lets the agent continue, so check bug_reports even on a pass.
@@ -126,7 +126,7 @@ See also the [28 additional single-device workflows](scenarios/single.md) and
 Rebuild the Docker image after pulling changes to session.sh. Run the fault
 cases with `uv run --locked e2e scenarios/fault-*.yaml`. For an offline
 disk-full regression, use
-`uv run --locked e2e-test recordings/fault-full-import-meta-muse-ember-1.1-free.zip`.
+`uv run --locked e2e-test recordings/fault-full-import-meta-muse-ember-1.1.zip`.
 
 | Scenario | Failure and recovery |
 | --- | --- |

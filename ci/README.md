@@ -17,7 +17,7 @@ library. Use the same commit on devices you intend to pair.
 | macOS | Apple Silicon app in a DMG, Developer ID signed and notarized | `bash apps/desktop/scripts/bundle-macos.sh --dmg` (ad hoc signed) |
 | Windows | x86-64 executable with embedded assets, and an unsigned Microsoft Store package (MSIX) | `./ci/windows.ps1` in PowerShell with the MSVC Rust target and Windows SDK installed |
 | Play Store | Signed ARM64 bundle for the Google Play closed test (manual) | `cd apps/mobile && bunx eas-cli build -p android --profile production --auto-submit` |
-| iOS | TestFlight build, built and signed on EAS Build (manual) | `cd apps/mobile && bunx eas-cli build -p ios --profile production --auto-submit` |
+| iOS | TestFlight build for the external testers, built and signed on EAS (manual) | `cd apps/mobile && bunx eas-cli workflow:run .eas/workflows/testflight.yml` |
 | Website | Static files in `public/` | Open [website/index.html](../website/index.html) |
 | E2E | Offline desktop E2E tests and recording replays | `BIN=target/debug/tape ./ci/e2e.sh` |
 | Release | Signed `SHA512SUMS.sig` (ML-DSA-87) + `SHA512SUMS.rsa.sig` (RSA-8192 fallback), Generic Package Registry upload, and GitLab Release | Runs automatically on `main` |
@@ -91,8 +91,12 @@ with the standalone executable and kept when the Store app is uninstalled.
 
 Start `ios` (TestFlight) or `play-store` (Google Play closed test, track `alpha`) manually
 from a regular `main` pipeline. Both require the masked GitLab variable
-`EXPO_TOKEN`. GitLab finishes when EAS queues the build. Follow the build and
+`EXPO_TOKEN`. GitLab finishes when EAS queues the work. Follow the build and
 submission on expo.dev. EAS increments the build number or version code remotely.
+`ios` runs the EAS workflow [testflight.yml](../apps/mobile/.eas/workflows/testflight.yml):
+it builds, uploads to App Store Connect, waits for processing, then adds the
+build to the TestFlight group `External Testers` and submits it for Beta App
+Review. Renaming that group in App Store Connect breaks the workflow.
 
 Manage credentials from `apps/mobile` with `eas credentials -p ios` or
 `eas credentials -p android`. For iOS, EAS stores the distribution certificate,

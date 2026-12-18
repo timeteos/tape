@@ -83,7 +83,7 @@ class DesktopTest(unittest.TestCase):
                     ],
                     input=screen,
                 ).decode()
-                self.assertIn("Create library" if device == "b" else "Probe Library", text)
+                self.assertIn("Create library" if device == "b" else "Your library is empty", text)
             return action
 
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))

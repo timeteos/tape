@@ -4,7 +4,7 @@ goals:
   - create
   - pair
   - device: b
-    task: Verify Probe Library opens on B and shows an empty library.
+    task: Verify B shows an empty library, and that Settings lists Probe Library. Close Settings.
   - device: a
     network: partition
     fixture: simple_track
@@ -23,7 +23,7 @@ goals:
       lists four entries (two Hyper-Ballad and two Dive).
   - device: a
     task: >
-      Open Library care on A and filter to Duplicates. Verify two exact duplicate
+      Open Library care (the broom icon in the title bar) on A and filter to Duplicates. Verify two exact duplicate
       findings marked Same file appear for Hyper-Ballad and Dive. Click Compare on one
       finding, verify Track A and Track B appear side by side, click Keep both and
       close Library care.

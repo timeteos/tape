@@ -5,7 +5,7 @@ goals:
   - import
   - device: a
     task: >
-      Open Library care. On the missing year card for Post, enter 1995 directly and use Set
+      Open Library care (the broom icon in the title bar). On the missing year card for Post, enter 1995 directly and use Set
       year. Do not use Look up year. Scan again and verify only Dive still lacks a year.
   - device: a
     task: >

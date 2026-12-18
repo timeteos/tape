@@ -475,6 +475,84 @@ pub(crate) fn chip(
     clickable(this, Some(on_click), t.ghost_hover, None).into_any_element()
 }
 
+/// One of several things on or off, each its own: on, it has a check, an
+/// accent outline and tint; off, an outline only. `detail` follows the
+/// label, smaller (a size).
+pub(crate) fn toggle_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    detail: Option<SharedString>,
+    on: bool,
+    on_click: OnClick,
+) -> AnyElement {
+    let t = theme();
+    let tint = |a| Rgba { a, ..t.accent };
+    let this = h_flex()
+        .id(id)
+        .flex_none()
+        .h(px(26.))
+        .px(px(9.))
+        .gap(px(6.))
+        .rounded(px(3.))
+        .border_1()
+        .border_color(if on { t.accent } else { t.border_input })
+        .when(on, |chip| {
+            chip.bg(tint(0.22))
+                .child(icon(Icon::Check, 12., t.text_primary))
+        })
+        .text_sm()
+        .text_color(if on { t.text_primary } else { t.text_muted })
+        .child(label.into())
+        .children(detail.map(|detail| {
+            div()
+                .text_xs()
+                .text_color(if on { t.text_secondary } else { t.text_faint })
+                .child(detail)
+        }));
+    let hover = if on { tint(0.32) } else { t.ghost_hover };
+    clickable(this, Some(on_click), hover, None).into_any_element()
+}
+
+/// One choice among a few: a strip of keys, the chosen one filled.
+pub(crate) fn segmented(
+    keys: impl IntoIterator<Item = (ElementId, SharedString, bool, OnClick)>,
+) -> AnyElement {
+    let t = theme();
+    h_flex()
+        .flex_none()
+        .border_1()
+        .border_color(t.border_input)
+        .rounded(px(3.))
+        .overflow_hidden()
+        .children(
+            keys.into_iter()
+                .enumerate()
+                .map(|(index, (id, label, chosen, on_click))| {
+                    let key = h_flex()
+                        .id(id)
+                        .h(px(26.))
+                        .px(px(12.))
+                        .text_sm()
+                        .when(index > 0, |key| {
+                            key.border_l_1().border_color(t.border_input)
+                        })
+                        .when(chosen, |key| {
+                            key.bg(t.accent)
+                                .text_color(t.accent_on_fill)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                        })
+                        .when(!chosen, |key| key.text_color(t.text_secondary))
+                        .child(label);
+                    if chosen {
+                        key.into_any_element()
+                    } else {
+                        clickable(key, Some(on_click), t.ghost_hover, None).into_any_element()
+                    }
+                }),
+        )
+        .into_any_element()
+}
+
 /// A 20px ghost button of the window controls (as Zed's on Linux).
 pub(crate) fn window_button(
     id: &'static str,

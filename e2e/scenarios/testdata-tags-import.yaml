@@ -7,7 +7,7 @@ goals:
     fixture: tags
     task: >
       Import the tags folder from Tape fixtures. Wait for the import to finish and confirm
-      the summary reports 254 tracks imported, 3 tag images restored, 34 already in the
+      the summary reports 254 tracks imported, 3 tag images restored, 36 already in the
       library. Click Done to close the import dialog and verify the sidebar lists lendemain,
       amis and FLUX.
   - device: a
@@ -35,5 +35,5 @@ goals:
       Press Escape to close the cover viewer. Click the folder-plus Import icon in the
       top-left bar (right next to the gear Settings icon, to the left of Library care) to
       open Import music, and import the tags folder from Tape fixtures again. Wait for it
-      to finish and confirm the summary reports 0 tracks imported and 288 already in the
+      to finish and confirm the summary reports 0 tracks imported and 290 already in the
       library.

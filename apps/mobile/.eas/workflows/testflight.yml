@@ -1,0 +1,20 @@
+# Builds the iOS app and distributes it to the external TestFlight group,
+# which submits it for Beta App Review. The `ios` GitLab job starts it.
+name: TestFlight
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    type: build
+    params:
+      platform: ios
+      profile: production
+
+  testflight:
+    type: testflight
+    needs: [build]
+    params:
+      build_id: ${{ needs.build.outputs.build_id }}
+      external_groups: ['External Testers']

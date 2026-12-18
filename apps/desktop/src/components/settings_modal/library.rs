@@ -12,12 +12,12 @@ use tape_app::{
     FileCommand, Reachability, SyncState, TapeMode,
 };
 
-use super::{SettingsPage, check_row, chips, page, row, section};
+use super::{SettingsPage, check_row, page, row, section, stacked_row, toggle_chips};
 use crate::components::selectable_text::selectable_text;
 use crate::components::sidebar_modal::section_title;
 use crate::components::ui::{
-    OnClick, chip, h_flex, icon, link_button, mono, muted_text, primary_button, secondary_button,
-    v_flex, warning_note,
+    OnClick, h_flex, icon, link_button, mono, muted_text, primary_button, secondary_button,
+    toggle_chip, v_flex, warning_note,
 };
 use crate::helpers::format_bytes;
 use crate::icons::Icon;
@@ -79,7 +79,13 @@ impl TapeRoot {
             let mut rows = vec![check_row(
                 "auto-download-library",
                 "Keep the whole library",
-                Some("Download every track to this computer"),
+                Some(
+                    format!(
+                        "Download every track to this computer · {}",
+                        format_bytes(self.tags_view.library_files.bytes)
+                    )
+                    .into(),
+                ),
                 whole_library,
                 Box::new(cx.listener(move |this, _, _, _| {
                     this.dispatch(AppCommand::Files(FileCommand::SetAutoDownloadLibrary {
@@ -88,9 +94,12 @@ impl TapeRoot {
                 })),
             )];
             if !whole_library {
-                rows.push(row(
+                rows.push(stacked_row(
                     "Keep these tags",
                     Some("Their tracks download to this computer"),
+                    self.tags_view
+                        .kept_files
+                        .map(|kept| format!("{} kept", format_bytes(kept.bytes)).into()),
                     self.auto_download_tags(choice, cx),
                 ));
             }
@@ -145,13 +154,16 @@ impl TapeRoot {
         if tags.is_empty() {
             return muted_text("auto-download-empty", "No tags yet.").into_any_element();
         }
-        chips(tags.iter().map(|tag| {
+        let mut tags = tags.iter().collect::<Vec<_>>();
+        tags.sort_by_cached_key(|tag| tag.name.to_lowercase());
+        toggle_chips(tags.into_iter().map(|tag| {
             let id = tag.id.clone();
             let keep = choice.is_some_and(|choice| choice.keeps_tag(&id));
-            chip(
+            toggle_chip(
                 // Its own id: a tag may be named like another chip.
                 SharedString::from(id.0.clone()),
                 tag.name.clone(),
+                Some(format_bytes(tag.files.bytes).into()),
                 keep,
                 Box::new(cx.listener(move |this, _, _, _| {
                     this.dispatch(AppCommand::Files(FileCommand::SetAutoDownloadTag {

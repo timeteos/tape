@@ -1,29 +1,44 @@
 # Tape
 
-**English** · [Français](README.fr.md)
+**English** · [Français](README.fr.md) · [tapeplayer.app](https://tapeplayer.app)
 
-Tape is a personal, cross-platform music player built around a local library I actually own and can sync across my devices.
+**Your music, in sync.** *(In development)*
 
-I’m building Tape for a simpler purpose than a mass-market streaming service. I want to
+Tape is a music player for people who own their music. It lets you sync your library across all your devices. Tape aims to be fast, simple and elegant (not quite there yet).
 
-- import my audio files once
-- access my library on several devices
-- choose which tracks to download on each device
-- keep the interface fast, simple and clean
+<p>
+  <a href="website/screenshots/home.png"><img src="website/screenshots/home.png" alt="Tape Home on desktop, with recently played albums and Pink Floyd’s Animals open" width="580"></a>
+  <a href="website/screenshots/mobile_player.PNG"><img src="website/screenshots/mobile_player.PNG" alt="Tape playing Atoms for Peace by Four Tet on a phone" width="172"></a>
+</p>
 
-## Try it
+## Install
 
-- **Linux (x86_64, Wayland)**:
+Prefer compiling it yourself? See [Building Tape](#building-tape).
+
+- **Linux (x86-64, Wayland)**:
   ```sh
   curl -fsSL https://tapeplayer.app/install.sh | sh
   ```
-- **iOS**: [TestFlight beta](https://testflight.apple.com/join/x7BkBg4X)
+  Run this in a terminal on an x86-64 computer running Wayland ([read the script](website/install.sh)).
+- **macOS**:
+  - **Apple silicon**: [Download the .dmg](https://gitlab.com/timete_OS/tape/-/releases/permalink/latest/downloads/tape-macos-arm64.dmg)
+  - **Intel**: You should install Linux on your machine. Then Tape is one command away.
+- **Windows (x86-64)**:
+  [Download the .exe](https://gitlab.com/timete_OS/tape/-/releases/permalink/latest/downloads/tape-windows-x86_64.exe) — Put it in a folder you can write to for automatic updates. No idea how this operating system works, you are on your own.
+- **iOS**:
+  [Join the TestFlight beta](https://testflight.apple.com/join/x7BkBg4X), then pair it with Tape on your computer.
+- **Android**:
+  1. [Join the beta testers group](https://groups.google.com/g/get-taped) — click “Join group” with the Google account your phone uses.
+  2. [Become a tester](https://play.google.com/apps/testing/com.timo_obrecht.tape) — same account. If the page says the app isn’t available, wait a few minutes and reload.
+  3. [Install Tape from Google Play](https://play.google.com/store/apps/details?id=com.timo_obrecht.tape) — on your phone, then pair it with Tape on your computer.
 
 ## The story
 
+*I just wanted my music on my phone.*
+
 I started listening to music on an old iPod of my dad’s. A first-generation iPod shuffle with 512 MB of storage, enough for about 300 songs back then. To choose what went on it, I had to sync it from the family iMac. I had my own playlist that I kept updating as I explored the computer’s main music library.
 
-Over the years, I went through a few devices before I got my first phone. A Samsung Galaxy Trend Lite, a horrible single-core CPU, 512 MB of RAM. Pure misery. To keep my music in sync, I switched to Google Play Music. It was brilliant. You could upload your own audio files and Google would host them for free, so you could get to them on all your devices.
+Years go by. I go through a few devices before I get my first phone. A Samsung Galaxy Trend Lite, a horrible single-core CPU, 512 MB of RAM. Pure misery. To keep my music in sync, I switch to Google Play Music. It’s brilliant. You can upload your own audio files and Google hosts them for free, so you can get to them on all your devices.
 
 Years go by. Google Play Music dies. I have an iPhone and I’m back to using iTunes to sync my music. I run Linux on my computer, so once again I have to wait until I’m back at the family iMac to add songs to my phone. And iTunes is absolute garbage at syncing. Everything barely works and feels half-baked. You can tell the paid streaming service takes priority.
 
@@ -31,52 +46,61 @@ Years go by and I’m sick of it. Sick of putting up with Apple’s ugly, illegi
 
 Years go by, science and venture capital give us tireless demigods that code better than I ever will. Now I can build the software I’ve been missing by whispering into their ears for a few pennies, and it fills me with joy, wonder and a mild urge to shoot Luddites.
 
-## Product
+I’ve been using Tape since December 10, 2026. I’ve spent a lot of time on my desktop editing my library, I listen to it on my phone, and I think I like it.
 
-Tape follows a few simple principles.
+## What it does
 
-- You own your library.
-- Metadata syncs across your devices.
-- You choose which audio files to download on each device.
-- Tags are the only way to organize music.
+### Sync your library
 
-Playlists are a subset of tags. They have no separate representation in the data model.
+Pair your phone with a code; your devices talk directly over your local network, with no server in between. Tag an album on your computer and it shows up on your phone, with the same cover, description and track order, and the phone keeps the tags you choose downloaded for offline listening.
 
-### Example tags
+<p>
+  <a href="website/screenshots/tag-and-tracklist.png"><img src="website/screenshots/tag-and-tracklist.png" alt="The lendemain tag on desktop with its cover, description and tracks, beside the tracklist playing Rewind by Sylvan Esso" width="580"></a>
+  <a href="website/screenshots/mobile_library.PNG"><img src="website/screenshots/mobile_library.PNG" alt="Mobile library showing the same lendemain cover alongside the amis tag" width="172"></a>
+</p>
 
-- `espada`
-- `❤️ ;)`
-- `^= positively happy`
-- `download-phone`
-- `♧ promenade au parc`
-- `🥦brocolis`
+### Control any player
 
-**The trouble with tags.** If each tag defines its own track order, which order should we use for the union or intersection of several tags?
+Control any device from any device. It works well (provided your network isn’t shitty).
 
-## Architecture
+<p>
+  <a href="website/screenshots/remote-player.PNG"><img src="website/screenshots/remote-player.PNG" alt="The Choose player sheet on a phone, listing this phone, an iPhone 17, BatLaptop playing Radioactivity by Kraftwerk and a Mac, with a volume slider under each computer" width="240"></a>
+</p>
 
-Each device runs a single binary containing the interface, the audio player and the `catalog node`.
+### Find it anyway
 
-The `catalog node` maintains the local music catalog, applies operations, materializes the current state and replicates it over the network when a connection is available.
+Good full-text search (for real, I spent time evaluating it).
 
-The project is a Rust workspace. The [architecture decisions](docs/decisions/README.md) cover the [operation log, its SQL projection and the replication protocol](docs/decisions/0001-operation-log-and-replication.md) and the [crate layout](docs/decisions/0002-crate-layout.md).
+<p>
+  <a href="website/screenshots/fulltext-search.PNG"><img src="website/screenshots/fulltext-search.PNG" alt="Mobile search for “rhe neatles” listing Tomorrow Never Knows, the Beatles, Revolver and Abbey Road" width="240"></a>
+</p>
 
-### Building Tape
+### Rank your tracks, two at a time
 
-The Rust toolchain is pinned in `rust-toolchain.toml`. Rustup installs it when you run Cargo. On Ubuntu, install the native dependencies, check the workspace and run the tests.
+You get to experience the feeling of having to choose one of your children to sacrifice in order to finally create a mathematically correct ranking of your songs.
 
-```sh
-sudo apt-get install build-essential pkg-config libclang-dev libasound2-dev \
-  libxkbcommon-dev libfontconfig-dev libwayland-dev libssl-dev libzstd-dev
-cargo check --workspace --all-targets --locked
-cargo test --workspace --locked
-```
+<p>
+  <a href="website/screenshots/elo-ranking.PNG"><img src="website/screenshots/elo-ranking.PNG" alt="A duel between Close To Me by the Cure and Calling All The Gods by Feist, above the ranking led by Home by LCD Soundsystem" width="240"></a>
+</p>
 
-Linux requires a Wayland session. GPUI and its platform backend come from crates.io and share one version.
+### Listening stats
 
-See also the instructions for [mobile apps](apps/mobile/README.md), [desktop UI tests](e2e/README.md) and [GitLab builds](ci/README.md).
+You’ll finally be able to answer “So, what kind of music are you into?” *(No screenshot yet — ugly for now.)*
+
+### Powerful metadata editing
+
+Edit titles, albums, covers, and several artists per track with their sort names. Library care goes through your whole library for what needs fixing: artist names that hold two artists, missing sort names, missing info and covers, split albums, duplicates. One click fixes it, and the change syncs to your other devices.
+
+<p>
+  <a href="website/screenshots/library-care.png"><img src="website/screenshots/library-care.png" alt="Library care on desktop: 353 things to look at in 7057 tracks, suggesting to split “The Velvet Underground &amp; Nico” into two artists and to set sort names" width="380"></a>
+  <a href="website/screenshots/metadata-edition.png"><img src="website/screenshots/metadata-edition.png" alt="The Edit track dialog on desktop for Laugh Track by the National and Phoebe Bridgers, with its cover, two artists and their sort names" width="380"></a>
+</p>
 
 ## Roadmap
+
+*Where it’s at.*
+
+### Done
 
 - [x] Music playback
 - [x] Sync between devices
@@ -87,49 +111,115 @@ See also the instructions for [mobile apps](apps/mobile/README.md), [desktop UI 
 - [x] AirPlay 1
 - [x] Fast scrolling on the 2014 Galaxy A3 (quad-core Snapdragon 410, 1.2 GHz, 1.5 GB of RAM)
 - [x] Better mobile gestures (still not great)
-- [ ] Make track switching fast on the A3
-- [x] Correct onboarding information
-- [ ] Agent-driven tests
 - [x] Artist images
 - [x] Volume normalization (done per album, which isn’t ideal)
-- [x] (Minimal) Lyrics support
-- [x] Accurate sync indicators (pairing, syncing, last synced, failed)
+- [x] (Minimal) lyrics support
 - [x] Drag and drop files for both import and export
-- [x] Distribution (installation and updates)
-- [x] Basic telemetry and bug reports (should be ok now)
-- [ ] Replace the automatic “The” sorting hack with a Library care rule that suggests a real sort name (e.g. `Cure, The` for The Cure), exported like any other metadata
+- [x] Correct onboarding information
+- [x] Accurate sync indicators (pairing, syncing, last synced, failed)
+- [x] Installation and updates
+- [x] Bug reports and basic telemetry: counts and system details, never names, titles or paths. One switch in Settings turns it off, and Settings shows exactly what is sent.
+- [x] Remote control
+
+### Before release
+
+- [ ] Make track switching fast on the A3
+- [ ] Agent-driven tests
+- [ ] A real sort name for “The” bands (`Cure, The`) instead of a hack
 
 ### After release
 
 - [ ] Sort out the mess in Settings
-- [x] Remote control
-- [ ] better tracklist autoscroll (on both mobile and desktop)
-- [ ] Fix the playing order when we "play next" on a tag (should depend on the view)
-- [ ] add the origin on the tracklist (I get what I mean here)
-- [ ] Lyrics support on mobile
-- [ ] Explain in the stats panel how counts and listening times are computed
-- [ ] Save playback position in the local database (useful on mobile, where the OS can be a bit quick on the trigger and kill the app after a short pause)
+- [ ] Save the playback position (mobile systems kill the app quickly)
 - [ ] Rework the home screen
 - [ ] Theme customization
 - [ ] Mini-player
-- [ ] Replace JSON serialization between Rust and JS with a JSI bridge
 - [ ] Switch libraries
-- [ ] AirPlay on Android (kind of tricky since it has to run in the background)
-- [ ] Headless version for NAS devices (if GPUI compiles for the web, this should be easy)
+- [ ] AirPlay on Android
+- [ ] Headless version for NAS devices
 - [ ] Automatic lyrics import (or generation by a tiny neural network?)
-- [ ] Rename the library
-- [ ] Automatically resume downloads when a device comes back by getting its new address and fresh tickets after a restart
 - [ ] Lots of languages
 
-## Things I’ll never do
+### Never
 
-- [ ] SD card support on Android
-- [ ] “Liquid Glass” UI
+- SD card support on Android
+- “Liquid Glass” UI
 
-## Things I’d like to do but probably never will
+### I’d like to, but probably never will
 
-- [ ] Bandcamp integration
-- [ ] Google Cast? Does it still exist?
-- [ ] Rewrite in Bend
-- [ ] Remove GPUI and compile directly to Xe, gfx and agx
-- [ ] Send tracks to another library (“I made you a playlist. Let me come over so I can connect to your Wi-Fi and send it to you 👉👈”)
+- Bandcamp integration
+- Google Cast? Does it still exist?
+- Rewrite in Bend
+- Remove GPUI and compile directly to Xe, gfx and agx
+- Send tracks to another library (“I made you a playlist. Let me come over so I can connect to your Wi-Fi and send it to you 👉👈”)
+
+## Building Tape
+
+The Rust toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml). Install `rustup` and it will fetch the right version automatically on the first Cargo command. Release builds pass `--no-default-features` to omit GPUI’s debug frame-time overlay.
+
+### Linux
+
+Requires a Wayland session. On Ubuntu / Debian, install the native build dependencies first:
+
+```sh
+sudo apt-get install build-essential pkg-config cmake libclang-dev libasound2-dev \
+  libxkbcommon-dev libfontconfig-dev libwayland-dev libssl-dev libzstd-dev
+```
+
+Build and run Tape:
+
+```sh
+cargo run --release --locked -p tape --no-default-features
+```
+
+To add Tape to your desktop application menu, run `./apps/desktop/scripts/install-linux.sh`. To build a standalone release archive in `dist/`, run `./ci/linux.sh`.
+
+### macOS
+
+Requires Xcode Command Line Tools (`xcode-select --install`) and `rustup`.
+
+Build and run directly:
+
+```sh
+cargo run --release --locked -p tape --no-default-features
+```
+
+Or build an ad-hoc signed `Tape.app` bundle (required for native macOS notifications) and `.dmg` in `dist/`:
+
+```sh
+bash apps/desktop/scripts/bundle-macos.sh --dmg
+```
+
+Omit `--dmg` for a debug `Tape.app` bundle in `target/desktop/`.
+
+### Windows
+
+Requires Visual Studio Build Tools, the Windows SDK (for `fxc.exe`), and the `x86_64-pc-windows-msvc` Rust toolchain.
+
+In PowerShell (set `$env:GPUI_FXC_PATH` if `fxc.exe` is not on `PATH`):
+
+```powershell
+cargo build --release --locked -p tape --bin tape --no-default-features
+```
+
+The release executable (`target\release\tape.exe`) embeds its icons and fonts. You can also run `./ci/windows.ps1` to locate `fxc.exe` automatically and build `dist\tape-windows-x86_64.exe` along with an unsigned MSIX package in `dist\store\`.
+
+### Checks and tests
+
+```sh
+cargo check --workspace --all-targets --locked
+cargo test --workspace --locked
+```
+
+To replay the desktop E2E test recordings offline on Linux (requires Docker, `uv`, and FFmpeg; no API key needed):
+
+```sh
+cargo build --locked -p tape --bin tape --no-default-features
+docker build -t tape-ui-e2e e2e
+cd e2e
+uv run --locked e2e-test
+```
+
+Pass a recording path to replay a single test (e.g. `uv run --locked e2e-test recordings/<name>.zip`), or run `BIN=target/debug/tape ./ci/e2e.sh` from the repository root to run the full E2E CI script.
+
+See also the instructions for [mobile apps](apps/mobile/README.md), [desktop UI tests](e2e/README.md), [CI & releases](ci/README.md), and the [architecture decisions](docs/decisions/README.md).

@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Annotated, Literal, Self, TypedDict
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
 E2E = Path(__file__).resolve().parents[2]
 ROOT = E2E.parent
@@ -53,10 +53,42 @@ class Scroll(PointerPosition):
     dy: int = Field(ge=-1200, le=1200)
 
 
+# Names models use for keys, to the XKB keysyms wtype takes.
+KEY_NAMES = {
+    "esc": "Escape",
+    "escape": "Escape",
+    "enter": "Return",
+    "return": "Return",
+    "tab": "Tab",
+    "space": "space",
+    "backspace": "BackSpace",
+    "delete": "Delete",
+    "del": "Delete",
+    "up": "Up",
+    "down": "Down",
+    "left": "Left",
+    "right": "Right",
+    "home": "Home",
+    "end": "End",
+    "pageup": "Prior",
+    "page_up": "Prior",
+    "pagedown": "Next",
+    "page_down": "Next",
+}
+
+
 class Keys(VisualAction):
     kind: Literal["key"]
-    key: str = Field(pattern=r"^[a-zA-Z0-9_]+$")
+    key: str = Field(
+        pattern=r"^[a-zA-Z0-9_]+$",
+        description="An XKB keysym such as Escape, Return, Tab, BackSpace, Down or a",
+    )
     modifiers: list[Literal["ctrl", "shift", "alt", "logo"]] = Field(default_factory=list)
+
+    @field_validator("key")
+    @classmethod
+    def keysym(cls, key: str) -> str:
+        return KEY_NAMES.get(key.lower(), key)
 
 
 class TypeText(VisualAction):
