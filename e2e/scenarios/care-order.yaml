@@ -5,7 +5,7 @@ goals:
   - import
   - device: a
     task: >
-      In Tracks edit Dive's metadata, clear Track and save. Open Library care and verify the
+      In Tracks edit Dive's metadata, clear Track and save. Open Library care (the broom icon in the title bar) and verify the
       scan reports a missing track number for Dive.
   - device: a
     task: >

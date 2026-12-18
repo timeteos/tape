@@ -503,6 +503,8 @@ export type TagsDto = {
   hasActiveFilter: boolean;
   /** The whole library's. */
   libraryFiles: CollectionFilesDto;
+  /** What automatic downloads keep, a track in two kept tags counted once. */
+  keptFiles: CollectionFilesDto | null;
 };
 
 /** The last loaded track's tag IDs, refreshed when the catalog changes. */

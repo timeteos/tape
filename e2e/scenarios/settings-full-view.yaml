@@ -5,7 +5,7 @@ goals:
   - import
   - device: a
     task: >
-      Turn off Albums and artists in a side panel under Browsing in Settings. Close Settings
+      Turn off Albums and artists in a side panel on the Browsing page of Settings. Close Settings
       and open Post from Albums. Verify the detail replaces the album grid and lists
       Hyper-Ballad.
   - device: a

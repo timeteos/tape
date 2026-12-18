@@ -36,6 +36,9 @@ pub struct TagsDto {
     pub has_active_filter: bool,
     /// The whole library's.
     pub library_files: CollectionFilesDto,
+    /// What automatic downloads keep, a track in two kept tags counted
+    /// once; none when they keep nothing.
+    pub kept_files: Option<CollectionFilesDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +79,7 @@ impl TagsDto {
                 .collect(),
             has_active_filter,
             library_files: value.library_files.into(),
+            kept_files: value.kept_files.map(Into::into),
         }
     }
 }

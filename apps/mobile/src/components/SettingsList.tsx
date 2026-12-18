@@ -145,7 +145,7 @@ export function Segmented<T extends string | number>({
   const styles = useStyles();
   return (
     <View accessibilityRole="radiogroup" accessibilityLabel={label} style={styles.segments}>
-      {options.map((option) => {
+      {options.map((option, index) => {
         const chosen = option.value === value;
         return (
           <Pressable
@@ -153,12 +153,48 @@ export function Segmented<T extends string | number>({
             accessibilityRole="radio"
             accessibilityState={{ checked: chosen }}
             onPress={() => onChange(option.value)}
-            style={[styles.segment, chosen && styles.segmentOn]}
+            style={[styles.segment, index > 0 && styles.segmentSeparated, chosen && styles.segmentOn]}
           >
             <Text numberOfLines={1} style={[styles.segmentText, chosen && styles.segmentTextOn]}>{option.label}</Text>
           </Pressable>
         );
       })}
+    </View>
+  );
+}
+
+/**
+ * Things to turn on or off, side by side from the left, wrapping, as the
+ * desktop's: on, a check, an accent outline and tint; off, an outline only.
+ * `detail` follows the label, smaller (a size).
+ */
+export function ToggleChips({
+  items,
+}: {
+  items: { key: string; label: string; detail?: string; on: boolean; onPress: () => void }[];
+}) {
+  const styles = useStyles();
+  const colors = useColors();
+  return (
+    <View style={styles.chips}>
+      {items.map((item) => (
+        <Pressable
+          key={item.key}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: item.on }}
+          accessibilityLabel={item.detail ? `${item.label}, ${item.detail}` : item.label}
+          onPress={item.onPress}
+          style={({ pressed }) => [
+            styles.chip,
+            item.on && { backgroundColor: `${colors.accent}38`, borderColor: colors.accent },
+            pressed && styles.pressed,
+          ]}
+        >
+          {item.on ? <SharedIcon name="check" size={12} color={colors.text} /> : null}
+          <Text style={[styles.chipText, item.on && styles.chipTextOn]}>{item.label}</Text>
+          {item.detail ? <Text style={[styles.chipDetail, item.on && styles.chipDetailOn]}>{item.detail}</Text> : null}
+        </Pressable>
+      ))}
     </View>
   );
 }
@@ -192,9 +228,16 @@ const useStyles = makeStyles((colors) => ({
   label: { flex: 1, gap: 2, minWidth: 0 },
   labelText: { color: colors.text, fontSize: 16 },
   detail: { color: colors.muted, fontSize: 13 },
-  segments: { backgroundColor: colors.raised, borderRadius: 9, flexDirection: "row", padding: 2 },
-  segment: { alignItems: "center", borderRadius: 7, flex: 1, justifyContent: "center", minHeight: 34, paddingHorizontal: 8 },
-  segmentOn: { backgroundColor: colors.background, borderColor: colors.lineStrong, borderWidth: StyleSheet.hairlineWidth },
+  segments: { borderColor: colors.lineStrong, borderRadius: 4, borderWidth: 1, flexDirection: "row", overflow: "hidden" },
+  segment: { alignItems: "center", borderLeftColor: colors.lineStrong, flex: 1, justifyContent: "center", minHeight: 34, paddingHorizontal: 8 },
+  segmentSeparated: { borderLeftWidth: 1 },
+  segmentOn: { backgroundColor: colors.accent },
   segmentText: { color: colors.secondary, fontSize: 14, fontWeight: "500" },
-  segmentTextOn: { color: colors.text, fontWeight: "600" },
+  segmentTextOn: { color: colors.onAccent, fontWeight: "700" },
+  chips: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  chip: { alignItems: "center", borderColor: colors.lineStrong, borderRadius: 4, borderWidth: 1, flexDirection: "row", gap: 6, minHeight: 34, paddingHorizontal: 10 },
+  chipText: { color: colors.muted, fontSize: 15 },
+  chipTextOn: { color: colors.text },
+  chipDetail: { color: colors.faint, fontSize: 12, fontVariant: ["tabular-nums"] },
+  chipDetailOn: { color: colors.secondary },
 }));

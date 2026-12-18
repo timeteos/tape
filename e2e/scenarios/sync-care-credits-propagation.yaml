@@ -11,9 +11,9 @@ goals:
       Duet all appear once. Do not download audio.
   - device: b
     task: >
-      Open Library care on B. Check the title suggestions for Wanderer. Expect moving
+      Open Library care (the broom icon in the title bar) on B. Check the title suggestions for Wanderer. Expect moving
       Lana Del Rey to the artists of Woman. Report a bug if any edit would shorten
-      Wanderer / Exit. Apply only the guest fix, then close Library care.
+      Wanderer / Exit. Apply only the guest fix, verify the Titles count is 0, then close Library care.
   - device: a
     task: >
       Allow up to 30 seconds for sync. Verify Woman now credits Cat Power and Lana Del
@@ -21,5 +21,5 @@ goals:
       and Guest separately.
   - device: a
     task: >
-      Open Library care on A. Verify there is no remaining title-guest finding for Woman
+      Open Library care (the broom icon in the title bar) on A. Verify there is no remaining title-guest finding for Woman
       or cleanup suggestion for Wanderer / Exit.

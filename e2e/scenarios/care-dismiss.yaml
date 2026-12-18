@@ -5,7 +5,7 @@ goals:
   - import
   - device: a
     task: >
-      Open Library care. Find the missing cover for Post. Choose Not a problem on that finding
+      Open Library care (the broom icon in the title bar). Find the missing cover for Post. Choose Not a problem on that finding
       only. Verify the Post cover finding disappears while Dive still lacks a cover.
   - device: a
     task: >

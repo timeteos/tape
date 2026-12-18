@@ -664,6 +664,9 @@ pub struct TagsViewModel {
     pub local_only: bool,
     /// The audio files of the whole library.
     pub library_files: CollectionFiles,
+    /// The audio files automatic downloads keep on this device, a track in
+    /// two kept tags counted once; `None` when they keep nothing.
+    pub kept_files: Option<CollectionFiles>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

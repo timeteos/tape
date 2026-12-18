@@ -218,6 +218,7 @@ async fn read_tags_view(
             request: Default::default(),
             local_only: false,
             library_files,
+            kept_files: None,
         },
         summaries,
     ))
@@ -284,6 +285,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
         tags.tags = fresh.tags;
         tags.library_files = fresh.library_files;
     });
+    refresh_kept(state).await?;
     // Keep the remaining tags, or return to All Music if the last one was deleted.
     let request = state.read_catalog_state(|catalog| catalog.library.request());
     let settings = state.device.settings.current();
@@ -346,15 +348,28 @@ pub(crate) async fn refresh_files(state: &AppState) -> AppResult<()> {
         .catalog
         .collection_files(&tape_core::TrackFilter::All)
         .await?;
-    let mut artwork = library.artwork_lookup();
-    state.tags.update(|view| {
-        view.library_files = library_files;
-        for tag in &mut view.tags {
-            tag.files = files.get(&tag.id).map(|(f, _)| *f).unwrap_or_default();
-            let blob = images.get(&tag.id);
-            tag.artwork = artwork.get(blob, &local);
-        }
-    });
+    {
+        let mut artwork = library.artwork_lookup();
+        state.tags.update(|view| {
+            view.library_files = library_files;
+            for tag in &mut view.tags {
+                tag.files = files.get(&tag.id).map(|(f, _)| *f).unwrap_or_default();
+                let blob = images.get(&tag.id);
+                tag.artwork = artwork.get(blob, &local);
+            }
+        });
+    }
+    refresh_kept(state).await
+}
+
+/// What automatic downloads keep, read again after the library or the
+/// choices changed.
+pub(crate) async fn refresh_kept(state: &AppState) -> AppResult<()> {
+    let kept = match crate::files::auto_download::wanted_tracks(state) {
+        Some(filter) => Some(state.library.catalog.collection_files(&filter).await?),
+        None => None,
+    };
+    state.tags.update(|view| view.kept_files = kept);
     Ok(())
 }
 

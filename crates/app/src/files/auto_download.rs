@@ -76,7 +76,7 @@ async fn update_preferences(
         view.warning = None;
     });
     state.auto_download_wanted();
-    Ok(())
+    crate::catalog::tags::refresh_kept(state).await
 }
 
 pub(crate) fn wanted_tracks(state: &AppState) -> Option<TrackFilter> {

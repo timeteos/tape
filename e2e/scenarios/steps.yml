@@ -1,6 +1,6 @@
 create:
   device: a
-  task: Create a library named Probe Library. Finish setup and verify it opens with no music.
+  task: Create a library named Probe Library. Finish setup and verify the library opens empty, offering Import music.
 import:
   fixture: simple_track
   device: a
@@ -23,7 +23,7 @@ pair:
   task: >
     On A open Settings (gear in the title bar), go to Devices & sync, then Add a device. Switch to B,
     join with that invitation (type the complete hyphenated code in one action),
-    and finish onboarding. Verify Probe Library opens on B. Leave A's invitation
+    and finish onboarding. Verify B opens the library: open Settings, check it lists Probe Library, then close Settings. Leave A's invitation
     dialog closed and finish on B.
 verify_b:
   device: b

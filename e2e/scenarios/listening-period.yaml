@@ -8,6 +8,8 @@ goals:
       Open Settings and go to Listening. Verify only the 7 days and 30 days ranges
       are offered. Select 7 days and verify there is no listening in this period.
   - device: a
+    task: Close Settings and verify both tracks are listed.
+  - device: a
     task: >
-      Close Settings, reopen it and go to Listening. Verify 7 days remains
-      selected. Close and verify both tracks are still listed.
+      Open Settings and go to Listening. Verify 7 days is still the selected range,
+      then close Settings.

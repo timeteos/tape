@@ -21,8 +21,8 @@ use crate::components::sidebar_modal::{
     nav_heading, nav_item, nav_spacer, page_title, scroll_page, sidebar_modal,
 };
 use crate::components::ui::{
-    OnClick, card, checkbox, chip, dialog_footer, dialog_header, h_flex, modal_layer, muted_text,
-    primary_button, secondary_button, v_flex,
+    OnClick, card, checkbox, dialog_footer, dialog_header, h_flex, modal_layer, muted_text,
+    primary_button, secondary_button, segmented, toggle_chip, v_flex,
 };
 use crate::files_dir;
 use crate::icons::Icon;
@@ -271,7 +271,12 @@ impl TapeRoot {
             [section(
                 None,
                 [
-                    row("Track columns", None, self.track_column_settings(cx)),
+                    stacked_row(
+                        "Track columns",
+                        Some("Shown in the track list, in this order"),
+                        None,
+                        self.track_column_settings(cx),
+                    ),
                     row(
                         "Scrollbar side",
                         None,
@@ -285,7 +290,7 @@ impl TapeRoot {
                     check_row(
                         "side-panel",
                         "Albums and artists in a side panel",
-                        Some("Instead of in place of the list"),
+                        Some("Instead of in place of the list".into()),
                         settings.side_panel,
                         Box::new(cx.listener(|this, _, _, _| {
                             let enabled = !this.settings.side_panel;
@@ -295,7 +300,7 @@ impl TapeRoot {
                     check_row(
                         "player-file-info",
                         "File info in the player",
-                        Some("Format, sample rate and bit rate of the track playing"),
+                        Some("Format, sample rate and bit rate of the track playing".into()),
                         settings.player_file_info,
                         Box::new(cx.listener(|this, _, _, _| {
                             let shown = !this.settings.player_file_info;
@@ -316,7 +321,7 @@ impl TapeRoot {
                 [check_row(
                     "volume-normalization",
                     "Normalize volume",
-                    Some("Plays loud albums quieter, so every album sounds about as loud."),
+                    Some("Plays loud albums quieter, so every album sounds about as loud.".into()),
                     self.settings.volume_normalization,
                     Box::new(cx.listener(|this, _, _, _| {
                         let on = !this.settings.volume_normalization;
@@ -335,27 +340,28 @@ impl TapeRoot {
         }
     }
 
-    /// One choice among a few, as chips.
+    /// One choice among a few, as a segmented strip.
     fn setting_choices<T: Copy + PartialEq + 'static>(
         &self,
         selected: T,
-        choices: impl IntoIterator<Item = (&'static str, T)>,
+        choices: impl IntoIterator<Item = (impl Into<SharedString>, T)>,
         set: fn(T) -> DeviceSettingsChange,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        chips(choices.into_iter().map(|(choice, value)| {
-            chip(
-                choice,
-                choice,
+        segmented(choices.into_iter().map(|(label, value)| {
+            let label = label.into();
+            (
+                ElementId::Name(label.clone()),
+                label,
                 value == selected,
                 Box::new(cx.listener(move |this, _, _, _| {
                     this.update_settings(set(value));
-                })),
+                })) as OnClick,
             )
         }))
     }
 
-    /// The columns shown, each a chip on or off.
+    /// The columns shown, in their order in the list, each on or off.
     fn track_column_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let columns = self.settings.columns;
         let options = [
@@ -366,10 +372,11 @@ impl TapeRoot {
             ("Listens", TrackColumn::Listens, columns.listens),
             ("Duration", TrackColumn::Duration, columns.duration),
         ];
-        chips(options.map(|(label, column, visible)| {
-            chip(
+        toggle_chips(options.map(|(label, column, visible)| {
+            toggle_chip(
                 label,
                 label,
+                None,
                 visible,
                 Box::new(cx.listener(move |this, _, _, _| {
                     this.update_settings(DeviceSettingsChange::SetTrackColumn {
@@ -558,7 +565,7 @@ impl TapeRoot {
         rows.push(check_row(
             "track-changes",
             "Track changes",
-            Some("While Tape is not the front window"),
+            Some("While Tape is not the front window".into()),
             preferences.now_playing,
             Box::new(cx.listener(|this, _, _, _| {
                 let on = !this.settings.notifications.now_playing;
@@ -638,7 +645,7 @@ fn row(
 fn check_row(
     id: &'static str,
     label: &'static str,
-    description: Option<&'static str>,
+    description: Option<SharedString>,
     checked: bool,
     on_click: OnClick,
 ) -> gpui::AnyElement {
@@ -649,7 +656,7 @@ fn check_row(
         .py(px(8.))
         .cursor_pointer()
         .hover(|style| style.bg(theme().ghost_hover))
-        .child(label_block(label, description.map(SharedString::from)))
+        .child(label_block(label, description))
         .child(checkbox(checked))
         .on_click(on_click)
         .into_any_element()
@@ -666,12 +673,42 @@ fn label_block(label: &'static str, description: Option<SharedString>) -> gpui::
         )
 }
 
-/// Chips side by side, wrapping to the right edge.
-fn chips(chips: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::AnyElement {
+/// Things to turn on or off side by side, from the left, wrapping.
+fn toggle_chips(chips: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::AnyElement {
     h_flex()
         .flex_wrap()
-        .justify_end()
-        .gap_1()
+        .gap(px(6.))
         .children(chips)
+        .into_any_element()
+}
+
+/// A setting whose control is too wide to sit beside it: its name (and
+/// `aside`, at the right) above, the control below on the whole width.
+fn stacked_row(
+    label: &'static str,
+    description: Option<&str>,
+    aside: Option<SharedString>,
+    control: gpui::AnyElement,
+) -> gpui::AnyElement {
+    v_flex()
+        .gap_2p5()
+        .px(px(12.))
+        .py(px(10.))
+        .child(
+            h_flex()
+                .gap_4()
+                .child(label_block(
+                    label,
+                    description.map(|text| text.to_owned().into()),
+                ))
+                .children(aside.map(|aside| {
+                    div()
+                        .flex_none()
+                        .text_sm()
+                        .text_color(theme().text_secondary)
+                        .child(aside)
+                })),
+        )
+        .child(control)
         .into_any_element()
 }

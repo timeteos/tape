@@ -8,7 +8,7 @@ goals:
     task: >
       Open Settings (gear in the title bar), go to Devices & sync and choose Add a device. Switch to B. Type the full
       hyphenated code in one action and join. Allow 45 seconds. If the connection
-      fails, report the error and retry once with a fresh code. Verify B opens Probe Library.
+      fails, report the error and retry once with a fresh code. Verify B opens the library: open Settings, check it lists Probe Library, then close Settings.
   - verify_b
   - device: b
     network: normal

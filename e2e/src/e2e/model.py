@@ -8,7 +8,7 @@ from pydantic_ai.providers.openrouter import OpenRouterProvider
 
 from .scenario import Action, Decision, Goal, NetworkProfile, TraceEvent
 
-DEFAULT_MODEL = "meta/muse-ember-1.1:free"
+DEFAULT_MODEL = "meta/muse-ember-1.1"
 
 
 def make_agent(model: str, api_key: str) -> Agent[None, Decision]:

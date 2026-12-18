@@ -5,7 +5,7 @@ goals:
   - import
   - device: a
     task: >
-      In Settings under Browsing, turn off Album and turn on Artist and Duration in Track
+      In Settings go to Browsing, then turn off Album and turn on Artist and Duration in Track
       columns. Close Settings. Verify Tracks shows artist names and durations but no Album
       header.
   - device: a
