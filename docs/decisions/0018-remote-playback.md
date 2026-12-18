@@ -52,6 +52,15 @@ loaded here. A selected remote player keeps its control while idle, the way
 back to this phone. Now Playing keeps the control whenever a peer is
 reachable.
 
+While a remote player is selected, mobile's availability marks (section 6)
+draw a small screen in the accent colour instead of the check, its left half
+filled for a partial collection. A track that device lacks shows the
+crossed circle of a file no device can provide. Detail pages put the screen
+before "4/10 on <name>". Picking a remote player shows a strip under the status bar, above
+every screen including Now Playing, for 3 s or until tapped: "Showing
+<name>'s files". Reconnecting, returning to this device and a session that
+starts with a remote selected show none.
+
 Only the picker shows remote volume. Each reachable desktop reports its
 active outputs with its playback summary, even while idle. The phone can
 adjust them without selecting that player. A drag previews the percentage
@@ -196,7 +205,8 @@ device or file reports change, independently of tracklist scrolling.
 Search results and history use a separate bounded lookup for swipe actions.
 
 On album, artist and tag tiles a check means all tracks are available,
-a half-disc means some, and no mark means none. Show counts on detail pages.
+a half-disc means some, and no mark means none. Mobile draws the remote
+player's screen instead (section 1). Show counts on detail pages.
 Disable playback and queue actions for collections with no playable tracks.
 If reports are stale and the target resolves an empty queue source, report
 the error without modifying playback. Keep downloads and removal local.

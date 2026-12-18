@@ -1,5 +1,5 @@
 import { availableTracks } from "@/src/tape/availability";
-import { useTargetFiles, reported, targetFiles } from "@/src/tape/useTarget";
+import { onRemoteLabel, reported, targetFiles, useRemoteName, useTargetFiles } from "@/src/tape/useTarget";
 import React, { useCallback, useState } from "react";
 import { Image } from "expo-image";
 import {
@@ -30,6 +30,7 @@ import {
   CollectionSummary,
   DownloadsButton,
   fileLabel,
+  RemoteSummary,
   TrackFileIcon,
   useCompleting,
 } from "@/src/components/Downloads";
@@ -250,7 +251,7 @@ export default function CatalogPage({
                 </View>
                 {/* An album's files are told; its menu (the "…") downloads them. */}
                 {files == null || picking ? null : target ? (
-                  <Text style={styles.subtitle}>{availableCount}/{tracks.length} on {app?.libraryInfo.devices.find(d => d.id === app.remote.device)?.name ?? "Remote player"}</Text>
+                  <RemoteSummary count={availableCount} total={tracks.length} style={styles.subtitle} />
                 ) : route.kind === "album" ? (
                   <CollectionSummary files={files} scope={scope} />
                 ) : (
@@ -376,6 +377,7 @@ const TrackRow = React.memo(function TrackRow({
   const styles = useStyles();
   const picking = usePicking();
   const available = reported(useTargetFiles(), track.blob);
+  const remoteName = useRemoteName();
   const local = available ?? track.file === "local";
   const pick = trackPick(track);
   const pickA11y = picking != null ? pickRowAccessibility(picking.picks, pick) : null;
@@ -392,7 +394,7 @@ const TrackRow = React.memo(function TrackRow({
       // In the Add music sheet, a tap marks it.
       {...pickA11y}
       accessibilityLabel={pickA11y != null ? pickA11y.accessibilityLabel
-        : `${track.title}. ${local ? "Play" : available === false ? "Unavailable" : fileLabel(track)}`}
+        : `${track.title}. ${available != null ? (available ? `${onRemoteLabel(remoteName)}. Play` : `Not on ${remoteName ?? "the remote player"}`) : local ? "Play" : fileLabel(track)}`}
       onPress={() => picking != null ? picking.toggle(pick)
         : local ? onPlay(track) : available == null && act(() => pressFile(track))}
       onLongPress={picking != null ? undefined : (event) => onLongPress(menuAt(trackSubject(track), event))}

@@ -38,6 +38,8 @@ const icons = {
   back: require("../../../../assets/icons/chevron_left.svg") as string,
   leave: require("../../../../assets/icons/log_out.svg") as string,
   devices: require("../../../../assets/icons/monitor_smartphone.svg") as string,
+  monitor: require("../../../../assets/icons/monitor.svg") as string,
+  monitorHalf: require("../../../../assets/icons/monitor_half.svg") as string,
   storage: require("../../../../assets/icons/tray_down.svg") as string,
   listening: require("../../../../assets/icons/chart_bar.svg") as string,
   ranking: require("../../../../assets/icons/trophy.svg") as string,

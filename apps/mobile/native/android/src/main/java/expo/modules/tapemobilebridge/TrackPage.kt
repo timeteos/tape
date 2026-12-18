@@ -25,6 +25,8 @@ import expo.modules.kotlin.views.ExpoView
 
 class TrackLabel : Record {
     @Field var mark: String = ""
+    /** On the selected remote player: its screen (`assets/icons/monitor.svg`) instead of [mark]. */
+    @Field var onRemote: Boolean = false
     @Field var id: String = ""
     @Field var title: String = ""
     @Field var subtitle: String = ""
@@ -56,6 +58,12 @@ class TrackPage(context: Context, appContext: AppContext) : ExpoView(context, ap
     private val sub = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = regular; textSize = 12 * sp }
     private val duration = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE; textSize = 12 * sp }
     private val cover = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    // `assets/icons/monitor.svg` at the resting check's size (11 of its 16 units).
+    private val screenUnit = 11 * density / 16
+    private val screen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.2f * screenUnit
+    }
     private val targets = mutableMapOf<String, CustomTarget<Bitmap>>()
     private val bitmaps = mutableMapOf<String, Bitmap>()
     private val box = RectF()
@@ -185,11 +193,24 @@ class TrackPage(context: Context, appContext: AppContext) : ExpoView(context, ap
                 else -> palette.text
             }
             val markX = if (palette.statusOnLeft) left / 2 else width - left / 2
-            canvas.drawText(row.mark, markX - sub.measureText(row.mark) / 2, y - (sub.ascent() + sub.descent()) / 2, sub)
+            if (row.onRemote) drawScreen(canvas, markX, y)
+            else canvas.drawText(row.mark, markX - sub.measureText(row.mark) / 2, y - (sub.ascent() + sub.descent()) / 2, sub)
             val line = lines[index]
             canvas.drawText(line.title, textX, y - 2 * density, title)
             canvas.drawText(line.subtitle, textX, y + 15 * density, sub)
             canvas.drawText(row.duration, line.durationX, y - (duration.ascent() + duration.descent()) / 2, duration)
         }
+    }
+
+    /** The remote player's screen, centered on ([x], [y]): its outline, then its stand. */
+    private fun drawScreen(canvas: Canvas, x: Float, y: Float) {
+        val u = screenUnit
+        val ox = x - 8 * u
+        val oy = y - 8 * u
+        screen.color = palette.accent
+        box.set(ox + 2.4f * u, oy + 3 * u, ox + 13.6f * u, oy + 10.6f * u)
+        canvas.drawRoundRect(box, u, u, screen)
+        canvas.drawLine(ox + 8 * u, oy + 10.6f * u, ox + 8 * u, oy + 13.2f * u, screen)
+        canvas.drawLine(ox + 5.2f * u, oy + 13.2f * u, ox + 10.8f * u, oy + 13.2f * u, screen)
     }
 }
