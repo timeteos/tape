@@ -18,6 +18,9 @@ pub struct Notification {
     pub title: String,
     pub body: String,
     pub image: Option<PathBuf>,
+    /// Ephemeral notice: once its banner hides, the OS should not keep it in
+    /// the notification panel (when supported).
+    pub transient: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

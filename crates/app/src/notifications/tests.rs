@@ -78,6 +78,8 @@ async fn track_changes_replace_and_ticks_pause_and_resume_do_not_notify() {
         .unwrap()
         .unwrap();
     assert_eq!(first.id, next.id);
+    assert!(first.transient);
+    assert!(next.transient);
     assert_eq!(next.title, "Track 2");
     task.abort();
 }
@@ -148,6 +150,7 @@ async fn active_window_suppresses_track_changes_without_replaying_them_on_blur()
         .unwrap()
         .unwrap();
     assert_eq!(download_error.id, DOWNLOAD_ERRORS);
+    assert!(!download_error.transient);
 
     window_active.store(false, Ordering::Relaxed);
     service.player(Some(&player(2)));
