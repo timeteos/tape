@@ -29,7 +29,7 @@ export default function OutputButton({ row = false, onOpen }: { row?: boolean; o
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={row ? "Audio output for this phone" : "Audio output"}
+      accessibilityLabel={row ? "Audio output for this device" : "Audio output"}
       onPress={() => {
         onOpen?.();
         tapeMobileClient.showOutputSwitcher();

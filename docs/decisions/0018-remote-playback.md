@@ -26,8 +26,9 @@ controller independently selects this device (the default) or another active
 member by library device ID. Selection changes which player the interface
 shows and controls. It leaves sound and both tracklists untouched.
 
-Both desktop and mobile can control a reachable library member. A single player picker is reachable even when the local player
-bar is hidden. It lists this device and reachable players, including idle
+Both desktop and mobile can control a reachable library member. On desktop
+the player picker is reachable even when the local player bar is hidden. It
+lists this device and reachable players, including idle
 ones, with the current title, artist and playback state where applicable.
 Play or pause on a row addresses that player without changing selection.
 Selecting the row changes the target throughout Tape.
@@ -40,11 +41,16 @@ output and AirPlay speakers separately below the players. Native media keys
 always control local playback.
 
 On mobile the mini-player and Now Playing share one device control. The picker puts
-“This phone” first, with an Audio output row that opens the system route
+“This device” first, with an Audio output row that opens the system route
 picker for this phone. Changing the output leaves the selected Tape player
 alone. When this phone is selected and no other player is reachable, the
-control opens the native picker directly during playback and stays hidden
-while idle.
+control opens the native picker directly during playback. While this phone
+is selected and idle, the mini-player shows nothing even if peers are
+reachable: a new user starts from their own library, not from a desktop's.
+Controlling a desktop then starts from Now Playing, once a track has been
+loaded here. A selected remote player keeps its control while idle, the way
+back to this phone. Now Playing keeps the control whenever a peer is
+reachable.
 
 Only the picker shows remote volume. Each reachable desktop reports its
 active outputs with its playback summary, even while idle. The phone can

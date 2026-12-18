@@ -67,12 +67,6 @@ try {
 
     $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
     $exe = (Resolve-Path -LiteralPath (Join-Path $targetDir 'release/tape.exe')).ProviderPath
-    $actualVersion = & $exe --version
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    if ($env:TAPE_RELEASE_TAG -and $actualVersion -ne "tape $env:TAPE_RELEASE_TAG") {
-        throw "The executable reports '$actualVersion' instead of 'tape $env:TAPE_RELEASE_TAG'."
-    }
-    Write-Output $actualVersion
     New-Item -ItemType Directory -Path 'dist/store' -Force | Out-Null
     Copy-Item -LiteralPath $exe -Destination 'dist/tape-windows-x86_64.exe' -Force
 
@@ -98,6 +92,16 @@ try {
     $msix = Join-Path (Resolve-Path -LiteralPath 'dist/store').ProviderPath 'tape-windows-x86_64.msix'
     Invoke-Tool $makeappx pack /d $layout /p $msix /o
     Write-Output "Store package $packageVersion"
+
+    # Checked last, so that both files are in the job's artifacts even if it fails.
+    $actualVersion = & $exe --version
+    # Windows refuses to start an executable that imports a missing DLL
+    # (0xC0000135) or function (0xC0000139) without printing anything.
+    if ($LASTEXITCODE -ne 0) { throw ('tape.exe --version failed with exit code 0x{0:X8}.' -f $LASTEXITCODE) }
+    if ($env:TAPE_RELEASE_TAG -and $actualVersion -ne "tape $env:TAPE_RELEASE_TAG") {
+        throw "The executable reports '$actualVersion' instead of 'tape $env:TAPE_RELEASE_TAG'."
+    }
+    Write-Output $actualVersion
 } finally {
     Pop-Location
 }

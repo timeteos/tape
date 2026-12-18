@@ -81,9 +81,12 @@ uv run --locked e2e scenarios/*.yaml
 ```
 
 Both commands generate test tones with FFmpeg using fixtures.sh for synthetic
-scenarios, or mount the repository's `testdata/` directory read-only at `/testdata`
-when a scenario sets `fixtures: testdata`. Synthetic fixtures live in a fresh ignored
-artifacts directory, mounted read-only at `/testdata` via the Tape fixtures bookmark.
+scenarios, or copy the repository's `testdata/` directory when a scenario sets
+`fixtures: testdata`. Either way the fixtures live in a fresh ignored artifacts
+directory, mounted read-only at `/testdata` via the Tape fixtures bookmark. Every
+fixture file and folder is dated 1 January 2001, because the file chooser shows
+modification times relative to today and a checkout or generation date would
+otherwise change the recorded screens.
 No external music collection is needed. Some regression cases use real song titles
 and metadata. All audio comes from synthesized tones or silence.
 

@@ -32,7 +32,7 @@ export default function PlayerPicker({ idle = false, hidden = false }: { idle?: 
   const missing = Object.keys(remote.summaries).length ? "Unavailable" : "Connecting…";
   const players = [...devices.filter(d => d.thisDevice), ...peers];
   const name = devices.find(d => d.id === remote.device)?.name ?? "Remote player";
-  const label = remote.device ? name + (remote.connected ? "" : " · Disconnected") : "This phone";
+  const label = remote.device ? name + (remote.connected ? "" : " · Disconnected") : "This device";
   const close = () => setOpen(false);
   return (
     <>
@@ -53,7 +53,7 @@ export default function PlayerPicker({ idle = false, hidden = false }: { idle?: 
                 const selected = remote.device === device;
                 const summary = remote.summaries[d.id];
                 const reconnect = selected && device != null && !remote.connected;
-                const title = d.thisDevice ? "This phone" : d.name;
+                const title = d.thisDevice ? "This device" : d.name;
                 const detail = reconnect ? "Disconnected · Tap to reconnect" : !summary ? missing
                   : summary.title ? [summary.title, summary.artist].filter(Boolean).join(" · ") : "Idle";
                 return (

@@ -1,4 +1,5 @@
 import json
+import shutil
 import tempfile
 import unittest
 from io import BytesIO
@@ -11,7 +12,7 @@ from pydantic import ValidationError
 from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 
-from e2e.cli import resolve_fixtures
+from e2e.cli import FIXTURE_MTIME, resolve_fixtures
 from e2e.cli import test as replay_suite
 from e2e.model import DEFAULT_MODEL, decide, make_agent
 from e2e.replay import Replay, save_recording
@@ -57,7 +58,10 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(scenario.goals[0].fixture, "tags/lendemain")
         with patch("e2e.cli.subprocess.check_output", side_effect=AssertionError):
             resolved = resolve_fixtures("testdata", None, {})
-        self.assertEqual(resolved, (ROOT / "testdata").resolve())
+        self.assertEqual(resolved.name, "testdata")
+        self.assertTrue((resolved / "tags").is_dir())
+        self.assertEqual({p.stat().st_mtime for p in [resolved, *resolved.rglob("*")]}, {FIXTURE_MTIME})
+        shutil.rmtree(resolved.parent)
         self.path.write_text(
             "devices: [a]\nfixtures: testdata\ngoals:\n  - device: a\n    fixture: ../outside\n    task: Bad\n"
         )

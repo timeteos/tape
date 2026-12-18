@@ -33,10 +33,12 @@ export type PlayerBarFrame = { bar: WindowRect; artwork: WindowRect };
 export default function PlayerBar({ inert = false }: { inert?: boolean }) {
   const app = useApp();
   const player = app?.player;
-  // Starting playback from the sheet must not unmount the sheet itself.
+  // Idle on this device, the bar shows nothing, even with peers: a new user
+  // starts from their own library. A selected remote keeps its control, the
+  // way back. Playback starting while the sheet is open must not unmount it.
   return (
     <>
-      {!inert && <PlayerPicker idle hidden={player?.trackId != null} />}
+      {!inert && <PlayerPicker idle hidden={player?.trackId != null || !app?.remote.device} />}
       {app && player?.trackId != null && <ActiveBar app={app} player={player} inert={inert} />}
     </>
   );
