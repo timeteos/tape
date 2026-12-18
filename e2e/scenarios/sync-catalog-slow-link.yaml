@@ -10,7 +10,7 @@ goals:
   - device: a
     network: slow
     task: >
-      From Probe Library's device settings on A, generate an invitation. Switch to B,
+      From Settings (Devices & sync) on A, generate an invitation. Switch to B,
       join with that invitation (type the complete hyphenated code in one action) and
       finish onboarding. Close A's invitation dialog and finish on B.
   - device: b

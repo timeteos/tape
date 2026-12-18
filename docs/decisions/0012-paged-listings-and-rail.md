@@ -156,7 +156,7 @@ The play queue panel is not a catalog listing: it has a plain scrollbar
 ### The mobile rail
 
 `apps/mobile/src/components/Rail.tsx` draws the same rail on the edge selected
-in Appearance → Catalog scrollbar (`RailSide`: by default on the right on a
+in Browsing → Scrollbar side (`RailSide`: by default on the right on a
 phone, on the left on desktop). Tracks, Albums and Artists use
 `CatalogViewport`, which virtualizes from a logical line count and looks
 up data only at rendered indices. The Library landing screen uses the same

@@ -7,12 +7,16 @@ import { SheetPull, useSettingsSheet } from "@/src/components/SettingsSheet";
 import Svg, { Path } from "react-native-svg";
 
 import { act, Icon } from "@/src/components/Downloads";
+import { Row, Section, Segmented, StackedRow, SwitchRow } from "@/src/components/SettingsList";
 import { tagScope, tapeMobileClient, type StorageKind } from "@/src/tape/client";
 import { confirmRemoval, formatBytes, tracksText } from "@/src/tape/downloads";
 import type { StorageDto } from "@/src/tape/types";
-import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
+import { errorMessage, useApp, useDownloads } from "@/src/tape/useAppSnapshot";
 import { makeStyles, useColors } from "@/src/components/theme";
 
+const GB = 1_000_000_000;
+/** The free-space margins to choose from, as on desktop with 2 GB added. */
+const MARGINS = [1, 2, 5, 10, 20].map((gb) => gb * GB);
 const KINDS: { kind: StorageKind; label: string }[] = [
   { kind: "album", label: "Albums" },
   { kind: "artist", label: "Artists" },
@@ -20,8 +24,9 @@ const KINDS: { kind: StorageKind; label: string }[] = [
 ];
 
 /**
- * What is on this phone, to free space: Tape's share of the disk, then the
- * albums, artists or tags here, the largest first, each removable.
+ * Storage, as the desktop's page: what downloads by itself, then what is on
+ * this phone, to free space: Tape's share of the disk, then the albums,
+ * artists or tags here, the largest first, each removable.
  */
 export default function StorageScreen() {
   const colors = useColors();
@@ -77,6 +82,8 @@ export default function StorageScreen() {
       </SheetPull>
       <ScrollView {...sheet.scroll} contentContainerStyle={[styles.content, { paddingBottom: 40 + insets.bottom }]}>
         <Text style={styles.title}>Storage</Text>
+        {app != null ? <AutomaticDownloads /> : null}
+        <Text style={styles.section}>On this phone</Text>
         {storage == null ? (
           error ? <Text style={styles.error}>{error}</Text> : <ActivityIndicator color={colors.text} />
         ) : (
@@ -168,6 +175,59 @@ export default function StorageScreen() {
   );
 }
 
+/** What downloads to this phone by itself, and the free space it leaves. */
+function AutomaticDownloads() {
+  const styles = useStyles();
+  const app = useApp();
+  const stopped = useDownloads().autoDownloadStopped;
+  if (app == null) return null;
+  const margins = MARGINS.includes(app.autoDownloadMarginBytes)
+    ? MARGINS
+    : [...MARGINS, app.autoDownloadMarginBytes].sort((a, b) => a - b);
+  return (
+    <Section
+      title="Automatic downloads"
+      footer={stopped != null ? (
+        <Text accessibilityRole="alert" style={styles.warning}>
+          {`Stopped: ${formatBytes(stopped)} more would leave less than ${formatBytes(app.autoDownloadMarginBytes)} free.`}
+        </Text>
+      ) : undefined}
+    >
+      <SwitchRow
+        label="Keep the whole library"
+        detail="Download every track to this phone"
+        value={app.autoDownloadLibrary}
+        onChange={(keep) => act(() => tapeMobileClient.setAutoDownloadLibrary(keep))}
+      />
+      {/* The whole library is kept: a tag's choice would change nothing. */}
+      {!app.autoDownloadLibrary ? (
+        <Row
+          label="Keep these tags"
+          detail={app.tags.tags.length === 0 ? "No tags yet" : "Their tracks download to this phone"}
+        />
+      ) : null}
+      {!app.autoDownloadLibrary
+        ? app.tags.tags.map((tag) => (
+            <SwitchRow
+              key={tag.id}
+              label={tag.name}
+              value={tag.autoDownload}
+              onChange={(keep) => act(() => tapeMobileClient.setAutoDownloadTag(tag.id, keep))}
+            />
+          ))
+        : null}
+      <StackedRow label="Free space to leave" detail="Automatic downloads stop before less is left">
+        <Segmented
+          label="Free space to leave"
+          options={margins.map((bytes) => ({ value: bytes, label: formatBytes(bytes) }))}
+          value={app.autoDownloadMarginBytes}
+          onChange={(bytes) => act(() => tapeMobileClient.setAutoDownloadMargin(bytes))}
+        />
+      </StackedRow>
+    </Section>
+  );
+}
+
 function Legend({ color, text }: { color: string; text: string }) {
   const styles = useStyles();
   return (
@@ -195,6 +255,7 @@ const useStyles = makeStyles((colors) => ({
   segment: { alignItems: "center", flex: 1, paddingVertical: 8 },
   segmentOn: { backgroundColor: colors.active },
   segmentText: { color: colors.muted, fontSize: 14 },
+  warning: { color: colors.warning, fontSize: 13, paddingHorizontal: 4 },
   section: { color: colors.muted, fontSize: 12, letterSpacing: 0.6, textTransform: "uppercase" },
   row: { alignItems: "center", flexDirection: "row", gap: 12, minHeight: 48 },
   rowText: { flex: 1, gap: 2, minWidth: 0 },

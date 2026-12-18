@@ -206,8 +206,13 @@ impl TapeRoot {
             };
             let (report, ()) = tokio::join!(export, receive);
             let _ = this.update(cx, |this, cx| {
-                let show_toast =
-                    notify_toast || !matches!(this.overlays.last(), Some(Overlay::LibraryInfo));
+                let show_toast = notify_toast
+                    || !matches!(
+                        this.overlays.last(),
+                        Some(Overlay::Settings(
+                            crate::components::settings_modal::SettingsPage::Storage
+                        ))
+                    );
                 if show_toast {
                     match &report {
                         Ok(report) => {

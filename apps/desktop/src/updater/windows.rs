@@ -7,13 +7,17 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Component, Path};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use windows::Win32::{
-    Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
-    Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ, MOVEFILE_REPLACE_EXISTING,
-        MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
+    Storage::{
+        FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ, MOVEFILE_REPLACE_EXISTING,
+            MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        },
+        Packaging::Appx::GetCurrentPackageFullName,
     },
     System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
 };
@@ -39,6 +43,18 @@ pub(crate) struct PreparedUpdate {
     target_name: OsString,
     installed_hash: String,
     download_hash: String,
+}
+
+/// Whether Tape runs from its Microsoft Store package (ci/windows.ps1), which
+/// the Store updates and Windows keeps read-only.
+pub(crate) fn store_managed() -> bool {
+    static PACKAGED: OnceLock<bool> = OnceLock::new();
+    *PACKAGED.get_or_init(|| {
+        let mut length = 0;
+        // SAFETY: a zero length with no buffer only asks for the name's size.
+        let result = unsafe { GetCurrentPackageFullName(&mut length, None) };
+        result == ERROR_INSUFFICIENT_BUFFER
+    })
 }
 
 pub(super) fn prepare(release: ReleaseInfo) -> Result<InstalledUpdate, String> {

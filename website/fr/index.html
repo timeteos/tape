@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tape — Un lecteur de musique pour ton ordinateur et ton téléphone</title>
+  <meta name="description" content="Écoute tes fichiers musicaux sur ton ordinateur, synchronise les albums de ton choix sur ton téléphone en Wi-Fi et écoute-les hors ligne avec Tape.">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="en" href="https://tapeplayer.app/">
+  <link rel="alternate" hreflang="fr" href="https://tapeplayer.app/fr/">
+</head>
+<body>
+  <header>
+    <a class="wordmark" href="./"><img src="../favicon.svg" alt="" width="36" height="36"> Tape</a>
+    <nav>
+      <a href="https://gitlab.com/timete_OS/tape/-/issues">Signaler un bug ↗</a>
+      <a href="https://gitlab.com/timete_OS/tape">GitLab ↗</a>
+      <a href="../" hreflang="en" lang="en" title="English version">EN</a>
+    </nav>
+  </header>
+  <main>
+    <section class="intro">
+      <div>
+        <p class="label"><span></span>En développement</p>
+        <h1>Ta musique, <em>synchro.</em></h1>
+        <p class="lead">Tape est un lecteur de musique pour les gens qui possèdent leur musique. Il synchronise ta bibliothèque sur tous tes appareils. Tape se veut rapide, simple et élégant (on n’y est pas encore tout à fait).</p>
+        <fieldset class="install">
+          <legend>Installer Tape sur</legend>
+          <div class="platforms">
+            <p class="panel soon">↑ Choisis ta plateforme.</p>
+
+            <label><input type="radio" name="platform" value="ios"> iOS</label>
+            <div class="panel">
+              <a class="download" href="https://testflight.apple.com/join/x7BkBg4X">Rejoindre la bêta TestFlight ↗</a>
+              <p class="note">Puis associe-le à Tape sur ton ordinateur.</p>
+            </div>
+
+            <label><input type="radio" name="platform" value="android"> Android</label>
+            <div class="panel">
+              <!-- Each link opens in a new tab, so these steps stay on screen. -->
+              <ol class="guide">
+                <li>
+                  <a class="download" href="https://groups.google.com/g/get-taped" target="_blank" rel="noopener">Rejoindre le groupe des testeurs ↗</a>
+                  <p class="note">Clique sur «&nbsp;Rejoindre le groupe&nbsp;» avec le compte Google de ton téléphone.</p>
+                </li>
+                <li>
+                  <a class="download" href="https://play.google.com/apps/testing/com.timo_obrecht.tape" target="_blank" rel="noopener">Devenir testeur ↗</a>
+                  <p class="note">Même compte. Si la page dit que l’appli n’est pas disponible, attends quelques minutes et recharge.</p>
+                </li>
+                <li>
+                  <a class="download" href="https://play.google.com/store/apps/details?id=com.timo_obrecht.tape" target="_blank" rel="noopener">Installer Tape depuis Google Play ↗</a>
+                  <p class="note">Sur ton téléphone, puis associe-le à Tape sur ton ordinateur.</p>
+                </li>
+              </ol>
+            </div>
+
+            <label><input type="radio" name="platform" value="macos"> macOS</label>
+            <div class="panel chips" role="group" aria-label="Processeur du Mac">
+              <label><input type="radio" name="mac" value="arm" checked> Apple silicon</label>
+              <div class="panel">
+                <a class="download" href="https://gitlab.com/timete_OS/tape/-/releases/permalink/latest/downloads/tape-macos-arm64.dmg">Télécharger le .dmg ↓</a>
+              </div>
+
+              <label><input type="radio" name="mac" value="intel"> Intel</label>
+              <div class="panel">
+                <p class="soon">Tu devrais installer Linux sur ta machine.</p>
+                <p class="note">Ensuite, Tape est à <label class="inline" for="linux">une commande</label> près.</p>
+              </div>
+            </div>
+
+            <label><input type="radio" name="platform" value="linux" id="linux"> Linux</label>
+            <div class="panel">
+              <div class="terminal">
+                <button type="button" data-copy="install-command" data-copied="Copié" data-fallback="Fais Ctrl+C">Copier</button>
+                <span class="prompt" aria-hidden="true">$</span>
+                <code id="install-command">curl -fsSL https://tapeplayer.app/install.sh | sh</code>
+              </div>
+              <p class="note">Lance-la dans un terminal, sur un ordinateur x86-64 sous Wayland (<a href="../install.sh">lire le script</a>).</p>
+            </div>
+
+            <label><input type="radio" name="platform" value="windows"> Windows</label>
+            <div class="panel">
+              <a class="download" href="https://gitlab.com/timete_OS/tape/-/releases/permalink/latest/downloads/tape-windows-x86_64.exe">Télécharger le .exe ↓</a>
+              <p class="note">Pour Windows x86-64. Mets-le dans un dossier où tu peux écrire pour avoir les mises à jour automatiques. Aucune idée de comment marche ce système, débrouille-toi.</p>
+            </div>
+          </div>
+        </fieldset>
+      </div>
+      <div class="showcase">
+        <a class="screen" href="../screenshots/home.png">
+          <img src="../previews/home.avif" width="1800" height="1092" fetchpriority="high"
+               alt="L’accueil de Tape sur ordinateur, avec les albums écoutés récemment et Animals de Pink Floyd ouvert">
+        </a>
+        <a class="screen phone" href="../screenshots/mobile_player.PNG">
+          <img src="../previews/mobile_player.avif" width="750" height="1536"
+               alt="Tape qui joue Atoms for Peace de Four Tet sur un téléphone">
+        </a>
+      </div>
+    </section>
+    <section class="story">
+      <small>L’histoire</small>
+      <h2>Je voulais juste ma musique sur mon téléphone.</h2>
+      <div class="prose">
+        <p>J’ai commencé à écouter de la musique sur un vieil iPod de mon père. Un iPod shuffle de première génération avec 512&nbsp;Mo de stockage, de quoi mettre environ 300 chansons à l’époque. Pour choisir ce qu’il y avait dessus, je devais le synchroniser depuis l’iMac familial. J’avais ma propre playlist, que je mettais à jour au fil de mes découvertes dans la bibliothèque musicale de l’ordinateur.</p>
+        <p>Les années passent. J’use quelques appareils avant d’avoir mon premier téléphone. Un Samsung Galaxy Trend Lite, un horrible processeur monocœur, 512&nbsp;Mo de RAM. La misère. Pour garder ma musique synchronisée, je passe à Google Play Musique. C’est génial. On peut y envoyer ses propres fichiers audio et Google les héberge gratuitement, donc on les retrouve sur tous ses appareils.</p>
+        <p>Les années passent. Google Play Musique meurt. J’ai un iPhone et je suis revenu à iTunes pour synchroniser ma musique. J’utilise Linux sur mon ordinateur, donc une fois de plus je dois attendre d’être devant l’iMac familial pour ajouter des chansons sur mon téléphone. Et iTunes est une vraie poubelle pour la synchronisation. Tout marche à peine et a l’air bâclé. On sent bien que le service de streaming payant passe en premier.</p>
+        <p>Les années passent et j’en ai marre. Marre de supporter l’interface moche, illisible et incohérente d’Apple, marre des bugs d’iTunes et marre de devoir utiliser macOS pendant que la plateforme se transforme en cirque permanent conçu pour des gens qui n’aiment pas se servir d’un ordinateur.</p>
+        <p>Les années passent, la science et le capital-risque nous offrent des demi-dieux infatigables qui codent mieux que je ne le ferai jamais. Maintenant, je peux construire le logiciel qui me manquait en leur murmurant à l’oreille pour quelques centimes, et ça me remplit de joie, d’émerveillement et d’une légère envie de flinguer des luddites.</p>
+        <p>J’utilise Tape depuis <span id="using-tape-for">quelques jours</span>. J’ai passé beaucoup de temps sur mon ordinateur à éditer ma bibliothèque, je l’écoute sur mon téléphone, et je crois que ça me plaît.</p>
+      </div>
+    </section>
+    <section aria-labelledby="features-title">
+      <small>Fonctionnalités</small>
+      <h2 id="features-title">Ce que ça fait.</h2>
+      <div class="sync">
+        <div>
+          <h3>Synchronise ta bibliothèque</h3>
+          <p>Associe ton téléphone avec un code&nbsp;: tes appareils se parlent directement sur ton réseau local, sans serveur entre les deux. Mets un tag sur un album depuis ton ordinateur et il apparaît sur ton téléphone, avec la même pochette, la même description et le même ordre des morceaux, et le téléphone garde les tags de ton choix téléchargés pour l’écoute hors ligne.</p>
+        </div>
+        <div class="showcase">
+          <a class="screen" href="../screenshots/tag-and-tracklist.png">
+            <img src="../previews/tag_and_tracklist.avif" width="1800" height="1092" loading="lazy"
+                 alt="Le tag lendemain sur ordinateur avec sa pochette, sa description et ses morceaux, à côté de la liste de lecture qui joue Rewind de Sylvan Esso">
+          </a>
+          <a class="screen phone" href="../screenshots/mobile_library.PNG">
+            <img src="../previews/mobile_library.avif" width="750" height="1536" loading="lazy"
+                 alt="La bibliothèque sur mobile, avec la même pochette lendemain à côté du tag amis">
+          </a>
+        </div>
+      </div>
+      <div class="features">
+        <article>
+          <a class="screen phone" href="../screenshots/remote-player.PNG">
+            <img src="../previews/remote_player.avif" width="750" height="1536" loading="lazy"
+                 alt="Le choix du lecteur sur un téléphone, avec ce téléphone, un iPhone 17, BatLaptop qui joue Radioactivity de Kraftwerk et un Mac, et un réglage du volume sous chaque ordinateur">
+          </a>
+          <h3>Contrôle n’importe quel lecteur</h3>
+          <p>Contrôle n’importe quel appareil depuis n’importe quel appareil. Ça marche bien (tant que ton réseau n’est pas pourri).</p>
+        </article>
+        <article>
+          <a class="screen phone" href="../screenshots/fulltext-search.PNG">
+            <img src="../previews/fulltext_search.avif" width="750" height="1536" loading="lazy"
+                 alt="Une recherche «&nbsp;rhe neatles&nbsp;» sur mobile, qui trouve Tomorrow Never Knows, les Beatles, Revolver et Abbey Road">
+          </a>
+          <h3>Tu le trouveras quand même</h3>
+          <p>Une bonne recherche plein texte (pour de vrai, j’ai passé du temps à l’évaluer).</p>
+        </article>
+        <article>
+          <a class="screen phone" href="../screenshots/elo-ranking.PNG">
+            <img src="../previews/elo_ranking.avif" width="750" height="1536" loading="lazy"
+                 alt="Un duel entre Close To Me de The Cure et Calling All The Gods de Feist, au-dessus du classement mené par Home de LCD Soundsystem">
+          </a>
+          <h3>Classe tes morceaux, deux par deux</h3>
+          <p>Tu vas vivre ce que ça fait de devoir choisir lequel de tes enfants sacrifier pour enfin obtenir un classement mathématiquement correct de tes chansons.</p>
+        </article>
+        <article>
+          <!-- No screenshot yet: a blurred stand-in for the stats screen, censored. -->
+          <div class="screen phone censored" role="img" aria-label="Un écran de statistiques flouté et censuré, marqué «&nbsp;moche pour l’instant&nbsp;»">
+            <div class="blur">
+              <b></b>
+              <i style="width: 85%"></i><i style="width: 62%"></i><i style="width: 48%"></i><i style="width: 37%"></i><i style="width: 30%"></i>
+              <b></b>
+              <i style="width: 78%"></i><i style="width: 55%"></i><i style="width: 41%"></i><i style="width: 26%"></i>
+            </div>
+            <span>Moche pour l’instant</span>
+          </div>
+          <h3>Statistiques d’écoute</h3>
+          <p>Tu vas enfin pouvoir répondre à «&nbsp;Et toi, t’écoutes quoi comme musique&#8239;?&nbsp;»</p>
+        </article>
+      </div>
+      <div class="sync editing">
+        <div>
+          <h3>Édition des métadonnées aux petits oignons</h3>
+          <p>Modifie les titres, les albums, les pochettes, et plusieurs artistes par morceau avec leur nom de tri. Library care passe toute ta bibliothèque en revue pour trouver ce qui cloche&nbsp;: noms d’artiste qui en contiennent deux, noms de tri manquants, infos et pochettes manquantes, albums éclatés, doublons. Un clic corrige, et la modification se synchronise sur tes autres appareils.</p>
+        </div>
+        <div class="stack">
+          <a class="screen" href="../screenshots/library-care.png">
+            <img src="../previews/library_care.avif" width="1800" height="1282" loading="lazy"
+                 alt="Library care sur ordinateur&nbsp;: 353 points à vérifier sur 7057 morceaux, avec la suggestion de séparer «&nbsp;The Velvet Underground &amp; Nico&nbsp;» en deux artistes et de définir des noms de tri">
+          </a>
+          <a class="screen" href="../screenshots/metadata-edition.png">
+            <img src="../previews/metadata_edition.avif" width="1800" height="1282" loading="lazy"
+                 alt="La fenêtre d’édition de Laugh Track de The National et Phoebe Bridgers sur ordinateur, avec sa pochette, ses deux artistes et leurs noms de tri">
+          </a>
+        </div>
+      </div>
+    </section>
+    <section aria-labelledby="roadmap-title">
+      <small>Feuille de route</small>
+      <h2 id="roadmap-title">Où on en est.</h2>
+      <div class="roadmap">
+        <div>
+          <h3>Fait</h3>
+          <ul class="checks">
+            <li>Lecture de musique</li>
+            <li>Synchronisation entre appareils</li>
+            <li>Téléchargements en arrière-plan sur mobile</li>
+            <li>Statistiques d’écoute</li>
+            <li>Barre de défilement stylée</li>
+            <li>Bon outil d’édition de la bibliothèque</li>
+            <li>AirPlay 1</li>
+            <li>Défilement fluide sur le Galaxy A3 de 2014 (Snapdragon 410 quadricœur, 1,2&nbsp;GHz, 1,5&nbsp;Go de RAM)</li>
+            <li>De meilleurs gestes sur mobile (toujours pas terribles)</li>
+            <li>Images d’artistes</li>
+            <li>Normalisation du volume (par album, ce qui n’est pas idéal)</li>
+            <li>Paroles (le strict minimum)</li>
+            <li>Glisser-déposer des fichiers, pour l’import comme pour l’export</li>
+            <li>Des infos de démarrage correctes</li>
+            <li>Des indicateurs de synchro fiables (association, synchro en cours, dernière synchro, échec)</li>
+            <li>Installation et mises à jour</li>
+            <li>Rapports de bug et télémétrie de base&nbsp;: des comptes et des infos système, jamais de noms, de titres ni de chemins. Un interrupteur dans les réglages la coupe, et les réglages montrent exactement ce qui est envoyé.</li>
+            <li>Contrôle à distance</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Avant la sortie</h3>
+          <ul class="todo">
+            <li>Un changement de morceau rapide sur l’A3</li>
+            <li>Des tests pilotés par des agents</li>
+            <li>Un vrai nom de tri pour les groupes en «&nbsp;The&nbsp;» (<code>Cure, The</code>) au lieu d’un bricolage</li>
+          </ul>
+          <h3>Après la sortie</h3>
+          <ul class="todo">
+            <li>Ranger le bazar dans les réglages</li>
+            <li>Garder la position de lecture (les systèmes mobiles tuent vite l’appli)</li>
+            <li>Refaire l’écran d’accueil</li>
+            <li>Personnalisation du thème</li>
+            <li>Mini-lecteur</li>
+            <li>Changer de bibliothèque</li>
+            <li>AirPlay sur Android</li>
+            <li>Une version sans interface pour les NAS</li>
+            <li>Import automatique des paroles (ou génération par un minuscule réseau de neurones&#8239;?)</li>
+            <li>Plein de langues</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Jamais</h3>
+          <ul class="never">
+            <li>Les cartes SD sur Android</li>
+            <li>Une interface «&nbsp;Liquid Glass&nbsp;»</li>
+          </ul>
+          <h3>J’aimerais bien, mais ça n’arrivera sûrement jamais</h3>
+          <ul class="todo">
+            <li>Intégration Bandcamp</li>
+            <li>Google Cast&#8239;? Ça existe encore&#8239;?</li>
+            <li>Réécriture en Bend</li>
+            <li>Virer GPUI et compiler directement vers Xe, gfx et agx</li>
+            <li>Envoyer des morceaux à une autre bibliothèque («&nbsp;Je t’ai fait une playlist. Laisse-moi passer chez toi que je me connecte à ton Wi-Fi pour te l’envoyer 👉👈&nbsp;»)</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+  <dialog class="viewer" aria-label="Capture d’écran">
+    <button type="button" aria-label="Fermer">✕</button>
+    <img alt="">
+  </dialog>
+  <script src="../site.js"></script>
+</body>
+</html>

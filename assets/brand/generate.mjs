@@ -122,7 +122,26 @@ const FILES = [
   // Web: the Expo web build's favicon, and the project website's favicon and header logo.
   { path: `${images}/favicon.png`, size: 48, svg: tile("light", 0) },
   { path: "website/favicon.svg", svg: tile("light", 0) },
+  ...windowsLogos(),
 ];
+
+// Windows: the Store package's logos (apps/desktop/windows/AppxManifest.xml),
+// named with the scale and target-size qualifiers that `makepri` indexes.
+// The unplated target sizes are the taskbar, Start and File Explorer icons.
+function windowsLogos() {
+  const dir = "apps/desktop/windows/Assets";
+  const logo = (name, base, scales, pad) => scales.map(scale => ({
+    path: `${dir}/${name}.scale-${scale}.png`, size: base * scale / 100, svg: tile("light", pad),
+  }));
+  return [
+    ...logo("Square44x44Logo", 44, [100, 200, 400], 2),
+    ...[16, 24, 32, 48, 256].map(size => ({
+      path: `${dir}/Square44x44Logo.targetsize-${size}_altform-unplated.png`, size, svg: tile("light", 2),
+    })),
+    ...logo("Square150x150Logo", 150, [100, 200], 20),
+    ...logo("StoreLogo", 50, [100, 200], 2),
+  ];
+}
 
 const chrome = process.env.CHROME
   || (process.platform === "darwin"

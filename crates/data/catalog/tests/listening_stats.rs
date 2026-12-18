@@ -4,7 +4,7 @@ use tape_core::ops::{self, DeviceId, NewTrack, TrackArtists};
 use turso::params;
 
 #[tokio::test]
-async fn tops_group_current_metadata_and_keep_five_by_listens() {
+async fn tops_group_current_metadata_and_keep_five() {
     let catalog = common::memory_catalog(DeviceId(1)).await;
     for i in 0..7_u8 {
         let group = if i == 1 { 0 } else { i };
@@ -28,8 +28,10 @@ async fn tops_group_current_metadata_and_keep_five_by_listens() {
             }])
             .await
             .unwrap();
+        // The least listened track is the longest heard.
+        let seconds = if i == 6 { 2000 } else { 180 };
         for _ in 0..(7 - i) {
-            catalog.record_play(&ids[0], 180).await.unwrap();
+            catalog.record_play(&ids[0], seconds).await.unwrap();
         }
     }
     // An unplayed track counts in the library total, not among listened tracks.
@@ -81,10 +83,24 @@ async fn tops_group_current_metadata_and_keep_five_by_listens() {
         stats.top_tracks.iter().map(|t| t.value).collect::<Vec<_>>(),
         vec![7, 6, 5, 4, 3]
     );
+    assert_eq!(
+        stats
+            .top_tracks_by_time
+            .iter()
+            .map(|t| (t.name.as_str(), t.value))
+            .collect::<Vec<_>>(),
+        vec![
+            ("Song 6", 2000),
+            ("Song 0", 1260),
+            ("Song 1", 1080),
+            ("Song 2", 900),
+            ("Song 3", 720)
+        ]
+    );
 }
 
 #[tokio::test]
-async fn local_boundaries_tops_devices_and_deletion() {
+async fn local_boundaries_tops_devices_listens_and_deletion() {
     let catalog = common::memory_catalog(DeviceId(1)).await;
     let ids = catalog
         .register_tracks(vec![NewTrack {
@@ -145,7 +161,10 @@ async fn local_boundaries_tops_devices_and_deletion() {
         ),
         (180, 3, 1, 2, 1)
     );
-    assert_eq!(stats.first_at_ms, Some(1769898600000));
+    assert_eq!(
+        catalog.first_listen_at_ms().await.unwrap(),
+        Some(1769898600000)
+    );
     assert_eq!(
         stats
             .buckets
@@ -154,8 +173,32 @@ async fn local_boundaries_tops_devices_and_deletion() {
             .collect::<Vec<_>>(),
         vec![("2026-02-01", 60), ("2026-02-02", 120)]
     );
-    assert_eq!(stats.hours[0], 120);
-    assert_eq!(stats.hours[6 * 24], 60);
+    let listens = catalog.listens(1769898600000, 1769985000001).await.unwrap();
+    assert_eq!(
+        listens
+            .iter()
+            .map(|l| (l.at_ms, l.seconds))
+            .collect::<Vec<_>>(),
+        vec![
+            (1769898600000, 60),
+            (1769985000000, 120),
+            (1769985000000, 0)
+        ]
+    );
+    assert_eq!(
+        (
+            listens[0].title.as_str(),
+            listens[0].artists.as_str(),
+            listens[0].album.as_deref(),
+            listens[0].device.clone()
+        ),
+        (
+            "Song",
+            "Artist",
+            Some("Album"),
+            format!("device {}", DeviceId(1))
+        )
+    );
     assert_eq!(
         (&stats.artists[0].name, stats.artists[0].value),
         (&"Artist".to_owned(), 3)
@@ -202,6 +245,6 @@ async fn local_boundaries_tops_devices_and_deletion() {
         (empty.seconds, empty.listens, empty.library_tracks),
         (0, 0, 0)
     );
-    assert_eq!(empty.first_at_ms, None);
+    assert_eq!(catalog.first_listen_at_ms().await.unwrap(), None);
     assert!(empty.artists.is_empty());
 }

@@ -1,3 +1,4 @@
+import ExpoModulesCore
 import Foundation
 import TapeDownloaderNative
 import TapePlayerNative
@@ -26,6 +27,7 @@ public final class TapeMobileRuntime: @unchecked Sendable {
 
   private let openLock = NSLock()
   private var isOpen = false
+  private let remoteCommandQueue = DispatchQueue(label: "tape.mobile.remote-command", qos: .userInitiated)
 
   private init() {}
 
@@ -92,5 +94,63 @@ public final class TapeMobileRuntime: @unchecked Sendable {
     } else {
       PlayerWidgetStore.clear(sync: true)
     }
+  }
+
+  /// Handles a system remote command (AirPods/Bluetooth/Lock Screen) received
+  /// before `TapePlayer` exists — e.g. when iOS launches the app in the
+  /// background after jetsam or right after launch with a persisted tracklist.
+  /// Holds a background task assertion until Rust opens, dispatches the
+  /// command, and `TapePlayerHost` finishes activating `AVAudioSession` and
+  /// starting playback.
+  public func handleColdRemoteCommand(_ command: ColdRemoteCommand) {
+    let task = BackgroundTask(name: "tape-remote-command-\(command.rawValue)")
+    remoteCommandQueue.async {
+      do {
+        try self.performTransport(command.rawValue)
+      } catch {
+        NSLog("[tape-mobile] cold remote command %@ failed: %@", command.rawValue, String(describing: error))
+      }
+      TapePlayerHost.shared.flush { task.end() }
+    }
+  }
+}
+
+/// Holds one `UIBackgroundTaskIdentifier` and ends it at most once on main.
+private final class BackgroundTask: @unchecked Sendable {
+  private var id: UIBackgroundTaskIdentifier = .invalid
+  private let name: String
+
+  init(name: String) {
+    self.name = name
+    let begin = {
+      self.id = UIApplication.shared.beginBackgroundTask(withName: name) {
+        NSLog("[tape-mobile] background task expired: %@", name)
+        self.endOnMain()
+      }
+    }
+    if Thread.isMainThread { begin() } else { DispatchQueue.main.sync(execute: begin) }
+  }
+
+  func end() {
+    if Thread.isMainThread { endOnMain() } else { DispatchQueue.main.async { self.endOnMain() } }
+  }
+
+  private func endOnMain() {
+    guard id != .invalid else { return }
+    let current = id
+    id = .invalid
+    UIApplication.shared.endBackgroundTask(current)
+  }
+}
+
+public final class TapeMobileAppDelegate: ExpoAppDelegateSubscriber {
+  public func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+  ) -> Bool {
+    TapePlayerHost.shared.registerRemoteControls { command in
+      TapeMobileRuntime.shared.handleColdRemoteCommand(command)
+    }
+    return true
   }
 }

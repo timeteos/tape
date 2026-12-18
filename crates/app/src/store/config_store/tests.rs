@@ -131,8 +131,8 @@ async fn overlapping_settings_edits_keep_both_changes() {
     let settings = device.store.device_settings().await;
     assert_eq!(settings.all_music_group_by, GroupBy::Track);
     assert_eq!(
-        settings.auto_download_tags[&library_id],
-        [tag.clone()].into()
+        settings.auto_downloads[&library_id],
+        crate::AutoDownload::Tags([tag.clone()].into())
     );
     assert_eq!(device.settings.current(), settings);
 }

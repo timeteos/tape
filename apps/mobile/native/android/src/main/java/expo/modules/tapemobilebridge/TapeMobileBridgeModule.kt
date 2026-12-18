@@ -139,8 +139,8 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("planDownload") { scope: String, id: String -> bridge { ensureOpen(); nativePlanDownload(scope, id) } }
         AsyncFunction("planRemoval") { scope: String, id: String -> bridge { ensureOpen(); nativePlanRemoval(scope, id) } }
         AsyncFunction("storage") { kind: String -> bridge { ensureOpen(); nativeStorage(kind) } }
-        AsyncFunction("listeningStats") { period: String, back: Double ->
-            bridge { ensureOpen(); nativeListeningStats(period, back) }
+        AsyncFunction("listeningStats") { range: String ->
+            bridge { ensureOpen(); nativeListeningStats(range) }
         }
         AsyncFunction("requestNotificationPermission") { bridge { ensureOpen(); nativeRequestNotificationPermission() } }
         AsyncFunction("refreshNotificationPermission") { bridge { ensureOpen(); nativeRefreshNotificationPermission() } }

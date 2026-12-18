@@ -37,11 +37,11 @@ apps/mobile/
   app/                    # File-based routing (Expo Router)
     _layout.tsx           # Root layout (stack: tabs, settings and now-playing modals; setup when there is no library)
     settings/             # A sheet from the bottom, opened from Home's gear; its pages push inside it
-      index.tsx           # Library, appearance, downloads, kept tags, notifications, usage statistics (as the desktop's sections)
+      index.tsx           # The desktop's pages, in its order and with its icons: the library's (links), then this phone's settings, then About
       library-info.tsx    # Devices management (last synced datetime, manual sync, add/remove device) and leaving the library
-      listening.tsx       # Listening statistics by week, month, year or all time
+      listening.tsx       # Listening statistics over 7, 30 or 365 days, or ever
       ranking.tsx         # Duels between two tracks and the tracks ranked by Elo
-      storage.tsx         # Storage management
+      storage.tsx         # Automatic downloads, then what is on this phone, to remove some of it
     now-playing.tsx       # Player over the tabs: Now playing, with the Tracklist fading in over it as its second page
     setup.tsx             # Join a library with a pairing code
     (tabs)/               # Tab screens
@@ -326,7 +326,7 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    the listing and, under **Show**, lists **Only on this phone** (a dot on the
    button while it is on). A
    tag's menu can **Keep on this phone**: the core downloads its tracks automatically. Settings →
-   Downloads has a **Keep the whole library** switch (every track is kept, and
+   Storage → Automatic downloads has a **Keep the whole library** switch (every track is kept, and
    **Keep these tags** hides), the tags with a switch each, and the free space to leave
    (1 to 20 GB); a note shows when automatic downloads stopped at that margin.
    With one tag selected, the Songs sort menu offers
@@ -341,10 +341,11 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    back to the playing track. A down button, the back
    button or a swipe down closes it. Playback never streams or downloads.
 8. **Settings → Listening** shows the listening statistics, read once per
-   period and offset (`TapeApp::listening_stats`, no published view): totals,
-   listening time per day or month, top artists, albums and tracks, and the
-   devices. Week, Month, Year and All time choose the period, and the
-   previous and next buttons move between periods.
+   range (`TapeApp::listening_stats`, no published view): what a listen is,
+   totals, listening time per day, week or month, top artists, albums and
+   tracks (by listens and by time), and the devices. 7 days, 30 days, 1 year
+   and Ever choose the range; 1 year shows once listens go back further than
+   30 days, Ever once they go back further than a year.
 9. **Settings → Ranking** is the desktop's Ranking: opening it sends
    `showRanking` (`CatalogCommand::ShowRanking`), which draws a duel and
    publishes the 100 best-rated tracks in `snapshot.ranking`. A tap on a

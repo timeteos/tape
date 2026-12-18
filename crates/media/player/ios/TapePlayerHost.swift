@@ -2,6 +2,15 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
+/// System remote commands that can be handled headlessly before `TapePlayer`
+/// exists (e.g. background launch from AirPods or before the first Play).
+public enum ColdRemoteCommand: String, Sendable {
+  case play
+  case pause
+  case next
+  case previous
+}
+
 /// Rust never waits on the audio thread. Only the position snapshot crosses
 /// threads synchronously; all AVFoundation and system-control work is on main.
 public final class TapePlayerHost: PlayerHost, @unchecked Sendable {
@@ -11,8 +20,32 @@ public final class TapePlayerHost: PlayerHost, @unchecked Sendable {
   private var owner: Int64?
   /// The preview player beside playback's, and its token.
   private var preview: (token: Int64, player: PreviewPlayer)?
+  private var coldRemoteHandler: ((ColdRemoteCommand) -> Void)?
   private let lock = NSLock()
   private var reading: (Int64, UInt64) = (0, 0)
+
+  /// Registers system remote commands (`MPRemoteCommandCenter`) once at app
+  /// launch so iOS can deliver AirPods/Bluetooth/Lock Screen commands even
+  /// before Rust creates `TapePlayer` (e.g. background relaunch after jetsam,
+  /// or right after launch with a persisted tracklist).
+  public func registerRemoteControls(onColdCommand: @escaping (ColdRemoteCommand) -> Void) {
+    let setup = {
+      let alreadyRegistered = self.coldRemoteHandler != nil
+      self.coldRemoteHandler = onColdCommand
+      if !alreadyRegistered { self.configureControls() }
+    }
+    if Thread.isMainThread { setup() } else { DispatchQueue.main.async(execute: setup) }
+  }
+
+  /// Runs `completion` on the main queue after any already-queued player
+  /// commands and audio-session activations have completed.
+  public func flush(_ completion: @escaping () -> Void) {
+    DispatchQueue.main.async {
+      AudioSession.queue.async {
+        DispatchQueue.main.async(execute: completion)
+      }
+    }
+  }
 
   /// Runs `action` on the player `token` names: playback's or the preview.
   private func post(_ token: Int64, _ action: @escaping (any HostedPlayer) -> Void) {
@@ -52,6 +85,52 @@ public final class TapePlayerHost: PlayerHost, @unchecked Sendable {
   public func position(token: Int64) throws -> UInt64 {
     lock.lock(); defer { lock.unlock() }
     return reading.0 == token ? reading.1 : 0
+  }
+
+  /// Registers process-wide `MPRemoteCommandCenter` handlers once on main.
+  /// Routes to the active `TapePlayer` when one exists, ignores remote commands
+  /// when only a preview player is active, or falls back to `coldRemoteHandler`
+  /// so background/cold AirPods presses can open Rust and resume playback.
+  private func configureControls() {
+    let center = MPRemoteCommandCenter.shared()
+    func bind(_ command: MPRemoteCommand, cold: ColdRemoteCommand?, active: @escaping (TapePlayer) -> PlayerCommand) {
+      command.isEnabled = true
+      command.addTarget { event in
+        let run: () -> MPRemoteCommandHandlerStatus = {
+          if let engine = self.engine, !engine.released {
+            let value = active(engine)
+            diag("remote command \(value) from \(event.command)")
+            DispatchQueue.main.async { engine.handleRemoteCommand(value) }
+            return .success
+          }
+          // PreviewPlayer intentionally does not participate in Now Playing / remote commands.
+          if self.preview != nil { return .noActionableNowPlayingItem }
+          guard let cold, let handler = self.coldRemoteHandler else { return .noActionableNowPlayingItem }
+          diag("cold remote command \(cold.rawValue) from \(event.command)")
+          handler(cold)
+          return .success
+        }
+        return Thread.isMainThread ? run() : DispatchQueue.main.sync(execute: run)
+      }
+    }
+    bind(center.playCommand, cold: .play) { _ in .play }
+    bind(center.pauseCommand, cold: .pause) { _ in .pause }
+    bind(center.togglePlayPauseCommand, cold: .play) { $0.desired ? .pause : .play }
+    bind(center.nextTrackCommand, cold: .next) { _ in .next }
+    bind(center.previousTrackCommand, cold: .previous) { _ in .previous }
+    bind(center.stopCommand, cold: nil) { _ in .stop }
+    center.changePlaybackPositionCommand.isEnabled = true
+    center.changePlaybackPositionCommand.addTarget { event in
+      guard let seconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime,
+            seconds.isFinite else { return .commandFailed }
+      let ms = UInt64(max(0, min(seconds * 1000, Double(Int64.max))))
+      let run: () -> MPRemoteCommandHandlerStatus = {
+        guard let engine = self.engine, !engine.released else { return .noActionableNowPlayingItem }
+        DispatchQueue.main.async { engine.handleRemoteSeek(ms) }
+        return .success
+      }
+      return Thread.isMainThread ? run() : DispatchQueue.main.sync(execute: run)
+    }
   }
 }
 
@@ -227,14 +306,13 @@ final class TapePlayer: HostedPlayer {
   private var observations: [NSKeyValueObservation] = []
   private var itemObservations: [ObjectIdentifier: NSKeyValueObservation] = [:]
   private var notifications: [NSObjectProtocol] = []
-  private var transports: [(MPRemoteCommand, Any)] = []
   private var tick: Any?
   private var activation: UInt64 = 0
   private var sessionReady = false
-  private var desired = false
+  private(set) var desired = false
   private var interrupted = false
   private var editing = false
-  private var released = false
+  private(set) var released = false
   private var announced: UInt64?
   private var ended: UInt64?
   private var last: WindowItem?
@@ -291,7 +369,6 @@ final class TapePlayer: HostedPlayer {
       // Close the broken native session. Rust can create another on next Play.
       self?.release()
     })
-    configureControls()
   }
   private var current: WindowItem? {
     player.currentItem.flatMap { records[ObjectIdentifier($0)] }
@@ -481,40 +558,13 @@ final class TapePlayer: HostedPlayer {
     if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
     MPNowPlayingInfoCenter.default().nowPlayingInfo = info
   }
-  private func configureControls() {
-    let center = MPRemoteCommandCenter.shared()
-    func bind(_ command: MPRemoteCommand, _ action: @escaping (MPRemoteCommandEvent) -> PlayerCommand?) {
-      command.isEnabled = true
-      let target = command.addTarget { [weak self] event in
-        guard let self, !self.released, let value = action(event) else { return .commandFailed }
-        diag("remote command \(value) from \(event.command)")
-        DispatchQueue.main.async { [weak self] in
-          guard let self, !self.released else { return }
-          self.emit(.command(command: value))
-        }
-        return .success
-      }
-      transports.append((command, target))
-    }
-    bind(center.playCommand) { _ in .play }
-    bind(center.pauseCommand) { _ in .pause }
-    bind(center.togglePlayPauseCommand) { [weak self] _ in self?.desired == true ? .pause : .play }
-    bind(center.nextTrackCommand) { _ in .next }
-    bind(center.previousTrackCommand) { _ in .previous }
-    bind(center.stopCommand) { _ in .stop }
-    center.changePlaybackPositionCommand.isEnabled = true
-    let seekTarget = center.changePlaybackPositionCommand.addTarget { [weak self] event in
-      guard let self, !self.released,
-            let seconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime,
-            seconds.isFinite else { return .commandFailed }
-      let ms = UInt64(max(0, min(seconds * 1000, Double(Int64.max))))
-      DispatchQueue.main.async { [weak self] in
-        guard let self, !self.released, let id = (self.current ?? self.last)?.id else { return }
-        self.emit(.command(command: .seek(id: id, generation: self.generation, ms: ms)))
-      }
-      return .success
-    }
-    transports.append((center.changePlaybackPositionCommand, seekTarget))
+  func handleRemoteCommand(_ command: PlayerCommand) {
+    guard !released else { return }
+    emit(.command(command: command))
+  }
+  func handleRemoteSeek(_ ms: UInt64) {
+    guard !released, let id = (current ?? last)?.id else { return }
+    emit(.command(command: .seek(id: id, generation: generation, ms: ms)))
   }
   func release() {
     diag("release")
@@ -524,8 +574,6 @@ final class TapePlayer: HostedPlayer {
     tick = nil; observations.removeAll()
     for observer in notifications { NotificationCenter.default.removeObserver(observer) }
     notifications.removeAll()
-    for (command, target) in transports { command.removeTarget(target) }
-    transports.removeAll()
     emit(.closed)
   }
 }

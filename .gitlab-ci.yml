@@ -88,7 +88,7 @@ windows:
     - |
       $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
       if (!(Get-Command rustup -ErrorAction SilentlyContinue)) {
-          $rustupInstaller = Join-Path $env:TEMP 'tape-rustup-init.exe'
+          $rustupInstaller = Join-Path $env:TEMP 'rustup-init.exe'
           Invoke-WebRequest -UseBasicParsing -Uri 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe' -OutFile $rustupInstaller
           & $rustupInstaller -y --profile minimal --default-toolchain none
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -97,7 +97,9 @@ windows:
     - ./ci/windows.ps1
   artifacts:
     name: "$CI_JOB_NAME-$CI_COMMIT_SHORT_SHA"
-    paths: [dist/tape-windows-x86_64.exe]
+    # The release job publishes the executable; upload the Store package
+    # (dist/store/) to Partner Center by hand.
+    paths: [dist/tape-windows-x86_64.exe, dist/store/]
     expire_in: 14 days
 
 # Each manual job starts a signed EAS build and submits it to testers.

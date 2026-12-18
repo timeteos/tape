@@ -1,52 +1,71 @@
 use serde::Serialize;
-use tape_app::{ListeningStatsViewModel, StatsEntry, StatsPeriod};
+use tape_app::{ListeningStatsViewModel, StatsBucketing, StatsEntry, StatsRange};
 
 use crate::{MobileBridgeError, MobileBridgeResult};
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum StatsPeriodDto {
+pub enum StatsRangeDto {
     Week,
     Month,
     Year,
-    AllTime,
+    Ever,
 }
 
-impl StatsPeriodDto {
-    pub fn parse(period: &str) -> MobileBridgeResult<Self> {
-        match period {
+impl StatsRangeDto {
+    pub fn parse(range: &str) -> MobileBridgeResult<Self> {
+        match range {
             "week" => Ok(Self::Week),
             "month" => Ok(Self::Month),
             "year" => Ok(Self::Year),
-            "allTime" => Ok(Self::AllTime),
+            "ever" => Ok(Self::Ever),
             _ => Err(MobileBridgeError::new(format!(
-                "unknown listening statistics period: {period}"
+                "unknown listening statistics range: {range}"
             ))),
         }
     }
 }
 
-impl From<StatsPeriodDto> for StatsPeriod {
-    fn from(value: StatsPeriodDto) -> Self {
+impl From<StatsRangeDto> for StatsRange {
+    fn from(value: StatsRangeDto) -> Self {
         match value {
-            StatsPeriodDto::Week => Self::Week,
-            StatsPeriodDto::Month => Self::Month,
-            StatsPeriodDto::Year => Self::Year,
-            StatsPeriodDto::AllTime => Self::AllTime,
+            StatsRangeDto::Week => Self::Week,
+            StatsRangeDto::Month => Self::Month,
+            StatsRangeDto::Year => Self::Year,
+            StatsRangeDto::Ever => Self::Ever,
         }
     }
+}
+
+impl From<StatsRange> for StatsRangeDto {
+    fn from(value: StatsRange) -> Self {
+        match value {
+            StatsRange::Week => Self::Week,
+            StatsRange::Month => Self::Month,
+            StatsRange::Year => Self::Year,
+            StatsRange::Ever => Self::Ever,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StatsBucketingDto {
+    Day,
+    Week,
+    Month,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListeningStatsDto {
-    pub period: StatsPeriodDto,
-    pub back: u32,
+    pub range: StatsRangeDto,
+    pub ranges: Vec<StatsRangeDto>,
     pub title: String,
-    pub can_go_forward: bool,
+    pub bucketing: StatsBucketingDto,
     pub previous_seconds: Option<i64>,
     pub previous_label: String,
-    pub days_in_period: Option<i64>,
+    pub days_in_range: i64,
     pub totals: ListeningStatsTotalsDto,
 }
 
@@ -62,7 +81,7 @@ pub struct ListeningStatsTotalsDto {
     pub artists: Vec<StatsEntryDto>,
     pub albums: Vec<StatsEntryDto>,
     pub top_tracks: Vec<StatsEntryDto>,
-    pub hours: Vec<i64>,
+    pub top_tracks_by_time: Vec<StatsEntryDto>,
     pub devices: Vec<StatsEntryDto>,
 }
 
@@ -88,18 +107,17 @@ impl From<ListeningStatsViewModel> for ListeningStatsDto {
     fn from(view: ListeningStatsViewModel) -> Self {
         let stats = view.totals;
         Self {
-            period: match view.period {
-                StatsPeriod::Week => StatsPeriodDto::Week,
-                StatsPeriod::Month => StatsPeriodDto::Month,
-                StatsPeriod::Year => StatsPeriodDto::Year,
-                StatsPeriod::AllTime => StatsPeriodDto::AllTime,
-            },
-            back: view.back,
+            range: view.range.into(),
+            ranges: view.ranges.into_iter().map(Into::into).collect(),
             title: view.title,
-            can_go_forward: view.can_go_forward,
+            bucketing: match view.bucketing {
+                StatsBucketing::Day => StatsBucketingDto::Day,
+                StatsBucketing::Week => StatsBucketingDto::Week,
+                StatsBucketing::Month => StatsBucketingDto::Month,
+            },
             previous_seconds: view.previous_seconds,
             previous_label: view.previous_label,
-            days_in_period: view.days_in_period,
+            days_in_range: view.days_in_range,
             totals: ListeningStatsTotalsDto {
                 seconds: stats.seconds,
                 listens: stats.listens,
@@ -110,7 +128,11 @@ impl From<ListeningStatsViewModel> for ListeningStatsDto {
                 artists: stats.artists.into_iter().map(Into::into).collect(),
                 albums: stats.albums.into_iter().map(Into::into).collect(),
                 top_tracks: stats.top_tracks.into_iter().map(Into::into).collect(),
-                hours: stats.hours,
+                top_tracks_by_time: stats
+                    .top_tracks_by_time
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
                 devices: stats.devices.into_iter().map(Into::into).collect(),
             },
         }

@@ -31,8 +31,7 @@ fn recorded_listen_is_published_in_requested_statistics() {
     view.commands
         .dispatch(crate::AppCommand::Catalog(
             crate::CatalogCommand::ShowListeningStats {
-                period: crate::StatsPeriod::Month,
-                back: 0,
+                range: crate::StatsRange::Month,
             },
         ))
         .unwrap();
@@ -47,18 +46,50 @@ fn recorded_listen_is_published_in_requested_statistics() {
         ),
         (125, 1, 1)
     );
-    assert!(!stats.can_go_forward);
+    // Listened to today only: a year would show the same as 30 days.
+    assert_eq!(
+        stats.ranges,
+        vec![crate::StatsRange::Week, crate::StatsRange::Month]
+    );
+    assert_eq!((stats.days_in_range, stats.totals.buckets.len()), (30, 30));
+    assert_eq!(stats.totals.buckets.last().unwrap().value, 125);
     view.commands
         .dispatch(crate::AppCommand::Catalog(
             crate::CatalogCommand::ShowListeningStats {
-                period: crate::StatsPeriod::Month,
-                back: 1,
+                range: crate::StatsRange::Week,
             },
         ))
         .unwrap();
-    let stats = wait_for(view.views.listening_stats.updates, |v| v.back == 1);
-    assert!(stats.can_go_forward);
-    assert_eq!(stats.totals.listens, 0);
+    let stats = wait_for(view.views.listening_stats.updates.clone(), |v| {
+        v.range == crate::StatsRange::Week
+    });
+    assert_eq!(
+        (stats.totals.listens, stats.totals.buckets.len()),
+        (2, 7)
+    );
+
+    // Not offered yet: shown as the longest range offered.
+    view.commands
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::ShowListeningStats {
+                range: crate::StatsRange::Ever,
+            },
+        ))
+        .unwrap();
+    wait_for(view.views.listening_stats.updates, |v| {
+        v.range == crate::StatsRange::Month
+    });
+
+    let csv = app
+        .inner
+        .runtime
+        .block_on(app.listens_csv(crate::StatsRange::Week))
+        .unwrap();
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(lines[0], "ended_at,track,artists,album,device,seconds_heard");
+    assert_eq!(lines.len(), 3);
+    assert!(lines[1].contains(",Track 1,Artist,,"), "{}", lines[1]);
+    assert!(lines[1].ends_with(",60") && lines[2].ends_with(",65"));
 }
 
 #[test]
@@ -172,19 +203,13 @@ fn notification_preference_patches_do_not_overwrite_other_fast_changes() {
     let view = app_with_library(&app);
     view.commands
         .dispatch(crate::AppCommand::UpdateDeviceSettings(
-            DeviceSettingsChange::Notifications {
-                download_errors: Some(false),
-                now_playing: None,
-            },
+            DeviceSettingsChange::SetDownloadErrorNotifications(false),
         ))
         .unwrap();
     // This second toggle deliberately has no snapshot/acknowledgment in between.
     view.commands
         .dispatch(crate::AppCommand::UpdateDeviceSettings(
-            DeviceSettingsChange::Notifications {
-                download_errors: None,
-                now_playing: Some(true),
-            },
+            DeviceSettingsChange::SetNowPlayingNotifications(true),
         ))
         .unwrap();
     let preferences = wait_for(view.views.settings.updates, |settings| {
@@ -376,14 +401,14 @@ fn disabling_download_alerts_dismisses_them_and_survives_restart() {
         download_errors: false,
         now_playing: true,
     };
-    view.commands
-        .dispatch(crate::AppCommand::UpdateDeviceSettings(
-            DeviceSettingsChange::Notifications {
-                download_errors: Some(preferences.download_errors),
-                now_playing: Some(preferences.now_playing),
-            },
-        ))
-        .unwrap();
+    for change in [
+        DeviceSettingsChange::SetDownloadErrorNotifications(preferences.download_errors),
+        DeviceSettingsChange::SetNowPlayingNotifications(preferences.now_playing),
+    ] {
+        view.commands
+            .dispatch(crate::AppCommand::UpdateDeviceSettings(change))
+            .unwrap();
+    }
     wait_for(view.views.settings.updates.clone(), |settings| {
         settings.notifications == preferences
     });
@@ -9062,9 +9087,10 @@ fn keep_library(view: &AppCommandView, keep: bool) {
 
 fn wait_for_kept_library(view: &AppCommandView, keep: bool) {
     wait_for(view.views.settings.updates.clone(), |settings| {
-        settings
-            .auto_download_libraries
-            .contains(&view.views.library_info.view.library_id)
+        (settings
+            .auto_downloads
+            .get(&view.views.library_info.view.library_id)
+            == Some(&crate::AutoDownload::All))
             == keep
     });
 }
@@ -9075,9 +9101,9 @@ fn tag_is_kept(
     tag: &tape_core::TagId,
 ) -> bool {
     settings
-        .auto_download_tags
+        .auto_downloads
         .get(&view.views.library_info.view.library_id)
-        .is_some_and(|tags| tags.contains(tag))
+        .is_some_and(|choice| choice.keeps_tag(tag))
 }
 
 fn wait_for_kept_tag(view: &AppCommandView, tag: &tape_core::TagId, keep: bool) {
@@ -9157,8 +9183,8 @@ fn keeping_the_whole_library_downloads_every_track_with_the_same_margin() {
             .settings
             .updates
             .borrow()
-            .auto_download_libraries
-            .contains(&mixed.laptop_view.views.library_info.view.library_id)
+            .auto_downloads
+            .contains_key(&mixed.laptop_view.views.library_info.view.library_id)
     );
 
     set_margin(&mixed.phone_view, 0);
@@ -9190,10 +9216,22 @@ fn keeping_the_whole_library_downloads_every_track_with_the_same_margin() {
     });
     assert!((0..3).all(|index| mixed.phone_has(index)));
 
+    // While the whole library is kept, a tag adds nothing to keep.
     keep_tag(&mixed.phone_view, &mixed.tag, true);
-    wait_for_kept_tag(&mixed.phone_view, &mixed.tag, true);
     keep_library(&mixed.phone_view, false);
     wait_for_kept_library(&mixed.phone_view, false);
+    assert!(
+        mixed
+            .phone_view
+            .views
+            .settings
+            .updates
+            .borrow()
+            .auto_downloads
+            .is_empty()
+    );
+    keep_tag(&mixed.phone_view, &mixed.tag, true);
+    wait_for_kept_tag(&mixed.phone_view, &mixed.tag, true);
     let plan = plan();
     assert_eq!((plan.tracks, plan.auto_kept), (2, 1));
     assert!((0..3).all(|index| mixed.phone_has(index)));
@@ -9307,13 +9345,8 @@ fn leaving_with_an_automatic_run_pending_keeps_the_device_queue_empty() {
         let settings = phone.store.device_settings().await;
         assert!(
             !settings
-                .auto_download_tags
+                .auto_downloads
                 .contains_key(&state.library.info.library_id)
-        );
-        assert!(
-            !settings
-                .auto_download_libraries
-                .contains(&state.library.info.library_id)
         );
     });
 }

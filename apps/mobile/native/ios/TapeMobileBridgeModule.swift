@@ -196,8 +196,8 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("storage") { (kind: String) throws -> String in
       try self.bridge { try nativeStorage(kind: kind) }
     }
-    AsyncFunction("listeningStats") { (period: String, back: Double) throws -> String in
-      try self.bridge { try nativeListeningStats(period: period, back: back) }
+    AsyncFunction("listeningStats") { (range: String) throws -> String in
+      try self.bridge { try nativeListeningStats(range: range) }
     }
     AsyncFunction("requestNotificationPermission") { () throws in
       try self.bridge { try nativeRequestNotificationPermission() }

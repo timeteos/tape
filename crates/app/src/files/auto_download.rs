@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 
 use crate::files::downloads::{MemberSources, free_space, wanted_files};
 use crate::state::app::AppState;
-use crate::{AppResult, DeviceSettings};
+use crate::{AppResult, AutoDownload, DeviceSettings};
 
 #[derive(Default)]
 pub(crate) struct AutomaticDownloads {
@@ -82,13 +82,15 @@ async fn update_preferences(
 pub(crate) fn wanted_tracks(state: &AppState) -> Option<TrackFilter> {
     let library_id = &state.library.info.library_id;
     state.device.settings.read(|settings| {
-        if settings.auto_download_libraries.contains(library_id) {
-            return Some(TrackFilter::all());
-        }
         settings
-            .auto_download_tags
+            .auto_downloads
             .get(library_id)
-            .map(|tags| TrackFilter::has_any_tag(tags.iter().cloned().collect()))
+            .map(|choice| match choice {
+                AutoDownload::All => TrackFilter::all(),
+                AutoDownload::Tags(tags) => {
+                    TrackFilter::has_any_tag(tags.iter().cloned().collect())
+                }
+            })
     })
 }
 

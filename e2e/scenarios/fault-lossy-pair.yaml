@@ -6,10 +6,10 @@ goals:
   - device: a
     network: unreliable
     task: >
-      Click Probe Library in the title bar, open Devices and choose Add a device. Switch to B. Type the full
+      Open Settings (gear in the title bar), go to Devices & sync and choose Add a device. Switch to B. Type the full
       hyphenated code in one action and join. Allow 45 seconds. If the connection
       fails, report the error and retry once with a fresh code. Verify B opens Probe Library.
   - verify_b
   - device: b
     network: normal
-    task: Open Devices. Verify exactly two devices exist, even if pairing required a retry.
+    task: Open Settings, go to Devices & sync. Verify exactly two devices exist, even if pairing required a retry.

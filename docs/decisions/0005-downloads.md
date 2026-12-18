@@ -495,7 +495,9 @@ notification); the next sync asks again.
 (`FileCommand::SetAutoDownloadLibrary`). Whole library keeps every track,
 including untagged tracks and new additions. Otherwise, a track carrying
 any chosen tag is kept, including tracks tagged later on another device.
-Turning off Whole library restores the previous tag choices. The choices are
+The two exclude each other (`AutoDownload::All` or `AutoDownload::Tags`):
+while Whole library is on, choosing a tag changes nothing, and turning it
+off keeps nothing until tags are chosen again. The choices are
 stored by library id in this device's settings
 ([0013](0013-device-settings.md)) and never replicated. Automatic downloads
 only add files. Changing a choice, untagging a track or deleting a tag removes

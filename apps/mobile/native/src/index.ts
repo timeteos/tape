@@ -322,8 +322,8 @@ export async function storageJson(kind: string): Promise<string> {
   return TapeMobileBridgeModule.storage(kind);
 }
 
-export async function listeningStatsJson(period: string, back: number): Promise<string> {
-  return TapeMobileBridgeModule.listeningStats(period, back);
+export async function listeningStatsJson(range: string): Promise<string> {
+  return TapeMobileBridgeModule.listeningStats(range);
 }
 
 export async function nextTrack(): Promise<void> { await TapeMobileBridgeModule.nextTrack(); }

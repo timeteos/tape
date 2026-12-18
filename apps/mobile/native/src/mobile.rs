@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use tape_app::TapeAppConfig;
 
 use crate::commands::{parse_collection_kind, parse_scope};
-use crate::dto::{StatsPeriodDto, WidgetPlayerDto, WidgetTransport};
+use crate::dto::{StatsRangeDto, WidgetPlayerDto, WidgetTransport};
 use crate::{MobileBridge, MobileBridgeError, MobileBridgeResult, open_android_app_shell};
 
 static BRIDGE: OnceLock<Mutex<Option<Arc<MobileBridge>>>> = OnceLock::new();
@@ -497,13 +497,10 @@ pub fn native_storage(kind: String) -> MobileBridgeResult<String> {
 }
 
 #[uniffi::export]
-pub fn native_listening_stats(period: String, back: f64) -> MobileBridgeResult<String> {
+pub fn native_listening_stats(range: String) -> MobileBridgeResult<String> {
     run_catching("nativeListeningStats", || {
-        let period = StatsPeriodDto::parse(&period)?;
-        if !(0.0..=f64::from(u32::MAX)).contains(&back) || back.fract() != 0.0 {
-            return Err(MobileBridgeError::new("Invalid listening period offset"));
-        }
-        to_json(&cloned_bridge()?.listening_stats(period, back as u32)?)
+        let range = StatsRangeDto::parse(&range)?;
+        to_json(&cloned_bridge()?.listening_stats(range)?)
     })
 }
 

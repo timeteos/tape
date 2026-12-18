@@ -1,7 +1,7 @@
 mod care;
 mod catalog;
 mod listening_stats;
-pub use listening_stats::{ListeningStatsViewModel, StatsPeriod};
+pub use listening_stats::{ListeningStatsViewModel, StatsBucketing, StatsRange};
 pub use tape_catalog::{SearchItem, StatsEntry};
 mod ranking;
 pub use ranking::{
@@ -60,8 +60,8 @@ pub use files::importer::{
 pub use navigation::{Entry, EntryId, Navigation, Route, StackId};
 pub use runtime::{CommandSender, CommandView, ViewNode};
 pub use settings::{
-    DeviceSettings, DeviceSettingsChange, NotificationPreferences, RailSide, RowDensity, TextSize,
-    ThemeChoice, TrackColumn, TrackColumns,
+    AutoDownload, DeviceSettings, DeviceSettingsChange, NotificationPreferences, RailSide,
+    RowDensity, TextSize, ThemeChoice, TrackColumn, TrackColumns,
 };
 pub use state::app::AppView;
 pub use state::onboarding::OnboardingView;

@@ -1,7 +1,7 @@
 import React from "react";
 import { Pressable, StyleSheet, Switch, View } from "react-native";
 
-import SharedIcon from "./SharedIcon";
+import SharedIcon, { type SharedIconName } from "./SharedIcon";
 import { Text } from "./Text";
 import { makeStyles, useColors } from "./theme";
 
@@ -12,19 +12,26 @@ import { makeStyles, useColors } from "./theme";
  */
 export function Section({
   title,
+  icon,
   footer,
   children,
 }: {
   title: string;
+  /** The desktop page's icon, for a section that is one of its pages. */
+  icon?: SharedIconName;
   /** Under the group: what it does, or what stopped. */
   footer?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const styles = useStyles();
+  const colors = useColors();
   const rows = React.Children.toArray(children).filter(Boolean);
   return (
     <View style={styles.section}>
-      <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+      <View style={styles.titleRow}>
+        {icon ? <SharedIcon name={icon} size={14} color={colors.muted} /> : null}
+        <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+      </View>
       <View style={styles.group}>
         {rows.map((row, index) => (
           <View key={index} style={index > 0 && styles.separated}>{row}</View>
@@ -68,11 +75,14 @@ export function StackedRow({ label, detail, children }: { label: string; detail?
 /** A row that opens a page. */
 export function LinkRow({
   label,
+  icon,
   detail,
   hint,
   onPress,
 }: {
   label: string;
+  /** The desktop page's icon. */
+  icon?: SharedIconName;
   detail?: string;
   hint?: string;
   onPress: () => void;
@@ -87,6 +97,7 @@ export function LinkRow({
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed && styles.pressed]}
     >
+      {icon ? <SharedIcon name={icon} size={20} color={colors.secondary} /> : null}
       <Label label={label} detail={detail} />
       <SharedIcon name="chevron" size={16} color={colors.faint} />
     </Pressable>
@@ -164,7 +175,8 @@ function Label({ label, detail }: { label: string; detail?: string }) {
 
 const useStyles = makeStyles((colors) => ({
   section: { gap: 8 },
-  title: { color: colors.muted, fontSize: 13, fontWeight: "600", paddingHorizontal: 4 },
+  titleRow: { alignItems: "center", flexDirection: "row", gap: 6, paddingHorizontal: 4 },
+  title: { color: colors.muted, fontSize: 13, fontWeight: "600" },
   group: {
     backgroundColor: colors.surface,
     borderColor: colors.line,
