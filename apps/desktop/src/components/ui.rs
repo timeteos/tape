@@ -280,7 +280,7 @@ pub(crate) struct Key {
     primary: bool,
     led: bool,
     grow: bool,
-    tooltip: Option<SharedString>,
+    tooltip: Option<(SharedString, Vec<SharedString>)>,
     on_click: Option<OnClick>,
 }
 
@@ -302,7 +302,18 @@ impl Key {
 
     /// Names the key on hover, for a key without a label.
     pub(crate) fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
-        self.tooltip = Some(tooltip.into());
+        self.tooltip = Some((tooltip.into(), Vec::new()));
+        self
+    }
+
+    /// Names the key on hover with a muted line under the title (such as its
+    /// keyboard shortcut).
+    pub(crate) fn tooltip_with_detail(
+        mut self,
+        title: impl Into<SharedString>,
+        detail: impl Into<SharedString>,
+    ) -> Self {
+        self.tooltip = Some((title.into(), vec![detail.into()]));
         self
     }
 
@@ -396,8 +407,8 @@ impl Key {
                 .gap(px(3.))
                 .children(led.map(|led| led.absolute().top(px(6.)).right(px(6.)))),
         };
-        let this = this.when_some(self.tooltip, |this, tooltip| {
-            this.tooltip(Tooltip::builder(tooltip, Vec::new()))
+        let this = this.when_some(self.tooltip, |this, (title, lines)| {
+            this.tooltip(Tooltip::builder(title, lines))
         });
         clickable(this, self.on_click, hover, None)
     }

@@ -115,9 +115,7 @@ try {
         'advapi32.dll', 'bcrypt.dll', 'bcryptprimitives.dll', 'comctl32.dll', 'd3d11.dll', 'dcomp.dll',
         'dwmapi.dll', 'dwrite.dll', 'dxgi.dll', 'gdi32.dll', 'icuuc.dll', 'imm32.dll', 'iphlpapi.dll',
         'kernel32.dll', 'mmdevapi.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll', 'shell32.dll',
-        'uiautomationcore.dll', 'user32.dll', 'userenv.dll', 'winmm.dll', 'ws2_32.dll',
-        # Not part of Windows: see the commented crt-static in .cargo/config.toml.
-        'vcruntime140.dll'
+        'uiautomationcore.dll', 'user32.dll', 'userenv.dll', 'winmm.dll', 'ws2_32.dll'
     )
     $unknown = $imports | Where-Object { $_ -notlike 'api-ms-win-*' -and $windowsDlls -notcontains $_ }
     if ($unknown) { throw "tape.exe imports DLLs that may not come with Windows: $($unknown -join ', ')." }

@@ -86,10 +86,13 @@ fn recorded_listen_is_published_in_requested_statistics() {
         .block_on(app.listens_csv(crate::StatsRange::Week))
         .unwrap();
     let lines: Vec<&str> = csv.lines().collect();
-    assert_eq!(lines[0], "ended_at,track,artists,album,device,seconds_heard");
+    assert_eq!(
+        lines[0],
+        "ended_at,track,artists,album,device,seconds_heard,track_duration_seconds"
+    );
     assert_eq!(lines.len(), 3);
     assert!(lines[1].contains(",Track 1,Artist,,"), "{}", lines[1]);
-    assert!(lines[1].ends_with(",60") && lines[2].ends_with(",65"));
+    assert!(lines[1].ends_with(",60,180") && lines[2].ends_with(",65,180"));
 }
 
 #[test]

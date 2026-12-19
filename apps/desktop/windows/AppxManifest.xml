@@ -31,11 +31,6 @@
   <Dependencies>
     <!-- Windows 10 2004: unvirtualized AppData writes. GPUI's renderer needs 1803. -->
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
-    <!-- tape.exe needs VCRUNTIME140.dll, which Windows doesn't include: the
-         Store installs it with this package. Remove it once tape.exe links
-         the C runtime itself (crt-static in .cargo/config.toml). -->
-    <PackageDependency Name="Microsoft.VCLibs.140.00.UWPDesktop" MinVersion="14.0.24217.0"
-      Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" />
   </Dependencies>
 
   <Resources>

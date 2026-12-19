@@ -271,6 +271,18 @@ impl TapeRoot {
                     )
                     .icon(Icon::ListPlay)
                     .label(self.tracklist_view.remaining_count().to_string())
+                    .tooltip_with_detail(
+                        if self.is_tracklist_panel_open {
+                            "Hide tracklist"
+                        } else {
+                            "Show tracklist"
+                        },
+                        if cfg!(target_os = "macos") {
+                            "⌥⌘B"
+                        } else {
+                            "Ctrl-Alt-B"
+                        },
+                    )
                     .mono()
                     .down(self.is_tracklist_panel_open)
                     .led(self.is_tracklist_panel_open),
