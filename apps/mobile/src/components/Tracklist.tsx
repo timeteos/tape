@@ -1,4 +1,4 @@
-import { useQueueAvailability, useRemote, useRemoteName } from "@/src/tape/useTarget";
+import { useRemote, useRemoteName } from "@/src/tape/useTarget";
 import React, {
   startTransition,
   useCallback,
@@ -8,10 +8,23 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { FlatList, Pressable, StyleSheet, View, type GestureResponderEvent } from "react-native";
+import {
+  Pressable,
+  StyleSheet,
+  View,
+  VirtualizedList,
+  type GestureResponderEvent,
+} from "react-native";
+import * as Haptics from "expo-haptics";
 import { Image } from "expo-image";
 import { Text } from "./Text";
-import { GestureDetector, GestureStateManager, usePanGesture } from "react-native-gesture-handler";
+import {
+  GestureDetector,
+  GestureStateManager,
+  ScrollView as GHScrollView,
+  usePanGesture,
+  type PanGesture,
+} from "react-native-gesture-handler";
 import Animated, {
   Easing,
   cancelAnimation,
@@ -40,8 +53,8 @@ import {
   layoutOf,
   moved,
   offsetOf,
+  positionAtY,
   rowAt,
-  rowPosition,
   sameMove,
   sourceOf,
   staying,
@@ -63,18 +76,26 @@ export const ROW_ARTWORK_SIZE = 40;
 /** The repeat modes, as the button reads them out, and the one a tap turns to. */
 const REPEAT_LABELS: Record<RepeatDto, string> = { off: "Repeat off", all: "Repeat all", one: "Repeat one" };
 const NEXT_REPEAT: Record<RepeatDto, RepeatDto> = { off: "all", all: "one", one: "off" };
-/** Rows the core sends in one page (a page follows the current track by default). */
+/** Rows the core sends on each side of the current track (explicit pages return `PAGE_ROWS * 2`). */
 const PAGE_ROWS = 50;
-/** Rows asked for before the first one on screen. */
-const LEAD_ROWS = 10;
-/** FlatList virtualization parameters (initial batch, incremental batch, window in viewports). */
-const INITIAL_ROWS = 18;
-const BATCH_ROWS = 14;
-const WINDOW_SIZE = 5;
+/** Trailing rows kept behind the scroll direction when prefetching a new page. */
+const LEAD_ROWS = 15;
+/** How far ahead of the viewport to prefetch the next page from the core. */
+const PREFETCH_ROWS = 35;
+/** Quantize explicit page starts so fast scrolling sends at most one request per stride. */
+const PAGE_STEP = 25;
+/** Upper bound on cached rows kept in JS memory across pages of one tracklist version. */
+const MAX_CACHED_ENTRIES = 300;
+/** VirtualizedList parameters (initial batch, incremental batch, window in viewports). */
+const INITIAL_ROWS = 20;
+const BATCH_ROWS = 20;
+const WINDOW_SIZE = 7;
 /** The name the rows' swipes go by: put away, the list closes only its own. */
 const SWIPE_LIST = "tracklist";
 /** The width of a row's grip, which drags it, at its start. */
 const GRIP_WIDTH = 40;
+/** Limits the grip pan gesture to the leading grip column so row-body touches go straight to the list. */
+const GRIP_HIT_SLOP = { left: 0, width: GRIP_WIDTH } as const;
 /** The finger's travel, in px, that the drag reports to the page at a time. */
 const DRAG_STEP = 8;
 /** Near this distance from an edge of the list, a dragged row scrolls it. */
@@ -89,10 +110,6 @@ const REMOVE_COLLAPSE_MS = 240;
 const REMOVE_EASING = Easing.out(Easing.cubic);
 /** Put away, the list goes back to the current entry once it has faded out. */
 const HIDDEN_SCROLL_MS = 300;
-
-function buildLayout(tracklist: TracklistDto): Layout {
-  return layoutOf(tracklist.totalCount, tracklist.head, tracklist.queueLen);
-}
 
 /** A move sent at `version`, shown until the core's next version answers it. */
 type Dropped = Move & { version: TracklistVersion };
@@ -126,7 +143,7 @@ type Grab = { layout: Layout; first: number; end: number; enabled: boolean };
 
 /**
  * The row whose grip is at `(x, y)` in the list's frame, scrolled to
- * `scroll`, if it can be taken: its tape position and its top in the frame.
+ * `scroll`, if it can be taken: its tape position and its top in the list's content.
  */
 function gripAt(grab: Grab, x: number, y: number, scroll: number) {
   "worklet";
@@ -135,7 +152,7 @@ function gripAt(grab: Grab, x: number, y: number, scroll: number) {
   if (row == null || row.role === "current" || row.position < grab.first || row.position >= grab.end) {
     return null;
   }
-  return { position: row.position, top: row.top - scroll };
+  return { position: row.position, contentTop: row.top };
 }
 
 /**
@@ -165,11 +182,16 @@ function heldTarget(layout: Layout, held: Drag, scrollY: number) {
  * an entry, each keeps its view and its decoded artwork. A header goes by
  * its section.
  */
-function itemKey(tracklist: TracklistDto, layout: Layout, step: Move | null, listIndex: number) {
+function itemKey(
+  entries: ReadonlyMap<number, TracklistEntryDto>,
+  layout: Layout,
+  step: Move | null,
+  listIndex: number,
+) {
   const item = itemAt(layout, listIndex);
   if (item.kind === "header") return `header-${item.segment.role}`;
   const source = sourceOf(step, item.position);
-  const entry = entryAt(tracklist, source);
+  const entry = entries.get(source);
   return entry != null ? `entry-${entry.entry}` : `tape-${source}`;
 }
 
@@ -195,8 +217,30 @@ export function entryAt(tracklist: TracklistDto, position: number) {
 }
 
 /** Whether `entry` is still at `position`: what a row showed, when it acts. */
-function stillAt(tracklist: TracklistDto, position: number, entry: string) {
-  return entryAt(tracklist, position)?.entry === entry;
+function stillAt(entries: ReadonlyMap<number, TracklistEntryDto>, position: number, entry: string) {
+  return entries.get(position)?.entry === entry;
+}
+
+/** Merges a tracklist page's rows into a bounded LRU cache for the current version. */
+function mergeEntries(
+  previous: { version: TracklistVersion; rows: ReadonlyMap<number, TracklistEntryDto> } | null,
+  tracklist: TracklistDto,
+) {
+  const rows =
+    previous != null && previous.version === tracklist.version
+      ? new Map(previous.rows)
+      : new Map<number, TracklistEntryDto>();
+  for (const row of tracklist.rows) {
+    rows.delete(row.position);
+    rows.set(row.position, row);
+  }
+  if (rows.size > MAX_CACHED_ENTRIES) {
+    for (const position of rows.keys()) {
+      rows.delete(position);
+      if (rows.size <= MAX_CACHED_ENTRIES) break;
+    }
+  }
+  return rows;
 }
 
 /** Whether the tape page is the one that follows the current track. */
@@ -258,14 +302,44 @@ function Tracklist({
     }
   }, [removal, activeRemoval]);
   const shownTracklist = activeRemoval != null ? activeRemoval.frozen : tracklist;
-  const layout = useMemo(() => buildLayout(shownTracklist), [shownTracklist]);
-  const list = useRef<FlatList<number>>(null);
+  const layout = useMemo(
+    () => layoutOf(shownTracklist.totalCount, shownTracklist.head, shownTracklist.queueLen),
+    [shownTracklist.totalCount, shownTracklist.head, shownTracklist.queueLen],
+  );
+  // Keep every page fetched for the current tracklist version so scrolling back
+  // never reverts rows to placeholders or forces unmount/remount churn.
+  const [entryCache, setEntryCache] = useState<{
+    version: TracklistVersion;
+    source: TracklistDto;
+    rows: ReadonlyMap<number, TracklistEntryDto>;
+  }>(() => ({
+    version: shownTracklist.version,
+    source: shownTracklist,
+    rows: mergeEntries(null, shownTracklist),
+  }));
+  const entries =
+    entryCache.source === shownTracklist
+      ? entryCache.rows
+      : mergeEntries(entryCache, shownTracklist);
+  if (entryCache.source !== shownTracklist) {
+    setEntryCache({ version: shownTracklist.version, source: shownTracklist, rows: entries });
+  }
+  const list = useRef<InstanceType<typeof VirtualizedList>>(null);
   const [rowMenu, setRowMenu] = useState<RowMenu | null>(null);
   const paused = player?.status !== "playing";
 
   // The list covers the whole tracklist; the core loads a page of it around
   // what is on screen.
-  const latest = useRef({ tracklist, shownTracklist, layout, drawn: layout, landing: false, shown });
+  const latest = useRef({
+    tracklist,
+    shownTracklist,
+    entries,
+    layout,
+    drawn: layout,
+    landing: false,
+    shown,
+    viewHeight: 0,
+  });
 
   // The page follows the current track while the page is open and after.
   useEffect(() => {
@@ -274,65 +348,83 @@ function Tracklist({
       tapeMobileClient.readTracklistPage(null).catch(() => {});
     };
   }, []);
-  const viewable = useRef<{ first: number; last: number } | null>(null);
   const requested = useRef<string | null>(null);
   const { visibleStart, visibleEnd } = tracklist;
   useEffect(() => {
     // A page arrived (or the window moved): ask again if still needed.
     requested.current = null;
   }, [visibleStart, visibleEnd]);
-  const ensurePages = useCallback(() => {
-    const range = viewable.current;
-    // Unseen, the list asks for nothing: the page follows the current track.
-    if (range == null || !latest.current.shown) return;
-    const { tracklist: t, drawn: l } = latest.current;
-    let span: [number, number] | null = null;
-    for (const segment of l.segments) {
-      const first = Math.max(range.first, segment.start + 1);
-      const last = Math.min(range.last, segment.start + segment.count);
-      if (first > last) continue;
-      const startPos = rowPosition(l, segment, first);
-      const endPos = rowPosition(l, segment, last);
-      span = [
-        Math.min(span?.[0] ?? startPos, startPos),
-        Math.max(span?.[1] ?? endPos, endPos),
-      ];
+  const [away, setAway] = useState(false);
+  const awayRef = useRef(false);
+  const scrollY = useRef(offsetOf(layout, startPosition(layout)));
+  const syncAway = useCallback(() => {
+    const { drawn: l, viewHeight: h } = latest.current;
+    const seg = currentSegment(l);
+    const y = scrollY.current;
+    const next =
+      seg != null &&
+      h > 0 &&
+      (offsetOf(l, seg.start + seg.count + 1) < y || offsetOf(l, seg.start) > y + h);
+    if (next !== awayRef.current) {
+      awayRef.current = next;
+      setAway(next);
     }
-    if (span == null) return;
-    const loaded = span[0] >= t.visibleStart && span[1] < t.visibleEnd;
-    if (loaded) return;
+  }, []);
+  const ensurePages = useCallback((direction = 0) => {
+    const {
+      tracklist: t,
+      shownTracklist: st,
+      entries: map,
+      drawn: l,
+      shown: isShown,
+      viewHeight: h,
+    } = latest.current;
+    // Unseen or unmeasured, the list asks for nothing: the page follows the current track.
+    if (!isShown || h <= 0 || t.totalCount === 0 || st.version !== t.version) return;
+    const y = scrollY.current;
+    const firstPos = positionAtY(l, Math.max(0, y));
+    const lastPos = positionAtY(l, Math.max(0, y + h));
+    const wantStart = Math.max(0, firstPos - PREFETCH_ROWS);
+    const wantEnd = Math.min(t.totalCount - 1, lastPos + PREFETCH_ROWS);
+    let missingPos = -1;
+    for (let pos = wantStart; pos <= wantEnd; pos += 1) {
+      if (!map.has(pos)) {
+        missingPos = pos;
+        break;
+      }
+    }
+    if (missingPos < 0) return;
     const head = t.head ?? 0;
-    const start =
-      span[0] >= head - PAGE_ROWS && span[1] <= head + PAGE_ROWS
-        ? null
-        : Math.max(0, span[0] - LEAD_ROWS);
+    const headStart = Math.max(0, head - PAGE_ROWS);
+    const headEnd = Math.min(t.totalCount - 1, head + PAGE_ROWS);
+    const pageSpan = PAGE_ROWS * 2;
+    let start: number | null;
+    if (wantStart >= headStart && wantEnd <= headEnd) {
+      start = null;
+    } else {
+      let raw: number;
+      if (direction > 0) {
+        raw = Math.floor(Math.max(0, firstPos - LEAD_ROWS) / PAGE_STEP) * PAGE_STEP;
+      } else if (direction < 0) {
+        raw =
+          Math.ceil(Math.max(0, lastPos + 1 - pageSpan + LEAD_ROWS) / PAGE_STEP) * PAGE_STEP;
+      } else {
+        raw =
+          Math.floor(Math.max(0, Math.floor((firstPos + lastPos) / 2) - PAGE_ROWS) / PAGE_STEP) *
+          PAGE_STEP;
+      }
+      if (missingPos < raw) {
+        raw = Math.floor(missingPos / PAGE_STEP) * PAGE_STEP;
+      } else if (missingPos >= raw + pageSpan) {
+        raw = Math.floor(Math.max(0, missingPos - PAGE_ROWS) / PAGE_STEP) * PAGE_STEP;
+      }
+      start = Math.max(0, raw);
+    }
     const key = String(start);
     if (requested.current === key) return;
     requested.current = key;
     act(() => tapeMobileClient.readTracklistPage(start));
   }, []);
-  useEffect(ensurePages, [ensurePages, tracklist]);
-  // The rows on screen, kept for "Current" to show only where it has
-  // somewhere to go: the current section scrolled away.
-  const [onScreen, setOnScreen] = useState<{ first: number; last: number } | null>(null);
-  const onViewableItemsChanged = useCallback(
-    ({ viewableItems }: { viewableItems: { index?: number | null }[] }) => {
-      const indices = viewableItems
-        .map((v) => v.index)
-        .filter((i): i is number => i != null);
-      if (indices.length === 0) {
-        setOnScreen(null);
-        return;
-      }
-      const range = { first: Math.min(...indices), last: Math.max(...indices) };
-      viewable.current = range;
-      ensurePages();
-      setOnScreen((shown) =>
-        shown != null && shown.first === range.first && shown.last === range.last ? shown : range,
-      );
-    },
-    [ensurePages],
-  );
 
   // Mark the height collapse complete after REMOVE_COLLAPSE_MS, and restore if
   // the core never answers within REMOVE_WAIT_MS.
@@ -376,8 +468,8 @@ function Tracklist({
     // A tap on another row closes the one open on its buttons; one while a
     // row is held is another finger's.
     if (closeSwipedRow(SWIPE_LIST) || dragging.current != null) return;
-    const { tracklist: t } = latest.current;
-    if (!stillAt(t, position, entry)) return;
+    const { tracklist: t, entries: map } = latest.current;
+    if (!stillAt(map, position, entry)) return;
     act(() => tapeMobileClient.activateTracklistEntry(t.version, position, true));
   }, []);
   const startRemoval = useCallback((version: TracklistVersion, position: number) => {
@@ -401,21 +493,21 @@ function Tracklist({
     setRemoval(next);
   }, []);
   const onRowMove = useCallback((step: Move, entry: string) => {
-    const { tracklist: t } = latest.current;
-    if (!stillAt(t, step.from, entry)) return;
+    const { tracklist: t, entries: map } = latest.current;
+    if (!stillAt(map, step.from, entry)) return;
     act(() => tapeMobileClient.moveTracklistEntry(t.version, step.from, step.to, step.queued));
   }, []);
   const onRowRemove = useCallback(
     (position: number, entry: string) => {
-      const { shownTracklist: t } = latest.current;
-      if (stillAt(t, position, entry)) startRemoval(t.version, position);
+      const { shownTracklist: t, entries: map } = latest.current;
+      if (stillAt(map, position, entry)) startRemoval(t.version, position);
     },
     [startRemoval],
   );
   const onMenu = useCallback(
     (entry: TracklistEntryDto, current: boolean, event: GestureResponderEvent) => {
-      const { shownTracklist: t } = latest.current;
-      if (!stillAt(t, entry.position, entry.entry)) return;
+      const { entries: map } = latest.current;
+      if (!stillAt(map, entry.position, entry.entry)) return;
       setRowMenu({ target: menuAt(trackSubject(entry), event), position: entry.position, entry: entry.entry, current });
     },
     [],
@@ -435,6 +527,11 @@ function Tracklist({
   const [transportHeight, setTransportHeight] = useState(0);
   const transportShown = player != null && player.trackId != null;
   const remote = useRemote();
+  const remoteName = useRemoteName();
+  const remoteAvailable = useMemo(
+    () => (remote?.device == null ? null : new Set(remote.available)),
+    [remote],
+  );
   const disconnected = remote?.device != null && !remote.connected;
   const bottomInset = transportHeight;
   const viewHeight = Math.max(0, frameHeight - bottomInset);
@@ -443,7 +540,6 @@ function Tracklist({
   useEffect(() => {
     shownHeight.set(viewHeight);
   }, [shownHeight, viewHeight]);
-  const scrollY = useRef(0);
   const updateDrag = useCallback((next: Drag | null) => {
     dragging.current = next;
     setDrag(next);
@@ -455,21 +551,25 @@ function Tracklist({
     const held = dragging.current;
     if (held == null) return;
     const target = heldTarget(latest.current.layout, held, scrollY.current);
-    if (!sameMove(target, held.target)) updateDrag({ ...held, target });
+    if (!sameMove(target, held.target)) {
+      void Haptics.selectionAsync().catch(() => {});
+      updateDrag({ ...held, target });
+    }
   }, [updateDrag]);
 
   const [dropped, setDropped] = useState<Dropped | null>(null);
   const control = useMemo(
     () => ({
-      start: (position: number, rowTop: number) => {
-        const { tracklist: t, layout: l, landing } = latest.current;
+      start: (position: number, rowTop: number, scrollAtStart: number) => {
+        const { tracklist: t, entries: map, layout: l, landing } = latest.current;
         // A row dropped a moment ago still shows where the core is to put it.
         if (landing) return;
         closeSwipedRow(SWIPE_LIST);
-        const entry = entryAt(t, position);
+        const entry = map.get(position) ?? null;
         const index = indexOf(l, position);
         const item = index < 0 ? null : itemAt(l, index);
         if (entry == null || item?.kind !== "row") return;
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
         updateDrag({
           target: staying(l, position),
           version: t.version,
@@ -477,7 +577,7 @@ function Tracklist({
           role: item.role,
           top: rowTop,
           middle: offsetOf(l, index) + ROW_HEIGHT / 2,
-          scrollStart: scrollY.current,
+          scrollStart: scrollAtStart,
           travel: 0,
         });
       },
@@ -495,6 +595,7 @@ function Tracklist({
         // go of, on a tracklist that changed meanwhile.
         const { tracklist: t, layout: l, shown } = latest.current;
         if (canceled || !shown || held.version !== t.version) return;
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
         const target = heldTarget(l, { ...held, travel: distance }, scrollY.current);
         if (sameMove(target, staying(l, target.from))) return;
         const { version } = held;
@@ -559,43 +660,77 @@ function Tracklist({
     [layout, shownMove],
   );
   useLayoutEffect(() => {
-    latest.current = { tracklist, shownTracklist, layout, drawn, landing: shownDrop != null, shown };
+    latest.current = {
+      tracklist,
+      shownTracklist,
+      entries,
+      layout,
+      drawn,
+      landing: shownDrop != null,
+      shown,
+      viewHeight,
+    };
     removalRef.current = activeRemoval;
   });
+  useEffect(() => {
+    syncAway();
+    ensurePages(0);
+  }, [syncAway, ensurePages, tracklist, drawn, shown, viewHeight]);
 
   // A finger on a row's grip takes the row. The list's frame takes it, not
   // the row: the frame stays while the list redraws, scrolls and lets go of
   // the rows out of view, the held one among them.
   const grab = useSharedValue<Grab>({ layout, first: 0, end: 0, enabled: false });
-  const scroll = useSharedValue(0);
+  const scroll = useSharedValue(offsetOf(layout, startPosition(layout)));
   // The finger's travel that keeps the held row in view.
   const reach = useSharedValue({ low: 0, high: 0 });
+  const pending = useSharedValue<{ position: number; contentTop: number } | null>(null);
   const taken = useSharedValue(false);
   const { start, move, end } = control;
   // Taken only with nothing moved in the list: it is drawn as `layout` is.
   const enabled = drag == null && shownDrop == null && activeRemoval == null;
   useLayoutEffect(() => {
-    grab.set({ layout, first: shownTracklist.visibleStart, end: shownTracklist.visibleEnd, enabled });
-  }, [grab, layout, shownTracklist, enabled]);
+    let first = shownTracklist.visibleStart;
+    while (first > 0 && entries.has(first - 1)) first -= 1;
+    let last = shownTracklist.visibleEnd;
+    while (last < shownTracklist.totalCount && entries.has(last)) last += 1;
+    grab.set({ layout, first, end: last, enabled });
+  }, [grab, layout, shownTracklist, entries, enabled]);
   const grip = usePanGesture({
-    // Let the pan activate on the first movement, before the list scrolls.
-    // Forcing activation in onBegin leaves the grip without updates on iOS.
+    hitSlop: GRIP_HIT_SLOP,
+    // Let the pan activate on the first movement; FlatList requires this
+    // gesture to fail first, and the lifted row only mounts once it activates
+    // so a scroll can never strand a held row on screen.
     minDistance: 1,
     onBegin: (event) => {
       "worklet";
       const row = gripAt(grab.get(), event.x, event.y, scroll.get());
       if (row == null) {
+        pending.set(null);
         GestureStateManager.fail(event.handlerTag);
         return;
       }
-      reach.set({ low: -row.top, high: Math.max(-row.top, shownHeight.get() - ROW_HEIGHT - row.top) });
+      pending.set(row);
+    },
+    onActivate: (event) => {
+      "worklet";
+      const row = pending.get();
+      if (row == null || !grab.get().enabled) {
+        pending.set(null);
+        GestureStateManager.fail(event.handlerTag);
+        return;
+      }
+      const scrollAtStart = scroll.get();
+      const top = row.contentTop - scrollAtStart;
+      reach.set({ low: -top, high: Math.max(-top, shownHeight.get() - ROW_HEIGHT - top) });
       taken.set(true);
       travel.set(0);
       step.set(0);
-      scheduleOnRN(start, row.position, row.top);
+      scheduleOnRN(start, row.position, top, scrollAtStart);
     },
     onUpdate: (event) => {
       "worklet";
+      if (!taken.get()) return;
       const { low, high } = reach.get();
       const distance = Math.max(low, Math.min(high, event.translationY));
       travel.set(distance);
@@ -607,20 +742,13 @@ function Tracklist({
     },
     onFinalize: (event) => {
       "worklet";
+      pending.set(null);
       if (!taken.get()) return;
       taken.set(false);
       scheduleOnRN(end, event.canceled, travel.get());
     },
   });
-  // Whether the current section is scrolled away, in the list as drawn.
-  const target = currentSegment(drawn);
-  const away =
-    onScreen != null &&
-    target != null &&
-    (target.start + target.count < onScreen.first || target.start > onScreen.last);
-
-  const itemCount = drawn.count;
-  const positions = useMemo(() => Array.from({ length: itemCount }, (_, i) => i), [itemCount]);
+  const empty = drawn.count === 0;
   // Shown again, it opens on the current track, as when first drawn; put
   // away, it lets go of its sheet and of a row open on its buttons, and the
   // page follows the current track again, for Now playing's covers.
@@ -639,25 +767,33 @@ function Tracklist({
       act(() => tapeMobileClient.readTracklistPage(null));
     }
     if (shown) {
-      list.current?.scrollToIndex({ index: startPosition(latest.current.layout), animated: false });
+      const targetIndex = startPosition(latest.current.layout);
+      const targetOffset = offsetOf(latest.current.layout, targetIndex);
+      scrollY.current = targetOffset;
+      scroll.set(targetOffset);
+      syncAway();
+      list.current?.scrollToIndex({ index: targetIndex, animated: false });
     } else {
       closeSwipedRow(SWIPE_LIST);
     }
-  }, [shown]);
+  }, [shown, scroll, syncAway]);
   // Hidden, it keeps on the current entry, for it to open there drawn. Put
   // away, it waits for its fade to end, not to jump under it.
   useEffect(() => {
     if (shown) return;
-    const timer = setTimeout(
-      () => list.current?.scrollToIndex({ index: startPosition(layout), animated: false }),
-      HIDDEN_SCROLL_MS,
-    );
+    const timer = setTimeout(() => {
+      const targetIndex = startPosition(layout);
+      const targetOffset = offsetOf(layout, targetIndex);
+      scrollY.current = targetOffset;
+      scroll.set(targetOffset);
+      list.current?.scrollToIndex({ index: targetIndex, animated: false });
+    }, HIDDEN_SCROLL_MS);
     return () => clearTimeout(timer);
-  }, [shown, layout]);
+  }, [shown, layout, scroll]);
   // Shown on the current entry, it follows it as tracks pass; not as a row
   // moved or removed before it shifts its place.
   const followed = useRef({ shown, away: false });
-  const currentKey = entryAt(shownTracklist, layout.cur)?.entry ?? null;
+  const currentKey = entries.get(layout.cur)?.entry ?? null;
   useEffect(() => {
     const { shown: wasShown, away: wasAway } = followed.current;
     if (!wasShown || wasAway || !latest.current.shown) return;
@@ -680,8 +816,9 @@ function Tracklist({
           />
         );
       }
-      const entry = entryAt(shownTracklist, sourceOf(shownMove, item.position));
+      const entry = entries.get(sourceOf(shownMove, item.position));
       if (entry == null) return <PlaceholderRow position={listIndex} />;
+      const onRemote = remoteAvailable == null ? null : remoteAvailable.has(entry.id);
       return (
         <TracklistRow
           entry={entry}
@@ -694,6 +831,8 @@ function Tracklist({
           // The place the held row would be dropped.
           gap={liveDrag != null && item.position === liveDrag.target.to}
           movable={item.role !== "current"}
+          onRemote={onRemote}
+          remoteName={remoteName}
           onPlay={onPlay}
           onMenu={onMenu}
           onMove={onRowMove}
@@ -704,11 +843,13 @@ function Tracklist({
     [
       layout,
       drawn,
-      shownTracklist,
+      entries,
       paused,
       shownMove,
       liveDrag,
       activeRemoval,
+      remoteAvailable,
+      remoteName,
       onPlay,
       onMenu,
       onRowMove,
@@ -716,13 +857,23 @@ function Tracklist({
     ],
   );
   const keyExtractor = useCallback(
-    (listIndex: number) => itemKey(shownTracklist, drawn, shownMove, listIndex),
-    [shownTracklist, drawn, shownMove],
+    (listIndex: number) => itemKey(entries, drawn, shownMove, listIndex),
+    [entries, drawn, shownMove],
+  );
+  const onListScroll = useCallback(
+    (y: number) => {
+      const direction = y - scrollY.current;
+      scrollY.current = y;
+      scroll.set(y);
+      if (dragging.current != null) retarget();
+      syncAway();
+      ensurePages(direction);
+    },
+    [scroll, retarget, syncAway, ensurePages],
   );
   useEffect(() => {
     followed.current = { shown, away };
   });
-  const empty = drawn.count === 0;
   return (
     <SafeAreaView style={styles.screen} edges={["top", "bottom", "left", "right"]}>
       <View style={styles.header}>
@@ -775,20 +926,25 @@ function Tracklist({
         <View style={styles.frame} onLayout={(event) => setFrameHeight(event.nativeEvent.layout.height)}>
           <PositionList
             listRef={list}
+            grip={grip}
             layout={drawn}
-            positions={positions}
             extraData={renderItem}
             renderItem={renderItem}
             keyExtractor={keyExtractor}
-            onViewableItemsChanged={onViewableItemsChanged}
             bottomInset={bottomInset}
-            onScroll={(y) => {
-              scrollY.current = y;
-              scroll.set(y);
-              retarget();
-            }}
+            onScroll={onListScroll}
           />
-          {liveDrag != null ? <HeldRow drag={liveDrag} travel={travel} /> : null}
+          {liveDrag != null ? (
+            <HeldRow
+              drag={liveDrag}
+              travel={travel}
+              here={
+                remoteAvailable == null
+                  ? liveDrag.entry.file === "local"
+                  : remoteAvailable.has(liveDrag.entry.id)
+              }
+            />
+          ) : null}
           {/* A slight fade under the header, as under the buttons. */}
           <View pointerEvents="none" style={styles.topFade}>
             <Fade id="tracklistTopFade" clear={1} opaque={0} />
@@ -815,42 +971,39 @@ function Tracklist({
   );
 }
 
-const VIEWABILITY = { minimumViewTime: 150, itemVisiblePercentThreshold: 50 };
+const getVirtualItem = (_data: Layout, index: number) => index;
+const getVirtualItemCount = (data: Layout) => data.count;
 
 /**
- * The list itself. Uses FlatList (normal flex flow) with O(1) `getItemLayout`
- * so collapsing a single removed row's height smoothly shifts every row below
- * via Yoga without per-row `translateY` resets.
+ * The list itself. Uses VirtualizedList (normal flex flow, no O(N) index array)
+ * with O(1) `getItemLayout` so collapsing a single removed row's height smoothly
+ * shifts every row below via Yoga without per-row `translateY` resets.
  */
 function PositionList({
   listRef,
+  grip,
   layout,
-  positions,
   extraData,
   renderItem,
   keyExtractor,
-  onViewableItemsChanged,
   bottomInset,
   onScroll,
 }: {
-  listRef: React.RefObject<FlatList<number> | null>;
+  listRef: React.RefObject<InstanceType<typeof VirtualizedList> | null>;
+  grip: PanGesture;
   layout: Layout;
-  positions: number[];
   extraData: unknown;
   renderItem: (info: { item: number }) => React.ReactElement;
   keyExtractor: (position: number) => string;
-  onViewableItemsChanged: (info: {
-    viewableItems: { index?: number | null }[];
-  }) => void;
   /** The height of the buttons over the list's bottom: its last row scrolls above them. */
   bottomInset: number;
   onScroll: (y: number) => void;
 }) {
   const [initialIndex] = useState(() =>
-    Math.max(0, Math.min(startPosition(layout), positions.length - 1)),
+    Math.max(0, Math.min(startPosition(layout), layout.count - 1)),
   );
   const getItemLayout = useCallback(
-    (_data: ArrayLike<number> | null | undefined, index: number) => {
+    (_data: Layout | null | undefined, index: number) => {
       if (index < 0 || index >= layout.count) {
         const clamped = Math.max(0, Math.min(index, layout.count));
         return { length: ROW_HEIGHT, offset: offsetOf(layout, clamped), index };
@@ -864,22 +1017,40 @@ function PositionList({
     },
     [layout],
   );
+  const contentContainerStyle = useMemo(
+    () => ({ paddingBottom: bottomInset }),
+    [bottomInset],
+  );
+  const handleScroll = useCallback(
+    (event: { nativeEvent: { contentOffset: { y: number } } }) =>
+      onScroll(event.nativeEvent.contentOffset.y),
+    [onScroll],
+  );
+  const renderScrollComponent = useCallback(
+    (scrollProps: React.ComponentProps<typeof GHScrollView>) => (
+      <GHScrollView {...scrollProps} requireToFail={grip} />
+    ),
+    [grip],
+  );
   return (
-    <FlatList<number>
+    <VirtualizedList
       ref={listRef}
-      data={positions}
+      data={layout}
+      getItem={getVirtualItem}
+      getItemCount={getVirtualItemCount}
       extraData={extraData}
       renderItem={renderItem}
       keyExtractor={keyExtractor}
       getItemLayout={getItemLayout}
+      renderScrollComponent={renderScrollComponent}
       initialScrollIndex={initialIndex}
       initialNumToRender={INITIAL_ROWS}
       maxToRenderPerBatch={BATCH_ROWS}
+      updateCellsBatchingPeriod={16}
       windowSize={WINDOW_SIZE}
-      onViewableItemsChanged={onViewableItemsChanged}
-      viewabilityConfig={VIEWABILITY}
-      contentContainerStyle={{ paddingBottom: bottomInset }}
-      onScroll={(event) => onScroll(event.nativeEvent.contentOffset.y)}
+      removeClippedSubviews={false}
+      contentContainerStyle={contentContainerStyle}
+      onScroll={handleScroll}
       scrollEventThrottle={16}
     />
   );
@@ -887,8 +1058,8 @@ function PositionList({
 
 /**
  * Smoothly shrinks a single removed slot's height to 0 on the UI thread so
- * FlatList's flex layout pulls every row below up in lockstep. Snaps back to
- * full height immediately if `collapsed` resets (timeout or reused duplicate key).
+ * FlatList's flex layout pulls every row below up in lockstep. Idle rows render
+ * their children directly to avoid per-row Reanimated allocations while scrolling.
  */
 function CollapsibleSlot({
   height: fullHeight,
@@ -899,25 +1070,29 @@ function CollapsibleSlot({
   collapsed: boolean;
   children: React.ReactNode;
 }) {
+  if (!collapsed) return <>{children}</>;
+  return <CollapsingView height={fullHeight}>{children}</CollapsingView>;
+}
+
+function CollapsingView({
+  height: fullHeight,
+  children,
+}: {
+  height: number;
+  children: React.ReactNode;
+}) {
   const styles = useStyles();
   const progress = useSharedValue(1);
   useLayoutEffect(() => {
-    if (collapsed) {
-      progress.set(withTiming(0, { duration: REMOVE_COLLAPSE_MS, easing: REMOVE_EASING }));
-    } else if (progress.get() !== 1) {
-      cancelAnimation(progress);
-      progress.set(1);
-    }
-  }, [collapsed, progress]);
+    progress.set(withTiming(0, { duration: REMOVE_COLLAPSE_MS, easing: REMOVE_EASING }));
+    return () => cancelAnimation(progress);
+  }, [progress]);
   const animStyle = useAnimatedStyle(() => {
     const p = progress.get();
     return { height: fullHeight * p, opacity: p };
   }, [fullHeight]);
   return (
-    <Animated.View
-      pointerEvents={collapsed ? "none" : "auto"}
-      style={[styles.collapsible, animStyle]}
-    >
+    <Animated.View pointerEvents="none" style={[styles.collapsible, animStyle]}>
       {children}
     </Animated.View>
   );
@@ -990,6 +1165,8 @@ const TracklistRow = React.memo(
     collapsing,
     gap,
     movable,
+    onRemote,
+    remoteName,
     onPlay,
     onMenu,
     onMove,
@@ -1007,6 +1184,9 @@ const TracklistRow = React.memo(
     gap: boolean;
     /** Whether its grip shows: the list's frame takes a row by it. */
     movable: boolean;
+    /** Whether the selected remote player has this track, or null when local. */
+    onRemote: boolean | null;
+    remoteName: string | null;
     onPlay: (position: number, entry: string) => void;
     onMenu: (entry: TracklistEntryDto, current: boolean, event: GestureResponderEvent) => void;
     onMove: (step: Move, entry: string) => void;
@@ -1014,9 +1194,7 @@ const TracklistRow = React.memo(
   }) {
     const styles = useStyles();
     const current = role === "current";
-    const onRemote = useQueueAvailability(entry.id);
     const here = onRemote ?? entry.file === "local";
-    const remoteName = useRemoteName();
     // Moving and removing, for assistive technology; the long press opens the track's menu.
     const accessibilityActions = [
       ...(up != null ? [{ name: "moveUp", label: "Move up" }] : []),
@@ -1030,6 +1208,7 @@ const TracklistRow = React.memo(
           onRemove={current || gap ? undefined : () => onRemove(entry.position, entry.entry)}
           resetKey={`${entry.position}:${entry.entry}`}
           list={SWIPE_LIST}
+          leftEdge={movable && !gap ? GRIP_WIDTH : 0}
         >
           <View style={[styles.row, current && styles.rowCurrent]}>
             {gap ? <View style={styles.gap} /> : null}
@@ -1068,7 +1247,7 @@ const TracklistRow = React.memo(
               onLongPress={collapsing ? undefined : (event) => onMenu(entry, current, event)}
               style={[styles.rowBody, gap && styles.hidden]}
             >
-              <RowBody entry={entry} role={role} paused={paused} />
+              <RowBody entry={entry} role={role} paused={paused} here={here} />
             </Pressable>
           </View>
         </SwipeRow>
@@ -1083,6 +1262,8 @@ const TracklistRow = React.memo(
     prev.collapsing === next.collapsing &&
     prev.gap === next.gap &&
     prev.movable === next.movable &&
+    prev.onRemote === next.onRemote &&
+    prev.remoteName === next.remoteName &&
     prev.onPlay === next.onPlay &&
     prev.onMenu === next.onMenu &&
     prev.onMove === next.onMove &&
@@ -1098,11 +1279,20 @@ const TracklistRow = React.memo(
 );
 
 /** A row's artwork, title, artist and duration. */
-function RowBody({ entry, role, paused }: { entry: TracklistEntryDto; role: Role; paused: boolean }) {
+function RowBody({
+  entry,
+  role,
+  paused,
+  here,
+}: {
+  entry: TracklistEntryDto;
+  role: Role;
+  paused: boolean;
+  here: boolean;
+}) {
   const colors = useColors();
   const styles = useStyles();
   const current = role === "current";
-  const here = useQueueAvailability(entry.id) ?? entry.file === "local";
   const uri = artworkUri(entry.artwork, ROW_ARTWORK_SIZE);
   const source = useMemo(() => (uri ? { uri } : null), [uri]);
   return (
@@ -1146,7 +1336,7 @@ function RowBody({ entry, role, paused }: { entry: TracklistEntryDto; role: Role
 }
 
 /** Two columns of three square dots, as IBM Plex draws its dots. */
-function GripDots({ strong = false }: { strong?: boolean }) {
+const GripDots = React.memo(function GripDots({ strong = false }: { strong?: boolean }) {
   const styles = useStyles();
   return (
     <View style={styles.dots}>
@@ -1155,10 +1345,18 @@ function GripDots({ strong = false }: { strong?: boolean }) {
       ))}
     </View>
   );
-}
+});
 
 /** The held row, lifted over the list, under the finger. */
-function HeldRow({ drag, travel }: { drag: Drag; travel: SharedValue<number> }) {
+function HeldRow({
+  drag,
+  travel,
+  here,
+}: {
+  drag: Drag;
+  travel: SharedValue<number>;
+  here: boolean;
+}) {
   const styles = useStyles();
   const follow = useAnimatedStyle(() => ({ transform: [{ translateY: travel.get() }] }));
   return (
@@ -1167,7 +1365,7 @@ function HeldRow({ drag, travel }: { drag: Drag; travel: SharedValue<number> }) 
         <GripDots strong />
       </View>
       <View style={styles.rowBody}>
-        <RowBody entry={drag.entry} role={drag.role} paused={false} />
+        <RowBody entry={drag.entry} role={drag.role} paused={false} here={here} />
       </View>
     </Animated.View>
   );

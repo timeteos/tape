@@ -130,6 +130,7 @@ export default function SwipeRow({
   onRemove,
   resetKey,
   list,
+  leftEdge = 0,
   children,
 }: {
   actions?: SwipeActions;
@@ -137,6 +138,8 @@ export default function SwipeRow({
   resetKey: string;
   /** The list the row is in, for `closeSwipedRow`. */
   list?: string;
+  /** Width at the row's start left free for another gesture (such as a drag grip) while closed. */
+  leftEdge?: number;
   children: ReactNode;
 }) {
   const styles = useStyles();
@@ -274,10 +277,21 @@ export default function SwipeRow({
     [owner],
   );
 
+  const reservedLeft = open ? 0 : Math.max(canSwipeBack ? SWIPE_BACK_EDGE : 0, leftEdge);
+  const hitSlop = useMemo(
+    () =>
+      reservedLeft === 0
+        ? FULL_HIT_SLOP
+        : reservedLeft === SWIPE_BACK_EDGE
+          ? BACK_EDGE_HIT_SLOP
+          : { left: -reservedLeft },
+    [reservedLeft],
+  );
+
   const gesture = usePanGesture({
     activeOffsetX: [-10, 10],
     failOffsetY: [-12, 12],
-    hitSlop: canSwipeBack && !open ? BACK_EDGE_HIT_SLOP : FULL_HIT_SLOP,
+    hitSlop,
     onActivate: () => {
       "worklet";
       cancelAnimation(x);
