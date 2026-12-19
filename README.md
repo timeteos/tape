@@ -130,7 +130,7 @@ Edit titles, albums, covers, and several artists per track with their sort names
 ### After release
 
 - [ ] Sort out the mess in Settings
-- [ ] Save the playback position (mobile systems kill the app quickly)
+- [x] Save the playback position (mobile systems kill the app quickly)
 - [ ] Rework the home screen
 - [ ] Theme customization
 - [ ] Mini-player

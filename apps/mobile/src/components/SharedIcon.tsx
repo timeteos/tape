@@ -32,6 +32,7 @@ const icons = {
   queue: require("../../../../assets/icons/list_play.svg") as string,
   queueLast: require("../../../../assets/icons/list_play_end.svg") as string,
   speaker: require("../../../../assets/icons/speaker.svg") as string,
+  broadcast: require("../../../../assets/icons/broadcast.svg") as string,
   waveform: require("../../../../assets/icons/waveform.svg") as string,
   search: require("../../../../assets/icons/magnifying_glass.svg") as string,
   settings: require("../../../../assets/icons/settings.svg") as string,

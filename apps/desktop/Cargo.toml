@@ -12,6 +12,9 @@ path = "src/lib.rs"
 name = "tape"
 path = "src/main.rs"
 
+[build-dependencies]
+embed-resource = "3"
+
 [features]
 default = ["frame-overlay"]
 # gpui's built-in debug frame-time overlay (Zed's `dev::ToggleFpsOverlay`).

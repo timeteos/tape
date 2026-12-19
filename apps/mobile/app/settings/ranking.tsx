@@ -1,8 +1,24 @@
-import { useEffect, useState } from "react";
-import { useRouter } from "expo-router";
-import { ActivityIndicator, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Stack, useRouter } from "expo-router";
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  useWindowDimensions,
+  View,
+  type AccessibilityActionEvent,
+} from "react-native";
+import * as Haptics from "expo-haptics";
 import { Image } from "expo-image";
+import {
+  GestureDetector,
+  useCompetingGestures,
+  usePanGesture,
+  useTapGesture,
+} from "react-native-gesture-handler";
+import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { scheduleOnRN } from "react-native-worklets";
 import type { DuelOutcomeDto } from "tape-mobile-bridge";
 
 import { SheetPull, useSettingsSheet } from "@/src/components/SettingsSheet";
@@ -18,6 +34,13 @@ import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
 const PADDING = 16;
 /** The room for "or" between the two cards of a duel. */
 const BETWEEN = 36;
+/** Preview bar geometry, matching desktop's 36pt waveform touch area and floating time tip. */
+const SCRUB_HEIGHT = 36;
+const SCRUB_TRACK_HEIGHT = 6;
+const SCRUB_THUMB = 14;
+const TIP_WIDTH = 44;
+const SCRUB_STEP_MS = 10_000;
+const SCRUB_SETTLE_MS = 600;
 
 /** "1520 · 3 duels", or "unrated" before its first duel: as the desktop's. */
 function ratingLabel(track: RankedTrackDto) {
@@ -83,6 +106,8 @@ export default function RankingScreen() {
 
   return (
     <View style={styles.screen}>
+      {/* Keep edge swipe-back while preventing iOS 26+ full-screen swipe-back from stealing horizontal scrubs. */}
+      <Stack.Screen options={{ fullScreenGestureEnabled: false }} />
       <SheetPull>
         <View style={styles.topBar}>
           <Pressable
@@ -199,7 +224,7 @@ function Duel({
 /**
  * A track of the duel: its cover, title, artist and rating, a tap preferring
  * it; then, apart under it so that a tap meant for it never votes, its
- * preview when it is on this phone.
+ * desktop-style preview player (full-width scrub bar over time · play · duration).
  */
 function Side({
   track,
@@ -240,71 +265,244 @@ function Side({
         </View>
       </Pressable>
       {track.local ? (
-        <Preview key={`${track.previewMs}:${track.previewPlaying}`} track={track} send={send} />
+        <Preview key={track.id} track={track} width={size} send={send} />
       ) : (
-        <Text style={[styles.faint, styles.notHere]}>Not on this phone</Text>
+        <View style={styles.notHereWrap}>
+          <Text style={styles.faint}>Not on this phone</Text>
+        </View>
       )}
     </View>
   );
 }
 
 /**
- * Where a duel track's preview is, moving while it plays. Counted from the
- * position received: its `Preview` is made again with each one.
+ * Where a duel track's preview is, moving while it plays. Resets elapsed time
+ * whenever the core publishes a new `previewMs` or play state.
  */
 function usePreviewMs(track: RankedTrackDto) {
-  const [elapsed, setElapsed] = useState(0);
+  const [tick, setTick] = useState<{ anchor: number; elapsed: number }>({
+    anchor: track.previewMs,
+    elapsed: 0,
+  });
   useEffect(() => {
     if (!track.previewPlaying) return;
     const start = Date.now();
-    const timer = setInterval(() => setElapsed(Date.now() - start), 250);
+    const anchor = track.previewMs;
+    const timer = setInterval(() => setTick({ anchor, elapsed: Date.now() - start }), 250);
     return () => clearInterval(timer);
-  }, [track.previewPlaying]);
+  }, [track.previewPlaying, track.previewMs]);
+  const elapsed = tick.anchor === track.previewMs ? tick.elapsed : 0;
   return track.previewPlaying ? Math.min(track.durationMs, track.previewMs + elapsed) : track.previewMs;
 }
 
 /**
- * A duel track's preview: play or pause, then how far it is, a tap on the
- * bar playing it from there.
+ * Under a duel's card: its full-card-width scrub bar (tall touch area,
+ * draggable thumb, floating time tooltip while scrubbing), then its circular
+ * play/pause button centered between elapsed time and total duration — matching
+ * the desktop duel player.
  */
-function Preview({ track, send }: { track: RankedTrackDto; send: Send }) {
-  const styles = useStyles();
+function Preview({ track, width, send }: { track: RankedTrackDto; width: number; send: Send }) {
   const colors = useColors();
-  const [width, setWidth] = useState(0);
-  const ms = usePreviewMs(track);
-  const ratio = track.durationMs > 0 ? ms / track.durationMs : 0;
+  const styles = useStyles();
+  const liveMs = usePreviewMs(track);
+  const duration = track.durationMs;
+  const enabled = duration > 0;
   const playing = track.previewPlaying;
+
+  const widthSv = useSharedValue(width);
+  const draggingSv = useSharedValue(false);
+  const dragRatioSv = useSharedValue(0);
+  const baseRatioSv = useSharedValue(0);
+
+  const [dragMs, setDragMs] = useState<number | null>(null);
+  const [held, setHeld] = useState<{ ms: number; at: number } | null>(null);
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latest = useRef({ duration, trackId: track.id, previewMs: track.previewMs, send });
+  useLayoutEffect(() => {
+    latest.current = { duration, trackId: track.id, previewMs: track.previewMs, send };
+  });
+  useLayoutEffect(() => {
+    widthSv.set(width);
+  }, [widthSv, width]);
+  useEffect(
+    () => () => {
+      if (settleTimer.current != null) clearTimeout(settleTimer.current);
+    },
+    [],
+  );
+
+  const commitSeek = useCallback((ratio: number) => {
+    const { duration: dur, trackId, previewMs, send: dispatch } = latest.current;
+    if (dur <= 0) return;
+    const target = Math.max(0, Math.min(dur, Math.round(ratio * dur)));
+    if (settleTimer.current != null) clearTimeout(settleTimer.current);
+    setHeld({ ms: target, at: previewMs });
+    settleTimer.current = setTimeout(() => setHeld(null), SCRUB_SETTLE_MS);
+    dispatch({ kind: "previewDuelTrack", track: trackId, at: target });
+  }, []);
+
+  const beginDrag = useCallback((ratio: number) => {
+    void Haptics.selectionAsync().catch(() => {});
+    setDragMs(Math.round(ratio * latest.current.duration));
+  }, []);
+  const moveDrag = useCallback((ratio: number) => {
+    setDragMs(Math.round(ratio * latest.current.duration));
+  }, []);
+  const endDrag = useCallback(
+    (canceled: boolean, ratio: number) => {
+      setDragMs(null);
+      if (!canceled) commitSeek(ratio);
+    },
+    [commitSeek],
+  );
+  const tapSeek = useCallback(
+    (ratio: number) => {
+      void Haptics.selectionAsync().catch(() => {});
+      commitSeek(ratio);
+    },
+    [commitSeek],
+  );
+
+  const holding = held != null && held.at === track.previewMs;
+  const shownMs = Math.max(
+    0,
+    Math.min(enabled ? duration : liveMs, dragMs ?? (holding ? held.ms : liveMs)),
+  );
+  const ratio = enabled ? shownMs / duration : 0;
+  useLayoutEffect(() => {
+    baseRatioSv.set(ratio);
+  }, [baseRatioSv, ratio]);
+
+  const pan = usePanGesture({
+    enabled,
+    activeOffsetX: [-3, 3],
+    failOffsetY: [-18, 18],
+    onActivate: (event) => {
+      "worklet";
+      const w = widthSv.get();
+      if (w <= 0) return;
+      const r = Math.max(0, Math.min(1, event.x / w));
+      draggingSv.set(true);
+      dragRatioSv.set(r);
+      scheduleOnRN(beginDrag, r);
+    },
+    onUpdate: (event) => {
+      "worklet";
+      if (!draggingSv.get()) return;
+      const w = widthSv.get();
+      if (w <= 0) return;
+      const r = Math.max(0, Math.min(1, event.x / w));
+      dragRatioSv.set(r);
+      scheduleOnRN(moveDrag, r);
+    },
+    onFinalize: (event) => {
+      "worklet";
+      if (!draggingSv.get()) return;
+      draggingSv.set(false);
+      scheduleOnRN(endDrag, event.canceled, dragRatioSv.get());
+    },
+  });
+  const tap = useTapGesture({
+    enabled,
+    maxDistance: 10,
+    onActivate: (event) => {
+      "worklet";
+      const w = widthSv.get();
+      if (w <= 0) return;
+      const r = Math.max(0, Math.min(1, event.x / w));
+      scheduleOnRN(tapSeek, r);
+    },
+  });
+  const gesture = useCompetingGestures(pan, tap);
+
+  const fillStyle = useAnimatedStyle(() => {
+    const r = draggingSv.get() ? dragRatioSv.get() : baseRatioSv.get();
+    return { width: widthSv.get() * r };
+  });
+  const thumbStyle = useAnimatedStyle(() => {
+    const active = draggingSv.get();
+    const r = active ? dragRatioSv.get() : baseRatioSv.get();
+    return {
+      transform: [
+        { translateX: widthSv.get() * r - SCRUB_THUMB / 2 },
+        { scale: active ? 1.3 : 1 },
+      ],
+    };
+  });
+  const tipStyle = useAnimatedStyle(() => {
+    const w = widthSv.get();
+    const x = Math.max(0, Math.min(w - TIP_WIDTH, w * dragRatioSv.get() - TIP_WIDTH / 2));
+    return { transform: [{ translateX: x }] };
+  });
+
+  const onAction = (event: AccessibilityActionEvent) => {
+    if (!enabled) return;
+    const step = SCRUB_STEP_MS / duration;
+    if (event.nativeEvent.actionName === "increment") commitSeek(Math.min(1, ratio + step));
+    if (event.nativeEvent.actionName === "decrement") commitSeek(Math.max(0, ratio - step));
+  };
+
   return (
     <View style={styles.preview}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={playing ? `Pause ${track.title}` : `Listen to ${track.title}`}
-        hitSlop={4}
-        onPress={() => send({ kind: "previewDuelTrack", track: track.id, at: null })}
-        style={({ pressed }) => [styles.playButton, pressed && styles.pressed]}
-      >
-        <SharedIcon name={playing ? "pause" : "play"} size={16} color={colors.onAccent} />
-      </Pressable>
-      <View style={styles.progress}>
+      <View style={styles.scrubWrap}>
+        {dragMs != null ? (
+          <Animated.View pointerEvents="none" style={[styles.tip, tipStyle]}>
+            <Text style={styles.tipText}>{formatTime(dragMs)}</Text>
+          </Animated.View>
+        ) : null}
+        <GestureDetector gesture={gesture}>
+          <View
+            accessible
+            accessibilityRole="adjustable"
+            accessibilityLabel={`${track.title} preview`}
+            accessibilityValue={{
+              min: 0,
+              max: 100,
+              now: Math.round(ratio * 100),
+              text: `${formatTime(shownMs)} of ${formatTime(duration)}`,
+            }}
+            accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+            onAccessibilityAction={onAction}
+            accessibilityState={{ disabled: !enabled }}
+            onLayout={(event) => widthSv.set(event.nativeEvent.layout.width)}
+            style={styles.scrubTouch}
+          >
+            <View pointerEvents="none" style={styles.scrubTrack}>
+              <Animated.View
+                style={[styles.scrubFill, playing && styles.scrubFillPlaying, fillStyle]}
+              />
+            </View>
+            {enabled && width > 0 ? (
+              <Animated.View
+                pointerEvents="none"
+                style={[styles.scrubThumb, playing && styles.scrubThumbPlaying, thumbStyle]}
+              />
+            ) : null}
+          </View>
+        </GestureDetector>
+      </View>
+      <View style={styles.controls}>
+        <Text style={[styles.time, playing && styles.timePlaying]}>{formatTime(shownMs)}</Text>
         <Pressable
-          accessibilityRole="adjustable"
-          accessibilityLabel={`${track.title} preview`}
-          accessibilityValue={{ text: `${formatTime(ms)} of ${formatTime(track.durationMs)}` }}
-          onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
-          onPress={(event) => {
-            if (width <= 0 || track.durationMs <= 0) return;
-            const at = Math.round(Math.min(Math.max(event.nativeEvent.locationX / width, 0), 1) * track.durationMs);
-            send({ kind: "previewDuelTrack", track: track.id, at });
-          }}
-          hitSlop={{ top: 10, bottom: 10 }}
-          style={styles.bar}
+          accessibilityRole="button"
+          accessibilityLabel={playing ? `Pause ${track.title}` : `Listen to ${track.title}`}
+          hitSlop={6}
+          onPress={() => send({ kind: "previewDuelTrack", track: track.id, at: null })}
+          style={({ pressed }) => [
+            styles.playButton,
+            playing && styles.playButtonPlaying,
+            pressed && styles.pressed,
+          ]}
         >
-          <View style={[styles.barFill, playing && styles.barPlaying, { width: `${ratio * 100}%` }]} />
+          <SharedIcon
+            name={playing ? "pause" : "play"}
+            size={14}
+            color={playing ? colors.onAccent : colors.text}
+          />
         </Pressable>
-        <View style={styles.times}>
-          <Text style={styles.time}>{formatTime(ms)}</Text>
-          <Text style={styles.time}>{formatTime(track.durationMs)}</Text>
-        </View>
+        <Text style={[styles.time, styles.timeEnd, playing && styles.timePlaying]}>
+          {formatTime(duration)}
+        </Text>
       </View>
     </View>
   );
@@ -345,23 +543,67 @@ const useStyles = makeStyles((colors) => ({
   orText: { color: colors.faint, fontSize: 13 },
   cover: { backgroundColor: colors.raised, borderRadius: 6 },
   coverPlaying: { borderColor: colors.accent, borderWidth: 2 },
+  // Apart from the card above, so that a tap here never votes: matches desktop's
+  // full-width bar over elapsed · play · duration.
+  preview: { marginTop: 10, width: "100%" },
+  scrubWrap: { position: "relative", width: "100%" },
+  scrubTouch: { height: SCRUB_HEIGHT, justifyContent: "center" },
+  scrubTrack: {
+    backgroundColor: colors.raised,
+    borderRadius: SCRUB_TRACK_HEIGHT / 2,
+    height: SCRUB_TRACK_HEIGHT,
+    overflow: "hidden",
+  },
+  scrubFill: { backgroundColor: colors.secondary, height: SCRUB_TRACK_HEIGHT },
+  scrubFillPlaying: { backgroundColor: colors.accent },
+  scrubThumb: {
+    backgroundColor: colors.text,
+    borderRadius: SCRUB_THUMB / 2,
+    height: SCRUB_THUMB,
+    left: 0,
+    position: "absolute",
+    width: SCRUB_THUMB,
+  },
+  scrubThumbPlaying: { backgroundColor: colors.accent },
+  tip: {
+    alignItems: "center",
+    backgroundColor: colors.raised,
+    borderRadius: 4,
+    left: 0,
+    paddingVertical: 2,
+    position: "absolute",
+    top: -18,
+    width: TIP_WIDTH,
+    zIndex: 1,
+  },
+  tipText: {
+    color: colors.text,
+    fontFamily: fonts.mono,
+    fontSize: 11,
+    fontVariant: ["tabular-nums"],
+  },
+  controls: { alignItems: "center", flexDirection: "row", marginTop: 4, width: "100%" },
   playButton: {
     alignItems: "center",
-    backgroundColor: colors.accent,
-    borderRadius: 18,
-    height: 36,
+    backgroundColor: colors.surface,
+    borderColor: colors.lineStrong,
+    borderRadius: 17,
+    borderWidth: 1,
+    height: 34,
     justifyContent: "center",
-    width: 36,
+    width: 34,
   },
-  // Apart from the card above, so that a tap here never votes.
-  preview: { alignItems: "center", flexDirection: "row", gap: 10, marginTop: 14 },
-  progress: { flex: 1, gap: 4, paddingTop: 12 },
-  bar: { backgroundColor: colors.raised, borderRadius: 2, height: 4, overflow: "hidden" },
-  barFill: { backgroundColor: colors.secondary, height: 4 },
-  barPlaying: { backgroundColor: colors.accent },
-  times: { flexDirection: "row", justifyContent: "space-between" },
-  time: { color: colors.faint, fontFamily: fonts.mono, fontSize: 10, fontVariant: ["tabular-nums"] },
-  notHere: { marginTop: 14, textAlign: "center" },
+  playButtonPlaying: { backgroundColor: colors.accent, borderColor: colors.accent },
+  time: {
+    color: colors.faint,
+    flex: 1,
+    fontFamily: fonts.mono,
+    fontSize: 11,
+    fontVariant: ["tabular-nums"],
+  },
+  timeEnd: { textAlign: "right" },
+  timePlaying: { color: colors.muted },
+  notHereWrap: { alignItems: "center", height: SCRUB_HEIGHT, justifyContent: "center", marginTop: 10 },
   titleRow: { alignItems: "center", flexDirection: "row", justifyContent: "space-between" },
   // A filter on the duels, as discreet as a listing's: a pill, filled when on.
   chip: {

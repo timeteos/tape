@@ -7482,6 +7482,7 @@ dependencies = [
  "block2 0.6.2",
  "chrono",
  "clap",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "libc",

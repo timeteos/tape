@@ -38,10 +38,9 @@ export default function PlayerPicker({ idle = false, hidden = false }: { idle?: 
   return (
     <>
       {!hidden && <Pressable accessibilityRole="button" accessibilityLabel={`Choose player, ${label}`}
-        onPress={() => setOpen(true)} style={[styles.button, styles.full]}>
-        <SharedIcon name="devices" size={20} color={remote.device ? colors.accent : colors.secondary} />
-        <Text numberOfLines={1} style={styles.label}>{label}</Text>
-        <SharedIcon name="chevronDown" size={14} color={colors.muted} />
+        onPress={() => setOpen(true)} style={({ pressed }) => [styles.button, remote.device && styles.full, pressed && styles.pressed]}>
+        <SharedIcon name="broadcast" size={remote.device ? 20 : 24} color={remote.device ? colors.accent : colors.secondary} />
+        {remote.device && <Text numberOfLines={1} style={styles.label}>{label}</Text>}
       </Pressable>}
       <Modal visible={open} transparent animationType="fade" onRequestClose={close}>
         <View style={styles.overlay}>
@@ -101,9 +100,10 @@ export default function PlayerPicker({ idle = false, hidden = false }: { idle?: 
 }
 
 const useStyles = makeStyles(colors => ({
-  button: { minWidth: 44, height: 44, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 8 },
+  button: { minWidth: 44, height: 44, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 6 },
   full: { flexShrink: 1, paddingHorizontal: 12 },
-  label: { flexShrink: 1, color: colors.secondary, fontSize: 13 },
+  label: { flexShrink: 1, color: colors.accent, fontSize: 13, fontWeight: "500" },
+  pressed: { opacity: 0.6 },
   overlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.45)" },
   sheet: { maxHeight: "75%", backgroundColor: colors.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 20 },
   title: { color: colors.text, fontSize: 19, fontWeight: "600", marginBottom: 10 },

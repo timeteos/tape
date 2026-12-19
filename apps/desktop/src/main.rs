@@ -1,3 +1,10 @@
+// Release builds open no console window next to Tape's own on Windows. Their
+// logs and `--version` then print nowhere: debug builds keep the console.
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
