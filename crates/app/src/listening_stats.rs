@@ -187,8 +187,8 @@ impl TapeApp {
     }
 
     /// The listens of `range` as CSV, oldest first: when each ended (RFC
-    /// 3339, local time), the track, its artists and album, the device and
-    /// the seconds heard.
+    /// 3339, local time), the track, its artists and album, the device, the
+    /// seconds heard and the track duration in seconds.
     pub async fn listens_csv(&self, range: StatsRange) -> AppResult<String> {
         let state = self.app_state()?;
         self.on_app_runtime(async move {
@@ -202,7 +202,9 @@ impl TapeApp {
             };
             let to = midnight(today + Duration::days(1), offset);
             let listens = catalog.listens(from, to).await?;
-            let mut csv = String::from("ended_at,track,artists,album,device,seconds_heard\n");
+            let mut csv = String::from(
+                "ended_at,track,artists,album,device,seconds_heard,track_duration_seconds\n",
+            );
             for listen in listens {
                 let ended = DateTime::from_timestamp_millis(listen.at_ms)
                     .map(|d| d.with_timezone(&offset).to_rfc3339())
@@ -214,6 +216,7 @@ impl TapeApp {
                     listen.album.unwrap_or_default(),
                     listen.device,
                     listen.seconds.to_string(),
+                    listen.duration_seconds.to_string(),
                 ];
                 let row: Vec<String> = fields.iter().map(|f| csv_field(f)).collect();
                 csv.push_str(&row.join(","));

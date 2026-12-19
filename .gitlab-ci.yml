@@ -102,7 +102,8 @@ windows:
   cache:
     key:
       files: [Cargo.lock, rust-toolchain.toml]
-      prefix: "$CI_JOB_NAME-build"
+      # Change it with the rustflags in .cargo/config.toml.
+      prefix: "$CI_JOB_NAME-crt-static"
     when: always
     paths:
       - .cargo-ci/registry/index/

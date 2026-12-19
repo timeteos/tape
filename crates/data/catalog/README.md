@@ -30,7 +30,7 @@ from it. See [ADR 0001](../../../docs/decisions/0001-operation-log-and-replicati
   a half-open timestamp range, with a fixed local UTC offset and day/month buckets.
   Includes library size, tops (tracks by listens and by time) and named devices.
   `first_listen_at_ms` gives the earliest play, `listens` every play of a range
-  with its track, artists, album and device (the CSV export).
+  with its track, artists, album, duration and device (the CSV export).
 - **Duels** (`duels.rs`): the tracks a duel is picked from
   (`duel_candidates`), the ranking by Elo rating (`ranking`), and deciding a
   duel (`decide_duel`, ADR 0001, `RecordDuel`). `read_duels` follows the log

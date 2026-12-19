@@ -155,6 +155,10 @@ pub fn run(
             ]);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
+            if cfg!(target_os = "linux") {
+                // No context: works with a modal or text input focused too.
+                cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
+            }
             if cfg!(target_os = "macos") {
                 menus::init(cx);
                 // macOS keeps an application running without windows; Tape

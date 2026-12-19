@@ -190,12 +190,14 @@ async fn local_boundaries_tops_devices_listens_and_deletion() {
             listens[0].title.as_str(),
             listens[0].artists.as_str(),
             listens[0].album.as_deref(),
+            listens[0].duration_seconds,
             listens[0].device.clone()
         ),
         (
             "Song",
             "Artist",
             Some("Album"),
+            200,
             format!("device {}", DeviceId(1))
         )
     );

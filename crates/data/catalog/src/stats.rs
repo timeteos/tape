@@ -54,6 +54,7 @@ pub struct Listen {
     pub title: String,
     pub artists: String,
     pub album: Option<String>,
+    pub duration_seconds: u32,
     pub device: String,
 }
 
@@ -159,7 +160,7 @@ impl Catalog {
         let mut rows = reader
             .query(
                 &format!(
-                    r#"SELECT p.at_ms, p.seconds, t.title, t.album,
+                    r#"SELECT p.at_ms, p.seconds, t.title, t.album, t.duration_seconds,
                               COALESCE(d.name, 'Unknown device'), {}
                        FROM plays p JOIN tracks t ON t.id = p.track_id
                        LEFT JOIN devices d ON d.id = p.device
@@ -177,8 +178,9 @@ impl Catalog {
                 seconds: row.get(1)?,
                 title: row.get(2)?,
                 album: row.get(3)?,
-                device: row.get(4)?,
-                artists: crate::util::read_track_artists(&row, 5)?.display(),
+                duration_seconds: crate::util::i64_to_u32(row.get(4)?, "duration")?,
+                device: row.get(5)?,
+                artists: crate::util::read_track_artists(&row, 6)?.display(),
             });
         }
         Ok(listens)

@@ -93,15 +93,33 @@ try {
     Invoke-Tool $makeappx pack /d $layout /p $msix /o
     Write-Output "Store package $packageVersion"
 
-    # Checked last, so that both files are in the job's artifacts even if it fails.
-    $actualVersion = & $exe --version
-    # Windows refuses to start an executable that imports a missing DLL
-    # (0xC0000135) or function (0xC0000139) without printing anything.
-    if ($LASTEXITCODE -ne 0) { throw ('tape.exe --version failed with exit code 0x{0:X8}.' -f $LASTEXITCODE) }
-    if ($env:TAPE_RELEASE_TAG -and $actualVersion -ne "tape $env:TAPE_RELEASE_TAG") {
-        throw "The executable reports '$actualVersion' instead of 'tape $env:TAPE_RELEASE_TAG'."
+    # Checked last, so that both files are in the job's artifacts even if it
+    # fails. The CI runner (Windows Server Core, no dcomp.dll) can't start
+    # tape.exe, so these checks read the file instead.
+    if ($env:TAPE_RELEASE_TAG) {
+        $contents = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+        if (!$contents.Contains($env:TAPE_RELEASE_TAG)) {
+            throw "tape.exe does not contain its release tag $env:TAPE_RELEASE_TAG."
+        }
     }
-    Write-Output $actualVersion
+    # Every DLL that tape.exe imports must come with Windows 10 2004:
+    # otherwise Windows won't start it, without an error message.
+    $dumpbin = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * `
+        -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+    if (!$dumpbin) { throw "Visual Studio's dumpbin.exe is required." }
+    $imports = Invoke-Tool $dumpbin /nologo /dependents $exe |
+        ForEach-Object { if ($_ -match '^\s+(\S+\.dll)\s*$') { $Matches[1].ToLowerInvariant() } } |
+        Sort-Object -Unique
+    if (!$imports) { throw 'dumpbin listed no DLLs imported by tape.exe.' }
+    $windowsDlls = @(
+        'advapi32.dll', 'bcrypt.dll', 'bcryptprimitives.dll', 'comctl32.dll', 'd3d11.dll', 'dcomp.dll',
+        'dwmapi.dll', 'dwrite.dll', 'dxgi.dll', 'gdi32.dll', 'icuuc.dll', 'imm32.dll', 'iphlpapi.dll',
+        'kernel32.dll', 'mmdevapi.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll', 'shell32.dll',
+        'uiautomationcore.dll', 'user32.dll', 'userenv.dll', 'winmm.dll', 'ws2_32.dll'
+    )
+    $unknown = $imports | Where-Object { $_ -notlike 'api-ms-win-*' -and $windowsDlls -notcontains $_ }
+    if ($unknown) { throw "tape.exe imports DLLs that may not come with Windows: $($unknown -join ', ')." }
+    Write-Output "tape.exe imports $($imports.Count) Windows DLLs."
 } finally {
     Pop-Location
 }

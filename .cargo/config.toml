@@ -2,3 +2,9 @@
 # Match the Expo pods' minimum deployment target for Rust and native C code.
 # Rust's default iOS 10 target lacks symbols used by current LLVM output.
 IPHONEOS_DEPLOYMENT_TARGET = "16.4"
+
+# Link the C runtime into tape.exe: Windows doesn't include VCRUNTIME140.dll,
+# and without it the executable doesn't start. Changing these flags recompiles
+# everything: also change the Windows cache key prefix in .gitlab-ci.yml.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
