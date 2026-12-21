@@ -310,17 +310,18 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    changes.
 6. Each catalog listing shows its full count, duration and downloaded size.
    Play and Shuffle queue local files across the full selection, including
-   rows not loaded on screen. Tracks, albums and tags have one set of actions,
-   their context menu (`CatalogMenu.tsx`): Play next, Add to queue (while
-   there is a queue), Tags for a track or an album (checked, or an album
-   added, and made in the menu), a track's Go to album and Go to artist, a
-   tag's Keep on this phone, Rename, Edit description and Delete, then
-   Download or Remove from this phone as the files allow. A long press opens
+   rows not loaded on screen. Tracks, albums, tags and artists share
+   their context menu (`CatalogMenu.tsx`): a tappable heading opening the
+   subject's page (or a track's album) when not already on it, Play next, Add
+   to queue (while there is a queue), Tags for a track or an album (checked, or
+   an album added, and made in the menu), a track's Go to artist, a tag's Keep
+   on this phone, Rename, Edit description and Delete, then Download or Remove
+   from this phone as the files allow. A long press opens
    it anywhere one shows (Home's cards, the Library, a page, Search's
    results); an album's page and a tag's listing have it behind the "…" of
    their header, and show how much is on this phone (a pie, 4/10, the size)
-   in place of a download button. An artist's menu in the Library has only
-   its files. An artist's page shows its albums in a grid, each opening its
+   in place of a download button. An artist's menu in the Library has its
+   heading, queue actions and files. An artist's page shows its albums in a grid, each opening its
    page over it. A swipe to the right goes back from an album, artist or
    listing page. The download progress button shows in the header while downloads
    are active. The sort and filter button, at the right of the header, sorts

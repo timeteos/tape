@@ -21,7 +21,7 @@ export function artistPick(artist: ArtistRowDto): PickItem {
     kind: "artist",
     id: artist.artistId,
     title: artist.artistName,
-    subtitle: plural(artist.albumCount, "album"),
+    subtitle: plural(artist.files.tracks, "track"),
     artwork: artist.artwork,
   };
 }
@@ -150,7 +150,7 @@ const ArtistRow = React.memo(function ArtistRow({
         </Text>
         <View style={styles.meta}>
           <Text numberOfLines={1} style={styles.subtitle}>
-            {plural(artist.files.tracks, "song")}
+            {plural(artist.files.tracks, "track")}
           </Text>
           <CollectionBadge artist={artist.artistId} files={artist.files} />
         </View>

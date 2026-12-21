@@ -207,6 +207,7 @@ export default function TagPage({
       {actionError != null ? <Text accessibilityRole="alert" style={styles.error}>{actionError}</Text> : null}
       <CatalogMenu
         target={menu}
+        page={{ kind: "tag", id: route.id }}
         onOpen={onOpen}
         onEditTag={() => known != null && setEdit(startTagEdit(known))}
         onClose={() => setMenu(null)}

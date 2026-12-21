@@ -136,7 +136,7 @@ export default function LibraryListing({
       ) : (
         <ArtistsList {...common} artists={listing}
           onOpen={(artist) => onOpen({ kind: "artist", id: artist.artistId }, artist.artistName)}
-          onLongPress={(artist, event) => onMenu?.(menuAt(artistSubject(artist.artistId, artist.artistName, artist.albumCount), event))} />
+          onLongPress={(artist, event) => onMenu?.(menuAt(artistSubject(artist.artistId, artist.artistName, artist.files.tracks, artist.artwork), event))} />
       )}
       <CollapsingCatalogTop offset={offset} height={height} onHeight={setHeight}>
         {heading ?? (
