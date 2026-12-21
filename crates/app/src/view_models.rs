@@ -424,6 +424,10 @@ pub struct TrackRowViewModel {
     pub artwork: Option<Artwork>,
     pub duration_ms: Option<u64>,
     pub listen_count: u64,
+    /// The Elo rating; `None` until its first duel.
+    pub rating: Option<u16>,
+    /// The audio file's size.
+    pub size_bytes: Option<u64>,
     /// The audio file:[`DownloadsViewModel::running`] has its bytes while it
     /// downloads (rows are not published again for each byte).
     pub blob: Option<BlobId>,

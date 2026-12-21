@@ -17,7 +17,7 @@ use gpui::{
 };
 use tape_app::{ListingRail, RailSide, SortValue};
 
-use crate::helpers::format_seconds;
+use crate::helpers::{format_bytes, format_seconds};
 use crate::root::scroll::{AnchoredScrollHandle, ScrollAnchor};
 use crate::theme::theme;
 
@@ -485,6 +485,7 @@ fn tick_label(value: &SortValue) -> String {
         }
         SortValue::Seconds(seconds) => format_seconds(u64::from(*seconds)),
         SortValue::Count(count) => count.to_string(),
+        SortValue::Bytes(bytes) => format_bytes(*bytes),
     }
 }
 

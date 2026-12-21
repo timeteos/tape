@@ -91,6 +91,9 @@ pub enum TrackSort {
     Duration,
     TrackNumber,
     Listens,
+    Elo,
+    /// The size of the audio file.
+    Size,
 }
 
 impl TrackSort {

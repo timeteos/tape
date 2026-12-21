@@ -385,7 +385,7 @@ pub(crate) async fn play_from_view(
         state.spawn_session_task(&runtime, async move {
             match written.library.catalog.record_play_intent(intent).await {
                 // The home page lists what was played.
-                Ok(()) => written.plays_changed(),
+                Ok(()) => written.track_stats_changed(),
                 Err(error) => log::error!("play intent: {error}"),
             }
         });
@@ -778,6 +778,8 @@ pub(crate) async fn track_rows_for_queue(
                     artwork: None,
                     duration_ms: None,
                     listen_count: 0,
+                    rating: None,
+                    size_bytes: None,
                     blob: None,
                     file: crate::FileStatus::Missing,
                     reported_on: Vec::new(),
@@ -806,6 +808,8 @@ pub(crate) async fn track_rows_for_queue(
                 artwork,
                 duration_ms: Some(duration_ms(track.duration_seconds)),
                 listen_count: track.listen_count,
+                rating: track.elo.map(|elo| elo.rating),
+                size_bytes: Some(track.size_bytes),
                 blob: Some(track.blob_id),
                 file,
                 // The tape holds tracks that are here: nothing to report.

@@ -126,7 +126,7 @@ pub(crate) async fn write_one(state: &AppState, write: Write) {
         .await;
     match result {
         // The home page shows what was played.
-        Ok(()) => state.plays_changed(),
+        Ok(()) => state.track_stats_changed(),
         Err(error) => log::warn!("cannot record a listen: {error}"),
     }
 }

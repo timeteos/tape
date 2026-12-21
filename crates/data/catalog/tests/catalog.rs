@@ -4488,9 +4488,14 @@ fn rail_ticks(step: usize) -> tape_catalog::RailSampling {
 
 #[tokio::test]
 async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
-    use tape_catalog::SortValue::{Count, Seconds, Text, Year};
+    use tape_catalog::SortValue::{Bytes, Count, Seconds, Text, Year};
     use tape_core::TrackSortOrder;
     let (catalog, tag) = catalog_to_rail().await;
+    let ids = catalog.track_ids(TrackQuery::new()).await.unwrap();
+    catalog
+        .decide_duel(&ids[0], &ids[1], tape_core::DuelOutcome::Left)
+        .await
+        .unwrap();
     let up = |sort| TrackSortOrder::new(sort, true);
     let down = |sort| TrackSortOrder::new(sort, false);
     for (filter, sort, step) in [
@@ -4510,6 +4515,9 @@ async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
         (TrackFilter::local(), vec![up(TrackSort::Album)], 1),
         (TrackFilter::All, vec![down(TrackSort::Duration)], 3),
         (TrackFilter::All, vec![down(TrackSort::Listens)], 2),
+        // The tracks that never dueled come last, without a value.
+        (TrackFilter::All, vec![down(TrackSort::Elo)], 1),
+        (TrackFilter::All, vec![up(TrackSort::Size)], 2),
         // A tag's order joins the tag's positions; it has no value to show.
         (
             TrackFilter::has_tag(tag.clone()),
@@ -4549,6 +4557,8 @@ async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
                     .map(|year| Year(year as u32)),
                 TrackSort::Duration => Some(Seconds(row.duration_seconds)),
                 TrackSort::Listens => Some(Count(row.listen_count)),
+                TrackSort::Elo => row.elo.map(|elo| Count(elo.rating.into())),
+                TrackSort::Size => Some(Bytes(row.size_bytes)),
                 TrackSort::TagOrder => None,
                 TrackSort::TrackNumber => unreachable!(),
             };

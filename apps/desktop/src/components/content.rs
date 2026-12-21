@@ -655,7 +655,9 @@ impl TapeRoot {
                 .then(|| column(3, TrackSort::year_column(&sort))),
             visible.number.then(|| column(4, TrackSort::TrackNumber)),
             visible.listens.then(|| column(5, TrackSort::Listens)),
-            visible.duration.then(|| column(6, TrackSort::Duration)),
+            visible.elo.then(|| column(6, TrackSort::Elo)),
+            visible.size.then(|| column(7, TrackSort::Size)),
+            visible.duration.then(|| column(8, TrackSort::Duration)),
         ];
         track_sort_header(columns, HIT_WIDTH, leading, text).into_any_element()
     }
@@ -714,6 +716,8 @@ fn track_sort_label(key: TrackSort) -> &'static str {
         TrackSort::Artist => "Artist",
         TrackSort::TrackNumber => "#",
         TrackSort::Listens => "Listens",
+        TrackSort::Elo => "Elo",
+        TrackSort::Size => "Size",
         TrackSort::Duration => "Duration",
     }
 }

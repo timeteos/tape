@@ -370,6 +370,8 @@ impl TapeRoot {
             ("Album", TrackColumn::Album, columns.album),
             ("Album year", TrackColumn::Year, columns.year),
             ("Listens", TrackColumn::Listens, columns.listens),
+            ("Elo", TrackColumn::Elo, columns.elo),
+            ("File size", TrackColumn::Size, columns.size),
             ("Duration", TrackColumn::Duration, columns.duration),
         ];
         toggle_chips(options.map(|(label, column, visible)| {

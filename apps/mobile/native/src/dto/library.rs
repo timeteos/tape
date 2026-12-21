@@ -168,6 +168,8 @@ pub enum TrackSortAttributeDto {
     TrackNumber,
     Duration,
     Listens,
+    Elo,
+    Size,
 }
 
 /// An artist's page: where a track's artist leads.
@@ -326,6 +328,7 @@ fn tick_label(value: &SortValue) -> String {
             }
         }
         SortValue::Count(count) => count.to_string(),
+        SortValue::Bytes(bytes) => format!("{:.1} MB", *bytes as f64 / 1e6),
     }
 }
 
@@ -984,6 +987,8 @@ impl From<TrackSort> for TrackSortAttributeDto {
             TrackSort::Album => Self::Album,
             TrackSort::TrackNumber => Self::TrackNumber,
             TrackSort::Listens => Self::Listens,
+            TrackSort::Elo => Self::Elo,
+            TrackSort::Size => Self::Size,
         }
     }
 }

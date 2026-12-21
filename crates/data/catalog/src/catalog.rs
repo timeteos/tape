@@ -1705,7 +1705,7 @@ impl Catalog {
                 title: row.get(3)?,
                 artist_id: option_id(row.get::<Option<String>>(4)?),
                 artist_name: row.get(5)?,
-                artists: crate::types::artist_links(&read_track_artists(&row, 15)?),
+                artists: crate::types::artist_links(&read_track_artists(&row, 17)?),
                 album_id: AlbumId(row.get(6)?),
                 album_title: row.get(7)?,
                 artwork_blob_id: option_blob(row.get(8)?)?,
@@ -1715,6 +1715,7 @@ impl Catalog {
                 disc_number: row.get::<Option<i64>>(12)?.map(|value| value as u32),
                 year: row.get::<Option<i64>>(13)?.map(|value| value as u32),
                 listen_count: row.get::<i64>(14)?.max(0) as u64,
+                elo: crate::duels::read_elo(&row, 15)?,
             });
         }
         drop(rows);

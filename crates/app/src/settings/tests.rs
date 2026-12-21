@@ -7,7 +7,7 @@ fn default_envelope_has_a_stable_json_format() {
     // Changing this string means bumping SETTINGS_VERSION.
     assert_eq!(
         DeviceSettings::default().encode().unwrap(),
-        r#"{"version":3,"settings":{"theme":"System","row_density":"Comfortable","text_size":"Default","columns":{"number":true,"artist":true,"album":true,"year":true,"listens":false,"duration":true},"rail_side":"Left","sidebar_width":240,"player_file_info":true,"side_panel":true,"side_panel_width":420,"volume_normalization":true,"duel_local_only":false,"notifications":{"download_errors":true,"now_playing":true},"telemetry":true,"auto_download_margin_bytes":5000000000,"all_music_group_by":"Album","all_music_track_sort":null,"all_music_album_sort":null,"tag_sorts":[],"auto_downloads":{}}}"#
+        r#"{"version":4,"settings":{"theme":"System","row_density":"Comfortable","text_size":"Default","columns":{"number":true,"artist":true,"album":true,"year":true,"listens":false,"elo":false,"size":false,"duration":true},"rail_side":"Left","sidebar_width":240,"player_file_info":true,"side_panel":true,"side_panel_width":420,"volume_normalization":true,"duel_local_only":false,"notifications":{"download_errors":true,"now_playing":true},"telemetry":true,"auto_download_margin_bytes":5000000000,"all_music_group_by":"Album","all_music_track_sort":null,"all_music_album_sort":null,"tag_sorts":[],"auto_downloads":{}}}"#
     );
 }
 

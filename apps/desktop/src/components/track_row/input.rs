@@ -24,6 +24,7 @@ use crate::{
         drag::{DragPreview, DraggedTracks, TrackDrag},
         file_status::{FileStatus, file_status},
         progress::COMPLETION_DURATION,
+        sort_header::TEXT_COLUMNS,
         ui::CoverResourceCache,
         uniform_list::UniformList,
     },
@@ -62,24 +63,28 @@ struct StatusTooltip {
 }
 
 pub(super) struct CachedTrackRow {
-    pub(super) col_mask: u8,
+    pub(super) col_mask: u16,
     pub(super) title: String,
     pub(super) album: Option<String>,
     pub(super) artist: String,
     pub(super) year: Option<u32>,
     pub(super) track_number: Option<u32>,
     pub(super) listen_count: u64,
+    pub(super) rating: Option<u16>,
+    pub(super) size_bytes: Option<u64>,
     pub(super) duration_ms: Option<u64>,
-    pub(super) lines: [Option<Arc<LineLayout>>; 7],
+    pub(super) lines: [Option<Arc<LineLayout>>; TEXT_COLUMNS],
     pub(super) last_used: u64,
 }
 
 impl CachedTrackRow {
-    fn matches(&self, track: &TrackRowViewModel, col_mask: u8) -> bool {
+    fn matches(&self, track: &TrackRowViewModel, col_mask: u16) -> bool {
         self.col_mask == col_mask
             && self.year == track.year
             && self.track_number == track.track_number
             && self.listen_count == track.listen_count
+            && self.rating == track.rating
+            && self.size_bytes == track.size_bytes
             && self.duration_ms == track.duration_ms
             && self.title == track.title
             && self.artist == track.artist
@@ -128,8 +133,8 @@ impl TrackRowCache {
     pub(super) fn get(
         &mut self,
         track: &TrackRowViewModel,
-        col_mask: u8,
-    ) -> Option<[Option<Arc<LineLayout>>; 7]> {
+        col_mask: u16,
+    ) -> Option<[Option<Arc<LineLayout>>; TEXT_COLUMNS]> {
         let row = self.rows.get_mut(&track.id)?;
         if !row.matches(track, col_mask) {
             return None;

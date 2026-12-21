@@ -239,6 +239,8 @@ fn track_sort(attribute: TrackSortAttributeDto) -> TrackSort {
         TrackSortAttributeDto::AlbumYear => TrackSort::AlbumYear,
         TrackSortAttributeDto::Duration => TrackSort::Duration,
         TrackSortAttributeDto::Listens => TrackSort::Listens,
+        TrackSortAttributeDto::Elo => TrackSort::Elo,
+        TrackSortAttributeDto::Size => TrackSort::Size,
     }
 }
 

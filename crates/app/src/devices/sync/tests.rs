@@ -213,3 +213,28 @@ fn sync_now_without_network_reports_unavailable() {
         .expect("offline SyncNow reports Unavailable");
     });
 }
+
+#[test]
+fn a_duel_received_is_shown_and_one_decided_here_waits_for_the_next_round() {
+    use tape_core::ops;
+    let (laptop, phone) = (ops::DeviceId(1), ops::DeviceId(2));
+    let commit = CatalogCommit {
+        operations: [ops::Operation {
+            id: ops::OpId::new(phone, 1),
+            timestamp: ops::Timestamp(1),
+            kind: ops::OperationKind::RecordDuel {
+                left: ops::TrackId(ops::OpId::new(laptop, 1)),
+                right: ops::TrackId(ops::OpId::new(laptop, 2)),
+                outcome: tape_core::DuelOutcome::Left,
+            },
+        }]
+        .into(),
+    };
+    let change = |own| {
+        let mut change = Change::default();
+        change.add(&commit, own);
+        (change.local, change.remote)
+    };
+    assert_eq!(change(laptop), (false, true));
+    assert_eq!(change(phone), (false, false));
+}

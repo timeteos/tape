@@ -30,6 +30,8 @@ fn tracklist_pages_serialize_rows_with_metadata_and_absolute_positions() {
         }),
         duration_ms: Some(90_000),
         listen_count: 0,
+        rating: None,
+        size_bytes: None,
         blob: None,
         file: tape_app::FileStatus::Missing,
         reported_on: Vec::new(),
@@ -253,6 +255,8 @@ fn rows_say_where_their_file_is_with_the_desktop_vocabulary() {
         artwork: None,
         duration_ms: None,
         listen_count: 0,
+        rating: None,
+        size_bytes: None,
         blob: Some(tape_core::BlobId([2; 32])),
         file: tape_app::FileStatus::Failed("Laptop did not answer".into()),
         reported_on: vec![tape_app::FileHolder {

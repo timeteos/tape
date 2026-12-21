@@ -96,6 +96,47 @@ fn recorded_listen_is_published_in_requested_statistics() {
 }
 
 #[test]
+fn a_decided_duel_updates_the_ratings_and_order_of_the_track_listing() {
+    use tape_core::{TrackSort, TrackSortOrder};
+    let (_dir, _app, view) = app_with_two_local_tracks();
+    let by_elo = TrackSortOrder::new(TrackSort::Elo, false);
+    let catalog = view.views.catalog.updates.clone();
+    catalog_command(&view, full_library(crate::GroupBy::Track, false));
+    catalog_command(&view, crate::CatalogCommand::RefreshLibrary);
+    wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(4));
+    sort_tracks(&view, by_elo);
+    let before = wait_for(catalog.clone(), |shown| {
+        tracks_sort_and_total(shown).is_some_and(|(sort, n)| n == 4 && sort[0] == by_elo)
+    });
+    let before = track_rows(&before);
+    assert!(before.iter().all(|row| row.rating.is_none()));
+    assert!(before.iter().all(|row| row.size_bytes > Some(0)));
+
+    catalog_command(&view, crate::CatalogCommand::ShowRanking);
+    let duel = wait_for(view.views.ranking.updates.clone(), |v| v.loaded)
+        .duel
+        .unwrap();
+    // The right track wins: it goes first, then the loser. The tracks that
+    // never dueled come last.
+    let (loser, winner) = (duel.left.id, duel.right.id);
+    catalog_command(
+        &view,
+        crate::CatalogCommand::DecideDuel {
+            left: loser.clone(),
+            right: winner.clone(),
+            outcome: crate::DuelOutcome::Right,
+        },
+    );
+    let after = wait_for(catalog, |shown| {
+        track_rows(shown).iter().any(|row| row.rating.is_some())
+    });
+    let after = track_rows(&after);
+    assert_eq!((&after[0].id, after[0].rating), (&winner, Some(1520)));
+    assert_eq!((&after[1].id, after[1].rating), (&loser, Some(1480)));
+    assert!(after[2..].iter().all(|row| row.rating.is_none()));
+}
+
+#[test]
 fn a_decided_duel_rates_its_tracks_and_shows_another() {
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());

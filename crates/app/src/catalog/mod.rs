@@ -1317,6 +1317,8 @@ fn track_row_view(
         artwork,
         duration_ms: Some(duration_ms(track.duration_seconds)),
         listen_count: track.listen_count,
+        rating: track.elo.map(|elo| elo.rating),
+        size_bytes: track.blob_size_bytes,
         blob: track.blob_id,
         file,
         reported_on,

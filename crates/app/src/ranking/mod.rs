@@ -351,6 +351,7 @@ pub(crate) async fn decide(
         .catalog
         .decide_duel(&left, &right, outcome)
         .await?;
+    state.track_stats_changed();
     show(state).await
 }
 
