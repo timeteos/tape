@@ -352,6 +352,36 @@ class TapePlayerTest {
         } finally { main { audio.abandonAudioFocusRequest(request) } }
     }
 
+    @Test fun pausedSkipResetsPositionSnapshotBeforeWindowAck() {
+        val a = wav("paused-skip-a", 4000); val b = wav("paused-skip-b", 4000)
+        @Volatile var latest = PositionSnapshot()
+        @Volatile var atSkipAck: Long? = null
+        main {
+            engine = TapePlayer(
+                context,
+                { event ->
+                    if (event is NativePlayerEvent.Window && event.seq == 2uL && event.applied) {
+                        atSkipAck = latest.positionAt(android.os.SystemClock.elapsedRealtime())
+                    }
+                    events.add(event)
+                },
+                { latest = it },
+            )
+            engine.setWindow(window(1, listOf(1 to a, 2 to b)))
+            engine.play()
+        }
+        await(TestEvent.WINDOW, 1); await(TestEvent.STARTED, 1)
+        main { engine.seek(1500) }
+        until { latest.positionAt(android.os.SystemClock.elapsedRealtime()) >= 1400 }
+        main {
+            engine.pause()
+            engine.setWindow(window(2, listOf(1 to a, 2 to b), current = 1).copy(generation = 8uL))
+        }
+        await(TestEvent.WINDOW, 2)
+        assertEquals(0L, atSkipAck)
+        assertEquals(0L, latest.positionAt(android.os.SystemClock.elapsedRealtime()))
+    }
+
 }
 
 
