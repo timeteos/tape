@@ -63,10 +63,7 @@ fn recorded_listen_is_published_in_requested_statistics() {
     let stats = wait_for(view.views.listening_stats.updates.clone(), |v| {
         v.range == crate::StatsRange::Week
     });
-    assert_eq!(
-        (stats.totals.listens, stats.totals.buckets.len()),
-        (2, 7)
-    );
+    assert_eq!((stats.totals.listens, stats.totals.buckets.len()), (2, 7));
 
     // Not offered yet: shown as the longest range offered.
     view.commands
@@ -1514,14 +1511,20 @@ fn telemetry_counts_the_library() {
     let ping = preview();
     crate::telemetry::tests::assert_endpoint_fields(&ping);
     assert_eq!(ping["kind"], "startup");
-    assert_eq!((ping["tracks"].as_u64(), ping["local_tracks"].as_u64()), (Some(2), Some(2)));
+    assert_eq!(
+        (ping["tracks"].as_u64(), ping["local_tracks"].as_u64()),
+        (Some(2), Some(2))
+    );
     assert!(ping["local_bytes"].as_u64().unwrap() > 0);
     assert_eq!(ping["library_bytes"], ping["local_bytes"]);
     let operations = runtime
         .block_on(library_catalog(&app).operations())
         .unwrap();
     assert_eq!(ping["operations"].as_u64(), Some(operations.len() as u64));
-    assert_eq!((ping["devices"].as_u64(), ping["libraries"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(
+        (ping["devices"].as_u64(), ping["libraries"].as_u64()),
+        (Some(1), Some(1))
+    );
     assert_eq!(ping["auto_download_library"], false);
     assert_eq!(ping["auto_download_tags"], 0);
     assert!(ping["disk_free_bytes"].as_u64().unwrap() <= ping["disk_bytes"].as_u64().unwrap());
@@ -1702,7 +1705,10 @@ fn show_tracks(view: &AppCommandView) {
 
 /// The laptop creates the library "Music" with the tag "jazz", shows a code,
 /// and the phone joins with it, until the phone has the tag.
-pub(crate) fn create_and_join(laptop: &TapeApp, phone: &TapeApp) -> (AppCommandView, AppCommandView) {
+pub(crate) fn create_and_join(
+    laptop: &TapeApp,
+    phone: &TapeApp,
+) -> (AppCommandView, AppCommandView) {
     let sessions = laptop.watch_session();
     let StateView::Onboarding(onboarding) = laptop.view_state() else {
         panic!("a fresh app starts in onboarding mode");

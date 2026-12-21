@@ -191,9 +191,7 @@ impl TapeRoot {
                         "header-app-settings",
                         Icon::Settings,
                         "Settings",
-                        cx.listener(|this, _, window, cx| {
-                            this.open_settings_modal(window, cx)
-                        }),
+                        cx.listener(|this, _, window, cx| this.open_settings_modal(window, cx)),
                     ))
                 },
             )

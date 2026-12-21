@@ -86,11 +86,14 @@ fn detects_macos_app_bundle_paths() {
 ))]
 mod e2e {
     use super::install::RELEASE_SIGNING_PUB;
-    #[cfg(unix)]
-    use super::install::{InstallTarget, ensure_dir_writable, install_update_into};
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     use super::install::verify_macos_codesign;
+    #[cfg(unix)]
+    use super::install::{InstallTarget, ensure_dir_writable, install_update_into};
     use super::*;
+    use ml_dsa::{MlDsa87, Seed, SigningKey, VerifyingKey, signature::Keypair};
+    use pkcs8::{DecodePublicKey, EncodePublicKey, der::pem::LineEnding};
+    use sha2::{Digest, Sha512};
     use std::collections::HashMap;
     use std::fmt::Write as _;
     use std::fs;
@@ -99,9 +102,6 @@ mod e2e {
     #[cfg(unix)]
     use std::process::Command;
     use std::sync::Arc;
-    use ml_dsa::{MlDsa87, Seed, SigningKey, VerifyingKey, signature::Keypair};
-    use pkcs8::{DecodePublicKey, EncodePublicKey, der::pem::LineEnding};
-    use sha2::{Digest, Sha512};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -232,7 +232,10 @@ mod e2e {
             let prefix = format!("/{release_tag}/downloads");
             HashMap::from([
                 (format!("{prefix}/SHA512SUMS"), (200, signed.sums.clone())),
-                (format!("{prefix}/SHA512SUMS.sig"), (200, signed.sig.clone())),
+                (
+                    format!("{prefix}/SHA512SUMS.sig"),
+                    (200, signed.sig.clone()),
+                ),
                 (format!("{prefix}/{PLATFORM_ARCHIVE_NAME}"), (200, binary)),
             ])
         };
@@ -240,17 +243,30 @@ mod e2e {
 
         let corrupt = spawn_http_server(routes(b"corrupt tape".to_vec())).await;
         let result = download_and_verify_archive(
-            &release, current_tag, "oldcommit", &corrupt, &signed.pub_pem,
-            PLATFORM_ARCHIVE_NAME, stage.path(),
-        ).await;
+            &release,
+            current_tag,
+            "oldcommit",
+            &corrupt,
+            &signed.pub_pem,
+            PLATFORM_ARCHIVE_NAME,
+            stage.path(),
+        )
+        .await;
         assert!(result.unwrap_err().contains("checksum mismatch"));
         assert_eq!(fs::read(&target).unwrap(), old_binary);
 
         let valid = spawn_http_server(routes(new_binary.to_vec())).await;
         let (download, hash) = download_and_verify_archive(
-            &release, current_tag, "oldcommit", &valid, &signed.pub_pem,
-            PLATFORM_ARCHIVE_NAME, stage.path(),
-        ).await.unwrap();
+            &release,
+            current_tag,
+            "oldcommit",
+            &valid,
+            &signed.pub_pem,
+            PLATFORM_ARCHIVE_NAME,
+            stage.path(),
+        )
+        .await
+        .unwrap();
 
         let installed_hash = sha512_hex(old_binary);
         replace_executable(&download, &target, &installed_hash, &hash).unwrap();
@@ -406,7 +422,10 @@ mod e2e {
                 ..target
             };
             let err = install_update_into(&found, &bad_target).await.unwrap_err();
-            assert!(err.contains("signature verification failed"), "unexpected error: {err}");
+            assert!(
+                err.contains("signature verification failed"),
+                "unexpected error: {err}"
+            );
 
             // Rollback attack is rejected.
             let old_sums = format!(
@@ -497,7 +516,15 @@ mod e2e {
         let dmg_path = tmp.join(PLATFORM_ARCHIVE_NAME);
         assert!(
             Command::new("hdiutil")
-                .args(["create", "-ov", "-format", "UDZO", "-volname", "Tape", "-srcfolder"])
+                .args([
+                    "create",
+                    "-ov",
+                    "-format",
+                    "UDZO",
+                    "-volname",
+                    "Tape",
+                    "-srcfolder"
+                ])
                 .arg(&image_root)
                 .arg(&dmg_path)
                 .status()
@@ -589,7 +616,10 @@ mod e2e {
                     .unwrap()
                     .expect("expected update");
             assert_eq!(found.tag, "v2026.12.14-45");
-            assert_eq!(found.released_at.as_deref(), Some("2026-12-14T10:00:00.000Z"));
+            assert_eq!(
+                found.released_at.as_deref(),
+                Some("2026-12-14T10:00:00.000Z")
+            );
             assert!(found.has_platform_package);
 
             let linux_only = check_for_update_from(
@@ -602,14 +632,11 @@ mod e2e {
             .expect("expected release");
             assert!(!linux_only.has_platform_package);
 
-            let no_assets = check_for_update_from(
-                &format!("{base}/api/no-assets"),
-                "v2026.12.13-42",
-                "oldsha",
-            )
-            .await
-            .unwrap()
-            .expect("expected release");
+            let no_assets =
+                check_for_update_from(&format!("{base}/api/no-assets"), "v2026.12.13-42", "oldsha")
+                    .await
+                    .unwrap()
+                    .expect("expected release");
             assert!(!no_assets.has_platform_package);
 
             let apps_dir = tmp.path().join("Applications");

@@ -90,7 +90,10 @@ pub fn validate_target(current: &Path, target: &Path) -> Result<(), String> {
     if !target.is_absolute() {
         return Err("Choose an absolute folder path.".to_owned());
     }
-    if target.to_str().is_none_or(|text| text.contains(['\n', '\r'])) {
+    if target
+        .to_str()
+        .is_none_or(|text| text.contains(['\n', '\r']))
+    {
         return Err("Choose a valid UTF-8 folder path without line breaks.".to_owned());
     }
     match fs::symlink_metadata(target) {
@@ -148,7 +151,12 @@ fn move_blobs(
         let path = from.join(dir);
         match fs::symlink_metadata(&path) {
             Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => present.push(dir),
-            Ok(_) => return Err(format!("Cannot move {}: expected a folder.", path.display())),
+            Ok(_) => {
+                return Err(format!(
+                    "Cannot move {}: expected a folder.",
+                    path.display()
+                ));
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("Cannot inspect {}: {error}", path.display())),
         }
@@ -258,8 +266,12 @@ fn write_path_file(path: &Path, value: &Path) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "Cannot save files folder setting: missing parent folder.".to_owned())?;
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("Cannot create settings folder ({}): {error}", parent.display()))?;
+    fs::create_dir_all(parent).map_err(|error| {
+        format!(
+            "Cannot create settings folder ({}): {error}",
+            parent.display()
+        )
+    })?;
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
@@ -267,7 +279,11 @@ fn write_path_file(path: &Path, value: &Path) -> Result<(), String> {
         .find_map(|_| {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let candidate = parent.join(format!(".files-dir.{pid}.{n}.tmp"));
-            match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
                 Ok(file) => Some(Ok((candidate, file))),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => None,
                 Err(error) => Some(Err(format!("Cannot save files folder setting: {error}"))),
@@ -371,7 +387,10 @@ mod tests {
         assert_eq!(moved.current, custom);
         assert!(!moved.is_default());
         assert_eq!(moved.error, None);
-        assert_eq!(fs::read(custom.join("audio/ab/track.flac")).unwrap(), b"audio");
+        assert_eq!(
+            fs::read(custom.join("audio/ab/track.flac")).unwrap(),
+            b"audio"
+        );
         assert_eq!(
             fs::read(custom.join("artwork/original/cd/cover.jpg")).unwrap(),
             b"cover"
@@ -391,7 +410,10 @@ mod tests {
         assert_eq!(reset.current, default);
         assert!(reset.is_default());
         assert!(!dir.0.join("app/files-dir").exists());
-        assert_eq!(fs::read(default.join("audio/ab/track.flac")).unwrap(), b"audio");
+        assert_eq!(
+            fs::read(default.join("audio/ab/track.flac")).unwrap(),
+            b"audio"
+        );
     }
 
     #[test]
@@ -417,8 +439,14 @@ mod tests {
         let after = resolve(&db_path, false);
         assert_eq!(after.current, default);
         assert!(after.error.is_some());
-        assert_eq!(fs::read(target.join("audio/precious.flac")).unwrap(), b"keep");
-        assert_eq!(fs::read(default.join("audio/ab/track.flac")).unwrap(), b"audio");
+        assert_eq!(
+            fs::read(target.join("audio/precious.flac")).unwrap(),
+            b"keep"
+        );
+        assert_eq!(
+            fs::read(default.join("audio/ab/track.flac")).unwrap(),
+            b"audio"
+        );
         // Marker was cleared so the next launch starts cleanly without retrying.
         assert_eq!(resolve(&db_path, false).error, None);
     }

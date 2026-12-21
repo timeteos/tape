@@ -603,10 +603,8 @@ impl AppViews {
         if let Some(settings) = &settings {
             fields.insert(
                 "autoDownloadLibrary",
-                json(Ok(
-                    settings.auto_downloads.get(&self.library_id)
-                        == Some(&tape_app::AutoDownload::All),
-                )),
+                json(Ok(settings.auto_downloads.get(&self.library_id)
+                    == Some(&tape_app::AutoDownload::All))),
             );
             fields.insert(
                 "autoDownloadMarginBytes",

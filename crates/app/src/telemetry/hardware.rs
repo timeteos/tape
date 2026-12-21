@@ -28,7 +28,11 @@ impl Hardware {
         let dmi = |name: &str| std::fs::read_to_string(format!("/sys/class/dmi/id/{name}")).ok();
         Self {
             device_model: dmi("sys_vendor").and_then(|vendor| {
-                dmi_model(&vendor, &dmi("product_name")?, dmi("product_version").as_deref())
+                dmi_model(
+                    &vendor,
+                    &dmi("product_name")?,
+                    dmi("product_version").as_deref(),
+                )
             }),
             cpu: std::fs::read_to_string("/proc/cpuinfo")
                 .ok()
@@ -42,7 +46,10 @@ impl Hardware {
 #[cfg(target_os = "android")]
 impl Hardware {
     pub(super) fn read() -> Self {
-        let model = [property(c"ro.product.manufacturer"), property(c"ro.product.model")];
+        let model = [
+            property(c"ro.product.manufacturer"),
+            property(c"ro.product.model"),
+        ];
         Self {
             device_model: joined(model.iter().flatten().map(String::as_str)),
             cpu: android_chip(
@@ -111,7 +118,9 @@ fn dmi_model(vendor: &str, product: &str, version: Option<&str>) -> Option<Strin
 /// The first processor's "model name"; ARM processors have none.
 #[cfg(any(test, target_os = "linux"))]
 fn cpu_model_name(cpuinfo: &str) -> Option<String> {
-    let line = cpuinfo.lines().find(|line| line.starts_with("model name"))?;
+    let line = cpuinfo
+        .lines()
+        .find(|line| line.starts_with("model name"))?;
     joined([line.split_once(':')?.1])
 }
 
@@ -240,7 +249,12 @@ mod tests {
             Some("Dell Inc. XPS 14 DA14260")
         );
         assert_eq!(
-            dmi_model("LENOVO\n", "21KC0012FR\n", Some("ThinkPad X1 Carbon Gen 12\n")).as_deref(),
+            dmi_model(
+                "LENOVO\n",
+                "21KC0012FR\n",
+                Some("ThinkPad X1 Carbon Gen 12\n")
+            )
+            .as_deref(),
             Some("LENOVO ThinkPad X1 Carbon Gen 12")
         );
         assert_eq!(dmi_model("", " ", None), None);

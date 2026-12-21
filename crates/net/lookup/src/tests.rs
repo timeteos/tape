@@ -168,9 +168,15 @@ fn each_service_has_its_own_gate() {
     gate("https://itunes.apple.com/search", &ITUNES);
     gate("https://e-cdns-images.dzcdn.net/a", &DEEZER_IMAGES);
     gate("https://is3-ssl.mzstatic.com/a", &APPLE_IMAGES);
-    gate("https://www.theaudiodb.com/api/v1/json/123/search.php", &AUDIODB);
+    gate(
+        "https://www.theaudiodb.com/api/v1/json/123/search.php",
+        &AUDIODB,
+    );
     gate("https://r2.theaudiodb.com/images/x.jpg", &AUDIODB_IMAGES);
-    gate("https://music.youtube.com/youtubei/v1/search", &YOUTUBE_MUSIC);
+    gate(
+        "https://music.youtube.com/youtubei/v1/search",
+        &YOUTUBE_MUSIC,
+    );
     gate("https://lh3.googleusercontent.com/abc", &YOUTUBE_IMAGES);
     gate("https://yt3.ggpht.com/abc", &YOUTUBE_IMAGES);
 }
@@ -553,10 +559,7 @@ fn musicbrainz_artist_relations_and_wikimedia_commons_parsing() {
     }});
     assert_eq!(
         parse_wikidata_image_claims(&claims),
-        vec![
-            "RadioheadO2211125 composite.jpg",
-            "Radiohead wordmark.svg"
-        ]
+        vec!["RadioheadO2211125 composite.jpg", "Radiohead wordmark.svg"]
     );
 
     let commons = serde_json::json!({"query": {"pages": {
@@ -586,7 +589,11 @@ fn musicbrainz_artist_relations_and_wikimedia_commons_parsing() {
 #[test]
 fn audiodb_artist_images_parses_artwork_previews_and_filters_artist_name() {
     let empty = serde_json::json!({"artists": null});
-    assert!(audiodb_artist_images(&empty, "Unknown Band").unwrap().is_empty());
+    assert!(
+        audiodb_artist_images(&empty, "Unknown Band")
+            .unwrap()
+            .is_empty()
+    );
 
     let body = serde_json::json!({"artists": [
         {
@@ -773,7 +780,9 @@ async fn post_json_disk_cache_works_without_network() {
     let url = youtube_music_search_url();
     let body = youtube_music_artist_search_body("Air");
     let path = lookup.cache_path_post(&url, &body);
-    tokio::fs::write(&path, br#"{"cached":true}"#).await.unwrap();
+    tokio::fs::write(&path, br#"{"cached":true}"#)
+        .await
+        .unwrap();
     assert_eq!(
         lookup
             .cached_post_json(url, body, Some("https://music.youtube.com"), 1024)

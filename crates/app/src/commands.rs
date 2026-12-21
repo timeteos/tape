@@ -122,7 +122,9 @@ impl From<Vec<TagId>> for TagSelection {
 #[derive(Debug)]
 pub enum CatalogCommand {
     /// Read whole-library statistics once, independently of the listing.
-    ShowListeningStats { range: crate::StatsRange },
+    ShowListeningStats {
+        range: crate::StatsRange,
+    },
     /// Pick a new duel and read the Elo ranking, once.
     ShowRanking,
     /// The user decided the duel shown between `left` and `right`, then a
