@@ -181,7 +181,9 @@ impl std::error::Error for ImportError {}
 /// Technical properties read from the audio file on this device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioProperties {
-    pub file_type: String,
+    /// "FLAC", "MP3", "AAC", "ALAC", "PCM": what the audio is encoded with, not
+    /// the container it is in.
+    pub codec: Option<&'static str>,
     pub bitrate_kbps: Option<u32>,
     pub sample_rate_hz: Option<u32>,
 }

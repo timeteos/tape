@@ -157,7 +157,7 @@ pub(crate) fn format_audio_info(audio: &tape_core::import::AudioProperties) -> S
         1000.. => format!("{} {:03} kb/s", kbps / 1000, kbps % 1000),
         _ => format!("{kbps} kb/s"),
     });
-    [Some(audio.file_type.clone()), sample_rate, bitrate]
+    [audio.codec.map(str::to_owned), sample_rate, bitrate]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn audio_info_leaves_out_what_is_unknown() {
         let audio = |sample_rate_hz, bitrate_kbps| tape_core::import::AudioProperties {
-            file_type: "FLAC".to_owned(),
+            codec: Some("FLAC"),
             bitrate_kbps,
             sample_rate_hz,
         };

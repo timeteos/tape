@@ -248,10 +248,10 @@ impl TapeRoot {
                         Some(format_seconds(u64::from(one.track.duration_seconds))),
                         Some(format!("Size: {}", format_bytes(one.track.size_bytes))),
                         Some(format!(
-                            "Type: {}",
+                            "Codec: {}",
                             one.audio_properties
                                 .as_ref()
-                                .map(|p| p.file_type.as_str())
+                                .and_then(|p| p.codec)
                                 .unwrap_or("Unavailable")
                         )),
                         Some(format!(
