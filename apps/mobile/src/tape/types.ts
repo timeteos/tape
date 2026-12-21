@@ -195,6 +195,7 @@ export type AlbumRowDto = {
   albumId: string;
   albumTitle: string;
   artistName: string;
+  year: number | null;
   artwork: ArtworkDto | null;
   files: CollectionFilesDto;
 };
@@ -252,6 +253,7 @@ export type ArtistAlbumDto = {
 
 export type ArtistSectionDto = {
   albums: ArtistAlbumDto[];
+  featuredAlbums: ArtistAlbumDto[];
   looseTracks: TrackRowDto[];
 };
 

@@ -5478,6 +5478,48 @@ async fn an_artist_or_album_artist_filter_finds_the_credits_of_a_name() {
 }
 
 #[tokio::test]
+async fn an_album_credit_filter_matches_own_albums_and_excludes_featurings() {
+    let catalog = memory_catalog(LAPTOP).await;
+    catalog
+        .register_tracks(vec![
+            // Own album via first artist (no explicit album_artist).
+            credited("Solo", "A", 1, &[("Y", None), ("Z", None)]),
+            // Own album via explicit album_artist even when Y is second in the track's list.
+            NewTrack {
+                album_artist: Some("Y".into()),
+                ..credited("OwnAlbumCollab", "B", 2, &[("X", None), ("Y", None)])
+            },
+            // Guest feature on X's album (no album_artist, X is first artist).
+            credited("GuestFeature", "C", 3, &[("X", None), ("Y", None)]),
+            // Compilation where Y is the sole track artist, but album_artist is Various Artists.
+            NewTrack {
+                album_artist: Some("Various Artists".into()),
+                ..credited("Compilation", "D", 4, &[("Y", None)])
+            },
+            // Interlude on Y's album that does not name Y in the track's artist list.
+            NewTrack {
+                album_artist: Some("Y".into()),
+                ..credited("OtherArtistOnYAlbum", "E", 5, &[("W", None)])
+            },
+        ])
+        .await
+        .unwrap();
+    let y = ArtistId("artist:Y".into());
+    let own = TrackFilter::and(vec![
+        TrackFilter::artist(y.clone()),
+        TrackFilter::album_credit(y),
+    ]);
+    let mut found = titles(&catalog, own).await;
+    found.sort();
+    assert_eq!(found, ["OwnAlbumCollab", "Solo"]);
+    assert!(
+        titles(&catalog, TrackFilter::AlbumCredits(Vec::new()))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn renaming_the_second_artist_keeps_the_others_and_merges_into_existing_names() {
     let catalog = memory_catalog(LAPTOP).await;
     let ids = catalog

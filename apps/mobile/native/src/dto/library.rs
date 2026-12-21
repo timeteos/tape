@@ -268,7 +268,7 @@ impl RailRowDto {
                 index,
                 title: album.title.clone(),
                 subtitle: album.artist.clone(),
-                detail: None,
+                detail: album.year.map(|year| year.to_string()),
                 artwork: artwork(&album.artwork),
                 file: None,
             }),
@@ -366,6 +366,7 @@ pub struct AlbumRowDto {
     pub album_id: String,
     pub album_title: String,
     pub artist_name: String,
+    pub year: Option<u32>,
     pub artwork: Option<ArtworkDto>,
     /// All its tracks'.
     pub files: CollectionFilesDto,
@@ -439,6 +440,7 @@ pub struct ArtistAlbumDto {
 #[serde(rename_all = "camelCase")]
 pub struct ArtistSectionDto {
     pub albums: Vec<ArtistAlbumDto>,
+    pub featured_albums: Vec<ArtistAlbumDto>,
     pub loose_tracks: Vec<TrackRowDto>,
 }
 
@@ -999,6 +1001,7 @@ impl From<AlbumRowViewModel> for AlbumRowDto {
             album_id: value.id.0,
             album_title: value.title,
             artist_name: value.artist,
+            year: value.year,
             artwork: value.artwork.as_ref().map(ArtworkDto::from),
             files: value.files.into(),
         }
@@ -1090,6 +1093,7 @@ fn album_and_tracks(value: AlbumViewModel) -> (AlbumRowDto, Vec<TrackRowDto>) {
         album_id: value.id.0,
         album_title: value.name,
         artist_name: value.artist_name,
+        year: value.year,
         artwork: value.artwork.as_ref().map(ArtworkDto::from),
         files: value.files.into(),
     };
@@ -1144,12 +1148,18 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
             album_count: u32::try_from(value.albums.len())?,
             files: value.files.into(),
         };
-        let albums = (value.albums.into_iter())
-            .map(|album| {
-                let (album, tracks) = album_and_tracks(album);
-                ArtistAlbumDto { album, tracks }
-            })
-            .collect();
+        let mut albums = Vec::new();
+        let mut featured_albums = Vec::new();
+        for album in value.albums {
+            let is_own = album.artist_id.as_ref() == Some(&value.id);
+            let (album, tracks) = album_and_tracks(album);
+            let item = ArtistAlbumDto { album, tracks };
+            if is_own {
+                albums.push(item);
+            } else {
+                featured_albums.push(item);
+            }
+        }
 
         Ok(Self {
             artist_id: artist.artist_id.clone(),
@@ -1157,6 +1167,7 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
             artist,
             sections: ArtistSectionDto {
                 albums,
+                featured_albums,
                 loose_tracks: Vec::new(),
             },
         })

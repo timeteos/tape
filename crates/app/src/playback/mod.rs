@@ -86,8 +86,14 @@ impl PlaybackRequest {
                 });
             }
             PlaybackCommand::PlayCollection(page, order) => {
+                let source = match (&page, &order) {
+                    (Page::Artist(id), Order::Canonic | Order::Random) => {
+                        crate::catalog::artist_own_tracks(id)
+                    }
+                    _ => crate::catalog::collection_tracks(&page),
+                };
                 return Some(Self::Play {
-                    source: crate::catalog::collection_tracks(&page),
+                    source,
                     intent: (!matches!(order, Order::StartingAt(_)))
                         .then(|| collection_intent(&page)),
                     order,
@@ -863,7 +869,7 @@ mod intent_tests {
     }
 
     #[test]
-    fn play_collection_captures_the_artists_tracks_and_intent() {
+    fn play_collection_captures_the_artists_own_tracks_and_intent() {
         let artist = tape_core::ArtistId::from("artist");
         let page = Page::Artist(artist.clone());
         let state = CatalogState::default();
@@ -871,13 +877,38 @@ mod intent_tests {
             source,
             order,
             intent,
-        }) = PlaybackRequest::capture(&state, PlaybackCommand::PlayCollection(page, Order::Random))
+        }) = PlaybackRequest::capture(
+            &state,
+            PlaybackCommand::PlayCollection(page.clone(), Order::Random),
+        )
         else {
             panic!("expected a play request");
         };
-        assert_eq!(source.filter, TrackFilter::artist(artist.clone()));
+        assert_eq!(
+            source.filter,
+            TrackFilter::and(vec![
+                TrackFilter::artist(artist.clone()),
+                TrackFilter::album_credit(artist.clone()),
+            ])
+        );
         assert!(matches!(order, Order::Random));
-        assert_eq!(intent, Some(ops::PlaySource::Artist(artist)));
+        assert_eq!(intent, Some(ops::PlaySource::Artist(artist.clone())));
+
+        let start = TrackId::from("track");
+        let Some(PlaybackRequest::Play {
+            source,
+            order,
+            intent,
+        }) = PlaybackRequest::capture(
+            &state,
+            PlaybackCommand::PlayCollection(page, Order::StartingAt(start.clone())),
+        )
+        else {
+            panic!("expected a play request");
+        };
+        assert_eq!(source.filter, TrackFilter::artist(artist));
+        assert_eq!(order, Order::StartingAt(start));
+        assert_eq!(intent, None);
     }
 
     #[test]

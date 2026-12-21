@@ -51,10 +51,10 @@ import type {
 import { fonts, makeStyles, useColors } from "./theme";
 import { railPadding, RAIL_WIDTH } from "./Rail";
 
-/** A line of a page: a track, a heading ("Disc 2", "Other tracks"), or on an artist's page a line of its albums' grid. */
+/** A line of a page: a track, a heading ("Disc 2", "Appears on", "Other tracks"), or on an artist's page a line of its albums' grid. */
 type Item =
   | { kind: "track"; track: TrackRowDto }
-  | { kind: "albums"; albums: ArtistAlbumDto[] }
+  | { kind: "albums"; albums: ArtistAlbumDto[]; featured: boolean; firstAfterHeading: boolean }
   | { kind: "heading"; key: string; title: string };
 
 /** The album or artist the core loaded for a page. */
@@ -66,6 +66,7 @@ function pageTracks(page: Loaded | null): TrackRowDto[] {
   if (page.kind === "album") return page.tracks;
   return [
     ...page.sections.albums.flatMap((album) => album.tracks),
+    ...page.sections.featuredAlbums.flatMap((album) => album.tracks),
     ...page.sections.looseTracks,
   ];
 }
@@ -106,9 +107,14 @@ export default function CatalogPage({
   if (current != null && current !== last) setLast(current);
   const page = current ?? last;
   const tracks = pageTracks(page);
+  // Artist Play / Shuffle buttons ignore guest appearances ("Appears on").
+  const playTracks =
+    page?.kind === "artist"
+      ? [...page.sections.albums.flatMap((album) => album.tracks), ...page.sections.looseTracks]
+      : tracks;
   const target = useTargetFiles();
   const availableCount = availableTracks(tracks, target);
-  const playable = availableCount > 0 && (target == null || app?.remote.connected);
+  const playable = availableTracks(playTracks, target) > 0 && (target == null || app?.remote.connected);
   const player = app?.player ?? null;
   const play = (shuffled: boolean) => {
     setPlayError(null);
@@ -156,12 +162,25 @@ export default function CatalogPage({
   } else if (page?.kind === "artist") {
     const loose = page.sections.looseTracks;
     const albums = page.sections.albums;
-    const lines: Item[] = [];
-    for (let at = 0; at < albums.length; at += GRID_COLUMNS) {
-      lines.push({ kind: "albums", albums: albums.slice(at, at + GRID_COLUMNS) });
-    }
+    const featured = page.sections.featuredAlbums;
+    const albumLines = (list: ArtistAlbumDto[], isFeatured: boolean, hasHeading: boolean): Item[] => {
+      const lines: Item[] = [];
+      for (let at = 0; at < list.length; at += GRID_COLUMNS) {
+        lines.push({
+          kind: "albums",
+          albums: list.slice(at, at + GRID_COLUMNS),
+          featured: isFeatured,
+          firstAfterHeading: hasHeading && at === 0,
+        });
+      }
+      return lines;
+    };
+    const showAlbumsHeading = albums.length > 0 && featured.length > 0;
     items = [
-      ...lines,
+      ...(showAlbumsHeading ? [{ kind: "heading", key: "albums", title: "Albums" } as const] : []),
+      ...albumLines(albums, false, showAlbumsHeading),
+      ...(featured.length > 0 ? [{ kind: "heading", key: "featured", title: "Appears on" } as const] : []),
+      ...albumLines(featured, true, true),
       ...(loose.length > 0 ? [{ kind: "heading", key: "loose", title: "Other tracks" } as const] : []),
       ...loose.map((track): Item => ({ kind: "track", track })),
     ];
@@ -271,7 +290,7 @@ export default function CatalogPage({
           }
           renderItem={({ item }) =>
             item.kind === "albums" ? (
-              <View style={styles.albumLine}>
+              <View style={[styles.albumLine, item.firstAfterHeading && styles.albumLineAfterHeading]}>
                 {item.albums.map((album) => (
                   <AlbumTile
                     albumId={album.album.albumId}
@@ -279,7 +298,12 @@ export default function CatalogPage({
                     total={album.tracks.length}
                     key={album.album.albumId}
                     title={album.album.albumTitle}
-                    subtitle={plural(album.tracks.length, "track")}
+                    subtitle={
+                      item.featured
+                        ? album.album.artistName || plural(album.tracks.length, "track")
+                        : plural(album.tracks.length, "track")
+                    }
+                    year={album.album.year}
                     artwork={album.album.artwork}
                     size={tileWidth}
                     files={album.album.files}
@@ -450,6 +474,7 @@ const useStyles = makeStyles((colors) => ({
   artistBanner: { backgroundColor: colors.raised },
   // The Library's album grid, without its rail.
   albumLine: { flexDirection: "row", gap: GRID_GAP, paddingHorizontal: GRID_GUTTER, paddingTop: GRID_ROW_GAP },
+  albumLineAfterHeading: { paddingTop: 8 },
   sectionTitle: { color: colors.muted, fontSize: 13, fontWeight: "600", paddingHorizontal: 16, paddingTop: 16, paddingBottom: 4 },
   trackRow: {
     alignItems: "center",

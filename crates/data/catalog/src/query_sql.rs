@@ -639,6 +639,16 @@ impl SqlBuilder {
                     "{track_alias}.album_artist_id IN ({placeholders})"
                 )))
             }
+            TrackFilter::AlbumCredits(ids) => {
+                if ids.is_empty() {
+                    return Ok(Some("0 = 1".to_owned()));
+                }
+                let album_artists = self.push_texts(ids.iter().map(|id| id.0.clone()));
+                let first_artists = self.push_texts(ids.iter().map(|id| id.0.clone()));
+                Ok(Some(format!(
+                    "({track_alias}.album_artist_id IN ({album_artists}) OR ({track_alias}.album_artist_id IS NULL AND {track_alias}.artist_id_1 IN ({first_artists})))"
+                )))
+            }
             TrackFilter::Local => Ok(Some(format!("{track_alias}.on_device = 1"))),
             TrackFilter::And(filters) => self.boolean_filters(filters, "AND", track_alias),
             TrackFilter::Or(filters) => self.boolean_filters(filters, "OR", track_alias),
