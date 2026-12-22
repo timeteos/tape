@@ -59,6 +59,15 @@ Pair your phone with a code; your devices talk directly over your local network,
   <a href="website/screenshots/mobile_library.PNG"><img src="website/screenshots/mobile_library.PNG" alt="Mobile library showing the same lendemain cover alongside the amis tag" width="172"></a>
 </p>
 
+### Give music
+
+You own your music, so you can give it away. Whether it’s the new album of a niche band or your excellent compilation, share it with your friends in person. Handy for giving your crush a playlist. You just have to be in the same room 👉👈
+
+<p>
+  <a href="website/screenshots/give-code.png"><img src="website/screenshots/give-code.png" alt="A phone giving the amis tag: its mountain cover, 63 tracks, a QR code and the same code in letters" width="240"></a>
+  <a href="website/screenshots/give-offer.png"><img src="website/screenshots/give-offer.png" alt="Another phone being offered it: “iPhone gives you amis”, with the same cover and the Accept and Decline buttons" width="240"></a>
+</p>
+
 ### Control any player
 
 Control any device from any device. It works well (provided your network isn’t shitty).
@@ -120,6 +129,7 @@ Edit titles, albums, covers, and several artists per track with their sort names
 - [x] Installation and updates
 - [x] Bug reports and basic telemetry: counts and system details, never names, titles or paths. One switch in Settings turns it off, and Settings shows exactly what is sent.
 - [x] Remote control
+- [x] Give tracks to another library (used to be under “probably never will”)
 
 ### Before release
 
@@ -151,7 +161,6 @@ Edit titles, albums, covers, and several artists per track with their sort names
 - Google Cast? Does it still exist?
 - Rewrite in Bend
 - Remove GPUI and compile directly to Xe, gfx and agx
-- Send tracks to another library (“I made you a playlist. Let me come over so I can connect to your Wi-Fi and send it to you 👉👈”)
 
 ## Building Tape
 

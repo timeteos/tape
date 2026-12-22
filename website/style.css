@@ -201,6 +201,9 @@ section > small, section > div > small { display: block; padding-bottom: .6rem; 
 .sync { display: grid; grid-template-columns: 4fr 6fr; align-items: center; gap: 4vw; margin-top: 2.5rem; }
 /* Editing mirrors sync: two desktop screenshots, the second over the first. */
 .editing { grid-template-columns: 6fr 4fr; margin-top: clamp(4rem, 8vw, 6rem); }
+.give { margin-top: clamp(4rem, 8vw, 6rem); }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 17rem)); justify-content: space-evenly; gap: 1.25rem; }
+.pair .screen { border-color: var(--border-strong); }
 .editing > :first-child { order: 1; }
 .stack { position: relative; padding: 0 22% 24% 0; }
 .stack .screen + .screen { position: absolute; right: 0; bottom: 0; width: 62%; border-color: var(--border-strong); }
