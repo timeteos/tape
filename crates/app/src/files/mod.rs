@@ -7,7 +7,9 @@ pub(crate) mod export;
 pub(crate) mod images;
 pub(crate) mod importer;
 pub(crate) mod imports;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) mod loudness;
+pub(crate) mod sharing;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub(crate) mod watch;
 

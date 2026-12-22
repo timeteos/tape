@@ -1,4 +1,5 @@
 import * as Haptics from "expo-haptics";
+import { useRouter } from "expo-router";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -25,6 +26,7 @@ import { tagScope, tapeMobileClient, type Scope } from "@/src/tape/client";
 import { confirmDeleteTracks, confirmRemoval, formatBytes, requestDownload, tracksText } from "@/src/tape/downloads";
 import { listText, plural } from "@/src/tape/format";
 import { confirmDeleteTag, MAX_TAG_NAME_CHARS, normalizeTagName, useTagText } from "@/src/tape/tags";
+import { sendMusic } from "@/src/tape/share";
 import type {
   AppDto,
   ArtistLinkDto,
@@ -149,12 +151,11 @@ export type TracklistMenu = { onRemove: (() => void) | null };
 export type MenuPage = { kind: "album" | "artist" | "tag"; id: string };
 
 /**
- * The menu of a track, album, tag or artist, opened by a long press: it comes
- * out of the finger like a right-click menu, with a tap of the haptics, over
- * the app blurred. Its heading opens the subject's page (a track's album) when
- * not already on it. Below: Play next and Add to queue (while there is a queue),
- * a track's artists, its tags; then what its files allow: download what is
- * missing, from the devices named above it; remove what is here.
+ * Long-press a track, album, tag or artist to open this menu. Its heading
+ * opens the subject's page (a track's album) unless already on that page.
+ * The menu offers queue actions, navigation to artists and tag editing.
+ * Users can download missing files from the listed devices and share or
+ * remove files stored here.
  * Tags are a page of the menu: a tap checks or unchecks a track's tag, or
  * adds an album to a tag; a new tag can be made there.
  *
@@ -330,6 +331,7 @@ function Actions({
   onEditTag?: (tagId: string) => void;
   onTags: () => void;
 }) {
+  const router = useRouter();
   const rowStyles = usePopupMenuStyles();
   const styles = useStyles();
   const colors = useColors();
@@ -469,6 +471,10 @@ function Actions({
                 onPress={() => choose(() => act(() => requestDownload(scope)), true)}
               />
             </>
+          ) : null}
+          {local ? (
+            <Item icon={<SharedIcon name="broadcast" size={18} />} text="Give to someone nearby"
+              onPress={() => choose(() => act(() => sendMusic(router, subject.kind, subject.id)), true)} />
           ) : null}
           {local ? (
             <Item icon={<Icon name="trash" size={18} color={colors.error} />} text="Remove from this phone" danger

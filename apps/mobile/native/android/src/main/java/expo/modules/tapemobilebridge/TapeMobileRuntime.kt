@@ -58,6 +58,7 @@ object TapeMobileRuntime {
         expo.modules.tapediscovery.TapeMulticastLock.acquire(app)
         expo.modules.tapeplayer.TapePlayerHost.install(app)
         expo.modules.tapedownloader.TapeDownloaderHost.install(app)
+        expo.modules.taperendezvous.TapeRendezvousHost.install(app)
         val host = TapeNotificationHost(app, appContext)
         notificationHost = host
         installNotificationHost(host)

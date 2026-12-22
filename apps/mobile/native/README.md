@@ -16,7 +16,7 @@ release static libraries for `aarch64-apple-ios` and `aarch64-apple-ios-sim`,
 generates Swift in library mode from that archive with the workspace generator,
 and packages the slices as `ios/build/TapeRust.xcframework`. Cargo caches builds;
 Swift and archives are always regenerated together, avoiding checksum drift.
-All generated output is ignored; downloader and player bindings are copied into
+All generated output is ignored; downloader, player and rendezvous bindings are copied into
 each feature's `ios/build/generated` for CocoaPods source discovery. Intel simulators
 are not supported by this script.
 
@@ -24,8 +24,8 @@ The Swift module lazily opens Rust using Application Support for the database
 and files and Caches for artwork. Downloaded files are excluded from iCloud
 backup. Snapshot events use the generated foreign observer, and Rust failure
 reasons become Expo exceptions. The downloader feature pod installs a background
-URLSession host and the player pod an AVQueuePlayer host; both are installed
-before Rust opens the app. `No player on this platform yet` is only what the
+URLSession host, the player pod an AVQueuePlayer host and the rendezvous pod
+the direct connections; all are installed before Rust opens the app. `No player on this platform yet` is only what the
 player factory reports on targets other than Android and iOS.
 
 The Android Gradle task resolves the workspace four levels above `android/`,
@@ -33,10 +33,10 @@ tracks Rust inputs in this folder and `crates/`, and builds the ABIs selected by
 `reactNativeArchitectures`. `generateUniffiBindings` then runs the workspace
 `tape-uniffi-bindgen` (UniFFI 0.32.0) in library mode on the unstripped Cargo
 output. The generated Kotlin lives in the bridge's Gradle build directory.
-The bridge, player and downloader compile their own generated package, each
+The bridge, player, downloader and rendezvous compile their own generated package, each
 depending on that generation task. JNA 5.19.1 is packaged as an AAR; consumer
 rules retain JNA and generated classes with release R8 enabled.
-The player and downloader install their own hosts before Rust opens the app.
+The player, downloader and rendezvous install their own hosts before Rust opens the app.
 
 `src/mobile.rs` exports the app commands and JSON snapshots. Kotlin implements
 the `SnapshotObserver` foreign trait for change notifications; the Expo event
@@ -67,7 +67,7 @@ From the workspace root:
 ```sh
 cargo test -p tape-mobile
 cargo clippy -p tape-mobile --all-targets -- -D warnings
-cargo test -p tape-mobile -p tape-player -p tape-downloader --features tape-mobile/uniffi
+cargo test -p tape-mobile -p tape-player -p tape-downloader -p tape-rendezvous --features tape-mobile/uniffi
 ```
 
 See [the mobile README](../README.md) for prebuild, Android builds and device setup.

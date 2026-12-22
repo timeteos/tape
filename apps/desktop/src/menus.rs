@@ -4,8 +4,8 @@
 use gpui::{App, KeyBinding, Menu, MenuItem, SystemMenuType};
 
 use crate::{
-    Hide, HideOthers, ImportMusic, Minimize, OpenSearch, OpenSettings, Quit, ReportProblem,
-    ShowAll, ToggleFilters, ToggleTracklist, Zoom,
+    Hide, HideOthers, ImportMusic, Minimize, OpenSearch, OpenSettings, Quit, ReceiveMusic,
+    ReportProblem, ShowAll, ToggleFilters, ToggleTracklist, Zoom,
 };
 
 pub(crate) fn init(cx: &mut App) {
@@ -34,7 +34,10 @@ pub(crate) fn init(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Quit Tape", Quit),
         ]),
-        Menu::new("File").items([MenuItem::action("Import Music…", ImportMusic)]),
+        Menu::new("File").items([
+            MenuItem::action("Import Music…", ImportMusic),
+            MenuItem::action("Receive Music…", ReceiveMusic),
+        ]),
         Menu::new("View").items([
             MenuItem::action("Toggle Sidebar", ToggleFilters),
             MenuItem::action("Toggle Tracklist", ToggleTracklist),

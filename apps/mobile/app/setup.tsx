@@ -83,6 +83,8 @@ export default function SetupScreen() {
   const [blocks, setBlocks] = useState(["", "", ""]);
   const [focusedBlock, setFocusedBlock] = useState<number | null>(null);
   const inputs = useRef<(ComponentRef<typeof TextInput> | null)[]>([]);
+  // The name of a library to create instead of joining one; `null` while joining.
+  const [name, setName] = useState<string | null>(null);
   const code = blocks.join("");
   const codeComplete = blocks.every((block) => block.length === CODE_BLOCK_LENGTH);
 
@@ -136,12 +138,12 @@ export default function SetupScreen() {
     }
   };
 
-  const request = async (action: () => Promise<void>) => {
+  const request = async (failureTitle: string, action: () => Promise<void>) => {
     if (busy) return;
     setError(null); setDismissed(false); setAsked({ pushes, started: false });
     try { await action(); }
     catch (cause) {
-      setError({ title: "Couldn't join library", detail: errorMessage(cause), wrongCode: false });
+      setError({ title: failureTitle, detail: errorMessage(cause), wrongCode: false });
       setAsked(null);
     }
   };
@@ -154,7 +156,18 @@ export default function SetupScreen() {
       });
       return;
     }
-    void request(() => tapeMobileClient.joinLibrary(code.trim()));
+    void request("Couldn't join library", () => tapeMobileClient.joinLibrary(code.trim()));
+  };
+  const showForm = (next: string | null) => {
+    setName(next);
+    setError(null);
+    setDismissed(true);
+  };
+  const nameReady = name != null && name.trim() !== "";
+  const create = () => {
+    if (!nameReady) return;
+    Keyboard.dismiss();
+    void request("Couldn't create the library", () => tapeMobileClient.createLibrary(name.trim()));
   };
 
   const progress = describe(activity);
@@ -177,6 +190,29 @@ export default function SetupScreen() {
             </View>
           )}
         </View>
+      ) : name != null ? (
+        <>
+          <View style={styles.header}>
+            <Text accessibilityRole="header" style={styles.title}>Create a library</Text>
+            <Text style={styles.help}>It starts empty, on this phone only. You can add your other devices later.</Text>
+          </View>
+          <View style={styles.codeField}>
+            <Text style={styles.nameLabel}>Library name</Text>
+            <TextInput accessibilityLabel="Library name" autoFocus selectTextOnFocus
+              selectionColor={colors.accent} returnKeyType="go" submitBehavior="submit"
+              value={name} onChangeText={(text) => { setName(text); setError(null); setDismissed(true); }}
+              onSubmitEditing={create} style={styles.nameInput} />
+          </View>
+          <Pressable accessibilityRole="button" accessibilityLabel="Create library" onPress={create} disabled={!nameReady}
+            accessibilityState={{ disabled: !nameReady }}
+            style={({ pressed }) => [styles.button, !nameReady && styles.disabled, pressed && nameReady && styles.pressed]}>
+            <Text style={styles.buttonText}>Create library</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => showForm(null)}
+            style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}>
+            <Text style={styles.secondaryButtonText}>Join a library instead</Text>
+          </Pressable>
+        </>
       ) : (
         <>
           <View style={styles.header}>
@@ -240,6 +276,10 @@ export default function SetupScreen() {
             style={({ pressed }) => [styles.button, !codeComplete && styles.disabled, pressed && codeComplete && styles.pressed]}>
             <Text style={styles.buttonText}>Join library</Text>
           </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => showForm("My library")}
+            style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}>
+            <Text style={styles.secondaryButtonText}>Create a new library</Text>
+          </Pressable>
         </>
       )}
       {shownNotice && (
@@ -301,6 +341,18 @@ const useStyles = makeStyles((colors) => ({
   disabled: { opacity: 0.5 },
   pressed: { opacity: 0.8 },
   buttonText: { color: colors.onAccent, fontSize: 17, fontWeight: "600" },
+  secondaryButton: { borderColor: colors.lineStrong, borderWidth: 1, padding: 15, borderRadius: 10, alignItems: "center" },
+  secondaryButtonText: { color: colors.text, fontSize: 17, fontWeight: "600" },
+  nameLabel: { color: colors.text, fontSize: 14, fontWeight: "600" },
+  nameInput: {
+    color: colors.text,
+    backgroundColor: colors.surface,
+    borderWidth: CODE_BORDER,
+    borderColor: colors.lineStrong,
+    borderRadius: 10,
+    padding: 14,
+    fontSize: 17,
+  },
   errorBox: {
     flexDirection: "row",
     alignItems: "flex-start",

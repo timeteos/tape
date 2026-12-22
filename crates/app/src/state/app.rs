@@ -87,6 +87,7 @@ pub(crate) struct LibrarySession {
     accounting_done: watch::Sender<bool>,
     /// The device the library is open on.
     pub(crate) device: Arc<Device>,
+    pub(crate) sharing: crate::files::sharing::Sharing,
     /// The imports asked for in this session.
     pub(crate) imports: crate::files::imports::ImportQueue,
     /// The files arrived that the other devices are not told of yet.
@@ -179,6 +180,7 @@ impl AppState {
             session_tasks: Arc::new(SessionTasks::default()),
             accounting_done: watch::channel(true).0,
             device,
+            sharing: Default::default(),
             imports: Default::default(),
             arrivals: Default::default(),
             projections: Default::default(),

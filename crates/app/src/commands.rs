@@ -43,6 +43,7 @@ pub enum AppCommand {
     Catalog(CatalogCommand),
     Files(FileCommand),
     Imports(ImportCommand),
+    Share(crate::ShareCommand),
     Tags(TagCommand),
     SetArtistImage {
         artist: ArtistId,

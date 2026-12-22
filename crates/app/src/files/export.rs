@@ -153,7 +153,7 @@ async fn run_export(
     .map_err(|error| AppError::Failed(error.to_string()))
 }
 
-async fn snapshot_scope(
+pub(super) async fn snapshot_scope(
     state: &AppState,
     scope: ExportScope,
     enforce_drag_limits: bool,

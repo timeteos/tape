@@ -1,6 +1,7 @@
 import ExpoModulesCore
 import Foundation
 import TapeDownloaderNative
+import TapeRendezvousNative
 import TapePlayerNative
 import UIKit
 
@@ -53,6 +54,7 @@ public final class TapeMobileRuntime: @unchecked Sendable {
     values.isExcludedFromBackup = true
     try files.setResourceValues(values)
     TapeDownloaderHost.install()
+    TapeRendezvousHost.install()
     TapePlayerHost.install()
     try nativeOpen(machineId: "ios-\(id)", deviceName: name,
                    dbPath: base.appendingPathComponent("tape.db").path,

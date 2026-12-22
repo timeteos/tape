@@ -43,7 +43,8 @@ apps/mobile/
       ranking.tsx         # Duels between two tracks and the tracks ranked by Elo
       storage.tsx         # Automatic downloads, then what is on this phone, to remove some of it
     now-playing.tsx       # Player over the tabs: Now playing, with the Tracklist fading in over it as its second page
-    setup.tsx             # Join a library with a pairing code
+    share.tsx             # Music sent to or received from a device nearby (ADR 0019): the QR code and the code, the scanner, the preview, the progress and the outcome
+    setup.tsx             # Join a library with a pairing code, or create one
     (tabs)/               # Tab screens
       index.tsx           # Home
       library.tsx         # Library root: the browse menu and the tag tiles
@@ -86,6 +87,7 @@ apps/mobile/
       RemoteBanner.tsx    # "Showing <desktop>'s files", 3 s over every screen once a remote player is picked
       Sheet.tsx           # The downloads sheet frame and keyboard height hook
       SharedIcon.tsx
+      QrCode.tsx          # An invitation's QR code, from the core's modules
       theme.ts            # The desktop's light and dark colors and its fonts; Settings picks the theme, or the system's appearance
       Text.tsx            # Text and TextInput in IBM Plex Sans: every text of the app uses these
     tape/                 # client.ts (bridge client), snapshot hook, DTO types, and the helpers of
@@ -167,6 +169,22 @@ turns it back on (discovery retries every 5 seconds). From a Mac on the same Wi-
 the phone once a library is open, and `dns-sd -L <instance> _tape._tcp`
 resolves it to the port in the app's log line `listening for other devices on
 port …`.
+
+Sharing uses three Swift files of `crates/net/rendezvous/ios`, which
+`TapeRendezvousHost` gives Rust as its `NativeLinks` (ADR 0019, section 3):
+
+- `ApplePeer.swift` links an Apple device to another device over their shared
+  network, or to another Apple device over peer-to-peer Wi-Fi. It relays TCP
+  between Rust at `127.0.0.1:42871` and a temporary `_tape-share._tcp` service,
+  whose name Rust derives from the invitation code. Rust listens there on the
+  host and dials it on the guest. Rust authenticates and encrypts: the relay
+  does neither.
+- `AndroidHotspot.swift` joins an Android device's temporary hotspot after iOS
+  asks the user. It needs the Hotspot Configuration capability on the App ID,
+  which `app.json` declares.
+- `HotspotSignal.swift` waits for the Android device to say over Bluetooth that
+  this hotspot is open. It advertises, only while the app is in the foreground.
+
 Downloads live under Application Support with backup exclusion on the files
 directory. The downloader uses one Live Activity for aggregate progress, with one optional
 completion notification if Live Activities are unavailable.
@@ -291,7 +309,11 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    player pushes on the stack shown, unless another one is shown once it has
    shrunk. **Settings → Library** lists devices and their sync status. **Leave library**
    returns the app to setup.
-3. **Home** is the first tab. It shows rows of cards, each scrolling sideways:
+3. **Home** is the first tab. An empty library offers **Receive music**
+   directly. The same action in Settings opens the QR scanner and manual code
+   entry. Sharing a tag sends the local tracks in its order, its
+   description and its picture.
+   A populated library shows rows of cards, each scrolling sideways:
    recently played (albums, artists and tags), the tags last updated, recently
    imported albums, and albums not played in a while. A card's play button plays the album, artist or
    tag (`PlaybackCommand::PlayTag` for a tag) if some of it is on the phone;
@@ -410,3 +432,17 @@ builds. The workspace generator reads the unstripped Cargo library in library
 mode and writes Kotlin to the Gradle build directory. Each module compiles its
 own package. UniFFI checks contracts and checksums at load time; JNA and
 generated classes have consumer R8 rules for minified releases.
+
+## Direct Wi-Fi sharing
+
+Sharing has one code and no choice of network: Tape uses the common network,
+or else connects the devices directly (ADR 0019, section 3, has the table).
+Android 10 or later opens a temporary access point for that, with
+`DirectWifi.java` (`crates/net/rendezvous/android`). Before the first share it asks for Nearby Wi-Fi Devices
+(Android 13 and later) or location. If refused, sharing still works on a common
+network, and the screen that shows the code says what is missing. When an iPhone or iPad sends to an Android device without one, the
+Android device says over Bluetooth that its network is open
+(`HotspotSignal.kt`), and the iPhone joins it once the user accepts iOS's
+prompt. That needs Bluetooth on both, which Tape asks to use: iOS the first
+time a code is shown, Android 12 and later before receiving. Keep both apps open
+until the outcome appears.

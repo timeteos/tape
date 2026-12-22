@@ -100,6 +100,10 @@ pub(crate) struct Theme {
     pub artwork_fallback_bg: Rgba,
     pub artwork_fallback_text: Rgba,
 
+    // -- QR code: dark on light in both themes, for scanners --
+    pub qr_dark: Rgba,
+    pub qr_light: Rgba,
+
     // -- Scrollbar --
     pub scrollbar_track: Rgba,
     pub scrollbar_thumb: Rgba,
@@ -255,6 +259,10 @@ impl Theme {
             field_dirty: rgb(0xa6583b),
             artwork_fallback_bg: rgb(0x3d352a),
             artwork_fallback_text: rgb(0xe7e2d7),
+
+            // QR code
+            qr_dark: rgb(0x000000),
+            qr_light: rgb(0xffffff),
 
             // Scrollbar
             scrollbar_track: rgba(0x00000000),

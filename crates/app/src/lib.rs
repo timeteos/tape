@@ -57,6 +57,7 @@ pub use files::importer::{
     ExportTags, ExportTrack, ImportError, ImportPlan, Importer, Playlist, Prepared, PreparedFile,
     Source,
 };
+pub use files::sharing::{ShareCommand, ShareView};
 pub use navigation::{Entry, EntryId, Navigation, Route, StackId};
 pub use runtime::{CommandSender, CommandView, ViewNode};
 pub use settings::{

@@ -32,7 +32,7 @@ use crate::tags::{ARTISTS_SORT, mp4_artists_sort};
 /// Copies `audio` to `dir/stem.ext` (the extension told by its content),
 /// or `dir/stem (2).ext`, `(3)`... when that name is taken, and writes
 /// `tags` into the copy. Returns the copy's path.
-fn export_track(
+pub fn export_track(
     audio: &Path,
     dir: &Path,
     stem: &str,
@@ -384,7 +384,8 @@ pub fn export(
                 path.join("/")
             ));
         }
-        match write_playlist(folder, &playlist, &entries, &mut report) {
+        let stem = safe_name(&playlist.name, "Playlist");
+        match write_playlist(folder, &stem, &playlist, &entries, &mut report) {
             Ok((playlist_path, artwork_path)) => {
                 record_item(playlist_path, false, &mut report);
                 if let Some(artwork_path) = artwork_path {
@@ -495,13 +496,13 @@ fn one_line(text: &str) -> String {
 /// A playlist and its artwork share the same numbered stem.
 fn write_playlist(
     dir: &Path,
+    stem: &str,
     playlist: &ExportPlaylist,
     entries: &str,
     report: &mut ExportReport,
 ) -> Result<(PathBuf, Option<PathBuf>), ImportError> {
-    let stem = safe_name(&playlist.name, "Playlist");
     for n in 1.. {
-        let stem = numbered_stem(&stem, n);
+        let stem = numbered_stem(stem, n);
         let artwork_name = format!("tag_{stem}.jpg");
         let artwork = dir.join(&artwork_name);
         match artwork.symlink_metadata() {

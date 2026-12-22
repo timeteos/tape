@@ -309,7 +309,26 @@ export type LibraryViewDto = {
 
 export type StatusDto = {
   lastError: string | null;
+  /** The music being shared with another device, sent or received. */
+  share: ShareDto | null;
 };
+
+/** `qr`: square rows, dark modules true, without the quiet border. */
+export type ShareDto =
+  | { kind: "preparing" }
+  /** `limit`: why some devices cannot receive it yet, and what to do about it. */
+  | { kind: "inviting"; code: string; qr: boolean[][]; tracks: number; bytes: number; limit: string | null }
+  /** `direct`: a device leaves its Wi-Fi network for the other's. */
+  | { kind: "connecting"; direct: boolean }
+  | { kind: "preview"; sender: string; tracks: number; bytes: number }
+  | { kind: "transferring"; done: number; bytes: number }
+  /** `skipped`: the tracks that could not be exported or imported. */
+  | { kind: "sent"; skipped: number }
+  | { kind: "received"; skipped: number }
+  | { kind: "declined" }
+  /** Both devices have the same library: nothing was transferred. */
+  | { kind: "sameLibrary" }
+  | { kind: "failed"; reason: string };
 
 /** A track of the Elo ranking or of a duel. */
 export type RankedTrackDto = {

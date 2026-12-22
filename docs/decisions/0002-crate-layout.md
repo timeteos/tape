@@ -51,11 +51,12 @@ crates/
     storage/            tape-storage       which files this device has, for all its libraries (0003)
   media/
     generative-art/     tape-generative-art       the generated picture of a new tag
-    import-export/      tape-import-export        normalized copies of audio files, desktop only (0006)
+    import-export/      tape-import-export        normalized copies of audio files (0006)
     person-name/        tape-person-name      forename lookup for artist sort suggestions
     tracklist/          tape-tracklist     what plays, what played, what comes next (0007)
     player/             tape-player        the tracklist driving the platform's player (0007)
   net/
+    rendezvous/         tape-rendezvous    isolated two-device sessions (0019)
     network/            tape-network       the Network trait, the simulated and the real network (0004)
     remote/             tape-remote        request transport for player observation and control (0018)
     replication/        tape-replication   operation-log sync protocol (0001)
@@ -165,8 +166,7 @@ app's one other request to a server: a POST to Tape's own endpoint.
    (background downloads, sandboxed file storage, local-network
    permissions) is provided by implementations of traits owned by the
    crates above, so that tests use fakes. A service a platform does not
-   have is absent rather than faked: mobile gives the app no importer
-   ([0006](0006-importing-files.md)). Most are selected by the app;
+   have can be absent. Most are selected by the app;
    the downloader is compiled per platform inside `tape-downloader`, one
    folder holding every implementation ([0005](0005-downloads.md)). Why
    each one differs on mobile is explained in

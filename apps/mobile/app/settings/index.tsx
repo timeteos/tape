@@ -7,6 +7,7 @@ import { SheetPull, useSettingsSheet } from "@/src/components/SettingsSheet";
 import { LinkRow, Row, Section, Segmented, StackedRow, SwitchRow } from "@/src/components/SettingsList";
 import { tapeMobileClient } from "@/src/tape/client";
 import { formatBytes } from "@/src/tape/downloads";
+import { receiveMusic } from "@/src/tape/share";
 import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
 import type { NotificationSettingsDto, RailSideDto, ThemeChoiceDto } from "@/src/tape/types";
 import SharedIcon from "@/src/components/SharedIcon";
@@ -92,6 +93,13 @@ export default function Settings() {
                 label="Devices & sync"
                 hint="Manage devices, trigger sync, or leave the library"
                 onPress={() => router.push("/settings/library-info")}
+              />
+              <LinkRow
+                icon="broadcast"
+                label="Receive music"
+                detail="From a device nearby, by QR code or code"
+                hint="Copies music another Tape device shares into this library"
+                onPress={() => void run(() => receiveMusic(router))}
               />
               <LinkRow
                 icon="storage"

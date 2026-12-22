@@ -15,7 +15,7 @@
 //!   asked for (ADR 0005, "Covers").
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
@@ -202,11 +202,24 @@ impl Peers for AppPeers {
         }
         known.retain(|existing| *existing != address);
         known.insert(0, address);
-        known.truncate(MAX_ADDRESSES);
+        if known.len() > MAX_ADDRESSES {
+            // A USB cable between two devices brings a link-local address
+            // that goes with it: the first to leave, unless just learned.
+            let stale = known
+                .iter()
+                .skip(1)
+                .rposition(is_link_local)
+                .map_or(known.len() - 1, |index| index + 1);
+            known.remove(stale);
+        }
         // Sent under the lock, so that lists are stored in the order they
         // changed.
         let _ = self.persist.send((peer.clone(), known.clone()));
     }
+}
+
+fn is_link_local(address: &SocketAddr) -> bool {
+    matches!(address.ip(), IpAddr::V4(ip) if ip.is_link_local())
 }
 
 /// Aborts a task when dropped, so that the replication server stops with

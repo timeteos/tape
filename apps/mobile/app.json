@@ -17,14 +17,19 @@
       "bundleIdentifier": "com.timo-obrecht.tape",
       "appleTeamId": "2HUCR5Z86H",
       "infoPlist": {
-        "NSLocalNetworkUsageDescription": "Tape connects to your other devices to sync libraries and download music on your local network.",
+        "NSLocalNetworkUsageDescription": "Tape connects to your other devices to sync libraries and download music on your local network, and to devices nearby to share music.",
+        "NSBluetoothAlwaysUsageDescription": "Tape uses Bluetooth to find a nearby Android device you share music with when you are not on the same Wi-Fi.",
         "NSBonjourServices": [
-          "_tape._tcp"
+          "_tape._tcp",
+          "_tape-share._tcp"
         ],
         "ITSAppUsesNonExemptEncryption": false,
         "UIBackgroundModes": [
           "audio"
         ]
+      },
+      "entitlements": {
+        "com.apple.developer.networking.HotspotConfiguration": true
       }
     },
     "android": {
@@ -46,8 +51,15 @@
         "expo-image-picker",
         {
           "photosPermission": "Tape uses your photos to choose a tag's picture.",
-          "cameraPermission": false,
           "microphonePermission": false
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Tape uses the camera to scan the QR code of music shared with you.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
         }
       ],
       [

@@ -3,8 +3,7 @@
 //! metadata), its cover, and the fields of its track. And, to export the
 //! library, a tagged copy of a stored file.
 //!
-//! Desktop only: the desktop app adapts these functions to the app's
-//! `Importer` trait. Nothing here touches a database or the network.
+//! Desktop and mobile both use `FileImporter`. No database or network access.
 
 mod decode;
 mod export;
@@ -16,7 +15,7 @@ mod prepare;
 mod tags;
 mod waveform;
 
-pub use export::export;
+pub use export::{export, export_track};
 pub use formats::Format;
 pub(crate) use list::list;
 pub use loudness::measure;
@@ -65,3 +64,6 @@ pub fn audio_properties(path: &std::path::Path) -> Option<tape_core::import::Aud
         sample_rate_hz: properties.sample_rate().filter(|value| *value > 0),
     })
 }
+
+mod importer;
+pub use importer::FileImporter;

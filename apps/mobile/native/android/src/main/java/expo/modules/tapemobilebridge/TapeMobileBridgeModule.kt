@@ -30,7 +30,6 @@ class TapeMobileBridgeModule : Module() {
         }
 
         Events("onSnapshotChanged")
-
         OnStartObserving {
             bridge {
                 ensureOpen()
@@ -109,6 +108,7 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("clearQueue") { bridge { ensureOpen(); nativeClearQueue() } }
         AsyncFunction("clearTracklist") { bridge { ensureOpen(); nativeClearTracklist() } }
         AsyncFunction("joinLibrary") { code: String -> bridge { ensureOpen(); nativeJoinLibrary(code) } }
+        AsyncFunction("createLibrary") { name: String -> bridge { ensureOpen(); nativeCreateLibrary(name) } }
         AsyncFunction("leaveLibrary") { bridge { ensureOpen(); nativeLeaveLibrary() } }
         AsyncFunction("refreshDeviceName") { bridge { ensureOpen(); nativeRefreshDeviceName() } }
         AsyncFunction("setForeground") { foreground: Boolean ->

@@ -1013,6 +1013,16 @@ impl crate::Importer for TestImporter {
         tape_import_export::export(folder, tracks, playlists, artists, layout, progress)
     }
 
+    fn export_track(
+        &self,
+        audio: &Path,
+        folder: &Path,
+        stem: &str,
+        tags: &tape_core::import::ExportTags,
+    ) -> Result<PathBuf, crate::ImportError> {
+        tape_import_export::export_track(audio, folder, stem, tags)
+    }
+
     fn prepare(
         &self,
         source: &crate::Source,
@@ -10288,3 +10298,5 @@ fn tracklist_following_includes_fifty_rows_on_both_sides() {
     assert_eq!(page_range(200, Some(199), None), 149..200);
     assert_eq!(page_range(200, Some(60), Some(0)), 0..100);
 }
+
+mod sharing;

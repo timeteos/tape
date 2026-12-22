@@ -1,0 +1,27 @@
+[package]
+name = "tape-rendezvous"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+blake3.workspace = true
+log.workspace = true
+rand.workspace = true
+tape-network = { workspace = true, features = ["lan"] }
+tokio.workspace = true
+uniffi = { workspace = true, optional = true }
+
+[features]
+uniffi = ["dep:uniffi"]
+# Connected pairs of sessions, for the tests of other crates.
+testing = []
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+mdns-sd.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+uuid.workspace = true

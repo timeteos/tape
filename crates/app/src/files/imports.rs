@@ -19,7 +19,7 @@ use tape_core::ops::{ArtistValue, BlobId, Cover, OperationKind, TagValue};
 use tape_core::{ArtistId, ArtistQuery, Placement, TagQuery};
 use tape_storage::{ImportedSource, Status, StoredFile};
 use tokio::runtime::Handle;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinSet;
 
 use crate::files::importer::{ImportError, Importer, Prepared, PreparedFile, Source};
@@ -32,6 +32,9 @@ use crate::{
 
 /// The progress is shown at most this often.
 const SHOW_EVERY: Duration = Duration::from_millis(100);
+/// How long to wait for a file from another device before writing the tracks
+/// that are here.
+const RECEIVED_WAIT: Duration = Duration::from_millis(250);
 /// Problems kept to show, per import.
 const MAX_PROBLEMS: usize = 100;
 
@@ -44,9 +47,56 @@ pub(crate) struct ImportQueue {
 
 #[derive(Default)]
 struct Waiting {
-    paths: VecDeque<Vec<PathBuf>>,
+    paths: VecDeque<Batch>,
     /// The flag of the import running, if any.
     running: Option<Arc<AtomicBool>>,
+}
+
+enum Batch {
+    /// Files of the user, left as they are.
+    Paths(Vec<PathBuf>),
+    /// Files another device sends (ADR 0019), one after the other.
+    Received(Received),
+}
+
+struct Received {
+    /// Where they arrive. Emptied as they are imported.
+    _folder: tempfile::TempDir,
+    tracks: usize,
+    started: oneshot::Sender<()>,
+    files: mpsc::Receiver<ReceivedFile>,
+    ended: oneshot::Sender<ReceivedImport>,
+}
+
+/// A whole file in the folder given to [`receive`].
+pub(crate) enum ReceivedFile {
+    Track(PathBuf),
+    /// The tag of all the tracks before it, in their order.
+    Tag {
+        name: String,
+        description: Option<String>,
+        image: Option<PathBuf>,
+    },
+}
+
+/// An import fed by the files received. Dropping `files` ends it: the tracks
+/// imported stay.
+pub(crate) struct ReceivingImport {
+    /// The imports asked for before it are over. Fails if it was cancelled.
+    pub(crate) started: oneshot::Receiver<()>,
+    /// Takes a file once the one before is being imported, so that no more
+    /// than two are waiting on the disk.
+    pub(crate) files: mpsc::Sender<ReceivedFile>,
+    /// Fails if it was cancelled.
+    pub(crate) ended: oneshot::Receiver<ReceivedImport>,
+}
+
+/// What became of the files received.
+pub(crate) struct ReceivedImport {
+    /// The tracks in the library, some of them there before.
+    pub(crate) kept: usize,
+    /// The files that could not be imported.
+    pub(crate) failed: usize,
 }
 
 impl ImportQueue {
@@ -88,6 +138,8 @@ pub(crate) fn start_imports(
         return;
     };
     let _ = state.decoder.set(Arc::clone(&service.importer));
+    // Enabling transfers on a phone must not start a library-wide decode.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     state.spawn_session_task(
         runtime,
         crate::files::loudness::measure_tracks(state.clone(), Arc::clone(&service.importer)),
@@ -118,7 +170,7 @@ pub(crate) fn start_imports(
 /// for.
 pub(crate) fn handle(state: &AppState, command: ImportCommand) -> AppResult<()> {
     match command {
-        ImportCommand::ImportPaths(paths) => import(state, paths),
+        ImportCommand::ImportPaths(paths) => enqueue(state, Batch::Paths(paths)),
         ImportCommand::CancelImports => {
             cancel(state);
             Ok(())
@@ -126,18 +178,45 @@ pub(crate) fn handle(state: &AppState, command: ImportCommand) -> AppResult<()> 
     }
 }
 
-fn import(state: &AppState, roots: Vec<PathBuf>) -> AppResult<()> {
+/// Import the files another device sends into `folder`, after the imports
+/// already asked for.
+pub(crate) fn receive(
+    state: &AppState,
+    folder: tempfile::TempDir,
+    tracks: usize,
+) -> AppResult<ReceivingImport> {
+    let (start, started) = oneshot::channel();
+    let (send, files) = mpsc::channel(1);
+    let (end, ended) = oneshot::channel();
+    enqueue(
+        state,
+        Batch::Received(Received {
+            _folder: folder,
+            tracks,
+            started: start,
+            files,
+            ended: end,
+        }),
+    )?;
+    Ok(ReceivingImport {
+        started,
+        files: send,
+        ended,
+    })
+}
+
+fn enqueue(state: &AppState, batch: Batch) -> AppResult<()> {
     if !state.status().can_import {
         return Err(AppError::Unavailable(
             "importing is not available on this device",
         ));
     }
-    if roots.is_empty() {
+    if matches!(&batch, Batch::Paths(roots) if roots.is_empty()) {
         return Ok(());
     }
     let waiting = {
         let mut waiting = state.imports.lock();
-        waiting.paths.push_back(roots);
+        waiting.paths.push_back(batch);
         waiting.paths.len()
     };
     state.imports.wake.notify_one();
@@ -170,14 +249,18 @@ pub(crate) fn cancel(state: &AppState) {
 async fn run(
     state: &AppState,
     service: &Arc<ImportService>,
-    roots: Vec<PathBuf>,
+    batch: Batch,
     cancelled: &Arc<AtomicBool>,
 ) {
-    log::debug!("importing {} path(s)", roots.len());
+    let paths = match &batch {
+        Batch::Paths(roots) => roots.clone(),
+        Batch::Received(_) => Vec::new(),
+    };
+    log::debug!("importing {} path(s)", paths.len());
     let mut import = Import {
         state: state.clone(),
         progress: ImportProgressViewModel {
-            paths: roots.clone(),
+            paths,
             phase: ImportProgressPhase::Listing,
             total: None,
             done: 0,
@@ -195,11 +278,27 @@ async fn run(
         placing: None,
     };
     import.show(true);
-    let mut outcome = import.run(service, roots, cancelled).await;
+    let (mut outcome, ended) = match batch {
+        Batch::Paths(roots) => (import.run(service, roots, cancelled).await, None),
+        Batch::Received(mut received) => {
+            let outcome = import.run_received(service, &mut received, cancelled).await;
+            (outcome, Some(received.ended))
+        }
+    };
     // Failed or not: the tracks of the files placed are written while the
     // files are held.
     let written = import.write().await;
     outcome = outcome.and(written);
+    if let Some(ended) = ended
+        && outcome.is_ok()
+        && !cancelled.load(Ordering::Acquire)
+    {
+        let progress = &import.progress;
+        let _ = ended.send(ReceivedImport {
+            kept: progress.imported + progress.already_there,
+            failed: progress.failed + progress.unsupported,
+        });
+    }
     import.progress.phase = if cancelled.load(Ordering::Acquire) {
         ImportProgressPhase::Cancelled
     } else {
@@ -284,23 +383,11 @@ impl Import {
             let Some(joined) = running.join_next().await else {
                 break;
             };
-            let (source, prepared) = match joined {
-                Ok(joined) => joined,
-                Err(error) => {
-                    self.problem(None, &format!("import: {error}"), false);
-                    continue;
+            match joined {
+                Ok((source, prepared)) => {
+                    self.settle(&source, prepared, true, cancelled).await?;
                 }
-            };
-            match prepared {
-                // Stopped: what was being prepared is dropped.
-                Ok(prepared) if cancelled.load(Ordering::Acquire) => discard_all(&prepared).await,
-                Ok(prepared) => self.take(&source, prepared).await?,
-                Err(ImportError::Unsupported(message)) => {
-                    self.problem(Some(&source.path), &message, true)
-                }
-                Err(ImportError::Failed(message)) => {
-                    self.problem(Some(&source.path), &message, false)
-                }
+                Err(error) => self.problem(None, &format!("import: {error}"), false),
             }
             if self.state.arrivals.is_due() {
                 self.write().await?;
@@ -328,6 +415,98 @@ impl Import {
             self.import_tags(service, tags, cancelled).await?;
             self.import_artist_images(service, plan.artist_images, cancelled)
                 .await?;
+        }
+        Ok(())
+    }
+
+    /// The files another device sends, each deleted once it is imported.
+    async fn run_received(
+        &mut self,
+        service: &Arc<ImportService>,
+        received: &mut Received,
+        cancelled: &AtomicBool,
+    ) -> AppResult<()> {
+        let failed = |error: std::io::Error| AppError::Failed(format!("import: {error}"));
+        self.progress.total = Some(received.tracks);
+        self.progress.phase = ImportProgressPhase::Importing;
+        self.show(true);
+        tokio::fs::create_dir_all(&service.scratch)
+            .await
+            .map_err(failed)?;
+        let (started, _) = oneshot::channel();
+        let _ = std::mem::replace(&mut received.started, started).send(());
+
+        let mut order = Vec::new();
+        while !cancelled.load(Ordering::Acquire) {
+            let file = match tokio::time::timeout(RECEIVED_WAIT, received.files.recv()).await {
+                Ok(Some(file)) => file,
+                Ok(None) => break,
+                // The other device is slower: what is here can be written,
+                // which also lets go of the files placed.
+                Err(_) if self.placing.is_some() => {
+                    self.write().await?;
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            match file {
+                ReceivedFile::Track(path) => {
+                    let meta = tokio::fs::metadata(&path).await.map_err(failed)?;
+                    let source = Source {
+                        size: meta.len(),
+                        modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                        path: path.clone(),
+                        folder_cover: None,
+                    };
+                    let task = Arc::clone(service);
+                    let (source, prepared) = tokio::task::spawn_blocking(move || {
+                        let prepared = task.importer.prepare(&source, &task.scratch);
+                        (source, prepared)
+                    })
+                    .await
+                    .map_err(|error| AppError::Failed(format!("import: {error}")))?;
+                    let _ = tokio::fs::remove_file(&path).await;
+                    self.settle(&source, prepared, false, cancelled).await?;
+                    order.push(path);
+                }
+                ReceivedFile::Tag {
+                    name,
+                    description,
+                    image,
+                } => {
+                    self.write().await?;
+                    if image.is_some() {
+                        self.progress.total = self.progress.total.map(|total| total + 1);
+                    }
+                    let tag = (name, std::mem::take(&mut order), description, image);
+                    self.import_tags(service, std::iter::once(tag), cancelled)
+                        .await?;
+                }
+            }
+            if self.state.arrivals.is_due() {
+                self.write().await?;
+            }
+            self.show(false);
+        }
+        Ok(())
+    }
+
+    /// What preparing `source` gave. `remember` it to skip it next time.
+    async fn settle(
+        &mut self,
+        source: &Source,
+        prepared: Result<Prepared, ImportError>,
+        remember: bool,
+        cancelled: &AtomicBool,
+    ) -> AppResult<()> {
+        match prepared {
+            // Stopped: what was being prepared is dropped.
+            Ok(prepared) if cancelled.load(Ordering::Acquire) => discard_all(&prepared).await,
+            Ok(prepared) => self.take(source, prepared, remember).await?,
+            Err(ImportError::Unsupported(message)) => {
+                self.problem(Some(&source.path), &message, true)
+            }
+            Err(ImportError::Failed(message)) => self.problem(Some(&source.path), &message, false),
         }
         Ok(())
     }
@@ -570,7 +749,7 @@ impl Import {
 
     /// A prepared source: its copy moved into place, its track joining the
     /// arrivals unless the library has it already.
-    async fn take(&mut self, source: &Source, prepared: Prepared) -> AppResult<()> {
+    async fn take(&mut self, source: &Source, prepared: Prepared, remember: bool) -> AppResult<()> {
         let blob = prepared.audio.blob;
         if self.placing.is_none() {
             let unused_files = self.state.device.unused_files.clone();
@@ -591,12 +770,14 @@ impl Import {
         }
         self.resolved.insert(source.path.clone(), blob);
         let arrivals = &self.state.arrivals;
-        arrivals.add_source(ImportedSource {
-            path: source.path.clone(),
-            size: source.size,
-            modified: nanos(source.modified),
-            blob,
-        });
+        if remember {
+            arrivals.add_source(ImportedSource {
+                path: source.path.clone(),
+                size: source.size,
+                modified: nanos(source.modified),
+                blob,
+            });
+        }
         self.progress.done += 1;
         if known {
             if let Some(cover) = &prepared.cover {
