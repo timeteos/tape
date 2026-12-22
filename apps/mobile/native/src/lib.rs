@@ -23,6 +23,7 @@ use tape_app::{
 };
 use tape_core::BlobId;
 use tape_player::NewPlayer;
+use tape_rendezvous::NativeLinks;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
@@ -69,6 +70,7 @@ pub type MobileBridgeResult<T> = Result<T, MobileBridgeError>;
 pub fn open_android_app_shell(
     config: TapeAppConfig,
     cache_root: impl Into<std::path::PathBuf>,
+    native_links: Option<Arc<dyn NativeLinks>>,
 ) -> MobileBridgeResult<MobileBridge> {
     let cache_root = cache_root.into();
     let files_root = config.files_path.clone();
@@ -81,8 +83,8 @@ pub fn open_android_app_shell(
             )),
             player: Arc::new(MobilePlayerFactory),
             notifications: notification_service::platform(),
-            // Mobile does not import (ADR 0006).
-            importer: None,
+            importer: Some(Arc::new(tape_import_export::FileImporter)),
+            native_links,
             ..TapeAppServices::default()
         },
     )?;

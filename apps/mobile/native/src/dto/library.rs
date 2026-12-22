@@ -1,3 +1,4 @@
+use crate::dto::ShareDto;
 use serde::{Deserialize, Serialize};
 use tape_app::{
     AlbumRowViewModel, AlbumViewModel, ArtistRowViewModel, ArtistViewModel, CatalogVersion,
@@ -457,6 +458,8 @@ pub struct ArtistDetailDto {
 #[serde(rename_all = "camelCase")]
 pub struct StatusDto {
     pub last_error: Option<String>,
+    /// The music being shared with another device, sent or received.
+    pub share: Option<ShareDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1178,6 +1181,7 @@ impl From<StatusViewModel> for StatusDto {
     fn from(value: StatusViewModel) -> Self {
         Self {
             last_error: value.last_error.map(|error| error.to_string()),
+            share: value.share.map(ShareDto::from),
         }
     }
 }

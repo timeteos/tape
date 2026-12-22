@@ -66,6 +66,13 @@ fn joining_with_an_invalid_code_exposes_the_app_error_in_the_onboarding_snapshot
             })
             .is_err()
     );
+    assert!(
+        bridge
+            .dispatch_library(LibraryCommand::ShareReceive {
+                code: "AAAA-AAAA-AAAA".into()
+            })
+            .is_err()
+    );
     assert!(bridge.next_track().is_err());
     assert!(bridge.previous_track().is_err());
     assert!(bridge.search("x").is_err());
@@ -79,13 +86,7 @@ fn wait_for_onboarding(bridge: &MobileBridge) {
 }
 
 fn create_fixture_library(bridge: &MobileBridge, name: &str) {
-    let StateView::Onboarding(onboarding) = bridge.shell.view_state() else {
-        panic!("fixture requires onboarding");
-    };
-    onboarding
-        .commands
-        .dispatch(OnboardingCommand::CreateLibrary { name: name.into() })
-        .unwrap();
+    bridge.create_library(name).unwrap();
 }
 
 fn wait_for_snapshot(
@@ -109,7 +110,7 @@ fn leaving_a_library_pushes_the_setup_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = tape_app::TapeAppConfig::new("bridge-test", dir.path().join("app.db"));
     config.files_path = dir.path().join("files");
-    let bridge = crate::open_android_app_shell(config, dir.path().join("cache")).unwrap();
+    let bridge = crate::open_android_app_shell(config, dir.path().join("cache"), None).unwrap();
     wait_for_onboarding(&bridge);
     let (send, receive) = std::sync::mpsc::channel();
     bridge.start_observing(Arc::new(move |json| {
@@ -129,6 +130,10 @@ fn leaving_a_library_pushes_the_setup_snapshot() {
     let setup = receive_snapshot("initial setup", &|m| m["state"] == "setup");
     assert_eq!(setup["app"]["activity"]["kind"], "idle");
     assert!(bridge.leave_library().is_err());
+
+    bridge.create_library("  ").unwrap();
+    let refused = receive_snapshot("refused name", &|m| !m["app"]["error"].is_null());
+    assert_eq!(refused["state"], "setup");
 
     create_fixture_library(&bridge, "Test");
     let home = receive_snapshot("open library", &|m| m["state"] == "home");
@@ -162,6 +167,16 @@ impl tape_app::Importer for TestImporter {
         _: tape_app::ExportLayout,
         _: &dyn Fn(tape_app::ExportProgress),
     ) -> Result<tape_app::ExportReport, tape_app::ImportError> {
+        unreachable!("This import-only test never exports")
+    }
+
+    fn export_track(
+        &self,
+        _: &std::path::Path,
+        _: &std::path::Path,
+        _: &str,
+        _: &tape_core::import::ExportTags,
+    ) -> Result<std::path::PathBuf, tape_app::ImportError> {
         unreachable!("This import-only test never exports")
     }
 
@@ -1014,7 +1029,7 @@ fn the_observer_pushes_the_state_then_only_what_changed() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = tape_app::TapeAppConfig::new("bridge-test", dir.path().join("app.db"));
     config.files_path = dir.path().join("files");
-    let bridge = crate::open_android_app_shell(config, dir.path().join("cache")).unwrap();
+    let bridge = crate::open_android_app_shell(config, dir.path().join("cache"), None).unwrap();
     wait_for_onboarding(&bridge);
     create_fixture_library(&bridge, "Test");
     wait_for_snapshot(&bridge, "the library", |snapshot| {
@@ -1218,6 +1233,53 @@ fn dispatch_playback(bridge: &MobileBridge, command: PlaybackBridgeCommand) {
 }
 
 #[test]
+fn share_sources_name_what_is_exported() {
+    assert_eq!(
+        ShareSourceDto::Track.scope("1:1".into()),
+        ExportScope::Tracks(vec!["1:1".into()])
+    );
+    assert_eq!(
+        ShareSourceDto::Album.scope("a".into()),
+        ExportScope::Albums(vec!["a".into()])
+    );
+    assert_eq!(
+        ShareSourceDto::Artist.scope("b".into()),
+        ExportScope::Artists(vec!["b".into()])
+    );
+    assert_eq!(
+        ShareSourceDto::Tag.scope("c".into()),
+        ExportScope::Tag("c".into())
+    );
+}
+
+#[test]
+fn receiving_with_an_invalid_code_shows_the_failure_until_dismissed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = tape_app::TapeAppConfig::new("bridge-test", dir.path().join("app.db"));
+    config.files_path = dir.path().join("files");
+    let bridge = crate::open_android_app_shell(config, dir.path().join("cache"), None).unwrap();
+    wait_for_onboarding(&bridge);
+    create_fixture_library(&bridge, "Test");
+    wait_for_snapshot(&bridge, "open library", |s| {
+        matches!(s, AppStateDto::Home(_))
+    });
+    let share = |snapshot: &AppStateDto| match snapshot {
+        AppStateDto::Home(app) => app.status.share.clone(),
+        _ => None,
+    };
+    bridge
+        .dispatch_library(LibraryCommand::ShareReceive {
+            code: "AAAA-AAAA-AAAA".into(),
+        })
+        .unwrap();
+    wait_for_snapshot(&bridge, "failed share", |s| {
+        matches!(share(s), Some(crate::dto::ShareDto::Failed { .. }))
+    });
+    bridge.dispatch_library(LibraryCommand::ShareClose).unwrap();
+    wait_for_snapshot(&bridge, "dismissed share", |s| share(s).is_none());
+}
+
+#[test]
 fn mobile_command_types_are_current() {
     use ts_rs::{Config, TS};
     let config = Config::default();
@@ -1237,6 +1299,7 @@ fn mobile_command_types_are_current() {
         RepeatDto::decl(&config),
         RailSideDto::decl(&config),
         DuelOutcomeDto::decl(&config),
+        ShareSourceDto::decl(&config),
         LibraryCommand::decl(&config),
         PlaybackBridgeCommand::decl(&config),
     ] {

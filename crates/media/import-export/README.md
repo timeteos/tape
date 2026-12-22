@@ -1,8 +1,7 @@
 # `tape-import-export`
 
 Importing files ([ADR 0006](../../../docs/decisions/0006-importing-files.md)),
-desktop only: the desktop app adapts these functions to the app's
-`Importer` trait. Nothing here touches a database or the network.
+via the shared `FileImporter` on desktop and mobile. Nothing here touches a database or the network.
 
 - `scan(roots)`: audio sources with their sizes, modification times and folder
   covers, plus M3U/M3U8 playlists and their local
@@ -27,11 +26,14 @@ desktop only: the desktop app adapts these functions to the app's
   255 for the loudest of the file), for the duels' players.
 - `export(folder, tracks, playlists, artists, layout, progress)`: writes a catalog snapshot into
   artist/album folders, tags copies of the stored audio, and creates M3U8
-  playlists. With the structured layout, `artists` photos are copied as
+  playlists.
+  With the structured layout, `artists` photos are copied as
   `<Artist>/artist.<ext>` and `<Artist>/banner.<ext>`; `scan` finds them again in
   `ImportPlan::artist_images`. This crate owns the layout, safe names, collision numbering and
   progress; no existing file is replaced. Formats are detected from content,
   including extensionless stored files.
+- `export_track(audio, folder, stem, tags)`: one such tagged copy, for sharing
+  tracks one at a time (ADR 0019).
 
 ## Artist tags
 

@@ -39,6 +39,7 @@ pub(crate) mod scrollbar;
 mod search_modal;
 pub(crate) mod selectable_text;
 pub(crate) mod settings_modal;
+pub(crate) mod share_modal;
 pub(crate) mod side_panel;
 pub(crate) mod sidebar_modal;
 pub(crate) mod sort_header;

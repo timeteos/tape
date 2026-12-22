@@ -695,7 +695,8 @@ pub struct StatusViewModel {
     /// The latest error or warning, to show once and let go (the desktop's
     /// toast): each has a new `id`, even with the same text.
     pub notice: Option<Notice>,
-    /// Whether this device can import (ADR 0006): desktop can, mobile not.
+    pub share: Option<crate::ShareView>,
+    /// Whether this device can import (ADR 0006).
     pub can_import: bool,
     /// The import running, or the last one.
     pub import: Option<ImportProgressViewModel>,

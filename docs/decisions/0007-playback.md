@@ -576,7 +576,7 @@ Two sources:
   is left to measure. An export writes the gain back ([0006](0006-importing-files.md)),
   so a library exported and imported again is not measured twice.
 - **Measuring, on the desktop.** A background task of the library session, only
-  on a device with an importer (the phone has none and receives the field by
+  on desktop with an importer (the phone receives the field by import or
   sync), decodes the files of this device whose track is not measured yet and
   feeds `ebur128` (symphonia decoding, planar samples). A pass runs when the
   library opens, and when nothing is left to import or download after files

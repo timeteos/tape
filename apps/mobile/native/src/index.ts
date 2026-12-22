@@ -37,6 +37,7 @@ export type {
   TrackSortAttributeDto,
   AlbumSortAttributeDto,
   DuelOutcomeDto,
+  ShareSourceDto,
   LibraryCommand,
   PlaybackCommand,
 } from "./library-command";
@@ -222,6 +223,11 @@ export async function clearTracklist(): Promise<void> {
 
 export async function joinLibrary(code: string): Promise<void> {
   await TapeMobileBridgeModule.joinLibrary(code);
+}
+
+/** Queues creating a library with this phone as its only device. The snapshot goes to the library once it opens. */
+export async function createLibrary(name: string): Promise<void> {
+  await TapeMobileBridgeModule.createLibrary(name);
 }
 
 /** Queues leaving. The snapshot returns to setup when the library closes. */

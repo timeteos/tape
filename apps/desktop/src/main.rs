@@ -14,7 +14,6 @@ use tape_player::desktop::{AirPlaySpeakers, OutputSelection};
 use tape_player::{DesktopPlayer, NewPlayer};
 use tokio::sync::mpsc;
 
-mod importer;
 mod library_storage;
 mod volume;
 
@@ -89,7 +88,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             )),
             volume: Some(Arc::new(volume::DesktopVolume(outputs.clone()))),
             player: Arc::new(DesktopPlayerFactory(outputs.clone())),
-            importer: Some(Arc::new(importer::DesktopImporter)),
+            importer: Some(Arc::new(tape_import_export::FileImporter)),
             notifications: tape_notifications::platform(notification_app_id()),
             ..TapeAppServices::default()
         },

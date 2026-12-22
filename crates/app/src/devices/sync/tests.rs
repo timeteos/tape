@@ -39,6 +39,44 @@ fn remembered_addresses_survive_a_restart_in_order() {
     assert_eq!(restarted.addresses(&peer), expected);
 }
 
+/// A phone plugged into the computer again and again keeps the computer's
+/// address on the network, and can still use the cable.
+#[test]
+fn cable_addresses_leave_before_network_addresses() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = runtime
+        .block_on(ConfigStore::open(dir.path().join("config.db")))
+        .unwrap();
+    let own = Identity::generate().unwrap().key();
+    let peer = PeerId::from("00000000000000aa");
+    let network = |last: u8| SocketAddr::from(([192, 168, 1, last], 47474));
+    let cable = |last: u8| SocketAddr::from(([169, 254, 99, last], 47474));
+
+    let peers = AppPeers::new(own, HashMap::new(), store, runtime.handle());
+    peers.remember_address(&peer, network(1));
+    for last in 1..=6 {
+        peers.remember_address(&peer, cable(last));
+    }
+    assert_eq!(
+        peers.addresses(&peer),
+        [cable(6), cable(5), cable(4), network(1)]
+    );
+
+    for last in 2..=5 {
+        peers.remember_address(&peer, network(last));
+    }
+    let full = [network(5), network(4), network(3), network(2)];
+    assert_eq!(peers.addresses(&peer), full);
+
+    // The cable may be the only link: its new address is kept.
+    peers.remember_address(&peer, cable(7));
+    assert_eq!(
+        peers.addresses(&peer),
+        [cable(7), network(5), network(4), network(3)]
+    );
+}
+
 #[test]
 fn a_device_listed_twice_is_trusted_until_its_last_row_goes() {
     // Two concurrent pairings of the tablet (ADR 0001,

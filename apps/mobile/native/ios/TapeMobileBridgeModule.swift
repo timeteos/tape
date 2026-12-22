@@ -122,6 +122,9 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("joinLibrary") { (code: String) throws in
       try self.bridge { try nativeJoinLibrary(code: code) }
     }
+    AsyncFunction("createLibrary") { (name: String) throws in
+      try self.bridge { try nativeCreateLibrary(name: name) }
+    }
     AsyncFunction("leaveLibrary") { () throws in
       try self.bridge { try nativeLeaveLibrary() }
     }

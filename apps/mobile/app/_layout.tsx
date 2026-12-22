@@ -86,6 +86,11 @@ export default function RootLayout() {
                   animation: "none",
                 }}
               />
+              {/* Leaving it ends the sharing: by its own buttons only. */}
+              <Stack.Screen
+                name="share"
+                options={{ headerShown: false, presentation: "fullScreenModal", gestureEnabled: false }}
+              />
             </Stack.Protected>
             <Stack.Protected guard={needsSetup}>
               <Stack.Screen name="setup" options={{ headerShown: false }} />
