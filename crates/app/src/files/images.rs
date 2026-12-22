@@ -28,7 +28,7 @@ pub(crate) fn prepare(path: &Path, scratch: &Path) -> Result<PreparedFile, AppEr
     let Some(extension) = extension(&bytes) else {
         return Err(refused());
     };
-    decode(&bytes)?;
+    decode(&bytes, MAX_SIDE)?;
     store(&bytes, extension, scratch)
 }
 
@@ -79,20 +79,42 @@ fn read(path: &Path) -> Result<Vec<u8>, AppError> {
     Ok(bytes)
 }
 
+/// The largest side of a cover shown to the recipient of a share: the width of
+/// a phone's screen, in pixels.
+const OFFERED_SIDE: u32 = 1080;
+
+/// The picture at `path` as a JPEG to send ahead of a share. Blocking.
+pub(crate) fn offered(path: &Path) -> Result<Vec<u8>, AppError> {
+    let mut picture = decode(&read(path)?, MAX_SIDE)?;
+    if picture.width().max(picture.height()) > OFFERED_SIDE {
+        picture = picture.thumbnail(OFFERED_SIDE, OFFERED_SIDE);
+    }
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
+        .encode_image(&picture.to_rgb8())
+        .map_err(|error| AppError::Failed(format!("cannot encode the picture: {error}")))?;
+    Ok(jpeg)
+}
+
+/// Whether another device may have made `bytes` with [`offered`]. Blocking.
+pub(crate) fn is_offered(bytes: &[u8]) -> bool {
+    extension(bytes) == Some("jpg") && decode(bytes, OFFERED_SIDE).is_ok()
+}
+
 /// Decodes the picture once, within limits: a file that only looks like an
 /// image is refused here, not once it is shown.
-fn decode(bytes: &[u8]) -> Result<(), AppError> {
+fn decode(bytes: &[u8], side: u32) -> Result<image::DynamicImage, AppError> {
     let invalid =
         |error: &dyn std::fmt::Display| AppError::Invalid(format!("Invalid picture: {error}"));
     let mut reader = image::ImageReader::new(io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|error| invalid(&error))?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_image_width = Some(side);
+    limits.max_image_height = Some(side);
     limits.max_alloc = Some(MAX_DECODE);
     reader.limits(limits);
-    reader.decode().map(drop).map_err(|error| invalid(&error))
+    reader.decode().map_err(|error| invalid(&error))
 }
 
 fn extension(bytes: &[u8]) -> Option<&'static str> {

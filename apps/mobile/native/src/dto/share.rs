@@ -1,5 +1,29 @@
 use serde::{Deserialize, Serialize};
-use tape_app::ShareView;
+use tape_app::{ShareOffer, ShareView};
+
+/// The music shared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareOfferDto {
+    pub title: String,
+    pub subtitle: Option<String>,
+    /// The path of a picture, there as long as the music is offered or moving.
+    pub cover: Option<String>,
+    pub tracks: u32,
+    pub bytes: u64,
+}
+
+impl From<ShareOffer> for ShareOfferDto {
+    fn from(value: ShareOffer) -> Self {
+        Self {
+            title: value.title,
+            subtitle: value.subtitle,
+            cover: value.cover.map(|path| path.to_string_lossy().into_owned()),
+            tracks: value.tracks,
+            bytes: value.bytes,
+        }
+    }
+}
 
 /// Where sharing music with another device stands (ADR 0019).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,8 +39,9 @@ pub enum ShareDto {
     Inviting {
         code: String,
         qr: Vec<Vec<bool>>,
-        tracks: u32,
-        bytes: u64,
+        offer: ShareOfferDto,
+        /// The tracks left out: their files are not on this device.
+        missing: u32,
         /// Why some devices cannot receive it yet, and what to do about it.
         limit: Option<String>,
     },
@@ -27,12 +52,12 @@ pub enum ShareDto {
     /// What the sender offers, to accept or decline.
     Preview {
         sender: String,
-        tracks: u32,
-        bytes: u64,
+        offer: ShareOfferDto,
     },
+    /// `done`: bytes, out of the offer's.
     Transferring {
         done: u64,
-        bytes: u64,
+        offer: ShareOfferDto,
     },
     /// `skipped`: the tracks that could not be exported or imported.
     Sent {
@@ -57,27 +82,25 @@ impl From<ShareView> for ShareDto {
             ShareView::Inviting {
                 code,
                 qr,
-                tracks,
-                bytes,
+                offer,
+                missing,
                 limit,
             } => Self::Inviting {
                 code,
                 qr,
-                tracks,
-                bytes,
+                offer: offer.into(),
+                missing,
                 limit,
             },
             ShareView::Connecting { direct } => Self::Connecting { direct },
-            ShareView::Preview {
+            ShareView::Preview { sender, offer } => Self::Preview {
                 sender,
-                tracks,
-                bytes,
-            } => Self::Preview {
-                sender,
-                tracks,
-                bytes,
+                offer: offer.into(),
             },
-            ShareView::Transferring { done, bytes } => Self::Transferring { done, bytes },
+            ShareView::Transferring { done, offer } => Self::Transferring {
+                done,
+                offer: offer.into(),
+            },
             ShareView::Sent { skipped } => Self::Sent { skipped },
             ShareView::Received { skipped } => Self::Received { skipped },
             ShareView::Declined => Self::Declined,

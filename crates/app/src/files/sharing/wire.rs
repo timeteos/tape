@@ -1,7 +1,7 @@
 //! The file sharing protocol (ADR 0019), over a rendezvous session.
 //!
-//! The recipient drives: it asks for a summary, shows it to the user, then
-//! declines or asks for the first item. An item is a track, or at the end the
+//! The recipient drives: it asks for a summary and the cover, shows them to the
+//! user, then declines or asks for the first item. An item is a track, or at the end the
 //! tag they all have. [`Request::Block`] returns the next block of its file.
 //! The sender answers nothing out of this order.
 //!
@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use crate::files::images;
 use crate::files::imports::ReceivedFile;
 
 /// Register before answering the library check so the first preview request
@@ -33,6 +34,7 @@ pub(super) const PROTOCOL: Protocol = Protocol("tape.sharing/0");
 const EXTENSIONS: &[&str] = &["flac", "m4a", "m4b", "mp3", "mp4", "wav"];
 const MAX_TRACKS: usize = 10_000;
 const MAX_SENDER_CHARS: usize = 100;
+const MAX_TITLE_CHARS: usize = 200;
 /// The largest picture the import takes.
 const MAX_IMAGE: u64 = 32 << 20;
 const BLOCK_BYTES: usize = 1 << 20;
@@ -46,6 +48,8 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 #[derive(Debug, Serialize, Deserialize)]
 enum Request {
     Preview,
+    /// Only if the summary has one.
+    Cover,
     Decline,
     /// The first one accepts the files.
     Item,
@@ -56,6 +60,9 @@ enum Request {
 #[derive(Clone, Serialize, Deserialize)]
 struct Summary {
     sender: String,
+    title: String,
+    subtitle: Option<String>,
+    cover: bool,
     tracks: usize,
     bytes: u64,
     largest: u64,
@@ -80,6 +87,35 @@ enum Item {
     End,
 }
 
+/// What the recipient sees before it accepts. Fit for display.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct About {
+    /// Empty if the sender gave no name.
+    pub(super) sender: String,
+    pub(super) title: String,
+    pub(super) subtitle: Option<String>,
+    /// A JPEG made for this ([`images::offered`]).
+    pub(super) cover: Option<Vec<u8>>,
+}
+
+impl About {
+    /// The texts without what could disguise the question they are shown in.
+    pub(super) fn new(
+        sender: &str,
+        title: &str,
+        subtitle: Option<&str>,
+        cover: Option<Vec<u8>>,
+    ) -> Self {
+        let clean = |text| Some(clean_text(text, MAX_TITLE_CHARS)).filter(|text| !text.is_empty());
+        Self {
+            sender: clean_text(sender, MAX_SENDER_CHARS),
+            title: clean(title).unwrap_or_else(|| "Untitled".into()),
+            subtitle: subtitle.and_then(clean),
+            cover: cover.filter(|jpeg| jpeg.len() <= BLOCK_BYTES),
+        }
+    }
+}
+
 pub(super) struct Tag {
     pub(super) name: String,
     pub(super) description: Option<String>,
@@ -92,6 +128,7 @@ type MakeTrack = dyn Fn(usize, &Path) -> Result<PathBuf, String> + Send + Sync;
 /// What to send.
 pub(super) struct Export {
     summary: Summary,
+    cover: Option<Vec<u8>>,
     tag: Option<Tag>,
     folder: Arc<tempfile::TempDir>,
     make: Arc<MakeTrack>,
@@ -108,7 +145,7 @@ impl Export {
     /// `sizes`: those of the stored files of each track, its cover included.
     /// `make` writes the copies into `folder`, each deleted once sent.
     pub(super) fn new(
-        sender: &str,
+        about: &About,
         sizes: &[u64],
         tag: Option<Tag>,
         folder: tempfile::TempDir,
@@ -119,11 +156,15 @@ impl Export {
         let image = tag.as_ref().and_then(|tag| tag.image.as_ref());
         Ok(Self {
             summary: Summary {
-                sender: clean_name(sender),
+                sender: about.sender.clone(),
+                title: about.title.clone(),
+                subtitle: about.subtitle.clone(),
+                cover: about.cover.is_some(),
                 tracks: sizes.len(),
                 bytes: sizes.iter().sum::<u64>() + image.map_or(0, size),
                 largest: sizes.iter().copied().max().unwrap_or(0),
             },
+            cover: about.cover.clone(),
             tag,
             folder: Arc::new(folder),
             make,
@@ -152,23 +193,29 @@ impl Export {
     }
 
     async fn answer(
-        self,
+        mut self,
         mut requests: mpsc::Receiver<Incoming>,
         progress: impl Fn(u64),
     ) -> Result<Served, String> {
+        let mut cover = self.cover.take();
         let incoming = match next(&mut requests, IDLE_TIMEOUT).await? {
             (Request::Preview, incoming) => incoming,
             (request, _) => return Err(unexpected(&request)),
         };
         incoming.respond(encode(&self.summary));
 
-        let mut asked = match next(&mut requests, APPROVAL_TIMEOUT).await? {
-            (Request::Item, incoming) => incoming,
-            (Request::Decline, incoming) => {
-                incoming.respond(Vec::new());
-                return Ok(Served::Declined);
+        let mut asked = loop {
+            match next(&mut requests, APPROVAL_TIMEOUT).await? {
+                (Request::Item, incoming) => break incoming,
+                (Request::Decline, incoming) => {
+                    incoming.respond(Vec::new());
+                    return Ok(Served::Declined);
+                }
+                (Request::Cover, incoming) if cover.is_some() => {
+                    incoming.respond(cover.take().unwrap_or_default());
+                }
+                (request, _) => return Err(unexpected(&request)),
             }
-            (request, _) => return Err(unexpected(&request)),
         };
 
         let tracks = self.summary.tracks;
@@ -270,8 +317,7 @@ async fn send(
 
 /// What the peer offers to send. Dropping it closes the session.
 pub(super) struct Download<N = SessionNetwork> {
-    /// Fit for display. Empty if the peer gave no name.
-    pub(super) sender: String,
+    pub(super) about: About,
     pub(super) tracks: usize,
     /// About what will arrive.
     pub(super) bytes: u64,
@@ -290,8 +336,18 @@ impl<N: Network> Download<N> {
     async fn open(network: N, peer: PeerId) -> Result<Self, String> {
         let summary: Summary = decode(&ask(&network, &peer, Request::Preview).await?)?;
         check_track_count(summary.tracks)?;
+        let cover = if summary.cover {
+            let jpeg = ask(&network, &peer, Request::Cover).await?;
+            // The share goes on without a picture that cannot be shown.
+            tokio::task::spawn_blocking(move || images::is_offered(&jpeg).then_some(jpeg))
+                .await
+                .map_err(|error| error.to_string())?
+        } else {
+            None
+        };
+        let subtitle = summary.subtitle.as_deref();
         Ok(Self {
-            sender: clean_name(&summary.sender),
+            about: About::new(&summary.sender, &summary.title, subtitle, cover),
             tracks: summary.tracks,
             bytes: summary.bytes,
             largest: summary.largest,
@@ -475,12 +531,7 @@ fn check_track_count(tracks: usize) -> Result<(), String> {
     }
 }
 
-/// Without line breaks or text direction marks, which could disguise the
-/// question the name is shown in.
-fn clean_name(name: &str) -> String {
-    clean_text(name, MAX_SENDER_CHARS)
-}
-
+/// Without line breaks or text direction marks.
 fn clean_text(text: &str, chars: usize) -> String {
     let deceptive = |c: char| {
         c.is_control()

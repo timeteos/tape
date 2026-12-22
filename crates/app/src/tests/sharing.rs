@@ -41,15 +41,15 @@ fn start(source: &TapeApp, from: &AppCommandView, to: &AppCommandView) {
     let ShareView::Inviting {
         code,
         qr,
-        tracks,
-        bytes,
+        offer,
+        missing: 0,
         ..
     } = wait(from, |v| matches!(v, ShareView::Inviting { .. }))
     else {
         unreachable!()
     };
-    assert_eq!(tracks, 1);
-    assert!(bytes > 0);
+    assert_eq!(offer.tracks, 1);
+    assert!(offer.bytes > 0);
     assert_eq!(code.len(), 14);
     assert!(qr.len() >= 21 && qr.iter().all(|row| row.len() == qr.len()));
     share(to, ShareCommand::Receive(code));
@@ -84,7 +84,7 @@ fn independent_libraries_with_the_same_name_transfer_only_after_acceptance() {
     start(&a, &from, &to);
     wait(
         &to,
-        |v| matches!(v,ShareView::Preview{sender,tracks:1,..} if sender=="Laptop"),
+        |v| matches!(v,ShareView::Preview { sender, offer } if sender == "Laptop" && offer.tracks == 1),
     );
     assert!(to.views.status.updates.borrow().import.is_none());
     share(&to, ShareCommand::Accept);
@@ -151,20 +151,20 @@ fn sharing_a_tag_restores_its_order_description_and_picture() {
     });
     share(&from, ShareCommand::Send(ExportScope::Tag(tag)));
     let ShareView::Inviting {
-        code,
-        tracks,
-        bytes,
-        ..
+        code, offer: sent, ..
     } = wait(&from, |v| matches!(v, ShareView::Inviting { .. }))
     else {
         unreachable!()
     };
-    assert_eq!(tracks, 2);
+    assert_eq!((sent.title.as_str(), sent.tracks), ("Été 🌿", 2));
     share(&to, ShareCommand::Receive(code));
-    wait(
-        &to,
-        |v| matches!(v,ShareView::Preview{tracks:2,bytes:n,..} if *n == bytes),
-    );
+    let ShareView::Preview { offer, .. } = wait(&to, |v| matches!(v, ShareView::Preview { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!((&offer.title, offer.bytes), (&sent.title, sent.bytes));
+    let picture_of = |offer: &crate::ShareOffer| std::fs::read(offer.cover.as_ref().unwrap());
+    assert_eq!(picture_of(&offer).unwrap(), picture_of(&sent).unwrap());
     share(&to, ShareCommand::Accept);
     wait(&from, |v| matches!(v, ShareView::Sent { skipped: 0 }));
     wait(&to, |v| matches!(v, ShareView::Received { skipped: 0 }));

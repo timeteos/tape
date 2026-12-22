@@ -1,5 +1,6 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
+import { Image } from "expo-image";
 import { useKeepAwake } from "expo-keep-awake";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -20,9 +21,11 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { COVER_RADIUS } from "@/src/components/albumGrid";
 import { act } from "@/src/components/Downloads";
+import Fade from "@/src/components/Fade";
 import QrCode from "@/src/components/QrCode";
-import ScreenHeader from "@/src/components/ScreenHeader";
+import ScreenHeader, { HEADER_HEIGHT } from "@/src/components/ScreenHeader";
 import SharedIcon, { type SharedIconName } from "@/src/components/SharedIcon";
 import { Text, TextInput } from "@/src/components/Text";
 import { fonts, makeStyles, useColors } from "@/src/components/theme";
@@ -30,11 +33,15 @@ import { tapeMobileClient } from "@/src/tape/client";
 import { formatBytes, formatBytesOf, fraction, tracksText } from "@/src/tape/downloads";
 import { endShare, receiveFrom, shareEnded } from "@/src/tape/share";
 import { formatShareCode, isShareCodeComplete, shareCodeFromQr } from "@/src/tape/shareCode";
-import type { ShareDto } from "@/src/tape/types";
+import type { ShareDto, ShareOfferDto } from "@/src/tape/types";
 import { currentApp, errorMessage, useApp } from "@/src/tape/useAppSnapshot";
 
 const CONTENT_PADDING = 24;
 const MAX_CONTENT_WIDTH = 480;
+const QR_SIZE = 168;
+/** The back button over the cover: what shows, and what takes the tap. */
+const BACK_DISC = 32;
+const BACK_TARGET = 44;
 const DIRECT_HELP = "Connecting directly over Wi-Fi. Internet access may pause. If an iPhone or iPad asks to join a network, accept.";
 
 /**
@@ -51,6 +58,7 @@ export default function ShareScreen() {
   // What showed as the user left, kept while the screen slides away.
   const [left, setLeft] = useState<{ share: ShareDto | null } | null>(null);
   const share = left != null ? left.share : live;
+  const cover = share != null && "offer" in share ? share.offer.cover : null;
 
   const leave = useCallback(() => {
     const current = currentApp()?.status.share ?? null;
@@ -84,26 +92,18 @@ export default function ShareScreen() {
   return (
     <View style={[styles.screen, Platform.OS === "ios" && { paddingTop: insets.top }]}>
       {share != null && !shareEnded(share) ? <KeepAwake /> : null}
-      <ScreenHeader
-        title={sending ? "Share music" : "Receive music"}
-        trailing={
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Close"
-            hitSlop={4}
-            onPress={requestLeave}
-            style={({ pressed }) => [styles.close, pressed && styles.pressed]}
-          >
-            <SharedIcon name="close" size={20} />
-          </Pressable>
-        }
-      />
+      {cover != null ? (
+        <BackOver top={Platform.OS === "ios" ? insets.top : 0} onPress={requestLeave} />
+      ) : (
+        <ScreenHeader title={sending ? "Give to someone" : "Receive music"} onBack={requestLeave} />
+      )}
       <KeyboardAvoidingView style={styles.body} enabled={Platform.OS === "android"} behavior="height">
         <ScrollView
           automaticallyAdjustKeyboardInsets
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={[styles.content, { paddingBottom: CONTENT_PADDING + insets.bottom }]}
+          contentContainerStyle={[styles.content, cover != null && styles.underCover, { paddingBottom: CONTENT_PADDING + insets.bottom }]}
         >
+          {cover != null ? <Cover path={cover} /> : null}
           {share != null || sending ? (
             <Stage share={share ?? { kind: "preparing" }} sending={sending} onLeave={requestLeave} />
           ) : (
@@ -112,6 +112,24 @@ export default function ShareScreen() {
         </ScrollView>
       </KeyboardAvoidingView>
     </View>
+  );
+}
+
+/** The header's back button, over the cover: a disc keeps it readable on any picture. */
+function BackOver({ top, onPress }: { top: number; onPress: () => void }) {
+  const styles = useStyles();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Back"
+      onPress={onPress}
+      style={({ pressed }) => [styles.back, { top: top + (HEADER_HEIGHT - BACK_TARGET) / 2 }, pressed && styles.pressed]}
+    >
+      <View style={styles.backDisc} />
+      <View style={styles.backIcon}>
+        <SharedIcon name="chevron" size={18} />
+      </View>
+    </Pressable>
   );
 }
 
@@ -124,7 +142,6 @@ function KeepAwake() {
 /** Where the sharing stands, and what can be done about it. */
 function Stage({ share, sending, onLeave }: { share: ShareDto; sending: boolean; onLeave: () => void }) {
   const styles = useStyles();
-  const { width } = useWindowDimensions();
   // Answered, until the core moves on.
   const [accepted, setAccepted] = useState(false);
 
@@ -136,64 +153,66 @@ function Stage({ share, sending, onLeave }: { share: ShareDto; sending: boolean;
     case "inviting":
       return (
         <>
-          <Text style={styles.lead}>{`${tracksText(share.tracks)} · about ${formatBytes(share.bytes)}`}</Text>
-          <View style={styles.qr}>
-            <QrCode
-              modules={share.qr}
-              maxSize={Math.min(width - 2 * CONTENT_PADDING, 320)}
-              label="QR code to receive this music"
-            />
+          <Heading offer={share.offer} />
+          <View style={styles.invitation}>
+            <View style={styles.qr}>
+              <QrCode modules={share.qr} maxSize={QR_SIZE} label="QR code to receive this music" />
+            </View>
+            <Text selectable accessibilityLabel={`Code ${share.code.replace(/-/g, "").split("").join(" ")}`} style={styles.code}>
+              {share.code.replace(/-/g, "\n")}
+            </Text>
           </View>
-          <Text selectable accessibilityLabel={`Code ${share.code.replace(/-/g, "").split("").join(" ")}`} style={styles.code}>
-            {formatShareCode(share.code)}
-          </Text>
-          <Text style={styles.help}>
-            Open Receive music on the other device, then scan or enter this code.
-          </Text>
-          {share.limit != null ? <Text accessibilityLiveRegion="polite" style={styles.help}>{share.limit}</Text> : null}
-          <Button label="Cancel" onPress={onLeave} />
+          <Text style={styles.note}>On the other device, open Receive music, then scan or enter this code.</Text>
+          {share.missing > 0 ? (
+            <Text style={[styles.note, styles.warning]}>
+              {share.missing === 1 ? "1 track is not on this phone and will not be sent."
+                : `${tracksText(share.missing)} are not on this phone and will not be sent.`}
+            </Text>
+          ) : null}
+          {share.limit != null ? <Text accessibilityLiveRegion="polite" style={styles.note}>{share.limit}</Text> : null}
         </>
       );
     case "preview":
       return (
         <>
-          <View accessible accessibilityLiveRegion="polite" style={styles.message}>
-            <Text style={styles.title}>
-              {`Receive ${tracksText(share.tracks)} (about ${formatBytes(share.bytes)}) from ${share.sender}?`}
-            </Text>
-            <Text style={styles.help}>The music will be copied to this phone and added to your library.</Text>
+          <View accessible accessibilityLiveRegion="polite" style={styles.offered}>
+            <Text style={styles.from}>{share.sender ? `${share.sender} gives you` : "Someone gives you"}</Text>
+            <Heading offer={share.offer} />
           </View>
-          <Button
-            primary
-            label="Accept"
-            busy={accepted}
-            onPress={() => {
-              setAccepted(true);
-              tapeMobileClient.dispatchLibrary({ kind: "shareAccept" }).catch((error) => {
-                setAccepted(false);
-                Alert.alert("Tape", errorMessage(error));
-              });
-            }}
-          />
-          <Button label="Decline" disabled={accepted} onPress={onLeave} />
+          <View style={styles.answers}>
+            <Button
+              primary
+              label="Accept"
+              busy={accepted}
+              onPress={() => {
+                setAccepted(true);
+                tapeMobileClient.dispatchLibrary({ kind: "shareAccept" }).catch((error) => {
+                  setAccepted(false);
+                  Alert.alert("Tape", errorMessage(error));
+                });
+              }}
+            />
+            <Button label="Decline" disabled={accepted} onPress={onLeave} />
+          </View>
         </>
       );
     case "transferring": {
-      const percent = Math.round(fraction(share.done, share.bytes) * 100);
+      const { bytes } = share.offer;
+      const percent = Math.round(fraction(share.done, bytes) * 100);
       return (
         <>
-          <Text accessibilityLiveRegion="polite" style={styles.title}>{sending ? "Sending…" : "Receiving…"}</Text>
+          <Heading offer={share.offer} />
           <View
             accessible
             accessibilityRole="progressbar"
-            accessibilityLabel="Transfer"
+            accessibilityLabel={sending ? "Sending" : "Receiving"}
             accessibilityValue={{ min: 0, max: 100, now: percent }}
             style={styles.track}
           >
             <View style={[styles.fill, { width: `${percent}%` }]} />
           </View>
-          <Text style={styles.count}>{formatBytesOf(share.done, share.bytes)}</Text>
-          <Text style={styles.help}>Keep Tape open on both devices.</Text>
+          <Text style={styles.count}>{formatBytesOf(share.done, bytes)}</Text>
+          <Text style={styles.note}>Keep Tape open on both devices.</Text>
           <Button label="Cancel" onPress={onLeave} />
         </>
       );
@@ -216,6 +235,34 @@ function Stage({ share, sending, onLeave }: { share: ShareDto; sending: boolean;
         </Outcome>
       );
   }
+}
+
+/** The picture of the music, square across the screen, its top and bottom edges faded. */
+function Cover({ path }: { path: string }) {
+  const styles = useStyles();
+  const side = Math.min(useWindowDimensions().width, MAX_CONTENT_WIDTH);
+  return (
+    <View style={[styles.cover, { height: side, width: side }]}>
+      <Image source={{ uri: `file://${path}` }} transition={120} style={StyleSheet.absoluteFill} />
+      <View style={[styles.edge, styles.topEdge]}>
+        <Fade id="shareCoverTop" clear={1} opaque={0} />
+      </View>
+      <View style={[styles.edge, styles.bottomEdge]}>
+        <Fade id="shareCoverBottom" clear={0} opaque={1} />
+      </View>
+    </View>
+  );
+}
+
+function Heading({ offer }: { offer: ShareOfferDto }) {
+  const styles = useStyles();
+  return (
+    <View style={styles.heading}>
+      <Text numberOfLines={2} style={styles.name}>{offer.title}</Text>
+      {offer.subtitle != null ? <Text numberOfLines={1} style={styles.subtitle}>{offer.subtitle}</Text> : null}
+      <Text style={styles.size}>{`${tracksText(offer.tracks)} · about ${formatBytes(offer.bytes)}`}</Text>
+    </View>
+  );
 }
 
 function skippedText(skipped: number): string | undefined {
@@ -414,7 +461,18 @@ function Button({
 
 const useStyles = makeStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
-  close: { alignItems: "center", height: 44, justifyContent: "center", width: 44 },
+  // The disc starts where the title and the code do.
+  back: {
+    alignItems: "center",
+    height: BACK_TARGET,
+    justifyContent: "center",
+    left: CONTENT_PADDING - (BACK_TARGET - BACK_DISC) / 2,
+    position: "absolute",
+    width: BACK_TARGET,
+    zIndex: 1,
+  },
+  backDisc: { backgroundColor: colors.background, borderRadius: BACK_DISC / 2, height: BACK_DISC, opacity: 0.7, position: "absolute", width: BACK_DISC },
+  backIcon: { transform: [{ rotate: "180deg" }] },
   body: { flex: 1 },
   content: {
     alignSelf: "center",
@@ -426,14 +484,29 @@ const useStyles = makeStyles((colors) => ({
     width: "100%",
   },
   message: { alignItems: "center", gap: 14 },
-  lead: { color: colors.secondary, fontSize: 16, textAlign: "center" },
+  underCover: { justifyContent: "flex-start", paddingTop: 0 },
+  cover: { marginHorizontal: -CONTENT_PADDING },
+  edge: { height: 48, left: 0, position: "absolute", right: 0 },
+  // A pixel over the picture's edge, which would show through.
+  topEdge: { top: -1 },
+  bottomEdge: { bottom: -1 },
+  heading: { gap: 2 },
+  name: { color: colors.text, fontSize: 26, fontWeight: "700", letterSpacing: -0.4 },
+  subtitle: { color: colors.secondary, fontSize: 17 },
+  size: { color: colors.muted, fontSize: 15 },
+  offered: { gap: 4 },
+  from: { color: colors.secondary, fontSize: 16 },
+  invitation: { alignItems: "center", flexDirection: "row", gap: 24 },
+  answers: { gap: 12 },
+  note: { color: colors.muted, fontSize: 15, lineHeight: 21 },
+  warning: { color: colors.warning },
   title: { color: colors.text, fontSize: 22, fontWeight: "700", textAlign: "center" },
   help: { color: colors.muted, fontSize: 15, lineHeight: 21, textAlign: "center" },
-  qr: { alignSelf: "center", borderRadius: 12, overflow: "hidden" },
-  code: { color: colors.text, fontFamily: fonts.mono, fontSize: 26, fontWeight: "600", letterSpacing: 1.2, textAlign: "center" },
+  qr: { borderRadius: COVER_RADIUS, overflow: "hidden" },
+  code: { color: colors.text, fontFamily: fonts.mono, fontSize: 28, fontWeight: "600", letterSpacing: 2, lineHeight: 42 },
   track: { backgroundColor: colors.raised, borderRadius: 4, height: 8, overflow: "hidden" },
   fill: { backgroundColor: colors.accent, height: 8 },
-  count: { color: colors.secondary, fontFamily: fonts.mono, fontSize: 14, textAlign: "center" },
+  count: { color: colors.secondary, fontFamily: fonts.mono, fontSize: 14 },
   camera: {
     alignItems: "center",
     alignSelf: "center",

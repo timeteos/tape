@@ -203,9 +203,11 @@ devices, even if a member lacks the audio. No audio is sent or imported.
 Names can coincide across independent libraries. This check grants no rights.
 
 For different libraries, the sharing protocol (`tape.sharing/0`) shows
-the sender's device name, number of tracks and total bytes. The total is that
-of the stored files, close to the size of the copies sent. Declining closes the
-session.
+the sender's device name, the title and cover of the selection, its number of
+tracks and total bytes. The cover is a JPEG of at most 1080 pixels made for
+this; the recipient decodes it once, within that size, before showing it. The
+total is that of the stored files, close to the size of the copies sent.
+Declining closes the session.
 
 After acceptance both devices work on one track at a time, so that neither
 needs the space for a second copy of a large tag. The recipient asks for an

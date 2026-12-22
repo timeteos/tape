@@ -23,12 +23,18 @@ fn dark_modules_are_drawn_in_runs() {
 
 #[test]
 fn closing_ends_the_share_except_while_files_move() {
+    let offer = ShareOffer {
+        title: "Summer".to_owned(),
+        subtitle: None,
+        cover: None,
+        tracks: 1,
+        bytes: 2,
+    };
     let preview = ShareView::Preview {
         sender: "Alice".to_owned(),
-        tracks: 1,
-        bytes: 1,
+        offer: offer.clone(),
     };
-    let moving = ShareView::Transferring { done: 1, bytes: 2 };
+    let moving = ShareView::Transferring { done: 1, offer };
     for pending in [ShareView::Preparing, ShareView::Connecting { direct: true }] {
         assert!(matches!(
             closing_command(&pending),

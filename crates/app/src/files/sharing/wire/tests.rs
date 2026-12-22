@@ -27,8 +27,12 @@ fn export(broken: bool, tag: Option<Tag>) -> (Export, PathBuf) {
         Ok(path)
     };
     let sizes = [5, LARGE as u64, 0];
-    let export = Export::new("Alice", &sizes, tag, folder, Arc::new(make)).unwrap();
+    let export = Export::new(&about(None), &sizes, tag, folder, Arc::new(make)).unwrap();
     (export, path)
+}
+
+fn about(cover: Option<Vec<u8>>) -> About {
+    About::new("Alice", "Summer", Some("Various"), cover)
 }
 
 fn large() -> Vec<u8> {
@@ -90,6 +94,9 @@ async fn respond(mut requests: mpsc::Receiver<Incoming>, answers: Vec<Vec<u8>>) 
 fn summary(tracks: usize, bytes: u64) -> Vec<u8> {
     encode(&Summary {
         sender: "Mallory".into(),
+        title: "Summer".into(),
+        subtitle: None,
+        cover: false,
         tracks,
         bytes,
         largest: bytes,
@@ -144,7 +151,7 @@ async fn sends_one_file_at_a_time_and_reports_progress() {
         export.answer(requests, |bytes| sent.borrow_mut().push(bytes)),
         async {
             let download = Download::open(network, peer).await.unwrap();
-            assert_eq!(download.sender, "Alice");
+            assert_eq!(download.about.sender, "Alice");
             assert_eq!((download.tracks, download.bytes), (3, total));
             let progress = |bytes| received.borrow_mut().push(bytes);
             receive(download, root.path(), progress).await
@@ -206,7 +213,7 @@ async fn a_track_that_cannot_be_exported_is_skipped() {
 #[tokio::test]
 async fn declining_sends_and_exports_nothing() {
     let make = |_: usize, _: &Path| panic!("exported a track");
-    let export = Export::new("Alice", &[5], None, tempdir().unwrap(), Arc::new(make)).unwrap();
+    let export = Export::new(&about(None), &[5], None, tempdir().unwrap(), Arc::new(make)).unwrap();
     let (network, peer, requests) = connect();
     let (served, declined) =
         tokio::join!(export.answer(requests, |_| panic!("sent a block")), async {
@@ -219,6 +226,7 @@ async fn declining_sends_and_exports_nothing() {
 async fn nothing_is_sent_out_of_order() {
     for requested in [
         vec![Request::Preview, Request::Block],
+        vec![Request::Preview, Request::Cover],
         vec![Request::Preview, Request::Item, Request::Item],
     ] {
         let (network, peer, requests) = connect();
@@ -315,7 +323,7 @@ async fn never_overwrites_nor_follows_links() {
 }
 
 #[tokio::test]
-async fn previews_are_checked_and_names_cleaned() {
+async fn previews_are_checked_and_texts_cleaned() {
     for tracks in [0, MAX_TRACKS + 1] {
         let (network, peer, requests) = connect();
         let (preview, ()) = tokio::join!(
@@ -324,8 +332,44 @@ async fn previews_are_checked_and_names_cleaned() {
         );
         assert!(preview.is_err());
     }
-    assert_eq!(clean_name(" Zoé\n\u{202e}B\u{2066} "), "ZoéB");
-    assert_eq!(clean_name(&"x".repeat(1000)).len(), MAX_SENDER_CHARS);
+    let long = "x".repeat(1000);
+    let about = About::new(&long, " Zoé\n\u{202e}B\u{2066} ", Some("\n"), None);
+    assert_eq!(about.sender.len(), MAX_SENDER_CHARS);
+    assert_eq!((about.title.as_str(), about.subtitle), ("ZoéB", None));
+    assert_eq!(About::new("", "", None, None).title, "Untitled");
+}
+
+/// A JPEG of this size.
+fn jpeg(side: u32) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(side, 4)
+        .write_to(&mut bytes, image::ImageFormat::Jpeg)
+        .unwrap();
+    bytes.into_inner()
+}
+
+#[tokio::test]
+async fn a_cover_comes_before_the_answer_unless_it_cannot_be_shown() {
+    for (cover, shown) in [
+        (jpeg(1080), true),
+        (jpeg(1081), false),
+        (b"\xff\xd8\xff no picture".to_vec(), false),
+    ] {
+        let make = |_: usize, _: &Path| panic!("exported a track");
+        let sent = about(Some(cover.clone()));
+        let folder = tempdir().unwrap();
+        let export = Export::new(&sent, &[5], None, folder, Arc::new(make)).unwrap();
+        let (network, peer, requests) = connect();
+        let (served, about) = tokio::join!(export.answer(requests, |_| {}), async {
+            let download = Download::open(network, peer).await.unwrap();
+            let about = download.about.clone();
+            download.decline().await.unwrap();
+            about
+        });
+        assert_eq!(served, Ok(Served::Declined));
+        assert_eq!(about.cover, shown.then_some(cover));
+        assert_eq!((about.title, about.subtitle), (sent.title, sent.subtitle));
+    }
 }
 
 #[tokio::test]

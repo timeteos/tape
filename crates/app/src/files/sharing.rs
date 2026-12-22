@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::files::importer::{ExportArtist, ExportPlaylist, ExportTags};
 use crate::{AppResult, ExportScope, TapeApp, state::app::AppState};
 use tape_network::{Network, Protocol};
 use tape_rendezvous::{Code, Notice, Operation, Rendezvous};
@@ -24,6 +25,18 @@ pub enum ShareCommand {
     Close,
 }
 
+/// The music shared, for display on both devices.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareOffer {
+    pub title: String,
+    pub subtitle: Option<String>,
+    /// A picture there as long as the music is offered or moving.
+    pub cover: Option<PathBuf>,
+    pub tracks: u32,
+    pub bytes: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ShareView {
@@ -31,8 +44,9 @@ pub enum ShareView {
     Inviting {
         code: String,
         qr: Vec<Vec<bool>>,
-        tracks: u32,
-        bytes: u64,
+        offer: ShareOffer,
+        /// The tracks left out: their files are not on this device.
+        missing: u32,
         /// Why some devices cannot receive it yet, and what to do about it.
         limit: Option<String>,
     },
@@ -42,12 +56,12 @@ pub enum ShareView {
     },
     Preview {
         sender: String,
-        tracks: u32,
-        bytes: u64,
+        offer: ShareOffer,
     },
+    /// `done`: bytes, out of the offer's.
     Transferring {
         done: u64,
-        bytes: u64,
+        offer: ShareOffer,
     },
     /// `skipped`: the tracks that could not be exported or imported.
     Sent {
@@ -153,12 +167,53 @@ impl Job {
         }
     }
 
-    fn progress(&self, bytes: u64) -> impl Fn(u64) + '_ {
+    fn progress(&self, offer: ShareOffer) -> impl Fn(u64) + '_ {
         move |done| {
-            // `bytes` is close to what is sent, not equal.
-            let done = done.min(bytes);
-            self.show(ShareView::Transferring { done, bytes });
+            // Its size is close to what is sent, not equal.
+            let done = done.min(offer.bytes);
+            let offer = offer.clone();
+            self.show(ShareView::Transferring { done, offer });
         }
+    }
+
+    /// The title, the line under it and the picture of what `scope` shares.
+    /// `tracks`: those on this device, at least one.
+    async fn describe(
+        &self,
+        scope: &ExportScope,
+        tracks: &[ExportTags],
+        playlists: &[ExportPlaylist],
+        artists: &[ExportArtist],
+    ) -> Result<(String, Option<String>, Option<PathBuf>), String> {
+        let first = &tracks[0];
+        let cover = || tracks.iter().find_map(|tags| tags.cover.clone());
+        Ok(match (scope, playlists) {
+            (ExportScope::Tag(_), [tag, ..]) => {
+                (tag.name.clone(), None, tag.image.clone().or_else(cover))
+            }
+            (ExportScope::Albums(ids), _) if ids.len() == 1 && first.album.is_some() => {
+                let artist = first.album_artist.clone();
+                let artist = artist.unwrap_or_else(|| first.artists.display());
+                (
+                    first.album.clone().unwrap_or_default(),
+                    Some(artist),
+                    cover(),
+                )
+            }
+            (ExportScope::Artists(ids), _) if ids.len() == 1 => {
+                let artist = self.state.library.catalog.artist(&ids[0]).await;
+                let name = artist.map_err(message)?.map(|artist| artist.name);
+                let photo = artists.iter().find_map(|artist| artist.image.clone());
+                (name.unwrap_or_default(), None, photo.or_else(cover))
+            }
+            _ => {
+                let rest = match tracks.len() - 1 {
+                    0 => first.artists.display(),
+                    more => format!("and {more} more"),
+                };
+                (first.title.clone(), Some(rest), cover())
+            }
+        })
     }
 
     async fn send(&self, scope: ExportScope) -> Result<ShareView, String> {
@@ -168,24 +223,29 @@ impl Job {
             .get()
             .cloned()
             .ok_or("Export is unavailable")?;
-        let (tracks, playlists, ..) = super::export::snapshot_scope(&self.state, scope, false)
-            .await
-            .map_err(message)?;
+        let (tracks, playlists, artists, _) =
+            super::export::snapshot_scope(&self.state, scope.clone(), false)
+                .await
+                .map_err(message)?;
+        let selected = tracks.len();
+        let (audio, tags): (Vec<_>, Vec<_>) = tracks
+            .into_iter()
+            .filter_map(|track| Some((track.audio?, track.tags)))
+            .unzip();
+        if audio.is_empty() {
+            return Err("Download tracks to this device before sharing them".into());
+        }
+        let missing = (selected - audio.len()) as u32;
+        let (title, subtitle, picture) = self.describe(&scope, &tags, &playlists, &artists).await?;
         let sender = self.state.device.name.current();
         let scratch = self.scratch.clone();
-        let export = tokio::task::spawn_blocking(move || {
+        let (export, offer) = tokio::task::spawn_blocking(move || {
             let size = |path: &Path| std::fs::metadata(path).map_or(0, |meta| meta.len());
-            let (audio, sizes): (Vec<_>, Vec<_>) = tracks
-                .into_iter()
-                .filter_map(|track| Some((track.audio?, track.tags)))
-                .map(|(audio, tags)| {
-                    let bytes = size(&audio) + tags.cover.as_deref().map_or(0, size);
-                    ((audio, tags), bytes)
-                })
-                .unzip();
-            if audio.is_empty() {
-                return Err("Download tracks to this device before sharing them".into());
-            }
+            let sizes: Vec<_> = audio
+                .iter()
+                .zip(&tags)
+                .map(|(audio, tags)| size(audio) + tags.cover.as_deref().map_or(0, size))
+                .collect();
             let tag = playlists.into_iter().next().map(|tag| wire::Tag {
                 name: tag.name,
                 description: tag.description,
@@ -193,24 +253,31 @@ impl Job {
             });
             let folder = tempfile::tempdir_in(scratch).map_err(message)?;
             let make = move |index: usize, folder: &Path| {
-                let (path, tags) = &audio[index];
                 importer
-                    .export_track(path, folder, &format!("{index:05}"), tags)
+                    .export_track(&audio[index], folder, &format!("{index:05}"), &tags[index])
                     .map_err(message)
             };
-            wire::Export::new(&sender, &sizes, tag, folder, Arc::new(make))
+            let picture = picture.and_then(|path| {
+                super::images::offered(&path)
+                    .inspect_err(|error| log::warn!("sharing without a picture: {error}"))
+                    .ok()
+            });
+            let about = wire::About::new(&sender, &title, subtitle.as_deref(), picture);
+            let path = folder.path().to_owned();
+            let export = wire::Export::new(&about, &sizes, tag, folder, Arc::new(make))?;
+            let offer = offer(&about, export.tracks(), export.bytes(), &path)?;
+            Ok::<_, String>((export, offer))
         })
         .await
         .map_err(message)??;
-        let (tracks, bytes) = (export.tracks(), export.bytes());
         let invitation = self.rendezvous.invite(SHARE);
         let code = invitation.code().display();
         let qr = qr_matrix(&invitation.code().text())?;
         let inviting = |limit| ShareView::Inviting {
             code: code.clone(),
             qr: qr.clone(),
-            tracks,
-            bytes,
+            offer: offer.clone(),
+            missing,
             limit,
         };
         self.show(inviting(None));
@@ -240,7 +307,7 @@ impl Job {
         let requests = session.network.listen(wire::PROTOCOL);
         request.respond(vec![0]);
         let served = export
-            .serve(session, requests, self.progress(bytes))
+            .serve(session, requests, self.progress(offer.clone()))
             .await?;
         Ok(match served {
             wire::Served::Sent { skipped } => ShareView::Sent { skipped },
@@ -287,12 +354,13 @@ impl Job {
         }
         let mut peers = session.network.peers();
         let download = wire::Download::preview(session).await?;
-        let bytes = download.bytes;
+        let folder = tempfile::tempdir_in(&self.scratch).map_err(message)?;
+        let tracks = download.tracks as u32;
+        let offer = offer(&download.about, tracks, download.bytes, folder.path())?;
         let mut decision = self.decision.clone();
         self.show(ShareView::Preview {
-            sender: download.sender.clone(),
-            tracks: download.tracks as u32,
-            bytes,
+            sender: download.about.sender.clone(),
+            offer: offer.clone(),
         });
         let accept = tokio::select! {
             result = decision.wait_for(Option::is_some) => result.ok().and_then(|v| *v).unwrap_or(false),
@@ -305,8 +373,8 @@ impl Job {
         if fs4::available_space(&self.scratch).map_err(message)? < download.space() {
             return Err("Not enough space to receive and import these tracks".into());
         }
-        let folder = tempfile::tempdir_in(&self.scratch).map_err(message)?;
-        self.show(ShareView::Transferring { done: 0, bytes });
+        let progress = self.progress(offer);
+        progress(0);
         let path = folder.path().to_owned();
         let import =
             super::imports::receive(&self.state, folder, download.tracks).map_err(message)?;
@@ -316,9 +384,7 @@ impl Job {
             started = import.started => started.map_err(|_| STOPPED)?,
             _ = peers.wait_for(|p| p.is_empty()) => return Err("Device disconnected".into()),
         }
-        let received = download
-            .receive(&path, import.files, self.progress(bytes))
-            .await;
+        let received = download.receive(&path, import.files, progress).await;
         // Cut short or not, what arrived is imported.
         let ended = import.ended.await;
         let skipped = received.map_err(|error| match ended.as_ref().map_or(0, |e| e.kept) {
@@ -330,6 +396,30 @@ impl Job {
             skipped: skipped + ended.map_err(|_| STOPPED)?.failed,
         })
     }
+}
+
+/// For this device's screen, with the cover in a file of `folder`.
+fn offer(
+    about: &wire::About,
+    tracks: u32,
+    bytes: u64,
+    folder: &Path,
+) -> Result<ShareOffer, String> {
+    let cover = match &about.cover {
+        Some(jpeg) => {
+            let path = folder.join("offered-cover.jpg");
+            std::fs::write(&path, jpeg).map_err(message)?;
+            Some(path)
+        }
+        None => None,
+    };
+    Ok(ShareOffer {
+        title: about.title.clone(),
+        subtitle: about.subtitle.clone(),
+        cover,
+        tracks,
+        bytes,
+    })
 }
 
 fn message(err: impl std::fmt::Display) -> String {
