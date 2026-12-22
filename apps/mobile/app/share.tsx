@@ -20,6 +20,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import Svg, { Path } from "react-native-svg";
 
 import { COVER_RADIUS } from "@/src/components/albumGrid";
 import { act } from "@/src/components/Downloads";
@@ -39,9 +40,11 @@ import { currentApp, errorMessage, useApp } from "@/src/tape/useAppSnapshot";
 const CONTENT_PADDING = 24;
 const MAX_CONTENT_WIDTH = 480;
 const QR_SIZE = 168;
-/** The back button over the cover: what shows, and what takes the tap. */
+/** The back button over the picture: what shows, and what takes the tap. */
 const BACK_DISC = 32;
 const BACK_TARGET = 44;
+/** The four corners that frame a code, in a square of 100. */
+const FINDER = "M2 18V8a6 6 0 0 1 6-6h10M82 2h10a6 6 0 0 1 6 6v10M98 82v10a6 6 0 0 1-6 6H82M18 98H8a6 6 0 0 1-6-6V82";
 const DIRECT_HELP = "Connecting directly over Wi-Fi. Internet access may pause. If an iPhone or iPad asks to join a network, accept.";
 
 /**
@@ -59,6 +62,9 @@ export default function ShareScreen() {
   const [left, setLeft] = useState<{ share: ShareDto | null } | null>(null);
   const share = left != null ? left.share : live;
   const cover = share != null && "offer" in share ? share.offer.cover : null;
+  const asking = share == null && !sending;
+  // The cover or the camera, at the top of the screen in place of a header.
+  const pictured = cover != null || asking;
 
   const leave = useCallback(() => {
     const current = currentApp()?.status.share ?? null;
@@ -92,7 +98,7 @@ export default function ShareScreen() {
   return (
     <View style={[styles.screen, Platform.OS === "ios" && { paddingTop: insets.top }]}>
       {share != null && !shareEnded(share) ? <KeepAwake /> : null}
-      {cover != null ? (
+      {pictured ? (
         <BackOver top={Platform.OS === "ios" ? insets.top : 0} onPress={requestLeave} />
       ) : (
         <ScreenHeader title={sending ? "Give to someone" : "Receive music"} onBack={requestLeave} />
@@ -101,21 +107,18 @@ export default function ShareScreen() {
         <ScrollView
           automaticallyAdjustKeyboardInsets
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={[styles.content, cover != null && styles.underCover, { paddingBottom: CONTENT_PADDING + insets.bottom }]}
+          contentContainerStyle={[styles.content, pictured && styles.underPicture, { paddingBottom: CONTENT_PADDING + insets.bottom }]}
         >
           {cover != null ? <Cover path={cover} /> : null}
-          {share != null || sending ? (
-            <Stage share={share ?? { kind: "preparing" }} sending={sending} onLeave={requestLeave} />
-          ) : (
-            <ReceiveForm />
-          )}
+          {asking ? <ReceiveForm />
+            : <Stage share={share ?? { kind: "preparing" }} sending={sending} onLeave={requestLeave} />}
         </ScrollView>
       </KeyboardAvoidingView>
     </View>
   );
 }
 
-/** The header's back button, over the cover: a disc keeps it readable on any picture. */
+/** The header's back button, over the picture: a disc keeps it readable on any picture. */
 function BackOver({ top, onPress }: { top: number; onPress: () => void }) {
   const styles = useStyles();
   return (
@@ -237,20 +240,28 @@ function Stage({ share, sending, onLeave }: { share: ShareDto; sending: boolean;
   }
 }
 
-/** The picture of the music, square across the screen, its top and bottom edges faded. */
-function Cover({ path }: { path: string }) {
+/** A square across the screen, its top and bottom edges faded. */
+function Picture({ children }: { children: ReactNode }) {
   const styles = useStyles();
   const side = Math.min(useWindowDimensions().width, MAX_CONTENT_WIDTH);
   return (
-    <View style={[styles.cover, { height: side, width: side }]}>
-      <Image source={{ uri: `file://${path}` }} transition={120} style={StyleSheet.absoluteFill} />
-      <View style={[styles.edge, styles.topEdge]}>
-        <Fade id="shareCoverTop" clear={1} opaque={0} />
+    <View style={[styles.picture, { height: side, width: side }]}>
+      {children}
+      <View pointerEvents="none" style={[styles.edge, styles.topEdge]}>
+        <Fade id="sharePictureTop" clear={1} opaque={0} />
       </View>
-      <View style={[styles.edge, styles.bottomEdge]}>
-        <Fade id="shareCoverBottom" clear={0} opaque={1} />
+      <View pointerEvents="none" style={[styles.edge, styles.bottomEdge]}>
+        <Fade id="sharePictureBottom" clear={0} opaque={1} />
       </View>
     </View>
+  );
+}
+
+function Cover({ path }: { path: string }) {
+  return (
+    <Picture>
+      <Image source={{ uri: `file://${path}` }} transition={120} style={StyleSheet.absoluteFill} />
+    </Picture>
   );
 }
 
@@ -314,14 +325,13 @@ function Outcome({
   );
 }
 
-/** The sender's code, scanned or typed. The core's first state replaces it. */
+/** The sender's code, scanned or typed: a complete one is asked for at once. The core's first state replaces it. */
 function ReceiveForm() {
   const styles = useStyles();
   const colors = useColors();
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState(false);
-  const complete = isShareCodeComplete(code);
 
   const receive = (from: string) => {
     if (asked) return;
@@ -336,9 +346,6 @@ function ReceiveForm() {
 
   return (
     <>
-      <Text style={styles.help}>
-        On the other device, share a track, an album, an artist or a tag. Then scan its QR code, or type the code under it.
-      </Text>
       <Scanner
         paused={asked}
         onScan={(data) => {
@@ -351,8 +358,12 @@ function ReceiveForm() {
           receive(scanned);
         }}
       />
+      <View style={styles.heading}>
+        <Text accessibilityRole="header" style={styles.name}>Receive music</Text>
+        <Text style={styles.note}>On the other device, choose Give to someone nearby, then scan its code.</Text>
+      </View>
       <View style={styles.field}>
-        <Text style={styles.label}>Code</Text>
+        <Text style={styles.label}>Or type the code</Text>
         <TextInput
           accessibilityLabel="Code shown on the other device"
           placeholder="XXXX-XXXX-XXXX"
@@ -367,15 +378,17 @@ function ReceiveForm() {
           editable={!asked}
           value={code}
           onChangeText={(text) => {
+            const typed = formatShareCode(text);
+            if (typed === code) return;
             setError(null);
-            setCode(formatShareCode(text));
+            setCode(typed);
+            if (isShareCodeComplete(typed)) receive(typed);
           }}
-          onSubmitEditing={() => { if (complete) receive(code); }}
+          onSubmitEditing={() => { if (isShareCodeComplete(code)) receive(code); }}
           style={styles.input}
         />
+        {error != null ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       </View>
-      {error != null ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-      <Button primary label="Receive" busy={asked} disabled={!complete} onPress={() => receive(code)} />
     </>
   );
 }
@@ -396,7 +409,7 @@ function Scanner({ paused, onScan }: { paused: boolean; onScan: (data: string) =
 
   if (permission?.granted && failure == null) {
     return (
-      <View style={styles.camera}>
+      <Picture>
         <CameraView
           accessibilityLabel="Camera, looking for a QR code"
           style={StyleSheet.absoluteFill}
@@ -405,25 +418,31 @@ function Scanner({ paused, onScan }: { paused: boolean; onScan: (data: string) =
           onBarcodeScanned={paused ? undefined : ({ data }) => onScan(data)}
           onMountError={({ message }) => setFailure(message)}
         />
-        <View pointerEvents="none" style={styles.finder} />
-      </View>
+        <View pointerEvents="none" style={styles.finder}>
+          <Svg width="100%" height="100%" viewBox="0 0 100 100">
+            <Path d={FINDER} fill="none" stroke="#FFFFFF" strokeOpacity={0.9} strokeWidth={1.6} strokeLinecap="round" />
+          </Svg>
+        </View>
+      </Picture>
     );
   }
-  if (permission == null) return <View style={styles.camera} />;
+  if (permission == null) return <Picture><View style={styles.cameraOff} /></Picture>;
   const blocked = !permission.granted && !permission.canAskAgain;
   return (
-    <View style={[styles.camera, styles.cameraOff]}>
-      <Text style={styles.help}>
-        {failure != null ? "The camera is not available. Type the code instead."
-          : blocked ? "Tape may not use the camera. Allow it in the system settings, or type the code."
-            : "Tape needs the camera to scan the QR code."}
-      </Text>
-      {failure != null ? null : blocked ? (
-        <Button label="Open settings" onPress={() => act(() => Linking.openSettings())} />
-      ) : (
-        <Button label="Scan QR code" onPress={() => act(request)} />
-      )}
-    </View>
+    <Picture>
+      <View style={styles.cameraOff}>
+        <Text style={styles.help}>
+          {failure != null ? "The camera is not available. Type the code instead."
+            : blocked ? "Tape may not use the camera. Allow it in the system settings, or type the code."
+              : "Tape needs the camera to scan the QR code."}
+        </Text>
+        {failure != null ? null : blocked ? (
+          <Button label="Open settings" onPress={() => act(() => Linking.openSettings())} />
+        ) : (
+          <Button label="Scan QR code" onPress={() => act(request)} />
+        )}
+      </View>
+    </Picture>
   );
 }
 
@@ -484,8 +503,8 @@ const useStyles = makeStyles((colors) => ({
     width: "100%",
   },
   message: { alignItems: "center", gap: 14 },
-  underCover: { justifyContent: "flex-start", paddingTop: 0 },
-  cover: { marginHorizontal: -CONTENT_PADDING },
+  underPicture: { justifyContent: "flex-start", paddingTop: 0 },
+  picture: { marginHorizontal: -CONTENT_PADDING, overflow: "hidden" },
   edge: { height: 48, left: 0, position: "absolute", right: 0 },
   // A pixel over the picture's edge, which would show through.
   topEdge: { top: -1 },
@@ -507,19 +526,8 @@ const useStyles = makeStyles((colors) => ({
   track: { backgroundColor: colors.raised, borderRadius: 4, height: 8, overflow: "hidden" },
   fill: { backgroundColor: colors.accent, height: 8 },
   count: { color: colors.secondary, fontFamily: fonts.mono, fontSize: 14 },
-  camera: {
-    alignItems: "center",
-    alignSelf: "center",
-    aspectRatio: 1,
-    backgroundColor: colors.raised,
-    borderRadius: 14,
-    justifyContent: "center",
-    maxWidth: 320,
-    overflow: "hidden",
-    width: "100%",
-  },
-  cameraOff: { aspectRatio: undefined, gap: 14, padding: 20 },
-  finder: { borderColor: "rgba(255, 255, 255, 0.8)", borderRadius: 14, borderWidth: 2, height: "64%", width: "64%" },
+  cameraOff: { alignItems: "center", backgroundColor: colors.raised, flex: 1, gap: 14, justifyContent: "center", padding: 48 },
+  finder: { height: "64%", left: "18%", position: "absolute", top: "18%", width: "64%" },
   field: { gap: 8 },
   label: { color: colors.text, fontSize: 14, fontWeight: "600" },
   input: {
@@ -536,7 +544,7 @@ const useStyles = makeStyles((colors) => ({
     paddingVertical: 14,
     textAlign: "center",
   },
-  error: { color: colors.error, fontSize: 15, textAlign: "center" },
+  error: { color: colors.error, fontSize: 15 },
   button: {
     alignItems: "center",
     borderColor: colors.lineStrong,
