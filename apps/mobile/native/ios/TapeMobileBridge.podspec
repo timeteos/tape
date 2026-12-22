@@ -12,6 +12,7 @@ Pod::Spec.new do |s|
 
   s.dependency 'ExpoModulesCore'
   s.dependency 'TapeDownloaderNative'
+  s.dependency 'TapeRendezvousNative'
   s.dependency 'TapePlayerNative'
 
   # Local development pods do not run prepare_command. Generate before CocoaPods
@@ -25,14 +26,14 @@ Pod::Spec.new do |s|
   s.pod_target_xcconfig = {
     'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'x86_64',
     'SWIFT_INCLUDE_PATHS' => '$(PODS_TARGET_SRCROOT)/build/generated',
-    'OTHER_SWIFT_FLAGS' => '$(inherited) -Xcc -fmodule-map-file="$(PODS_TARGET_SRCROOT)/build/generated/TapeMobileFFI.modulemap" -Xcc -fmodule-map-file="$(PODS_ROOT)/../../../../crates/net/downloader/ios/build/generated/TapeDownloaderFFI.modulemap" -Xcc -fmodule-map-file="$(PODS_ROOT)/../../../../crates/media/player/ios/build/generated/tape_playerFFI.modulemap"',
+    'OTHER_SWIFT_FLAGS' => '$(inherited) -Xcc -fmodule-map-file="$(PODS_TARGET_SRCROOT)/build/generated/TapeMobileFFI.modulemap" -Xcc -fmodule-map-file="$(PODS_ROOT)/../../../../crates/net/downloader/ios/build/generated/TapeDownloaderFFI.modulemap" -Xcc -fmodule-map-file="$(PODS_ROOT)/../../../../crates/net/rendezvous/ios/build/generated/TapeRendezvousFFI.modulemap" -Xcc -fmodule-map-file="$(PODS_ROOT)/../../../../crates/media/player/ios/build/generated/tape_playerFFI.modulemap"',
     'OTHER_LDFLAGS' => '$(inherited) -lc++ -lsqlite3 -framework Security -framework SystemConfiguration'
   }
   # This XCFramework intentionally supports Apple Silicon simulators only.
   s.user_target_xcconfig = {
     'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'x86_64',
     # Swift consumers of the pods must also be able to resolve their C modules.
-    'OTHER_SWIFT_FLAGS' => '$(inherited) -Xcc -fmodule-map-file="$(PODS_ROOT)/../../native/ios/build/generated/TapeMobileFFI.modulemap" -Xcc -fmodule-map-file="$(PODS_ROOT)/../../../../crates/net/downloader/ios/build/generated/TapeDownloaderFFI.modulemap" -Xcc -fmodule-map-file="$(PODS_ROOT)/../../../../crates/media/player/ios/build/generated/tape_playerFFI.modulemap"'
+    'OTHER_SWIFT_FLAGS' => '$(inherited) -Xcc -fmodule-map-file="$(PODS_ROOT)/../../native/ios/build/generated/TapeMobileFFI.modulemap" -Xcc -fmodule-map-file="$(PODS_ROOT)/../../../../crates/net/downloader/ios/build/generated/TapeDownloaderFFI.modulemap" -Xcc -fmodule-map-file="$(PODS_ROOT)/../../../../crates/net/rendezvous/ios/build/generated/TapeRendezvousFFI.modulemap" -Xcc -fmodule-map-file="$(PODS_ROOT)/../../../../crates/media/player/ios/build/generated/tape_playerFFI.modulemap"'
   }
   s.script_phase = {
     :name => 'Build Tape Rust and UniFFI',

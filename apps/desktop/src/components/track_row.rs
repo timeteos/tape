@@ -28,12 +28,17 @@ use super::{
     file_status::{FileStatus, file_status, scrub_static_icon},
     now_playing::NowPlaying,
     sort_header::{
-        ARTWORK_WIDTH, COLUMN_GAP, STATUS_WIDTH, TrackColumnLayout, TrackColumnsForFrame,
+        ARTWORK_WIDTH, COLUMN_GAP, STATUS_WIDTH, TEXT_COLUMNS, TrackColumnLayout,
+        TrackColumnsForFrame,
     },
     uniform_list::DirectListRows,
 };
 use crate::{
-    assets::MONO_FONT_FAMILY, helpers::duration_parts, icons::Icon, root::TapeRoot, theme::theme,
+    assets::MONO_FONT_FAMILY,
+    helpers::{duration_parts, format_bytes},
+    icons::Icon,
+    root::TapeRoot,
+    theme::theme,
 };
 
 mod input;
@@ -130,7 +135,7 @@ struct PreparedRow {
     picker_open: bool,
     file_acts: bool,
     is_local: bool,
-    cells: [Option<TextCell>; 7],
+    cells: [Option<TextCell>; TEXT_COLUMNS],
     artwork_bounds: Bounds<Pixels>,
     artwork: Option<Arc<RenderImage>>,
     status_bounds: Bounds<Pixels>,
@@ -200,7 +205,7 @@ impl DirectListRows for DirectTrackRows {
             color_hash(t.text_primary),
         );
         self.frame.input.row_cache.borrow_mut().prepare(style_key);
-        let col_mask = (0..7).fold(0u8, |mask, i| {
+        let col_mask = (0..TEXT_COLUMNS).fold(0u16, |mask, i| {
             mask | if layout.text[i].is_some() { 1 << i } else { 0 }
         });
 
@@ -273,6 +278,8 @@ impl DirectListRows for DirectTrackRows {
                             year: track.year,
                             track_number: track.track_number,
                             listen_count: track.listen_count,
+                            rating: track.rating,
+                            size_bytes: track.size_bytes,
                             duration_ms: track.duration_ms,
                             lines: lines.clone(),
                             last_used: 0,
@@ -731,11 +738,11 @@ pub(crate) fn shape(text: &str, style: &TextStyle, window: &Window) -> Arc<LineL
 
 fn shape_track_lines(
     track: &TrackRowViewModel,
-    col_mask: u8,
+    col_mask: u16,
     styles: &RowTextStyles,
     cache: &mut input::TrackRowCache,
     window: &Window,
-) -> [Option<Arc<LineLayout>>; 7] {
+) -> [Option<Arc<LineLayout>>; TEXT_COLUMNS] {
     std::array::from_fn(|index| {
         if col_mask & (1 << index) == 0 {
             return None;
@@ -748,6 +755,11 @@ fn shape_track_lines(
             3 => format_number(&mut buffer, format_args!("{}", track.year?)),
             4 => format_number(&mut buffer, format_args!("{}", track.track_number?)),
             5 => format_number(&mut buffer, format_args!("{}", track.listen_count)),
+            6 => format_number(&mut buffer, format_args!("{}", track.rating?)),
+            7 => format_number(
+                &mut buffer,
+                format_args!("{}", format_bytes(track.size_bytes?)),
+            ),
             _ => match track.duration_ms {
                 Some(duration) => {
                     let (minutes, seconds) = duration_parts(duration / 1_000);
@@ -770,12 +782,12 @@ fn shape_track_lines(
 }
 
 fn build_cells(
-    lines: &[Option<Arc<LineLayout>>; 7],
+    lines: &[Option<Arc<LineLayout>>; TEXT_COLUMNS],
     layout: TrackColumnLayout,
     row: Bounds<Pixels>,
     is_local: bool,
     styles: &RowTextStyles,
-) -> [Option<TextCell>; 7] {
+) -> [Option<TextCell>; TEXT_COLUMNS] {
     let t = theme();
     let main_color = if is_local {
         styles.sans.color
@@ -789,7 +801,7 @@ fn build_cells(
             return None;
         }
         let line = lines[index].as_ref()?.clone();
-        let color = if matches!(index, 3 | 4 | 5) {
+        let color = if matches!(index, 3..=7) {
             muted_color
         } else {
             main_color

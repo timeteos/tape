@@ -7,6 +7,7 @@ pub mod navigation;
 pub mod player;
 pub mod ranking;
 pub mod search;
+pub mod share;
 pub mod tags;
 
 pub use app::{
@@ -21,4 +22,5 @@ pub use navigation::*;
 pub use player::*;
 pub use ranking::*;
 pub use search::*;
+pub use share::*;
 pub use tags::*;

@@ -63,7 +63,11 @@ pub fn native_open(
             // needs the Wi-Fi multicast lock held by the Kotlin side on most
             // phones; Bonjour on iOS.
             config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
-            *slot = Some(Arc::new(open_android_app_shell(config, cache_path)?));
+            *slot = Some(Arc::new(open_android_app_shell(
+                config,
+                cache_path,
+                tape_rendezvous::mobile::native_links(),
+            )?));
             log::info!("nativeOpen completed");
         } else {
             log::info!("nativeOpen skipped because bridge is already open");
@@ -247,6 +251,13 @@ pub fn native_clear_search_history() -> MobileBridgeResult<()> {
 pub fn native_join_library(code: String) -> MobileBridgeResult<()> {
     run_catching("nativeJoinLibrary", || {
         with_bridge(|bridge| bridge.join_library(code))
+    })
+}
+
+#[uniffi::export]
+pub fn native_create_library(name: String) -> MobileBridgeResult<()> {
+    run_catching("nativeCreateLibrary", || {
+        with_bridge(|bridge| bridge.create_library(name))
     })
 }
 

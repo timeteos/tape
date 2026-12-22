@@ -4406,9 +4406,9 @@ dependencies = [
 
 [[package]]
 name = "mdns-sd"
-version = "0.21.7"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6743ed743ff2bada2b8651ef298d3f98addb0b74844f19cdd57137d8bd0219e"
+checksum = "8f8b7c8adf0f20ef79dcd97e3d53ef9b733ed47496611a9abbccd2f8fd4eeaef"
 dependencies = [
  "fastrand",
  "flume",
@@ -5781,6 +5781,12 @@ checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-error"
@@ -7532,6 +7538,7 @@ dependencies = [
  "lofty",
  "log",
  "notify",
+ "qrcode",
  "rand 0.10.3",
  "reqwest",
  "serde",
@@ -7549,6 +7556,7 @@ dependencies = [
  "tape-person-name",
  "tape-player",
  "tape-remote",
+ "tape-rendezvous",
  "tape-replication",
  "tape-storage",
  "tape-transfer",
@@ -7558,6 +7566,7 @@ dependencies = [
  "turso",
  "unicode-normalization",
  "uuid",
+ "walkdir",
 ]
 
 [[package]]
@@ -7680,9 +7689,11 @@ dependencies = [
  "tape-app",
  "tape-core",
  "tape-downloader",
+ "tape-import-export",
  "tape-network",
  "tape-notifications",
  "tape-player",
+ "tape-rendezvous",
  "tempfile",
  "tokio",
  "ts-rs",
@@ -7765,6 +7776,20 @@ dependencies = [
  "serde_json",
  "tape-network",
  "tokio",
+]
+
+[[package]]
+name = "tape-rendezvous"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "log",
+ "mdns-sd",
+ "rand 0.10.3",
+ "tape-network",
+ "tokio",
+ "uniffi",
+ "uuid",
 ]
 
 [[package]]

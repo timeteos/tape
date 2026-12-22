@@ -87,6 +87,7 @@ pub(crate) struct LibrarySession {
     accounting_done: watch::Sender<bool>,
     /// The device the library is open on.
     pub(crate) device: Arc<Device>,
+    pub(crate) sharing: crate::files::sharing::Sharing,
     /// The imports asked for in this session.
     pub(crate) imports: crate::files::imports::ImportQueue,
     /// The files arrived that the other devices are not told of yet.
@@ -179,6 +180,7 @@ impl AppState {
             session_tasks: Arc::new(SessionTasks::default()),
             accounting_done: watch::channel(true).0,
             device,
+            sharing: Default::default(),
             imports: Default::default(),
             arrivals: Default::default(),
             projections: Default::default(),
@@ -490,11 +492,12 @@ impl AppState {
         self.projections.files_changed();
     }
 
-    /// A play intent or a listen was recorded: Home and track listings show it.
-    pub(crate) fn plays_changed(&self) {
+    /// A play intent, a listen or a duel was recorded: Home and track
+    /// listings show them.
+    pub(crate) fn track_stats_changed(&self) {
         let state = self.catalog_state();
         if state.shows_home() || state.shows_tracks() {
-            self.projections.plays_changed();
+            self.projections.track_stats_changed();
         }
     }
 

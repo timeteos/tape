@@ -4488,9 +4488,14 @@ fn rail_ticks(step: usize) -> tape_catalog::RailSampling {
 
 #[tokio::test]
 async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
-    use tape_catalog::SortValue::{Count, Seconds, Text, Year};
+    use tape_catalog::SortValue::{Bytes, Count, Seconds, Text, Year};
     use tape_core::TrackSortOrder;
     let (catalog, tag) = catalog_to_rail().await;
+    let ids = catalog.track_ids(TrackQuery::new()).await.unwrap();
+    catalog
+        .decide_duel(&ids[0], &ids[1], tape_core::DuelOutcome::Left)
+        .await
+        .unwrap();
     let up = |sort| TrackSortOrder::new(sort, true);
     let down = |sort| TrackSortOrder::new(sort, false);
     for (filter, sort, step) in [
@@ -4510,6 +4515,9 @@ async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
         (TrackFilter::local(), vec![up(TrackSort::Album)], 1),
         (TrackFilter::All, vec![down(TrackSort::Duration)], 3),
         (TrackFilter::All, vec![down(TrackSort::Listens)], 2),
+        // The tracks that never dueled come last, without a value.
+        (TrackFilter::All, vec![down(TrackSort::Elo)], 1),
+        (TrackFilter::All, vec![up(TrackSort::Size)], 2),
         // A tag's order joins the tag's positions; it has no value to show.
         (
             TrackFilter::has_tag(tag.clone()),
@@ -4549,6 +4557,8 @@ async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
                     .map(|year| Year(year as u32)),
                 TrackSort::Duration => Some(Seconds(row.duration_seconds)),
                 TrackSort::Listens => Some(Count(row.listen_count)),
+                TrackSort::Elo => row.elo.map(|elo| Count(elo.rating.into())),
+                TrackSort::Size => Some(Bytes(row.size_bytes)),
                 TrackSort::TagOrder => None,
                 TrackSort::TrackNumber => unreachable!(),
             };
@@ -5462,6 +5472,48 @@ async fn an_artist_or_album_artist_filter_finds_the_credits_of_a_name() {
     assert_eq!(found, ["One", "Two"]);
     assert!(
         titles(&catalog, TrackFilter::AlbumArtists(Vec::new()))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn an_album_credit_filter_matches_own_albums_and_excludes_featurings() {
+    let catalog = memory_catalog(LAPTOP).await;
+    catalog
+        .register_tracks(vec![
+            // Own album via first artist (no explicit album_artist).
+            credited("Solo", "A", 1, &[("Y", None), ("Z", None)]),
+            // Own album via explicit album_artist even when Y is second in the track's list.
+            NewTrack {
+                album_artist: Some("Y".into()),
+                ..credited("OwnAlbumCollab", "B", 2, &[("X", None), ("Y", None)])
+            },
+            // Guest feature on X's album (no album_artist, X is first artist).
+            credited("GuestFeature", "C", 3, &[("X", None), ("Y", None)]),
+            // Compilation where Y is the sole track artist, but album_artist is Various Artists.
+            NewTrack {
+                album_artist: Some("Various Artists".into()),
+                ..credited("Compilation", "D", 4, &[("Y", None)])
+            },
+            // Interlude on Y's album that does not name Y in the track's artist list.
+            NewTrack {
+                album_artist: Some("Y".into()),
+                ..credited("OtherArtistOnYAlbum", "E", 5, &[("W", None)])
+            },
+        ])
+        .await
+        .unwrap();
+    let y = ArtistId("artist:Y".into());
+    let own = TrackFilter::and(vec![
+        TrackFilter::artist(y.clone()),
+        TrackFilter::album_credit(y),
+    ]);
+    let mut found = titles(&catalog, own).await;
+    found.sort();
+    assert_eq!(found, ["OwnAlbumCollab", "Solo"]);
+    assert!(
+        titles(&catalog, TrackFilter::AlbumCredits(Vec::new()))
             .await
             .is_empty()
     );

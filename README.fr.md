@@ -59,6 +59,15 @@ Associe ton téléphone avec un code : tes appareils se parlent directement sur 
   <a href="website/screenshots/mobile_library.PNG"><img src="website/screenshots/mobile_library.PNG" alt="La bibliothèque sur mobile, avec la même pochette lendemain à côté du tag amis" width="172"></a>
 </p>
 
+### Donne de la musique
+
+Tu possèdes ta musique : tu peux donc la donner. Que ce soit le nouvel album d’un groupe de niche ou ta super compilation, partage-la avec tes amis en direct. Pratique pour donner une playlist à ton crush. Il suffit d’être dans la même pièce 👉👈
+
+<p>
+  <a href="website/screenshots/give-code.png"><img src="website/screenshots/give-code.png" alt="Un téléphone qui donne le tag amis : sa pochette de montagne, 63 morceaux, un QR code et le même code en lettres" width="240"></a>
+  <a href="website/screenshots/give-offer.png"><img src="website/screenshots/give-offer.png" alt="Un autre téléphone à qui on le propose : « iPhone gives you amis », avec la même pochette et les boutons Accept et Decline" width="240"></a>
+</p>
+
 ### Contrôle n’importe quel lecteur
 
 Contrôle n’importe quel appareil depuis n’importe quel appareil. Ça marche bien (tant que ton réseau n’est pas pourri).
@@ -120,6 +129,7 @@ Modifie les titres, les albums, les pochettes, et plusieurs artistes par morceau
 - [x] Installation et mises à jour
 - [x] Rapports de bug et télémétrie de base : des comptes et des infos système, jamais de noms, de titres ni de chemins. Un interrupteur dans les réglages la coupe, et les réglages montrent exactement ce qui est envoyé.
 - [x] Contrôle à distance
+- [x] Donner des morceaux à une autre bibliothèque (c’était dans « ça n’arrivera sûrement jamais »)
 
 ### Avant la sortie
 
@@ -151,7 +161,6 @@ Modifie les titres, les albums, les pochettes, et plusieurs artistes par morceau
 - Google Cast ? Ça existe encore ?
 - Réécriture en Bend
 - Virer GPUI et compiler directement vers Xe, gfx et agx
-- Envoyer des morceaux à une autre bibliothèque (« Je t’ai fait une playlist. Laisse-moi passer chez toi que je me connecte à ton Wi-Fi pour te l’envoyer 👉👈 »)
 
 ## Compiler Tape
 

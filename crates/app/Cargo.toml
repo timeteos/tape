@@ -22,6 +22,10 @@ log.workspace = true
 libm.workspace = true
 toasty.workspace = true
 rand.workspace = true
+qrcode.workspace = true
+tempfile.workspace = true
+walkdir.workspace = true
+tape-rendezvous.workspace = true
 # The telemetry ping's one request (`telemetry`).
 reqwest.workspace = true
 serde.workspace = true
@@ -55,8 +59,8 @@ libc.workspace = true
 notify.workspace = true
 
 [dev-dependencies]
+tape-rendezvous = { workspace = true, features = ["testing"] }
 lofty.workspace = true
 tape-import-export.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
 turso.workspace = true

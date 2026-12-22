@@ -495,7 +495,9 @@ fn custom_initial_window_len_applies_to_listings_and_clamps() {
 
     assert_eq!(CatalogState::with_window_len(0).library.range, 0..1);
     assert_eq!(
-        CatalogState::with_window_len(crate::MAX_ROWS * 4).library.range,
+        CatalogState::with_window_len(crate::MAX_ROWS * 4)
+            .library
+            .range,
         0..crate::MAX_ROWS
     );
 }

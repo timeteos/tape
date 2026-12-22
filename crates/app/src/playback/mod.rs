@@ -86,8 +86,14 @@ impl PlaybackRequest {
                 });
             }
             PlaybackCommand::PlayCollection(page, order) => {
+                let source = match (&page, &order) {
+                    (Page::Artist(id), Order::Canonic | Order::Random) => {
+                        crate::catalog::artist_own_tracks(id)
+                    }
+                    _ => crate::catalog::collection_tracks(&page),
+                };
                 return Some(Self::Play {
-                    source: crate::catalog::collection_tracks(&page),
+                    source,
                     intent: (!matches!(order, Order::StartingAt(_)))
                         .then(|| collection_intent(&page)),
                     order,
@@ -385,7 +391,7 @@ pub(crate) async fn play_from_view(
         state.spawn_session_task(&runtime, async move {
             match written.library.catalog.record_play_intent(intent).await {
                 // The home page lists what was played.
-                Ok(()) => written.plays_changed(),
+                Ok(()) => written.track_stats_changed(),
                 Err(error) => log::error!("play intent: {error}"),
             }
         });
@@ -778,6 +784,8 @@ pub(crate) async fn track_rows_for_queue(
                     artwork: None,
                     duration_ms: None,
                     listen_count: 0,
+                    rating: None,
+                    size_bytes: None,
                     blob: None,
                     file: crate::FileStatus::Missing,
                     reported_on: Vec::new(),
@@ -806,6 +814,8 @@ pub(crate) async fn track_rows_for_queue(
                 artwork,
                 duration_ms: Some(duration_ms(track.duration_seconds)),
                 listen_count: track.listen_count,
+                rating: track.elo.map(|elo| elo.rating),
+                size_bytes: Some(track.size_bytes),
                 blob: Some(track.blob_id),
                 file,
                 // The tape holds tracks that are here: nothing to report.
@@ -859,7 +869,7 @@ mod intent_tests {
     }
 
     #[test]
-    fn play_collection_captures_the_artists_tracks_and_intent() {
+    fn play_collection_captures_the_artists_own_tracks_and_intent() {
         let artist = tape_core::ArtistId::from("artist");
         let page = Page::Artist(artist.clone());
         let state = CatalogState::default();
@@ -867,13 +877,38 @@ mod intent_tests {
             source,
             order,
             intent,
-        }) = PlaybackRequest::capture(&state, PlaybackCommand::PlayCollection(page, Order::Random))
+        }) = PlaybackRequest::capture(
+            &state,
+            PlaybackCommand::PlayCollection(page.clone(), Order::Random),
+        )
         else {
             panic!("expected a play request");
         };
-        assert_eq!(source.filter, TrackFilter::artist(artist.clone()));
+        assert_eq!(
+            source.filter,
+            TrackFilter::and(vec![
+                TrackFilter::artist(artist.clone()),
+                TrackFilter::album_credit(artist.clone()),
+            ])
+        );
         assert!(matches!(order, Order::Random));
-        assert_eq!(intent, Some(ops::PlaySource::Artist(artist)));
+        assert_eq!(intent, Some(ops::PlaySource::Artist(artist.clone())));
+
+        let start = TrackId::from("track");
+        let Some(PlaybackRequest::Play {
+            source,
+            order,
+            intent,
+        }) = PlaybackRequest::capture(
+            &state,
+            PlaybackCommand::PlayCollection(page, Order::StartingAt(start.clone())),
+        )
+        else {
+            panic!("expected a play request");
+        };
+        assert_eq!(source.filter, TrackFilter::artist(artist));
+        assert_eq!(order, Order::StartingAt(start));
+        assert_eq!(intent, None);
     }
 
     #[test]

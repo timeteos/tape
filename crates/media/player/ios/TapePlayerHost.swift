@@ -391,7 +391,6 @@ final class TapePlayer: HostedPlayer {
     if let condition = window.ifPlaying, condition != (current ?? last)?.id {
       emit(.window(seq: window.seq, applied: false)); return
     }
-    emit(.window(seq: window.seq, applied: true))
     diag("setWindow current=\(window.current) items=\(window.items.map { $0.title })")
     generation = window.generation
     editing = true
@@ -440,6 +439,10 @@ final class TapePlayer: HostedPlayer {
     if let gain = current?.gain, player.volume != gain { player.volume = gain }
     // Replacing a queue may reset rate. Preserve intent, including suppression.
     resumeIfAllowed()
+    // Update the position snapshot before acknowledging the window, and
+    // acknowledge before reconcile can emit Started, Failed or Ended for it.
+    publish()
+    emit(.window(seq: window.seq, applied: true))
     reconcile()
   }
   func play() {

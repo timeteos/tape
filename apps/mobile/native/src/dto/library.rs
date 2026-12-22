@@ -1,3 +1,4 @@
+use crate::dto::ShareDto;
 use serde::{Deserialize, Serialize};
 use tape_app::{
     AlbumRowViewModel, AlbumViewModel, ArtistRowViewModel, ArtistViewModel, CatalogVersion,
@@ -168,6 +169,8 @@ pub enum TrackSortAttributeDto {
     TrackNumber,
     Duration,
     Listens,
+    Elo,
+    Size,
 }
 
 /// An artist's page: where a track's artist leads.
@@ -266,7 +269,7 @@ impl RailRowDto {
                 index,
                 title: album.title.clone(),
                 subtitle: album.artist.clone(),
-                detail: None,
+                detail: album.year.map(|year| year.to_string()),
                 artwork: artwork(&album.artwork),
                 file: None,
             }),
@@ -326,6 +329,7 @@ fn tick_label(value: &SortValue) -> String {
             }
         }
         SortValue::Count(count) => count.to_string(),
+        SortValue::Bytes(bytes) => format!("{:.1} MB", *bytes as f64 / 1e6),
     }
 }
 
@@ -363,6 +367,7 @@ pub struct AlbumRowDto {
     pub album_id: String,
     pub album_title: String,
     pub artist_name: String,
+    pub year: Option<u32>,
     pub artwork: Option<ArtworkDto>,
     /// All its tracks'.
     pub files: CollectionFilesDto,
@@ -436,6 +441,7 @@ pub struct ArtistAlbumDto {
 #[serde(rename_all = "camelCase")]
 pub struct ArtistSectionDto {
     pub albums: Vec<ArtistAlbumDto>,
+    pub featured_albums: Vec<ArtistAlbumDto>,
     pub loose_tracks: Vec<TrackRowDto>,
 }
 
@@ -452,6 +458,8 @@ pub struct ArtistDetailDto {
 #[serde(rename_all = "camelCase")]
 pub struct StatusDto {
     pub last_error: Option<String>,
+    /// The music being shared with another device, sent or received.
+    pub share: Option<ShareDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -984,6 +992,8 @@ impl From<TrackSort> for TrackSortAttributeDto {
             TrackSort::Album => Self::Album,
             TrackSort::TrackNumber => Self::TrackNumber,
             TrackSort::Listens => Self::Listens,
+            TrackSort::Elo => Self::Elo,
+            TrackSort::Size => Self::Size,
         }
     }
 }
@@ -994,6 +1004,7 @@ impl From<AlbumRowViewModel> for AlbumRowDto {
             album_id: value.id.0,
             album_title: value.title,
             artist_name: value.artist,
+            year: value.year,
             artwork: value.artwork.as_ref().map(ArtworkDto::from),
             files: value.files.into(),
         }
@@ -1085,6 +1096,7 @@ fn album_and_tracks(value: AlbumViewModel) -> (AlbumRowDto, Vec<TrackRowDto>) {
         album_id: value.id.0,
         album_title: value.name,
         artist_name: value.artist_name,
+        year: value.year,
         artwork: value.artwork.as_ref().map(ArtworkDto::from),
         files: value.files.into(),
     };
@@ -1139,12 +1151,18 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
             album_count: u32::try_from(value.albums.len())?,
             files: value.files.into(),
         };
-        let albums = (value.albums.into_iter())
-            .map(|album| {
-                let (album, tracks) = album_and_tracks(album);
-                ArtistAlbumDto { album, tracks }
-            })
-            .collect();
+        let mut albums = Vec::new();
+        let mut featured_albums = Vec::new();
+        for album in value.albums {
+            let is_own = album.artist_id.as_ref() == Some(&value.id);
+            let (album, tracks) = album_and_tracks(album);
+            let item = ArtistAlbumDto { album, tracks };
+            if is_own {
+                albums.push(item);
+            } else {
+                featured_albums.push(item);
+            }
+        }
 
         Ok(Self {
             artist_id: artist.artist_id.clone(),
@@ -1152,6 +1170,7 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
             artist,
             sections: ArtistSectionDto {
                 albums,
+                featured_albums,
                 loose_tracks: Vec::new(),
             },
         })
@@ -1162,6 +1181,7 @@ impl From<StatusViewModel> for StatusDto {
     fn from(value: StatusViewModel) -> Self {
         Self {
             last_error: value.last_error.map(|error| error.to_string()),
+            share: value.share.map(ShareDto::from),
         }
     }
 }

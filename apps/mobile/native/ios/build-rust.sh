@@ -50,6 +50,11 @@ mkdir -p "$DOWNLOADER"
 for file in TapeDownloader.swift TapeDownloaderFFI.h TapeDownloaderFFI.modulemap; do
   update "$OUT/generated/$file" "$DOWNLOADER/$file"
 done
+RENDEZVOUS="$ROOT/crates/net/rendezvous/ios/build/generated"
+mkdir -p "$RENDEZVOUS"
+for file in TapeRendezvous.swift TapeRendezvousFFI.h TapeRendezvousFFI.modulemap; do
+  update "$OUT/generated/$file" "$RENDEZVOUS/$file"
+done
 PLAYER="$ROOT/crates/media/player/ios/build/generated"
 mkdir -p "$PLAYER"
 for file in tape_player.swift tape_playerFFI.h tape_playerFFI.modulemap; do

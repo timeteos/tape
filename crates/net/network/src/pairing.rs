@@ -1,9 +1,12 @@
 //! Pairing with SPAKE2 on the normalized invitation code (ADR 0004).
 //! Fresh TLS certificates disclose no device identity. SPAKE2 confirmation
 //! binds its shared key to this session's TLS exporter and distinct role labels.
-//! Only after confirmation are permanent signed keys exchanged, inviter first.
+//! Rendezvous channels stop there. Library pairing then exchanges signed keys.
 //! The welcome carries the library's static credential for the first sync.
 //! Invitations expire after five minutes, three guesses, or one success.
+
+mod channel;
+pub use channel::{Channel, accept_channel, connect_channel};
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
@@ -249,37 +252,7 @@ async fn join(
         .connect(tls::server_name(), tcp)
         .await
         .map_err(|_| PairingError::Unreachable(address))?;
-    let (_, connection) = stream.get_ref();
-    if connection.alpn_protocol() != Some(ALPN_PAIR) {
-        return Err(PairingError::WrongCode);
-    }
-    let exporter = exporter(connection.export_keying_material([0; 32], EXPORTER_LABEL, None))?;
-
-    let (spake, message) = Spake2::<Ed25519Group>::start_b(
-        &Password::new(code.to_text()),
-        &SpakeIdentity::new(b"tape inviter"),
-        &SpakeIdentity::new(b"tape joiner"),
-    );
-    write_frame(&mut stream, &message).await?;
-    let reply = read_frame(&mut stream).await?;
-    if reply.is_empty() {
-        return Err(PairingError::WrongCode);
-    }
-    let key = spake
-        .finish(&reply)
-        .map_err(|_| PairingError::Protocol("bad key exchange message".to_owned()))?;
-    let key = hmac::Key::new(hmac::HMAC_SHA256, &key);
-
-    write_frame(&mut stream, tag(&key, b"joiner", &exporter).as_ref()).await?;
-    let their_tag = read_frame(&mut stream)
-        .await
-        .map_err(|_| PairingError::WrongCode)?;
-    if their_tag.is_empty() {
-        return Err(PairingError::WrongCode);
-    }
-    hmac::verify(&key, &transcript(b"inviter", &exporter), &their_tag)
-        .map_err(|_| PairingError::WrongCode)?;
-
+    let exporter = authenticate_client(&mut stream, ALPN_PAIR, &code.to_text()).await?;
     let inviter = crate::auth::receive_identity(&mut stream, &exporter, true)
         .await
         .ok_or_else(|| PairingError::Protocol("invalid inviter proof".into()))?;
@@ -357,32 +330,13 @@ async fn prove<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let broken = |_| PairingError::Protocol("pairing exchange failed".to_owned());
-    let (_, connection) = stream.get_ref();
-    let exporter = exporter(connection.export_keying_material([0; 32], EXPORTER_LABEL, None))?;
-
-    let message = read_frame(stream).await?;
-    let (spake, reply) = Spake2::<Ed25519Group>::start_a(
-        &Password::new(&turn.password),
-        &SpakeIdentity::new(b"tape inviter"),
-        &SpakeIdentity::new(b"tape joiner"),
-    );
-    write_frame(stream, &reply).await?;
-    let key = spake.finish(&message).map_err(broken)?;
-    let key = hmac::Key::new(hmac::HMAC_SHA256, &key);
-
-    let their_tag = read_frame(stream).await?;
-    // Checking the tag is a guess of the code: it uses an attempt.
-    if !inner.pairing.reserve_attempt(turn.generation) {
-        return Err(PairingError::WrongCode);
-    }
-    hmac::verify(&key, &transcript(b"joiner", &exporter), &their_tag)
-        .map_err(|_| PairingError::WrongCode)?;
-    let (requests, library, inviter_name) = inner
-        .pairing
-        .claim(turn.generation)
-        .ok_or(PairingError::WrongCode)?;
-    write_frame(stream, tag(&key, b"inviter", &exporter).as_ref()).await?;
+    let (exporter, (requests, library, inviter_name)) = authenticate_server(
+        stream,
+        &turn.password,
+        || inner.pairing.reserve_attempt(turn.generation),
+        || inner.pairing.claim(turn.generation),
+    )
+    .await?;
     crate::auth::send_identity(stream, &inner.identity, &exporter, true)
         .await
         .ok_or_else(|| PairingError::Protocol("identity exchange failed".into()))?;
@@ -395,6 +349,77 @@ where
         .filter(|name| !name.trim().is_empty())
         .ok_or_else(|| PairingError::Protocol("no device name".to_owned()))?;
     Ok((joiner, name, (requests, library, inviter_name)))
+}
+
+async fn authenticate_client<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut tokio_rustls::client::TlsStream<S>,
+    alpn: &[u8],
+    password: &str,
+) -> Result<[u8; 32], PairingError> {
+    let (_, connection) = stream.get_ref();
+    if connection.alpn_protocol() != Some(alpn) {
+        return Err(PairingError::WrongCode);
+    }
+    let exporter = exporter(connection.export_keying_material([0; 32], EXPORTER_LABEL, None))?;
+
+    let (spake, message) = Spake2::<Ed25519Group>::start_b(
+        &Password::new(password),
+        &SpakeIdentity::new(b"tape inviter"),
+        &SpakeIdentity::new(b"tape joiner"),
+    );
+    write_frame(stream, &message).await?;
+    let reply = read_frame(stream).await?;
+    if reply.is_empty() {
+        return Err(PairingError::WrongCode);
+    }
+    let key = spake
+        .finish(&reply)
+        .map_err(|_| PairingError::Protocol("bad key exchange message".to_owned()))?;
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &key);
+
+    write_frame(stream, tag(&key, b"joiner", &exporter).as_ref()).await?;
+    let their_tag = read_frame(stream)
+        .await
+        .map_err(|_| PairingError::WrongCode)?;
+    if their_tag.is_empty() {
+        return Err(PairingError::WrongCode);
+    }
+    hmac::verify(&key, &transcript(b"inviter", &exporter), &their_tag)
+        .map_err(|_| PairingError::WrongCode)?;
+
+    Ok(exporter)
+}
+
+async fn authenticate_server<S: AsyncRead + AsyncWrite + Unpin, T>(
+    stream: &mut tokio_rustls::server::TlsStream<S>,
+    password: &str,
+    reserve: impl FnOnce() -> bool,
+    claim: impl FnOnce() -> Option<T>,
+) -> Result<([u8; 32], T), PairingError> {
+    let broken = |_| PairingError::Protocol("pairing exchange failed".to_owned());
+    let (_, connection) = stream.get_ref();
+    let exporter = exporter(connection.export_keying_material([0; 32], EXPORTER_LABEL, None))?;
+
+    let message = read_frame(stream).await?;
+    let (spake, reply) = Spake2::<Ed25519Group>::start_a(
+        &Password::new(password),
+        &SpakeIdentity::new(b"tape inviter"),
+        &SpakeIdentity::new(b"tape joiner"),
+    );
+    write_frame(stream, &reply).await?;
+    let key = spake.finish(&message).map_err(broken)?;
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &key);
+
+    let their_tag = read_frame(stream).await?;
+    // Checking the tag is a guess of the code: it uses an attempt.
+    if !reserve() {
+        return Err(PairingError::WrongCode);
+    }
+    hmac::verify(&key, &transcript(b"joiner", &exporter), &their_tag)
+        .map_err(|_| PairingError::WrongCode)?;
+    let claimed = claim().ok_or(PairingError::WrongCode)?;
+    write_frame(stream, tag(&key, b"inviter", &exporter).as_ref()).await?;
+    Ok((exporter, claimed))
 }
 
 /// What an exchange gets from [`Host::claim`] to finish.

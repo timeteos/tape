@@ -50,6 +50,7 @@ dependencies {
   implementation 'androidx.mediarouter:mediarouter:1.9.0'
   implementation project(':tape-player')
   implementation project(':tape-downloader')
+  implementation project(':tape-rendezvous')
   implementation project(':tape-discovery')
 }
 
@@ -149,6 +150,7 @@ tasks.register("generateUniffiBindings") {
     file("${repoRoot}/apps/mobile/native/uniffi.toml"),
     file("${repoRoot}/crates/media/player/uniffi.toml"),
     file("${repoRoot}/crates/net/downloader/uniffi.toml"),
+    file("${repoRoot}/crates/net/rendezvous/uniffi.toml"),
     file("${repoRoot}/crates/platform/notifications/uniffi.toml"))
   outputs.dir(generatedBindingsDir)
   doLast {

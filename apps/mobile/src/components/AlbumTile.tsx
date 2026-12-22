@@ -22,6 +22,7 @@ const AlbumTile = React.memo(function AlbumTile({
   albumId, count, total,
   title,
   subtitle,
+  year,
   artwork,
   size,
   files,
@@ -35,6 +36,7 @@ const AlbumTile = React.memo(function AlbumTile({
   total?: number;
   title: string;
   subtitle: string;
+  year?: number | null;
   artwork: ArtworkDto | null;
   /** The cover's width, in dp. */
   size: number;
@@ -75,8 +77,11 @@ const AlbumTile = React.memo(function AlbumTile({
       </View>
       <Text numberOfLines={1} style={styles.title}>{title || "Unknown album"}</Text>
       <View style={styles.meta}>
-        <Text numberOfLines={1} style={styles.subtitle}>{subtitle}</Text>
-        <CollectionBadge album={albumId} count={count} total={total} files={files} />
+        <View style={styles.metaLeft}>
+          <Text numberOfLines={1} style={styles.subtitle}>{subtitle}</Text>
+          <CollectionBadge album={albumId} count={count} total={total} files={files} />
+        </View>
+        {year != null ? <Text style={styles.year}>{year}</Text> : null}
       </View>
     </Pressable>
   );
@@ -94,8 +99,10 @@ const useStyles = makeStyles((colors) => ({
     justifyContent: "center",
   },
   title: { color: colors.text, fontSize: 14, fontWeight: "500", lineHeight: TITLE_LINE, marginTop: 8 },
-  meta: { flexDirection: "row", alignItems: "center", gap: 6, height: SUBTITLE_LINE, marginTop: 2 },
+  meta: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6, height: SUBTITLE_LINE, marginTop: 2 },
+  metaLeft: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 },
   subtitle: { color: colors.muted, fontSize: 12, lineHeight: SUBTITLE_LINE, flexShrink: 1 },
+  year: { color: colors.muted, fontSize: 12, lineHeight: SUBTITLE_LINE, fontVariant: ["tabular-nums"] },
   pick: { bottom: 8, position: "absolute", right: 8 },
   pressed: { opacity: 0.6 },
 }));

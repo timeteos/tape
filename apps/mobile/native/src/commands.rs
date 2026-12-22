@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use tape_app::{
     AppCommand, AppView, CatalogCommand, CatalogVersion, CollectionKind, CommandView,
-    DeviceCommand, DeviceSettingsChange, DownloadScope, DuelOutcome, EntryId, FileCommand,
-    NavigationVersion, NewTagContent, NotificationCommand, OnboardingCommand, Order, Page,
-    PingKind, PlaybackCommand, PlayerVersion, StateView, TagCommand, TapeApp, TelemetryClient,
-    TracklistVersion,
+    DeviceCommand, DeviceSettingsChange, DownloadScope, DuelOutcome, EntryId, ExportScope,
+    FileCommand, NavigationVersion, NewTagContent, NotificationCommand, OnboardingCommand, Order,
+    Page, PingKind, PlaybackCommand, PlayerVersion, ShareCommand, StateView, TagCommand, TapeApp,
+    TelemetryClient, TracklistVersion,
 };
 use tape_core::{AlbumSort, AlbumSortOrder, Placement, TagId, TrackId, TrackSort, TrackSortOrder};
 
@@ -160,6 +160,43 @@ pub enum LibraryCommand {
         right: String,
         outcome: DuelOutcomeDto,
     },
+    /// Invite another device to receive this music (ADR 0019); `share` in the
+    /// status says where it stands.
+    ShareSend {
+        source: ShareSourceDto,
+        id: String,
+    },
+    /// Connect to the sender whose code this is.
+    ShareReceive {
+        code: String,
+    },
+    /// Take the music previewed.
+    ShareAccept,
+    ShareDecline,
+    /// Stop sharing, or clear how it ended.
+    ShareClose,
+}
+
+/// What `ShareSend` sends the music of.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum ShareSourceDto {
+    Track,
+    Album,
+    Artist,
+    Tag,
+}
+
+impl ShareSourceDto {
+    fn scope(self, id: String) -> ExportScope {
+        match self {
+            Self::Track => ExportScope::Tracks(vec![id.into()]),
+            Self::Album => ExportScope::Albums(vec![id.into()]),
+            Self::Artist => ExportScope::Artists(vec![id.into()]),
+            Self::Tag => ExportScope::Tag(id.into()),
+        }
+    }
 }
 
 /// Which track of a duel the user preferred, or neither.
@@ -239,6 +276,8 @@ fn track_sort(attribute: TrackSortAttributeDto) -> TrackSort {
         TrackSortAttributeDto::AlbumYear => TrackSort::AlbumYear,
         TrackSortAttributeDto::Duration => TrackSort::Duration,
         TrackSortAttributeDto::Listens => TrackSort::Listens,
+        TrackSortAttributeDto::Elo => TrackSort::Elo,
+        TrackSortAttributeDto::Size => TrackSort::Size,
     }
 }
 
@@ -385,6 +424,13 @@ impl MobileBridge {
                     percent,
                 });
             }
+            ShareSend { source, id } => {
+                return self.dispatch_share(ShareCommand::Send(source.scope(id)));
+            }
+            ShareReceive { code } => return self.dispatch_share(ShareCommand::Receive(code)),
+            ShareAccept => return self.dispatch_share(ShareCommand::Accept),
+            ShareDecline => return self.dispatch_share(ShareCommand::Decline),
+            ShareClose => return self.dispatch_share(ShareCommand::Close),
             QuickPlayback { device, play } => {
                 return self.dispatch_app(AppCommand::QuickPlayback { device, play });
             }
@@ -683,6 +729,11 @@ impl MobileBridge {
         self.dispatch_onboarding(OnboardingCommand::JoinLibrary { code: code.into() })
     }
 
+    /// Onboarding: create a library; it opens as soon as it is made.
+    pub fn create_library(&self, name: impl Into<String>) -> MobileBridgeResult<()> {
+        self.dispatch_onboarding(OnboardingCommand::CreateLibrary { name: name.into() })
+    }
+
     pub fn leave_library(&self) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::LeaveLibrary)
     }
@@ -931,6 +982,10 @@ impl MobileBridge {
             self.shell.clone(),
             callback,
         ));
+    }
+
+    fn dispatch_share(&self, command: ShareCommand) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Share(command))
     }
 
     fn dispatch_app(&self, command: AppCommand) -> MobileBridgeResult<()> {

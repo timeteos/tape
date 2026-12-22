@@ -2,7 +2,7 @@
 //! actions under it. A wide artist photo is a banner above the text instead.
 
 use gpui::prelude::*;
-use gpui::{ClickEvent, Context, Div, ObjectFit, Stateful, div, px};
+use gpui::{App, ClickEvent, Context, Div, ElementId, ObjectFit, Stateful, Window, div, px};
 use tape_app::{Artwork, CollectionFiles, ImageSize, Page};
 
 use crate::components::selectable_text::selectable_text;
@@ -118,6 +118,20 @@ pub(crate) fn title_text(id: &'static str, text: String, compact: bool) -> Div {
         .child(selectable_text(id, text))
 }
 
+/// The button beside Play and Shuffle that opens the menu of what is shown,
+/// the same as a right click on it.
+pub(crate) fn more_button(
+    id: impl Into<ElementId>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    key_strip(
+        StripForm::Bordered,
+        [Key::new(id, Some(Box::new(on_click)))
+            .icon(Icon::Ellipsis)
+            .tooltip("More")],
+    )
+}
+
 impl TapeRoot {
     pub(crate) fn render_detail_files(
         &self,
@@ -186,25 +200,18 @@ impl TapeRoot {
             files.local > 0
         };
         let play_page = page.clone();
-        let more = key_strip(
-            StripForm::Bordered,
-            [Key::new(
-                (id_prefix, 12usize),
-                Some(Box::new(cx.listener(
-                    move |this, event: &ClickEvent, window, cx| {
-                        this.open_collections_menu(
-                            Collections::of(&page),
-                            &title,
-                            files,
-                            event.position(),
-                            window,
-                            cx,
-                        );
-                    },
-                ))),
-            )
-            .icon(Icon::Ellipsis)
-            .tooltip("More")],
+        let more = more_button(
+            (id_prefix, 12usize),
+            cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.open_collections_menu(
+                    Collections::of(&page),
+                    &title,
+                    files,
+                    event.position(),
+                    window,
+                    cx,
+                );
+            }),
         );
         h_flex()
             .flex_wrap()

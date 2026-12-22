@@ -123,7 +123,8 @@ Prepared items are retained by occurrence id.
 Conditional refills are checked against consumed boundaries while a short
 atomic gate prevents the callback from crossing another boundary. Each handled
 window is acknowledged with its `seq` and whether it was applied. The worker
-sends this acknowledgement before any audio events caused by that window;
+updates its published position before sending this acknowledgement, and sends
+the acknowledgement before any audio events caused by that window;
 a rejected refill is acknowledged without changing playback. The
 callback emits silence if the gate is held; it never waits. A window edit
 keeps queued audio of the current occurrence and discards replaced upcoming audio.
@@ -180,7 +181,7 @@ point (`apps/mobile/native`) links its scaffolding into the single
 Only file data sources are allowed.
 
 Commands post to the application looper and return. Window acknowledgements
-precede their events. The pure `WindowEdits` diff keeps retained occurrences
+follow the window's position snapshot update and precede its item events. The pure `WindowEdits` diff keeps retained occurrences
 in ExoPlayer, preserving the current position across refills. Media ids are
 occurrence ids. System controls send Rust commands rather than modifying
 ExoPlayer directly. Position reads extrapolate a volatile immutable snapshot,
@@ -258,8 +259,8 @@ Only local file URLs enter the player. The app declares background audio.
 
 The native queue holds the current occurrence and its future items, retaining
 the matching prepared prefix across refills. Explicit moves never reuse a
-partly played occurrence as a future item. Window acknowledgements precede
-item events. Failed files wait for Play before being reported and skipped;
+partly played occurrence as a future item. Window acknowledgements follow
+the window's position snapshot update and precede item events. Failed files wait for Play before being reported and skipped;
 the last item stays selected at the end. Remote transport commands go back
 through Rust. Now Playing includes metadata, duration, position and artwork.
 Interruption handling preserves user intent, and unplugging headphones pauses.

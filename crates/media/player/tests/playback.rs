@@ -2037,3 +2037,106 @@ async fn seek_occurrence_drops_seeks_after_the_current_occurrence_changes() {
     assert!(rig.playback.seek_occurrence(revisited_occ, 350).await);
     assert_eq!(rig.sim.position_ms(), 350);
 }
+
+#[tokio::test]
+async fn paused_skip_keeps_zero_position_across_in_flight_events() {
+    let rig = rig();
+    rig.files
+        .items
+        .lock()
+        .unwrap()
+        .get_mut(&t(1))
+        .unwrap()
+        .duration_ms = Some(10_000);
+    rig.files
+        .items
+        .lock()
+        .unwrap()
+        .get_mut(&t(2))
+        .unwrap()
+        .duration_ms = Some(10_000);
+    rig.play_list(ts(1..=3), 0).await;
+    rig.advance(4_500).await;
+    rig.command(Command::Pause).await;
+    assert_eq!(rig.playback.state().borrow().position.ms, 4_500);
+
+    // Hold the player's command queue so its snapshot still reports the old track's position.
+    rig.sim.queue_commands(true);
+    rig.command(Command::Next).await;
+    assert_eq!(rig.playback.state().borrow().current, Some(t(2)));
+    assert_eq!(rig.playback.state().borrow().position.ms, 0);
+
+    // Events or commands arriving before the player acknowledges the new window must not
+    // overwrite the new track's position with the old track's stale snapshot.
+    rig.sim.set_interrupted(true);
+    rig.settle().await;
+    assert_eq!(rig.playback.state().borrow().position.ms, 0);
+    rig.sim.set_interrupted(false);
+    rig.settle().await;
+    assert_eq!(rig.playback.state().borrow().position.ms, 0);
+    rig.command(Command::SetRepeat(Repeat::All)).await;
+    assert_eq!(rig.playback.state().borrow().position.ms, 0);
+
+    // Previous before the window is applied must also see 0 ms, not 4500 ms.
+    rig.command(Command::Previous).await;
+    assert_eq!(rig.playback.state().borrow().current, Some(t(1)));
+    assert_eq!(rig.playback.state().borrow().position.ms, 0);
+
+    // Skip again and let the player apply the queued windows; position stays at 0.
+    rig.command(Command::Next).await;
+    rig.sim.apply_queued();
+    rig.settle().await;
+    assert_eq!(rig.playback.state().borrow().current, Some(t(2)));
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Paused);
+    assert_eq!(rig.playback.state().borrow().position.ms, 0);
+}
+
+#[tokio::test]
+async fn paused_seek_before_window_ack_is_not_clobbered_by_ack() {
+    let rig = rig();
+    for id in [1, 2] {
+        rig.files
+            .items
+            .lock()
+            .unwrap()
+            .get_mut(&t(id))
+            .unwrap()
+            .duration_ms = Some(10_000);
+    }
+    rig.play_list(ts(1..=2), 0).await;
+    rig.advance(4_500).await;
+    rig.command(Command::Pause).await;
+
+    rig.sim.queue_commands(true);
+    rig.command(Command::Next).await;
+    // The player applies the window and queues its Window ack at position 0,
+    // before Playback handles that ack.
+    rig.sim.apply_queued();
+    // User seeks before the ack is processed; the seek is still queued on the player.
+    rig.playback.command(Command::Seek(5_000)).await;
+    assert_eq!(rig.playback.state().borrow().position.ms, 5_000);
+    // Now Playback handles the Window ack while the player's snapshot is still 0.
+    rig.settle().await;
+    assert_eq!(rig.playback.state().borrow().position.ms, 5_000);
+    // Player finishes applying the seek; both stay aligned at 5000 ms.
+    rig.sim.apply_queued();
+    rig.settle().await;
+    assert_eq!(rig.sim.position_ms(), 5_000);
+    assert_eq!(rig.playback.state().borrow().position.ms, 5_000);
+}
+
+#[tokio::test]
+async fn stopped_next_then_seek_keeps_seek_position_before_window_ack() {
+    let rig = rig();
+    rig.play_list(ts(1..=2), 0).await;
+    rig.command(Command::Stop).await;
+
+    rig.sim.queue_commands(true);
+    rig.command(Command::Next).await;
+    rig.command(Command::Seek(150)).await;
+    assert_eq!(rig.playback.state().borrow().position.ms, 150);
+
+    rig.sim.apply_queued();
+    rig.settle().await;
+    assert_eq!(rig.playback.state().borrow().position.ms, 150);
+}

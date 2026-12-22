@@ -27,7 +27,7 @@ use crate::components::scrollbar::ScrollbarState;
 use crate::components::ui::{WindowCorners, v_flex};
 
 use crate::theme::theme;
-use crate::{EditMetadata, ImportMusic, Minimize, OpenSettings, ReportProblem, Zoom};
+use crate::{EditMetadata, ImportMusic, Minimize, OpenSettings, ReceiveMusic, ReportProblem, Zoom};
 
 pub(crate) mod catalog;
 mod commands;
@@ -296,7 +296,7 @@ pub(crate) struct CollectionContextMenu {
     pub(crate) position: gpui::Point<Pixels>,
 }
 
-/// The context menu of a tag in the sidebar (right-click).
+/// The context menu of a tag: a right click in the sidebar, or "More" in its header.
 #[derive(Debug, Clone)]
 pub(crate) struct TagContextMenu {
     pub(crate) tag: TagViewModel,
@@ -755,6 +755,11 @@ impl Render for TapeRoot {
                         window,
                         cx,
                     );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ReceiveMusic, window, cx| {
+                if this.app_mode == TapeMode::App {
+                    this.open_receive_modal(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &EditMetadata, window, cx| {

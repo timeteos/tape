@@ -28,7 +28,7 @@ pub(crate) fn prepare(path: &Path, scratch: &Path) -> Result<PreparedFile, AppEr
     let Some(extension) = extension(&bytes) else {
         return Err(refused());
     };
-    decode(&bytes)?;
+    decode(&bytes, MAX_SIDE)?;
     store(&bytes, extension, scratch)
 }
 
@@ -79,23 +79,30 @@ fn read(path: &Path) -> Result<Vec<u8>, AppError> {
     Ok(bytes)
 }
 
+/// Whether `bytes`, from another device, can be shown: what [`prepare`]
+/// accepts of a chosen picture. Blocking.
+pub(crate) fn is_picture(bytes: &[u8]) -> bool {
+    extension(bytes).is_some() && decode(bytes, MAX_SIDE).is_ok()
+}
+
 /// Decodes the picture once, within limits: a file that only looks like an
 /// image is refused here, not once it is shown.
-fn decode(bytes: &[u8]) -> Result<(), AppError> {
+fn decode(bytes: &[u8], side: u32) -> Result<image::DynamicImage, AppError> {
     let invalid =
         |error: &dyn std::fmt::Display| AppError::Invalid(format!("Invalid picture: {error}"));
     let mut reader = image::ImageReader::new(io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|error| invalid(&error))?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_image_width = Some(side);
+    limits.max_image_height = Some(side);
     limits.max_alloc = Some(MAX_DECODE);
     reader.limits(limits);
-    reader.decode().map(drop).map_err(|error| invalid(&error))
+    reader.decode().map_err(|error| invalid(&error))
 }
 
-fn extension(bytes: &[u8]) -> Option<&'static str> {
+/// By what the file starts with; `None` for any other format.
+pub(crate) fn extension(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
         [0xff, 0xd8, 0xff, ..] => Some("jpg"),
         [0x89, b'P', b'N', b'G', ..] => Some("png"),

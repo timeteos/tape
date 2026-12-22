@@ -22,8 +22,12 @@ const LEADING_WIDTH: Pixels = px(20. + 8. + 28.);
 const YEAR_WIDTH: Pixels = px(96.);
 const NUMBER_WIDTH: Pixels = px(44.);
 const LISTENS_WIDTH: Pixels = px(80.);
+const ELO_WIDTH: Pixels = px(56.);
+const SIZE_WIDTH: Pixels = px(80.);
 pub(crate) const TAG_BUTTON_WIDTH: Pixels = px(28.);
 const BASES: [f32; 3] = [0.38, 0.28, 0.24];
+/// The columns of text, from the title to the duration.
+pub(crate) const TEXT_COLUMNS: usize = 9;
 const HEADER_HEIGHT: Pixels = px(28.);
 
 #[derive(Clone, Copy)]
@@ -35,7 +39,7 @@ pub(crate) struct TrackColumn {
 #[derive(Clone, Copy)]
 pub(crate) struct TrackColumnLayout {
     pub leading: TrackColumn,
-    pub text: [Option<TrackColumn>; 7],
+    pub text: [Option<TrackColumn>; TEXT_COLUMNS],
     pub tags: TrackColumn,
 }
 
@@ -49,6 +53,8 @@ impl TrackColumnLayout {
             columns.year.then_some(YEAR_WIDTH),
             columns.number.then_some(NUMBER_WIDTH),
             columns.listens.then_some(LISTENS_WIDTH),
+            columns.elo.then_some(ELO_WIDTH),
+            columns.size.then_some(SIZE_WIDTH),
             columns.duration.then_some(duration),
         ];
         let gaps = widths.iter().flatten().count() + 1;
@@ -64,8 +70,10 @@ impl TrackColumnLayout {
             column
         };
         let leading = place(LEADING_WIDTH);
-        let mut text = [None; 7];
-        for i in 0..6 {
+        let mut text = [None; TEXT_COLUMNS];
+        // The tag button is between the size and the duration, the last.
+        let last = TEXT_COLUMNS - 1;
+        for i in 0..last {
             text[i] = widths[i].map(|width| {
                 // The old flex items have equal grow factors and shrink in
                 // proportion to their bases. Fixed items never shrink.
@@ -80,7 +88,7 @@ impl TrackColumnLayout {
             });
         }
         let tags = place(TAG_BUTTON_WIDTH);
-        text[6] = widths[6].map(place);
+        text[last] = widths[last].map(place);
         Self {
             leading,
             text,
@@ -122,7 +130,7 @@ pub(crate) fn track_sort_header(
     columns: Rc<TrackColumnsForFrame>,
     inset: Pixels,
     mut leading: Option<AnyElement>,
-    mut text: [Option<AnyElement>; 7],
+    mut text: [Option<AnyElement>; TEXT_COLUMNS],
 ) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {

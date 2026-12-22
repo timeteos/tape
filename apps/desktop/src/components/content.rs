@@ -3,7 +3,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Focusable, Pixels, Point, ScrollEvent, Window, div, ease_in_out, px, rems};
+use gpui::{
+    ClickEvent, Context, Focusable, Pixels, Point, ScrollEvent, Window, div, ease_in_out, px, rems,
+};
 
 use tape_app::{
     AppCommand, CatalogViewModel, DownloadScope, Order, Page, TagCommand, TagViewModel,
@@ -11,7 +13,7 @@ use tape_app::{
 };
 use tape_core::{TrackSort, TrackSortOrder};
 
-use crate::components::detail_header::IMAGE_SIZE;
+use crate::components::detail_header::{IMAGE_SIZE, more_button};
 use crate::components::home::empty_picture;
 use crate::components::rail::{HIT_WIDTH, catalog_gutters};
 use crate::components::sort_header::{
@@ -119,7 +121,19 @@ impl TapeRoot {
             } else {
                 totals.downloaded_bytes > 0
             };
-            self.render_play_buttons("content-play", enabled, None, cx)
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .child(self.render_play_buttons("content-play", enabled, None, cx))
+                .children(tag.cloned().map(|tag| {
+                    more_button(
+                        "tag-more",
+                        cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            this.open_tag_menu(tag.clone(), event.position(), window, cx);
+                        }),
+                    )
+                }))
+                .into_any_element()
         };
         let compact_row = |folded, cx: &mut Context<Self>| {
             row()
@@ -655,7 +669,9 @@ impl TapeRoot {
                 .then(|| column(3, TrackSort::year_column(&sort))),
             visible.number.then(|| column(4, TrackSort::TrackNumber)),
             visible.listens.then(|| column(5, TrackSort::Listens)),
-            visible.duration.then(|| column(6, TrackSort::Duration)),
+            visible.elo.then(|| column(6, TrackSort::Elo)),
+            visible.size.then(|| column(7, TrackSort::Size)),
+            visible.duration.then(|| column(8, TrackSort::Duration)),
         ];
         track_sort_header(columns, HIT_WIDTH, leading, text).into_any_element()
     }
@@ -714,6 +730,8 @@ fn track_sort_label(key: TrackSort) -> &'static str {
         TrackSort::Artist => "Artist",
         TrackSort::TrackNumber => "#",
         TrackSort::Listens => "Listens",
+        TrackSort::Elo => "Elo",
+        TrackSort::Size => "Size",
         TrackSort::Duration => "Duration",
     }
 }

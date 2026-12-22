@@ -39,6 +39,44 @@ fn remembered_addresses_survive_a_restart_in_order() {
     assert_eq!(restarted.addresses(&peer), expected);
 }
 
+/// A phone plugged into the computer again and again keeps the computer's
+/// address on the network, and can still use the cable.
+#[test]
+fn cable_addresses_leave_before_network_addresses() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = runtime
+        .block_on(ConfigStore::open(dir.path().join("config.db")))
+        .unwrap();
+    let own = Identity::generate().unwrap().key();
+    let peer = PeerId::from("00000000000000aa");
+    let network = |last: u8| SocketAddr::from(([192, 168, 1, last], 47474));
+    let cable = |last: u8| SocketAddr::from(([169, 254, 99, last], 47474));
+
+    let peers = AppPeers::new(own, HashMap::new(), store, runtime.handle());
+    peers.remember_address(&peer, network(1));
+    for last in 1..=6 {
+        peers.remember_address(&peer, cable(last));
+    }
+    assert_eq!(
+        peers.addresses(&peer),
+        [cable(6), cable(5), cable(4), network(1)]
+    );
+
+    for last in 2..=5 {
+        peers.remember_address(&peer, network(last));
+    }
+    let full = [network(5), network(4), network(3), network(2)];
+    assert_eq!(peers.addresses(&peer), full);
+
+    // The cable may be the only link: its new address is kept.
+    peers.remember_address(&peer, cable(7));
+    assert_eq!(
+        peers.addresses(&peer),
+        [cable(7), network(5), network(4), network(3)]
+    );
+}
+
 #[test]
 fn a_device_listed_twice_is_trusted_until_its_last_row_goes() {
     // Two concurrent pairings of the tablet (ADR 0001,
@@ -212,4 +250,29 @@ fn sync_now_without_network_reports_unavailable() {
         .await
         .expect("offline SyncNow reports Unavailable");
     });
+}
+
+#[test]
+fn a_duel_received_is_shown_and_one_decided_here_waits_for_the_next_round() {
+    use tape_core::ops;
+    let (laptop, phone) = (ops::DeviceId(1), ops::DeviceId(2));
+    let commit = CatalogCommit {
+        operations: [ops::Operation {
+            id: ops::OpId::new(phone, 1),
+            timestamp: ops::Timestamp(1),
+            kind: ops::OperationKind::RecordDuel {
+                left: ops::TrackId(ops::OpId::new(laptop, 1)),
+                right: ops::TrackId(ops::OpId::new(laptop, 2)),
+                outcome: tape_core::DuelOutcome::Left,
+            },
+        }]
+        .into(),
+    };
+    let change = |own| {
+        let mut change = Change::default();
+        change.add(&commit, own);
+        (change.local, change.remote)
+    };
+    assert_eq!(change(laptop), (false, true));
+    assert_eq!(change(phone), (false, false));
 }

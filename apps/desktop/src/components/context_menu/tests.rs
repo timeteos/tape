@@ -54,6 +54,7 @@ fn the_menu_of_one_track_ends_with_the_deletion() {
             "~Download",
             "~Remove from this device",
             "Export…",
+            "Give to someone nearby",
             "-",
             "Delete from library…",
         ]
@@ -130,6 +131,7 @@ fn the_menu_of_a_selection_adds_to_a_tag_and_deletes_them_all() {
             "~Download",
             "~Remove from this device",
             "~Export…",
+            "~Give to someone nearby",
             "-",
             "Delete from library…",
         ]
@@ -186,6 +188,7 @@ fn the_menu_of_an_album_queues_tags_edits_downloads_and_deletes() {
             "Download",
             "Remove from this device",
             "Export…",
+            "Give to someone nearby",
             "-",
             "Delete from library…",
         ]
@@ -233,6 +236,7 @@ fn the_menu_of_selected_artists_acts_on_them_all() {
             "Download",
             "Remove from this device",
             "Export…",
+            "Give to someone nearby",
             "-",
             "Delete from library…",
         ]
@@ -292,6 +296,7 @@ fn the_menu_of_a_tag_ends_with_its_deletion() {
             "~Download tag",
             "Remove from this device",
             "Export tag…",
+            "Give to someone nearby",
             "-",
             "Delete tag…",
         ]
@@ -311,6 +316,7 @@ fn the_menu_of_a_tag_ends_with_its_deletion() {
     assert!(
         lines(&tag_entries(&remote_tag, true, true, true)).contains(&"~Export tag…".to_owned())
     );
+    // A picture alone can be exported, not shared.
     remote_tag.tag.artwork = Some(tape_app::Artwork {
         thumbnails: Vec::new(),
         original: Some("tag.avif".into()),
@@ -319,7 +325,14 @@ fn the_menu_of_a_tag_ends_with_its_deletion() {
             height: 1,
         },
     });
-    assert!(lines(&tag_entries(&remote_tag, true, true, true)).contains(&"Export tag…".to_owned()));
+    let picture_only = lines(&tag_entries(&remote_tag, true, true, true));
+    assert!(picture_only.contains(&"Export tag…".to_owned()));
+    assert!(picture_only.contains(&"~Give to someone nearby".to_owned()));
+    assert!(entries.contains(&Entry::item(
+        "Give to someone nearby",
+        true,
+        MenuAction::Share(ExportScope::Tag(TagId("g".to_owned()))),
+    )));
     let Some(Entry::Item { action, .. }) = entries.last() else {
         panic!("no last item");
     };
@@ -415,6 +428,7 @@ fn remote_playback_and_local_export_are_independent() {
     let labels = lines(&track_entries(&menu, true, true, true));
     assert!(labels.contains(&"Play next".to_owned()));
     assert!(labels.contains(&"~Export…".to_owned()));
+    assert!(labels.contains(&"~Give to someone nearby".to_owned()));
     menu.local = true;
     menu.playable = false;
     let labels = lines(&track_entries(&menu, true, true, true));

@@ -95,9 +95,10 @@ pub enum PlayerEvent {
     /// the player stops, on it.
     Ended { id: u64, generation: u64 },
     /// The player handled the window `seq`: `applied`, or (a refill whose
-    /// `if_playing` did not match) dropped. Sent before any `Started`,
-    /// `Failed` or `Ended` the window causes. It lets [`Playback`] forget
-    /// the windows the player no longer plays from.
+    /// `if_playing` did not match) dropped. Sent after [`Player::position_ms`]
+    /// reflects the applied window, and before any `Started`, `Failed` or
+    /// `Ended` the window causes. It lets [`Playback`] forget the windows the
+    /// player no longer plays from.
     Window { seq: u64, applied: bool },
     /// From the system's media controls (lock screen, media keys, headset),
     /// and the pauses the system imposes (audio focus lost is
@@ -234,6 +235,8 @@ pub trait Player: Send {
     fn seek(&mut self, position_ms: u64);
     /// Stops and forgets the window.
     fn stop(&mut self);
+    /// Current playback position snapshot. Must already reflect an applied
+    /// window before [`PlayerEvent::Window`] (`applied: true`) is emitted.
     fn position_ms(&self) -> u64;
 }
 

@@ -22,6 +22,7 @@ use crate::components::metadata_editor::{EditorOrigin, MetadataEditor};
 use crate::components::output_menu::OutputMenu;
 use crate::components::removal_modal::RemovalModal;
 use crate::components::settings_modal::SettingsPage;
+use crate::components::share_modal::ShareModal;
 use crate::components::text_input::TextInput;
 
 /// What is shown over the window, bottom to top. Only the last one takes input.
@@ -53,6 +54,8 @@ pub(crate) enum Overlay {
     /// The playing track's embedded lyrics.
     Lyrics(LyricsModal),
     BugReport(BugReportModal),
+    /// Sharing music with another device, or receiving it.
+    Share(ShareModal),
 }
 
 pub(crate) struct SearchPalette {
@@ -157,6 +160,7 @@ accessors! {
     tag_picker: TagPicker(TagPicker);
     output_menu: OutputMenu(OutputMenu);
     lyrics_modal: Lyrics(LyricsModal);
+    share_modal: Share(ShareModal);
 }
 
 accessors! { mut
@@ -168,6 +172,7 @@ accessors! { mut
     artist_image_fill_mut: ArtistImageFill(ArtistImageFill);
     track_menu_mut: TrackMenu(TrackContextMenuContext);
     output_menu_mut: OutputMenu(OutputMenu);
+    share_modal_mut: Share(ShareModal);
     cover_viewer_mut: Cover(CoverViewer);
     lyrics_modal_mut: Lyrics(LyricsModal);
     bug_report_mut: BugReport(BugReportModal);
@@ -225,13 +230,14 @@ impl TapeRoot {
                 self.ui_generation += 1;
                 self.import_state = ImportState::Idle;
             }
+            Overlay::Share(_) => self.share_modal_closed(),
             _ => {}
         }
     }
 
     /// The input of the top overlay takes the keys; else its own focus, else
     /// the root.
-    fn focus_top(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_top(&self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = match self.overlays.last() {
             Some(Overlay::Search(search)) => search.input.read(cx).focus_handle(cx),
             Some(Overlay::NewTag(tag)) => tag.input.read(cx).focus_handle(cx),
@@ -242,6 +248,9 @@ impl TapeRoot {
                 inputs[0].read(cx).focus_handle(cx)
             }
             Some(Overlay::Care(care)) => care.focus_handle.clone(),
+            Some(Overlay::Share(ShareModal {
+                code: Some(code), ..
+            })) if self.status_view.share.is_none() => code.input.read(cx).focus_handle(cx),
             Some(Overlay::BugReport(report)) => report.title.read(cx).focus_handle(cx),
             _ => self.focus_handle.clone(),
         };
@@ -308,6 +317,7 @@ impl TapeRoot {
             Overlay::Cover(viewer) => self.render_cover_viewer(viewer, cx),
             Overlay::Lyrics(modal) => self.render_lyrics_modal(modal, cx),
             Overlay::BugReport(modal) => self.render_bug_report_modal(modal, cx),
+            Overlay::Share(modal) => self.render_share_modal(modal, window, cx),
         }
     }
 }

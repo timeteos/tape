@@ -195,6 +195,7 @@ export type AlbumRowDto = {
   albumId: string;
   albumTitle: string;
   artistName: string;
+  year: number | null;
   artwork: ArtworkDto | null;
   files: CollectionFilesDto;
 };
@@ -252,6 +253,7 @@ export type ArtistAlbumDto = {
 
 export type ArtistSectionDto = {
   albums: ArtistAlbumDto[];
+  featuredAlbums: ArtistAlbumDto[];
   looseTracks: TrackRowDto[];
 };
 
@@ -307,7 +309,39 @@ export type LibraryViewDto = {
 
 export type StatusDto = {
   lastError: string | null;
+  /** The music being shared with another device, sent or received. */
+  share: ShareDto | null;
 };
+
+/** The music shared. `cover`: the path of a picture, there as long as it is offered or moving. */
+export type ShareOfferDto = {
+  title: string;
+  subtitle: string | null;
+  cover: string | null;
+  tracks: number;
+  bytes: number;
+};
+
+/** `qr`: square rows, dark modules true, without the quiet border. */
+export type ShareDto =
+  | { kind: "preparing" }
+  /**
+   * `missing`: the tracks left out, their files not on this device. `limit`:
+   * why some devices cannot receive it yet, and what to do about it.
+   */
+  | { kind: "inviting"; code: string; qr: boolean[][]; offer: ShareOfferDto; missing: number; limit: string | null }
+  /** `direct`: a device leaves its Wi-Fi network for the other's. */
+  | { kind: "connecting"; direct: boolean }
+  | { kind: "preview"; sender: string; offer: ShareOfferDto }
+  /** `done`: bytes, out of the offer's. */
+  | { kind: "transferring"; done: number; offer: ShareOfferDto }
+  /** `skipped`: the tracks that could not be exported or imported. */
+  | { kind: "sent"; skipped: number }
+  | { kind: "received"; skipped: number }
+  | { kind: "declined" }
+  /** Both devices have the same library: nothing was transferred. */
+  | { kind: "sameLibrary" }
+  | { kind: "failed"; reason: string };
 
 /** A track of the Elo ranking or of a duel. */
 export type RankedTrackDto = {

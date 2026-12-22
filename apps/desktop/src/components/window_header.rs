@@ -161,7 +161,7 @@ impl TapeRoot {
             .into_any_element()
     }
 
-    /// Settings, music import and library care: the same order on every
+    /// Settings, importing and receiving music, and library care: the same order on every
     /// platform, whichever end of the header they sit at.
     fn render_header_actions(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         // The library actions need an open library: none in onboarding.
@@ -191,9 +191,7 @@ impl TapeRoot {
                         "header-app-settings",
                         Icon::Settings,
                         "Settings",
-                        cx.listener(|this, _, window, cx| {
-                            this.open_settings_modal(window, cx)
-                        }),
+                        cx.listener(|this, _, window, cx| this.open_settings_modal(window, cx)),
                     ))
                 },
             )
@@ -210,6 +208,17 @@ impl TapeRoot {
                         );
                     }),
                 ))
+            })
+            .when(can_import, |d| {
+                d.child(match self.render_share_progress_button(cx) {
+                    Some(progress) => progress,
+                    None => header_icon_button(
+                        "header-receive-music",
+                        Icon::TrayDown,
+                        "Receive music",
+                        cx.listener(|this, _, window, cx| this.open_receive_modal(window, cx)),
+                    ),
+                })
             })
             .when(library_open, |d| {
                 d.child(header_icon_button(

@@ -19,6 +19,9 @@ pub enum TrackFilter {
     Artists(Vec<ArtistId>),
     /// Tracks whose album artist is one of these (`album_artist_id IN (...)`).
     AlbumArtists(Vec<ArtistId>),
+    /// Tracks whose album credit (`COALESCE(album_artist_id, artist_id_1)`)
+    /// is one of these artists.
+    AlbumCredits(Vec<ArtistId>),
     /// Tracks whose audio file is on this device (`tracks.on_device`).
     Local,
     And(Vec<TrackFilter>),
@@ -58,6 +61,10 @@ impl TrackFilter {
         Self::Artists(vec![id.into()])
     }
 
+    pub fn album_credit(id: impl Into<ArtistId>) -> Self {
+        Self::AlbumCredits(vec![id.into()])
+    }
+
     pub fn local() -> Self {
         Self::Local
     }
@@ -91,6 +98,9 @@ pub enum TrackSort {
     Duration,
     TrackNumber,
     Listens,
+    Elo,
+    /// The size of the audio file.
+    Size,
 }
 
 impl TrackSort {

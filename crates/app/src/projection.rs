@@ -55,8 +55,8 @@ pub(crate) struct Projections {
     /// A change other than files arriving or leaving waits: the views are
     /// computed at once.
     urgent: AtomicBool,
-    /// Advances on play records while Home is shown.
-    plays: AtomicU64,
+    /// Advances on plays and duels while Home or tracks are shown.
+    track_stats: AtomicU64,
     /// How many times the library's data changed.
     data: AtomicU64,
     files: AtomicU64,
@@ -96,8 +96,8 @@ impl Projections {
         self.refresh_search();
     }
 
-    pub(crate) fn plays_changed(&self) {
-        self.plays.fetch_add(1, Ordering::Release);
+    pub(crate) fn track_stats_changed(&self) {
+        self.track_stats.fetch_add(1, Ordering::Release);
         self.urgent.store(true, Ordering::Release);
         self.library.notify_one();
     }
@@ -140,7 +140,7 @@ impl Projections {
 struct Shown {
     data: u64,
     files: u64,
-    plays: u64,
+    track_stats: u64,
     catalog: CatalogState,
     availability: Option<std::sync::Arc<tape_catalog::ReportedAvailability>>,
 }
@@ -231,16 +231,18 @@ async fn compute_catalog(
 ) -> AppResult<()> {
     let projections = state.projections();
     let wanted = state.read_catalog_state(Clone::clone);
-    let plays = projections.plays.load(Ordering::Acquire);
-    let plays_changed = (wanted.shows_home() || wanted.shows_tracks())
-        && shown.as_ref().is_some_and(|shown| shown.plays != plays);
+    let track_stats = projections.track_stats.load(Ordering::Acquire);
+    let track_stats_changed = (wanted.shows_home() || wanted.shows_tracks())
+        && shown
+            .as_ref()
+            .is_some_and(|shown| shown.track_stats != track_stats);
     let top = |catalog: &CatalogState| catalog.navigation.top().map(|e| (e.id, e.route.clone()));
     let top_changed = !files_current
         || shown
             .as_ref()
             .is_none_or(|shown| top(&shown.catalog) != top(&wanted));
     if files_current
-        && !plays_changed
+        && !track_stats_changed
         && !top_changed
         && shown.as_ref().is_some_and(|shown| shown.catalog == wanted)
     {
@@ -258,7 +260,7 @@ async fn compute_catalog(
         resolved.follow_stack(true, |request| catalog::shown(&settings, request));
     }
     let catalog_changed = !files_current
-        || plays_changed
+        || track_stats_changed
         || shown.as_ref().is_none_or(|shown| {
             shown.catalog.version != resolved.version || shown.catalog.library != resolved.library
         });
@@ -269,7 +271,7 @@ async fn compute_catalog(
         .and_then(|v| v.availability.as_deref());
     let mut availability = None;
     let view = if catalog_changed {
-        let known = (!plays_changed)
+        let known = (!track_stats_changed)
             .then_some(())
             .and_then(|()| shown.as_ref())
             .filter(|shown| catalog::same_listing(&shown.catalog, &resolved))
@@ -325,7 +327,7 @@ async fn compute_catalog(
     if projections.data.load(Ordering::Acquire) != data
         || projections.files.load(Ordering::Acquire) != files
         || ((resolved.shows_home() || resolved.shows_tracks())
-            && projections.plays.load(Ordering::Acquire) != plays)
+            && projections.track_stats.load(Ordering::Acquire) != track_stats)
     {
         return Ok(());
     }
@@ -338,7 +340,7 @@ async fn compute_catalog(
         *lock(&projections.shown) = Some(Shown {
             data,
             files,
-            plays,
+            track_stats,
             catalog,
             availability: availability.or_else(|| {
                 if device.is_some() {

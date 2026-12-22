@@ -740,10 +740,7 @@ fn extract_and_replace_linux(
     let had_existing_bin = exe_path.exists();
     if had_existing_bin {
         fs::hard_link(exe_path, &backup_bin).map_err(|error| {
-            format!(
-                "failed backing up existing {}: {error}",
-                exe_path.display()
-            )
+            format!("failed backing up existing {}: {error}", exe_path.display())
         })?;
     }
 

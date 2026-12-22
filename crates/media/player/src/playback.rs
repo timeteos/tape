@@ -131,6 +131,15 @@ struct Entry {
     duration_ms: Option<u64>,
 }
 
+/// An explicit move waiting for the player's `Window` acknowledgement.
+struct PendingMove {
+    seq: u64,
+    position_ms: u64,
+    /// A seek was sent before the player acknowledged this move, so when the
+    /// ack arrives `player.position_ms()` may still predate the seek.
+    seeked: bool,
+}
+
 struct Core {
     tracklist: Tracklist<Occurrence>,
     /// The platform's player, if one is live. `None` before the first play
@@ -169,6 +178,10 @@ struct Core {
     /// instead of reading the player, whose snapshot may not have caught
     /// up yet.
     pending_position: Option<u64>,
+    /// An explicit move (`seq`, anchored position in ms) whose `Window`
+    /// acknowledgement has not arrived yet: until the player applies that
+    /// window, `player.position_ms()` still reads the previous track.
+    pending_move: Option<PendingMove>,
     /// The occurrence id last observed as current, paired with a monotonic
     /// revision that advances whenever `tracklist.current()` changes.
     last_occurrence: Option<u64>,
@@ -330,6 +343,7 @@ impl Playback {
                 closed: false,
                 interrupted: false,
                 pending_position: None,
+                pending_move: None,
                 last_occurrence: initial_occurrence,
                 occurrence_revision: initial_revision,
                 resume,
@@ -597,6 +611,7 @@ impl Inner {
             .pending_position
             .take()
             .or_else(|| core.resumed())
+            .or_else(|| core.pending_move.as_ref().map(|m| m.position_ms))
             .or_else(|| core.player.as_ref().map(|player| player.position_ms()));
         let current_occurrence = core.sync_occurrence_revision();
         let new = PlaybackState {
@@ -701,6 +716,11 @@ impl Inner {
             }
             PlayerEvent::Window { seq, applied } => {
                 core.acknowledge(seq, applied);
+                if let Some(pending) = core.pending_move.take_if(|m| seq >= m.seq)
+                    && pending.seeked
+                {
+                    core.pending_position = Some(pending.position_ms);
+                }
                 if core.refill_in_flight == Some(seq) {
                     core.refill_in_flight = None;
                     if core.refill_wanted && core.playing.is_some() {
@@ -862,6 +882,7 @@ impl Inner {
         core.windows.clear();
         core.refill_in_flight = None;
         core.refill_wanted = false;
+        core.pending_move = None;
         core.fails = 0;
         self.set_status(core, PlayerState::Stopped);
         self.set_interrupted(core, false);
@@ -993,6 +1014,13 @@ impl Inner {
                 core.pending_position = Some(0);
             }
             core.seq += 1;
+            if !refill {
+                core.pending_move = Some(PendingMove {
+                    seq: core.seq,
+                    position_ms: 0,
+                    seeked: false,
+                });
+            }
             core.refill_wanted = false;
             core.refill_in_flight = refill.then_some(core.seq);
             core.windows.push_back((core.seq, entries));
@@ -1056,6 +1084,10 @@ impl Inner {
         if let Some(player) = core.player.as_mut() {
             player.seek(position_ms);
             core.pending_position = Some(position_ms);
+            if let Some(pending) = &mut core.pending_move {
+                pending.position_ms = position_ms;
+                pending.seeked = true;
+            }
             core.tracklist.save_position(position_ms);
         }
     }
@@ -1183,7 +1215,12 @@ impl Inner {
                     self.start(core, false, None).await;
                     return;
                 }
-                let position = core.player.as_ref().map(|p| p.position_ms()).unwrap_or(0);
+                let position = core
+                    .pending_move
+                    .as_ref()
+                    .map(|m| m.position_ms)
+                    .or_else(|| core.player.as_ref().map(|p| p.position_ms()))
+                    .unwrap_or(0);
                 if position > RESTART_AFTER_MS {
                     Self::seek(core, 0);
                     self.emit_restart(core);

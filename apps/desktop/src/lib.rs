@@ -69,6 +69,7 @@ actions!(
         OpenSettings,
         ReportProblem,
         ImportMusic,
+        ReceiveMusic,
         Hide,
         HideOthers,
         ShowAll,

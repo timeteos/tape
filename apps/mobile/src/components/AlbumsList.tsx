@@ -100,6 +100,7 @@ export default function AlbumsList({
           albumId={album.albumId}
           title={album.albumTitle}
           subtitle={album.artistName}
+          year={album.year}
           artwork={album.artwork}
           size={width}
           files={album.files}
@@ -120,7 +121,10 @@ export default function AlbumsList({
               style={styles.art}
             />
             <Text numberOfLines={1} style={styles.title}>{album ? album.title || "Unknown album" : ""}</Text>
-            <Text numberOfLines={1} style={styles.subtitle}>{album?.subtitle ?? ""}</Text>
+            <View style={styles.meta}>
+              <Text numberOfLines={1} style={styles.subtitle}>{album?.subtitle ?? ""}</Text>
+              {album?.detail != null ? <Text style={styles.year}>{album.detail}</Text> : null}
+            </View>
           </View>
         );
       }}
@@ -144,5 +148,7 @@ const useStyles = makeStyles((colors) => ({
   empty: { color: colors.secondary, paddingVertical: 24, textAlign: "center" },
   skeleton: { height: 10, borderRadius: 5, backgroundColor: colors.surface },
   title: { color: colors.text, fontSize: 14, fontWeight: "500", lineHeight: TITLE_LINE, marginTop: 8 },
-  subtitle: { color: colors.muted, fontSize: 12, lineHeight: SUBTITLE_LINE, marginTop: 2 },
+  meta: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6, height: SUBTITLE_LINE, marginTop: 2 },
+  subtitle: { color: colors.muted, fontSize: 12, lineHeight: SUBTITLE_LINE, flexShrink: 1 },
+  year: { color: colors.muted, fontSize: 12, lineHeight: SUBTITLE_LINE, fontVariant: ["tabular-nums"] },
 }));

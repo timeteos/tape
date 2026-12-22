@@ -185,7 +185,8 @@ fn files_share(import: &ImportProgressViewModel) -> f32 {
 /// Short display label for one or more imported paths.
 pub(crate) fn import_paths_label(paths: &[PathBuf]) -> String {
     match paths {
-        [] => "selected files".to_owned(),
+        // Music being shared (ADR 0019).
+        [] => "another device".to_owned(),
         [only] => only.display().to_string(),
         [first, rest @ ..] => {
             let name = first

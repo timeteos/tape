@@ -157,8 +157,6 @@ class TapePlayer(
         if (condition != null && condition != currentId) {
             emit(NativePlayerEvent.Window(seq, false)); return
         }
-        // Acknowledge before any synchronous listener invoked by playlist edits.
-        emit(NativePlayerEvent.Window(seq, true))
         generation = window.generation.toLong()
         gains = window.items.associate { it.id.toString() to it.gain }
         val next = window.items.map { mediaItem(it) }
@@ -196,6 +194,10 @@ class TapePlayer(
             editing = false
         }
         applyGain()
+        publishPosition()
+        // Acknowledge after the position snapshot reflects the new window, and
+        // before reconcile can emit Started, Failed or Ended for it.
+        emit(NativePlayerEvent.Window(seq, true))
         reconcile()
         publishPosition()
     }

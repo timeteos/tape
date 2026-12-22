@@ -151,7 +151,10 @@ mod tests {
             Some(&Value::from("com.timo_obrecht.tape"))
         );
         assert_eq!(hints.get("transient"), Some(&Value::from(true)));
-        assert_eq!(hints.get("image-path"), Some(&Value::from("/tmp/cover.jpg")));
+        assert_eq!(
+            hints.get("image-path"),
+            Some(&Value::from("/tmp/cover.jpg"))
+        );
 
         let persistent = Notification {
             id: "tape.download-errors".into(),

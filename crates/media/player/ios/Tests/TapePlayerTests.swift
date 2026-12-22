@@ -5,12 +5,24 @@ import XCTest
 final class TapePlayerTests: XCTestCase {
   private var engine: TapePlayer!
   private var events: [NativePlayerEvent] = []
+  private var lastSnapshot: UInt64 = 0
+  private var snapshotAtWindowAck: [UInt64: UInt64] = [:]
   private var directory: URL!
   override func setUp() async throws {
     directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     events = []
-    engine = TapePlayer(emit: { self.events.append($0) }, snapshot: { _ in })
+    lastSnapshot = 0
+    snapshotAtWindowAck = [:]
+    engine = TapePlayer(
+      emit: { event in
+        if case let .window(seq, true) = event {
+          self.snapshotAtWindowAck[seq] = self.lastSnapshot
+        }
+        self.events.append(event)
+      },
+      snapshot: { self.lastSnapshot = $0 }
+    )
   }
   override func tearDown() async throws {
     engine.release(); engine = nil
@@ -102,5 +114,17 @@ final class TapePlayerTests: XCTestCase {
     XCTAssertEqual(events.last, .interrupted(interrupted: false))
     engine.release()
     XCTAssertEqual(events.last, .closed)
+  }
+  func testPausedSkipResetsPositionSnapshotBeforeWindowAck() async throws {
+    let a = try item(1, seconds: 3), b = try item(2, seconds: 3)
+    window([a, b]); engine.play()
+    try await until { self.events.contains(.started(id: 1, generation: 1)) }
+    engine.seek(1500)
+    try await until { self.lastSnapshot >= 1400 }
+    engine.pause()
+    XCTAssertGreaterThanOrEqual(lastSnapshot, 1400)
+    window([b], seq: 2, generation: 2)
+    XCTAssertEqual(snapshotAtWindowAck[2], 0)
+    XCTAssertEqual(lastSnapshot, 0)
   }
 }

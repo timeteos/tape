@@ -2,10 +2,10 @@
 //! normalized copy, its cover, and the fields of its track.
 //!
 //! The types live here so that the importer (`tape-import-export`) produces them
-//! without depending on the app, which owns the trait.
+//! without depending on the app, which consumes them.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::Loudness;
@@ -181,7 +181,9 @@ impl std::error::Error for ImportError {}
 /// Technical properties read from the audio file on this device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioProperties {
-    pub file_type: String,
+    /// "FLAC", "MP3", "AAC", "ALAC", "PCM": what the audio is encoded with, not
+    /// the container it is in.
+    pub codec: Option<&'static str>,
     pub bitrate_kbps: Option<u32>,
     pub sample_rate_hz: Option<u32>,
 }
@@ -302,4 +304,55 @@ mod tests {
         assert_eq!(file_name("Console", "x"), "Console");
         assert_eq!(file_name(&"é".repeat(100), "x").len(), 120);
     }
+}
+
+/// Turns a user's file into a normalized copy and the fields of its track.
+/// Touches no database and no network.
+///
+/// Both calls are slow (disk, CPU) and blocking: the app makes them on
+/// threads of its own, one file per `prepare`.
+pub trait Importer: Send + Sync {
+    /// Find audio and local playlists across one or more paths.
+    fn scan(&self, roots: &[PathBuf]) -> Result<ImportPlan, ImportError>;
+
+    /// Read technical audio properties. Called on a blocking worker.
+    fn audio_properties(&self, _path: &Path) -> Option<AudioProperties> {
+        None
+    }
+
+    /// Export a catalog snapshot into a folder. Blocking; never replaces files.
+    fn export(
+        &self,
+        folder: &Path,
+        tracks: Vec<ExportTrack>,
+        playlists: Vec<ExportPlaylist>,
+        artists: Vec<ExportArtist>,
+        layout: ExportLayout,
+        progress: &dyn Fn(ExportProgress),
+    ) -> Result<ExportReport, ImportError>;
+
+    /// Copy one audio file to `folder/stem.ext`, `ext` told by its content,
+    /// and write `tags` into the copy. Blocking; never replaces a file.
+    fn export_track(
+        &self,
+        audio: &Path,
+        folder: &Path,
+        stem: &str,
+        tags: &ExportTags,
+    ) -> Result<PathBuf, ImportError>;
+
+    /// Reads `source` without changing it, and writes its normalized copy,
+    /// and its cover if any, into `scratch`.
+    fn prepare(&self, source: &Source, scratch: &Path) -> Result<Prepared, ImportError>;
+
+    /// The loudness of the audio file at `path`: `Ok(None)` if it has none
+    /// (not decodable, silent), `Err` if the file could not be read (no
+    /// verdict). Blocking, and slow: a whole decode.
+    fn measure_loudness(&self, path: &Path) -> std::io::Result<Option<Loudness>>;
+
+    /// How loud the audio file at `path` is along its length: `bars` values
+    /// from its start to its end, 255 for its loudest. `Ok(None)` if it
+    /// cannot be decoded, `Err` if the file could not be read. Blocking, and
+    /// slow: a whole decode.
+    fn waveform(&self, path: &Path, bars: usize) -> std::io::Result<Option<Vec<u8>>>;
 }

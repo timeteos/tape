@@ -36,6 +36,8 @@ struct Sample {
 struct Shared {
     #[cfg(test)]
     panic_in_callback: AtomicBool,
+    #[cfg(test)]
+    position_at_window_ack: AtomicU64,
     generation: AtomicU64,
     gate: AtomicU8,
     playing: AtomicBool,
@@ -519,11 +521,10 @@ fn run<S>(
                             flush = true;
                         }
                         // Engine acknowledges application before decoding can
-                        // produce any events for this window. Do not buffer it
-                        // with audio: acknowledgements describe commands handled.
-                        while let Some(event) = engine.pop_event() {
-                            let _ = events.send(event);
-                        }
+                        // produce any events for this window. Drained below
+                        // after `flush` updates `shared.position`, so
+                        // `Playback` reading `position_ms()` on the ack sees
+                        // the new window's position.
                         exhausted = false;
                     }
                     Command::Seek(ms) => {
@@ -571,6 +572,15 @@ fn run<S>(
                     shared
                         .position
                         .store(engine.position_ms(), Ordering::Release);
+                }
+                while let Some(event) = engine.pop_event() {
+                    #[cfg(test)]
+                    if matches!(event, PlayerEvent::Window { applied: true, .. }) {
+                        shared
+                            .position_at_window_ack
+                            .store(shared.position.load(Ordering::Acquire), Ordering::Release);
+                    }
+                    let _ = events.send(event);
                 }
                 if !keep {
                     shared

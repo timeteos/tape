@@ -148,6 +148,41 @@ pub fn token_bits(length: usize) -> Result<u32, PairingCodeError> {
     Ok(5 * length as u32 - ADDRESS_BITS - PORT_BITS - CHECK_BITS)
 }
 
+/// Render a 55-bit invitation payload with the common check digit.
+pub fn checked_text(data: u64) -> String {
+    assert!(data < 1 << 55);
+    let check = u64::from(check_digit(data, DEFAULT_LENGTH - 1));
+    let payload = (data << CHECK_BITS) | check;
+    (0..DEFAULT_LENGTH)
+        .rev()
+        .map(|i| ALPHABET[((payload >> (5 * i)) & 31) as usize] as char)
+        .collect()
+}
+
+/// Validate a typed invitation before interpreting its transport-specific fields.
+pub fn checked_data(text: &str) -> Result<u64, PairingCodeError> {
+    let mut payload: u64 = 0;
+    let mut length = 0;
+    for c in text.chars() {
+        if c == '-' || c.is_whitespace() {
+            continue;
+        }
+        let value = digit(c).ok_or(PairingCodeError::BadCharacter(c))?;
+        length += 1;
+        if length > MAX_LENGTH {
+            return Err(PairingCodeError::BadLength(length));
+        }
+        payload = (payload << 5) | u64::from(value);
+    }
+    token_bits(length)?;
+    let data = payload >> CHECK_BITS;
+    let check = (payload & ((1 << CHECK_BITS) - 1)) as u8;
+    if check != check_digit(data, length - 1) {
+        return Err(PairingCodeError::BadChecksum);
+    }
+    Ok(data)
+}
+
 /// An address, listening port and a token. `Debug` hides the token, so that logging a code
 /// never reveals it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -206,12 +241,7 @@ impl PairingCode {
         let data = (u64::from(address) << (PORT_BITS + bits))
             | (u64::from(self.port) << bits)
             | self.token;
-        let check = u64::from(check_digit(data, self.length - 1));
-        let payload = (data << CHECK_BITS) | check;
-        (0..self.length)
-            .rev()
-            .map(|i| ALPHABET[((payload >> (5 * i)) & 31) as usize] as char)
-            .collect()
+        checked_text(data)
     }
 
     /// The code as shown to the user, in three groups: `K7Q2-9XMD-3A5B`.
@@ -223,25 +253,9 @@ impl PairingCode {
     /// Read a code typed by the user: case-insensitive, separators (`-`,
     /// spaces) ignored, `O` read as `0`, `I` and `L` as `1`.
     pub fn parse(text: &str) -> Result<Self, PairingCodeError> {
-        let mut payload: u64 = 0;
-        let mut length = 0;
-        for c in text.chars() {
-            if c == '-' || c.is_whitespace() {
-                continue;
-            }
-            let value = digit(c).ok_or(PairingCodeError::BadCharacter(c))?;
-            length += 1;
-            if length > MAX_LENGTH {
-                return Err(PairingCodeError::BadLength(length));
-            }
-            payload = (payload << 5) | u64::from(value);
-        }
+        let data = checked_data(text)?;
+        let length = DEFAULT_LENGTH;
         let bits = token_bits(length)?;
-        let data = payload >> CHECK_BITS;
-        let check = (payload & ((1 << CHECK_BITS) - 1)) as u8;
-        if check != check_digit(data, length - 1) {
-            return Err(PairingCodeError::BadChecksum);
-        }
         let address = u32::try_from(data >> (PORT_BITS + bits))
             .map_err(|_| PairingCodeError::NoSuchAddress)?;
         let port = ((data >> bits) & u64::from(u16::MAX)) as u16;

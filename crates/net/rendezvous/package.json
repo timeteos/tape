@@ -1,0 +1,11 @@
+{
+  "name": "tape-rendezvous",
+  "version": "0.0.0",
+  "private": true,
+  "files": [
+    "android/build.gradle",
+    "android/src",
+    "android/consumer-rules.pro",
+    "expo-module.config.json"
+  ]
+}

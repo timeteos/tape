@@ -1,6 +1,6 @@
 # 0006. Importing files
 
-- Status: Accepted; implemented on desktop
+- Status: Accepted. Desktop file import and received shares on mobile.
 - Date: 2026-11-04
 
 ## Context
@@ -112,7 +112,7 @@ receives and does not need to know how they were made.
 
 ### 2. Importing is optional: a service the app may be given
 
-Desktop imports, mobile does not (for now). The app receives platform
+The app receives platform
 services when it starts (`TapeAppServices`); the importer is one of them,
 and may be absent:
 
@@ -126,17 +126,17 @@ pub struct TapeAppServices {
 }
 ```
 
-- `apps/desktop` gives one, built on `tape-import-export`.
-- `tape-mobile` gives `None`. `tape-app` does not depend on
-  `tape-import-export` or `lofty`, so they are not compiled for mobile.
+- Desktop and mobile both provide `tape_import_export::FileImporter`.
+  Mobile uses it for [sharing](0019-device-rendezvous.md). A received batch
+  owns its staging directory. Its temporary paths stay out of the source
+  cache. Library-wide loudness measurement remains desktop-only.
 - The views say whether this device can import (`can_import`), and the
   UI shows the import button only then. Without an importer, the import
   command fails with "importing is not available on this device".
 
 ### 3. The trait
 
-`Importer` is owned by `tape-app` (its data types, `Source`, `Prepared` and
-`PreparedFile`, are in `tape-core::import`). It turns a user's file into a
+`tape-core::import` owns `Importer` and its data types. It turns a user's file into a
 normalized copy and the fields of a track. It does not touch the
 databases, the operations or the network.
 
@@ -323,7 +323,7 @@ inside the app's file storage is refused. Export runs on a blocking worker.
 `scan(root)` extends the audio-only `list(root)` with local M3U/M3U8
 playlists and their referenced audio. Playlist parsing belongs to
 `tape-import-export`; the optional importer trait returns an `ImportPlan`
-from `tape-core` so mobile does not acquire an audio-import dependency.
+from `tape-core`.
 The desktop picker accepts either files or folders, including empty playlists.
 
 Playlists are bounded UTF-8 text (8 MiB, 200,000 lines), with BOM and CRLF
@@ -354,8 +354,8 @@ keeps completed audio batches and stops applying remaining playlists.
   app would exist in two versions, each to build and test. With a service,
   its code is the same everywhere, and its tests use a fake importer
   instead of audio files.
-- **The trait in `tape-import-export`.** `tape-app` would depend on it, and
-  `lofty` would be compiled for mobile.
+- **The trait in `tape-import-export`.** This would couple `tape-app`
+  to the file parser implementation.
 - **One call for a whole folder.** The importer would have to report
   progress, stop when asked and handle failures itself; the app does it
   once for every platform.
@@ -378,7 +378,7 @@ one file at a time.
 ## Consequences
 
 - `tape-import-export` depends on `tape-core` only (plus `lofty`, `blake3`,
-  `walkdir`). `apps/desktop` depends on it and adapts it to the trait.
+  `walkdir`). Both app entry points depend on it.
   `tape-app` depends on neither `tape-import-export` nor `lofty`.
 - `tape-storage`: the `origin` column is removed, with `Origin`. The
   device database also gets `imported_sources`. Local data is recreated

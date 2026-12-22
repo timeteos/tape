@@ -42,6 +42,7 @@ pub(crate) async fn handle(
             Ok(())
         }
         AppCommand::Catalog(command) => crate::catalog::handle(&state, command).await,
+        AppCommand::Share(command) => crate::files::sharing::handle(app, &state, command),
         AppCommand::Imports(command) => crate::files::imports::handle(&state, command),
         AppCommand::Tags(command) => tags::handle(app, &state, command).await,
         AppCommand::SetArtistImage {

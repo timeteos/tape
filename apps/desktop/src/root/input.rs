@@ -49,6 +49,7 @@ impl TapeRoot {
                 let code = pairing_code(inputs, cx);
                 self.submit_join_library(code);
             }
+            ("enter", Some(Overlay::Share(_))) => self.submit_share_code(window, cx),
             _ => return,
         }
         cx.stop_propagation();

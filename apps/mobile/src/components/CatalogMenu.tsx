@@ -1,4 +1,5 @@
 import * as Haptics from "expo-haptics";
+import { useRouter } from "expo-router";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -25,6 +26,7 @@ import { tagScope, tapeMobileClient, type Scope } from "@/src/tape/client";
 import { confirmDeleteTracks, confirmRemoval, formatBytes, requestDownload, tracksText } from "@/src/tape/downloads";
 import { listText, plural } from "@/src/tape/format";
 import { confirmDeleteTag, MAX_TAG_NAME_CHARS, normalizeTagName, useTagText } from "@/src/tape/tags";
+import { sendMusic } from "@/src/tape/share";
 import type {
   AppDto,
   ArtistLinkDto,
@@ -43,7 +45,7 @@ import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
 /** The cover in the menu's heading, in dp. */
 const COVER_SIZE = 58;
 
-/** What a menu is about: a track, or an album. */
+/** What a menu is about: a track, an album, a tag or an artist. */
 export type MenuSubject =
   | {
       kind: "track";
@@ -60,7 +62,7 @@ export type MenuSubject =
     }
   | { kind: "album"; id: string; title: string; artist: string; artwork: ArtworkDto | null }
   | { kind: "tag"; id: string; title: string; trackCount: number; artwork: ArtworkDto | null }
-  | { kind: "artist"; id: string; title: string; albumCount: number; artwork: null };
+  | { kind: "artist"; id: string; title: string; trackCount: number; artwork: ArtworkDto | null };
 
 /**
  * A menu, where the long press was. `start: "tags"` opens it on its tags
@@ -101,8 +103,8 @@ export function tagSubject(tag: TagSummaryDto): MenuSubject {
 }
 
 /** The menu subject of an artist. */
-export function artistSubject(id: string, name: string, albumCount: number): MenuSubject {
-  return { kind: "artist", id, title: name, albumCount, artwork: null };
+export function artistSubject(id: string, name: string, trackCount: number, artwork: ArtworkDto | null): MenuSubject {
+  return { kind: "artist", id, title: name, trackCount, artwork };
 }
 
 /** What the files of a subject are about, for its plans and its download. */
@@ -145,17 +147,20 @@ type Page = "actions" | "tags" | "newTag";
  */
 export type TracklistMenu = { onRemove: (() => void) | null };
 
+/** The page a menu was opened on, whose own navigation is left out. */
+export type MenuPage = { kind: "album" | "artist" | "tag"; id: string };
+
 /**
- * The menu of a track or an album, opened by a long press: it comes out of
- * the finger like a right-click menu, with a tap of the haptics, over the app
- * blurred. Play next and Add to queue (while there is a queue), its tags, a track's album and artist;
- * then what its files allow: download what is missing, from the devices
- * named above it; remove what is here.
+ * Long-press a track, album, tag or artist to open this menu. Its heading
+ * opens the subject's page (a track's album) unless already on that page.
+ * The menu offers queue actions, navigation to artists and tag editing.
+ * Users can download missing files from the listed devices and share or
+ * remove files stored here.
  * Tags are a page of the menu: a tap checks or unchecks a track's tag, or
  * adds an album to a tag; a new tag can be made there.
  *
- * `onOpen` opens an album or artist page; `page` is the page the subject is
- * listed on, whose own "Go to" is left out. `onEditTag` edits a tag on its
+ * `onOpen` opens an album, artist or tag page; `page` is the page the subject is
+ * listed on, whose own navigation is left out. `onEditTag` edits a tag on its
  * page: where it is given, a tag's menu has Edit. `tracklist`: opened on a
  * tracklist entry.
  */
@@ -168,7 +173,7 @@ export function CatalogMenu({
   onClose,
 }: {
   target: MenuTarget | null;
-  page?: { kind: "album" | "artist"; id: string } | null;
+  page?: MenuPage | null;
   tracklist?: TracklistMenu | null;
   onOpen: OpenPage;
   onEditTag?: (tagId: string) => void;
@@ -248,7 +253,7 @@ function MenuPages({
   onEditTag,
 }: {
   target: MenuTarget;
-  page: { kind: "album" | "artist"; id: string } | null;
+  page: MenuPage | null;
   tracklist: TracklistMenu | null;
   view: Page;
   onView: (view: Page) => void;
@@ -281,6 +286,29 @@ function MenuPages({
   );
 }
 
+/** The page tapping the menu's heading opens, or `null` when already on it or unavailable. */
+function headingTarget(
+  subject: MenuSubject,
+  title: string,
+  page: MenuPage | null,
+): { route: MenuPage; title: string; track?: string; hint: string } | null {
+  if (subject.kind === "track") {
+    if (subject.albumId == null || (page?.kind === "album" && page.id === subject.albumId)) return null;
+    return {
+      route: { kind: "album", id: subject.albumId },
+      title: subject.album,
+      track: subject.id,
+      hint: subject.album ? `Go to album ${subject.album}` : "Go to album",
+    };
+  }
+  if (page?.kind === subject.kind && page.id === subject.id) return null;
+  return {
+    route: { kind: subject.kind, id: subject.id },
+    title,
+    hint: title ? `Go to ${title}` : `Go to ${subject.kind}`,
+  };
+}
+
 function Actions({
   subject,
   app,
@@ -296,13 +324,14 @@ function Actions({
   app: AppDto | null;
   /** What its files are on this phone, `null` while they are counted. */
   counted: { plans: Plans | null; failure: string | null };
-  page: { kind: "album" | "artist"; id: string } | null;
+  page: MenuPage | null;
   tracklist: TracklistMenu | null;
   choose: (action: () => void, whenGone?: boolean) => void;
   onOpen: OpenPage;
   onEditTag?: (tagId: string) => void;
   onTags: () => void;
 }) {
+  const router = useRouter();
   const rowStyles = usePopupMenuStyles();
   const styles = useStyles();
   const colors = useColors();
@@ -316,8 +345,10 @@ function Actions({
   const scope = subjectScope(subject);
   // A track or an album: it has tags, and its tracks can be deleted.
   const ofTracks = subject.kind === "track" || subject.kind === "album";
-  const albumId = subject.kind === "track" && !(page?.kind === "album" && page.id === subject.albumId)
-    ? subject.albumId : null;
+  // The tag as it is now: renamed, or kept, since the long press.
+  const tag = subject.kind === "tag" ? app?.tags.tags.find((known) => known.id === subject.id) : undefined;
+  const headingTitle = tag?.name ?? subject.title;
+  const openHeading = headingTarget(subject, headingTitle, page);
   const artists = subject.kind === "track"
     ? subject.artists.filter((artist) => !(page?.kind === "artist" && page.id === artist.id))
     : [];
@@ -330,30 +361,48 @@ function Actions({
     act(() => tapeMobileClient.queueSource(queueKind, subject.id, next));
   };
   const detail =
-    subject.kind === "tag" ? plural(subject.trackCount, "track")
-      : subject.kind === "artist" ? plural(subject.albumCount, "album")
+    subject.kind === "tag" || subject.kind === "artist" ? plural(subject.trackCount, "track")
       : [subject.artist, subject.kind === "track" ? subject.album : ""].filter(Boolean).join(" · ") || "Unknown artist";
-  // The tag as it is now: renamed, or kept, since the long press.
-  const tag = subject.kind === "tag" ? app?.tags.tags.find((known) => known.id === subject.id) : undefined;
   const cover = artworkUri(subject.artwork, COVER_SIZE);
+  const coverStyle = subject.kind === "artist" ? [styles.cover, styles.artistCover] : styles.cover;
+  const headingContent = (
+    <>
+      {cover ? (
+        <Image source={{ uri: cover }} contentFit="cover" style={coverStyle} />
+      ) : (
+        <View style={coverStyle}>
+          <SharedIcon
+            name={subject.kind === "artist" ? "person" : "waveform"}
+            size={24}
+            color={subject.kind === "artist" ? colors.muted : colors.faint}
+          />
+        </View>
+      )}
+      <View style={styles.headingText}>
+        <Text numberOfLines={2} style={styles.title}>{headingTitle || "Unknown title"}</Text>
+        <Text numberOfLines={1} style={styles.subtitle}>{detail}</Text>
+      </View>
+      {openHeading != null ? <SharedIcon name="chevron" size={14} color={colors.muted} /> : null}
+    </>
+  );
 
   return (
     // Never scrolls: the card slides to stay whole on the screen.
     <Animated.View entering={FadeIn.duration(140)} style={styles.page}>
       {/* What the menu is about: the screen behind it is blurred. */}
-      <View style={styles.heading}>
-        {cover ? (
-          <Image source={{ uri: cover }} style={styles.cover} />
-        ) : (
-          <View style={styles.cover}>
-            <SharedIcon name="waveform" size={24} color={colors.faint} />
-          </View>
-        )}
-        <View style={styles.headingText}>
-          <Text numberOfLines={2} style={styles.title}>{subject.title || "Unknown title"}</Text>
-          <Text numberOfLines={1} style={styles.subtitle}>{detail}</Text>
-        </View>
-      </View>
+      {openHeading != null ? (
+        <Pressable
+          accessibilityRole="menuitem"
+          accessibilityLabel={`${headingTitle || "Unknown title"}, ${detail}`}
+          accessibilityHint={openHeading.hint}
+          onPress={() => choose(() => onOpen(openHeading.route, openHeading.title, openHeading.track))}
+          style={({ pressed }) => [styles.heading, pressed && rowStyles.pressed]}
+        >
+          {headingContent}
+        </Pressable>
+      ) : (
+        <View style={styles.heading}>{headingContent}</View>
+      )}
       {queueKind != null ? (
         <>
           <Separator />
@@ -371,11 +420,7 @@ function Actions({
             onPress={() => choose(removeFromTracklist)} />
         </>
       ) : null}
-      {albumId != null || artists.length > 0 ? <Separator /> : null}
-      {subject.kind === "track" && albumId != null ? (
-        <Item icon={<SharedIcon name="library" size={18} />} text="Go to album"
-          onPress={() => choose(() => onOpen({ kind: "album", id: albumId }, subject.album, subject.id))} />
-      ) : null}
+      {artists.length > 0 ? <Separator /> : null}
       {artists.map((artist) => (
         <Item key={artist.id} icon={<SharedIcon name="person" size={18} />} text={`Go to ${artist.name}`}
           onPress={() => choose(() => onOpen({ kind: "artist", id: artist.id }, artist.name))} />
@@ -426,6 +471,10 @@ function Actions({
                 onPress={() => choose(() => act(() => requestDownload(scope)), true)}
               />
             </>
+          ) : null}
+          {local ? (
+            <Item icon={<SharedIcon name="broadcast" size={18} />} text="Give to someone nearby"
+              onPress={() => choose(() => act(() => sendMusic(router, subject.kind, subject.id)), true)} />
           ) : null}
           {local ? (
             <Item icon={<Icon name="trash" size={18} color={colors.error} />} text="Remove from this phone" danger
@@ -730,8 +779,9 @@ function Back({ title, onBack, trailing }: { title: string; onBack: (() => void)
 
 const useStyles = makeStyles((colors) => ({
   page: { flexShrink: 1 },
-  heading: { alignItems: "center", flexDirection: "row", gap: 12, paddingHorizontal: 14, paddingTop: 8, paddingBottom: 10 },
-  cover: { alignItems: "center", backgroundColor: colors.raised, borderRadius: 7, height: COVER_SIZE, justifyContent: "center", width: COVER_SIZE },
+  heading: { alignItems: "center", flexDirection: "row", gap: 12, paddingLeft: 14, paddingRight: 16, paddingTop: 8, paddingBottom: 10 },
+  cover: { alignItems: "center", backgroundColor: colors.raised, borderRadius: 7, height: COVER_SIZE, justifyContent: "center", overflow: "hidden", width: COVER_SIZE },
+  artistCover: { borderRadius: COVER_SIZE / 2 },
   headingText: { flex: 1, gap: 2, minWidth: 0 },
   title: { color: colors.text, fontSize: 16, fontWeight: "600" },
   subtitle: { color: colors.muted, fontSize: 13 },

@@ -161,7 +161,11 @@ fn key(id: &'static str, label: &'static str, on_click: OnClick) -> gpui::AnyEle
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(t.text_primary)
         .cursor_pointer()
-        .hover(|style| style.bg(theme().ghost_hover).border_color(theme().border_input))
+        .hover(|style| {
+            style
+                .bg(theme().ghost_hover)
+                .border_color(theme().border_input)
+        })
         .active(|style| style.bg(theme().bg_active))
         .on_click(move |event, window, cx| {
             cx.stop_propagation();

@@ -11,6 +11,7 @@ import SharedIcon from "@/src/components/SharedIcon";
 import { opener } from "@/src/navigation/navigation";
 import TabStack from "@/src/navigation/TabStack";
 import { tapeMobileClient } from "@/src/tape/client";
+import { receiveMusic } from "@/src/tape/share";
 import { plural, timeAgo } from "@/src/tape/format";
 import type {
   ArtworkDto,
@@ -125,8 +126,19 @@ export default function HomeScreen() {
           <SharedIcon name="waveform" size={32} color={colors.faint} />
           <Text accessibilityRole="header" style={styles.heading}>Your library is empty</Text>
           <Text style={styles.muted}>
-            Its tracks will appear here as they arrive from other devices.
+            Scan a QR code or enter a code from another device.
           </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setError(null);
+              void receiveMusic(router).catch((failure) => setError(errorMessage(failure)));
+            }}
+            style={({ pressed }) => [styles.receive, pressed && styles.pressed]}
+          >
+            <SharedIcon name="broadcast" size={18} color={colors.onAccent} />
+            <Text style={styles.receiveLabel}>Receive music</Text>
+          </Pressable>
         </View>
       ) : (
         <HomeSections ref={sections} home={home} onOpen={openSubject} onPlay={play} onMenu={setMenu} />
@@ -443,6 +455,11 @@ const useStyles = makeStyles((colors) => ({
   banner: { paddingHorizontal: GUTTER, paddingTop: 8 },
   heading: { color: colors.text, fontSize: 16, fontWeight: "600" },
   muted: { color: colors.muted, fontSize: 14, textAlign: "center" },
+  receive: {
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
+    minHeight: 48, paddingHorizontal: 20, marginTop: 8, borderRadius: 24, backgroundColor: colors.accent,
+  },
+  receiveLabel: { color: colors.onAccent, fontSize: 16, fontWeight: "600" },
   retry: { alignItems: "center", justifyContent: "center", minHeight: 44, minWidth: 44, paddingHorizontal: 16 },
   error: { color: colors.error, fontSize: 13 },
   disabled: { opacity: 0.35 },

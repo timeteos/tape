@@ -12,11 +12,11 @@ use std::{
     },
     time::{Duration, SystemTime},
 };
-use unicode_normalization::UnicodeNormalization;
 use tokio::{
     sync::{Mutex, MutexGuard},
     time::Instant,
 };
+use unicode_normalization::UnicodeNormalization;
 
 const TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_BODY: usize = 16 * 1024 * 1024;
@@ -311,7 +311,9 @@ impl Lookup {
             let audiodb_url = audiodb_url.clone();
             async move {
                 let result = match source {
-                    CoverSource::MusicBrainz => self.musicbrainz_artist_images(artist, publish).await,
+                    CoverSource::MusicBrainz => {
+                        self.musicbrainz_artist_images(artist, publish).await
+                    }
                     CoverSource::Deezer => {
                         self.found_covers(deezer_url, artist, deezer_artist_images, publish)
                             .await
@@ -574,10 +576,7 @@ impl Lookup {
         Ok(failed)
     }
 
-    async fn search_musicbrainz_artists(
-        &self,
-        artist: &str,
-    ) -> Result<Vec<ArtistSummary>, String> {
+    async fn search_musicbrainz_artists(&self, artist: &str) -> Result<Vec<ArtistSummary>, String> {
         let artist = artist.trim();
         if artist.is_empty() || artist.len() > 4096 {
             return Err("Invalid artist search text".into());
@@ -1273,7 +1272,10 @@ fn audiodb_artist_images(data: &serde_json::Value, artist: &str) -> Result<Vec<F
     let mut seen_urls = HashSet::new();
     let mut found = Vec::new();
     for record in matching.into_iter().take(2) {
-        let Some(name) = record["strArtist"].as_str().map(str::trim).filter(|s| !s.is_empty())
+        let Some(name) = record["strArtist"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         else {
             continue;
         };
@@ -1284,7 +1286,11 @@ fn audiodb_artist_images(data: &serde_json::Value, artist: &str) -> Result<Vec<F
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         for &(field, kind) in FIELDS {
-            let Some(raw) = record[field].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(raw) = record[field]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 continue;
             };
             let Ok(image_url) = Url::parse(raw) else {
@@ -1293,7 +1299,8 @@ fn audiodb_artist_images(data: &serde_json::Value, artist: &str) -> Result<Vec<F
             if !allowed(&image_url) || !seen_urls.insert(image_url.to_string()) {
                 continue;
             }
-            let thumbnail_url = audiodb_preview_url(&image_url).unwrap_or_else(|| image_url.clone());
+            let thumbnail_url =
+                audiodb_preview_url(&image_url).unwrap_or_else(|| image_url.clone());
             let title = match kind {
                 Some(kind) => format!("{name} ({kind})"),
                 None => name.to_owned(),
@@ -1322,7 +1329,10 @@ fn audiodb_preview_url(image_url: &Url) -> Option<Url> {
         return None;
     }
     let mut preview = image_url.clone();
-    preview.set_path(&format!("{}/preview", image_url.path().trim_end_matches('/')));
+    preview.set_path(&format!(
+        "{}/preview",
+        image_url.path().trim_end_matches('/')
+    ));
     allowed(&preview).then_some(preview)
 }
 
@@ -1344,9 +1354,10 @@ fn youtube_music_artist_images(
             if !id.starts_with("UC") {
                 return None;
             }
-            if let Some(page_type) = browse["browseEndpointContextSupportedConfigs"]
-                ["browseEndpointContextMusicConfig"]["pageType"]
-                .as_str()
+            if let Some(page_type) =
+                browse["browseEndpointContextSupportedConfigs"]["browseEndpointContextMusicConfig"]
+                    ["pageType"]
+                    .as_str()
                 && page_type != "MUSIC_PAGE_TYPE_ARTIST"
             {
                 return None;
@@ -1366,12 +1377,12 @@ fn youtube_music_artist_images(
             if name.is_empty() {
                 return None;
             }
-            let raw_thumb = renderer["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]
-                ["thumbnails"]
-                .as_array()?
-                .last()?
-                .get("url")?
-                .as_str()?;
+            let raw_thumb =
+                renderer["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
+                    .as_array()?
+                    .last()?
+                    .get("url")?
+                    .as_str()?;
             let image_url = rewrite_google_image_url(raw_thumb, 1080)?;
             if !seen_urls.insert(image_url.to_string()) {
                 return None;
@@ -1550,7 +1561,9 @@ fn is_combining_mark(ch: char) -> bool {
 fn contains_word_sequence(haystack: &[String], needle: &[String]) -> bool {
     !needle.is_empty()
         && haystack.len() >= needle.len()
-        && haystack.windows(needle.len()).any(|window| window == needle)
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 fn parse_mb_artist_relations(detail: &serde_json::Value) -> (Vec<String>, Vec<String>) {

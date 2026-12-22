@@ -83,3 +83,73 @@ fn rail_rows_carry_what_a_rail_drag_shows() {
             .is_empty()
     );
 }
+
+#[test]
+fn artist_detail_splits_own_and_featured_albums() {
+    let artist_id = tape_core::ArtistId("artist:Disiz".into());
+    let other_id = tape_core::ArtistId("artist:Theodora".into());
+    let album =
+        |id: &str, name: &str, credit_id: Option<tape_core::ArtistId>, credit_name: &str| {
+            AlbumViewModel {
+                id: tape_core::AlbumId(id.into()),
+                name: name.into(),
+                artist_name: credit_name.into(),
+                artist_id: credit_id,
+                year: Some(2025),
+                artwork: None,
+                cover: None,
+                files: Default::default(),
+                tracks: Vec::new(),
+                discs: Vec::new(),
+            }
+        };
+    let view = ArtistViewModel {
+        id: artist_id.clone(),
+        name: "Disiz".into(),
+        image: None,
+        avatar_artwork: None,
+        banner: None,
+        banner_artwork: None,
+        files: Default::default(),
+        albums: vec![
+            album("a1", "Own Album", Some(artist_id.clone()), "Disiz"),
+            album("a2", "Guest Album", Some(other_id), "Theodora"),
+            album("a3", "Unknown Credit", None, "Unknown artist"),
+        ],
+    };
+    let dto = ArtistDetailDto::try_from(view).unwrap();
+    assert_eq!(dto.artist.album_count, 3);
+    assert_eq!(dto.sections.albums[0].album.year, Some(2025));
+    assert_eq!(
+        dto.sections
+            .albums
+            .iter()
+            .map(|a| a.album.album_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a1"]
+    );
+    assert_eq!(
+        dto.sections
+            .featured_albums
+            .iter()
+            .map(|a| a.album.album_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a2", "a3"]
+    );
+
+    let mut albums_view = tape_app::AlbumsViewModel::default();
+    albums_view.window.rail_rows = vec![tape_app::RailRow {
+        index: 0,
+        row: AlbumRowViewModel {
+            id: tape_core::AlbumId("a1".into()),
+            title: "Own Album".into(),
+            artist: "Disiz".into(),
+            year: Some(2025),
+            artwork: None,
+            files: Default::default(),
+        },
+    }]
+    .into();
+    let rail_rows = RailRowDto::of(&CatalogViewModel::Albums(albums_view)).unwrap();
+    assert_eq!(rail_rows[0].detail.as_deref(), Some("2025"));
+}

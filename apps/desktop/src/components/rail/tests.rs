@@ -47,6 +47,7 @@ fn labels_are_formatted_for_reading() {
     assert_eq!(tick_label(&SortValue::Year(1989)), "1989");
     assert_eq!(tick_label(&SortValue::Seconds(185)), "03:05");
     assert_eq!(tick_label(&SortValue::Seconds(3_725)), "1:02:05");
+    assert_eq!(tick_label(&SortValue::Bytes(34_200_000)), "34.2 MB");
 }
 
 #[test]

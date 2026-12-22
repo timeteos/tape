@@ -70,6 +70,7 @@ pub enum SortValue {
     Year(u32),
     Seconds(u32),
     Count(u64),
+    Bytes(u64),
 }
 
 /// A member of the library: a device that may sync it.
@@ -180,6 +181,8 @@ pub struct CatalogTrackRow {
     pub artwork_size_bytes: Option<u64>,
     pub duration_seconds: u32,
     pub listen_count: u64,
+    /// `None` until its first duel.
+    pub elo: Option<tape_core::Elo>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     /// The year shown in the listing, selected by its sort.

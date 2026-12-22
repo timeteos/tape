@@ -145,7 +145,13 @@ impl TapeRoot {
         v_flex()
             .gap_2()
             .child(field_label("Artist photos"))
-            .child(h_flex().gap_4().items_start().child(default_tile).child(banner_tile))
+            .child(
+                h_flex()
+                    .gap_4()
+                    .items_start()
+                    .child(default_tile)
+                    .child(banner_tile),
+            )
             .into_any_element()
     }
 
@@ -305,7 +311,11 @@ impl TapeRoot {
                     ))
             }))
             .children(revert.map(|on_click| {
-                link_button(("editor-artist-photo-revert", slot_key), "Revert", Some(on_click))
+                link_button(
+                    ("editor-artist-photo-revert", slot_key),
+                    "Revert",
+                    Some(on_click),
+                )
             }))
             .into_any_element()
     }

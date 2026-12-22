@@ -63,10 +63,7 @@ fn recorded_listen_is_published_in_requested_statistics() {
     let stats = wait_for(view.views.listening_stats.updates.clone(), |v| {
         v.range == crate::StatsRange::Week
     });
-    assert_eq!(
-        (stats.totals.listens, stats.totals.buckets.len()),
-        (2, 7)
-    );
+    assert_eq!((stats.totals.listens, stats.totals.buckets.len()), (2, 7));
 
     // Not offered yet: shown as the longest range offered.
     view.commands
@@ -93,6 +90,47 @@ fn recorded_listen_is_published_in_requested_statistics() {
     assert_eq!(lines.len(), 3);
     assert!(lines[1].contains(",Track 1,Artist,,"), "{}", lines[1]);
     assert!(lines[1].ends_with(",60,180") && lines[2].ends_with(",65,180"));
+}
+
+#[test]
+fn a_decided_duel_updates_the_ratings_and_order_of_the_track_listing() {
+    use tape_core::{TrackSort, TrackSortOrder};
+    let (_dir, _app, view) = app_with_two_local_tracks();
+    let by_elo = TrackSortOrder::new(TrackSort::Elo, false);
+    let catalog = view.views.catalog.updates.clone();
+    catalog_command(&view, full_library(crate::GroupBy::Track, false));
+    catalog_command(&view, crate::CatalogCommand::RefreshLibrary);
+    wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(4));
+    sort_tracks(&view, by_elo);
+    let before = wait_for(catalog.clone(), |shown| {
+        tracks_sort_and_total(shown).is_some_and(|(sort, n)| n == 4 && sort[0] == by_elo)
+    });
+    let before = track_rows(&before);
+    assert!(before.iter().all(|row| row.rating.is_none()));
+    assert!(before.iter().all(|row| row.size_bytes > Some(0)));
+
+    catalog_command(&view, crate::CatalogCommand::ShowRanking);
+    let duel = wait_for(view.views.ranking.updates.clone(), |v| v.loaded)
+        .duel
+        .unwrap();
+    // The right track wins: it goes first, then the loser. The tracks that
+    // never dueled come last.
+    let (loser, winner) = (duel.left.id, duel.right.id);
+    catalog_command(
+        &view,
+        crate::CatalogCommand::DecideDuel {
+            left: loser.clone(),
+            right: winner.clone(),
+            outcome: crate::DuelOutcome::Right,
+        },
+    );
+    let after = wait_for(catalog, |shown| {
+        track_rows(shown).iter().any(|row| row.rating.is_some())
+    });
+    let after = track_rows(&after);
+    assert_eq!((&after[0].id, after[0].rating), (&winner, Some(1520)));
+    assert_eq!((&after[1].id, after[1].rating), (&loser, Some(1480)));
+    assert!(after[2..].iter().all(|row| row.rating.is_none()));
 }
 
 #[test]
@@ -975,6 +1013,16 @@ impl crate::Importer for TestImporter {
         tape_import_export::export(folder, tracks, playlists, artists, layout, progress)
     }
 
+    fn export_track(
+        &self,
+        audio: &Path,
+        folder: &Path,
+        stem: &str,
+        tags: &tape_core::import::ExportTags,
+    ) -> Result<PathBuf, crate::ImportError> {
+        tape_import_export::export_track(audio, folder, stem, tags)
+    }
+
     fn prepare(
         &self,
         source: &crate::Source,
@@ -1473,14 +1521,20 @@ fn telemetry_counts_the_library() {
     let ping = preview();
     crate::telemetry::tests::assert_endpoint_fields(&ping);
     assert_eq!(ping["kind"], "startup");
-    assert_eq!((ping["tracks"].as_u64(), ping["local_tracks"].as_u64()), (Some(2), Some(2)));
+    assert_eq!(
+        (ping["tracks"].as_u64(), ping["local_tracks"].as_u64()),
+        (Some(2), Some(2))
+    );
     assert!(ping["local_bytes"].as_u64().unwrap() > 0);
     assert_eq!(ping["library_bytes"], ping["local_bytes"]);
     let operations = runtime
         .block_on(library_catalog(&app).operations())
         .unwrap();
     assert_eq!(ping["operations"].as_u64(), Some(operations.len() as u64));
-    assert_eq!((ping["devices"].as_u64(), ping["libraries"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(
+        (ping["devices"].as_u64(), ping["libraries"].as_u64()),
+        (Some(1), Some(1))
+    );
     assert_eq!(ping["auto_download_library"], false);
     assert_eq!(ping["auto_download_tags"], 0);
     assert!(ping["disk_free_bytes"].as_u64().unwrap() <= ping["disk_bytes"].as_u64().unwrap());
@@ -1661,7 +1715,10 @@ fn show_tracks(view: &AppCommandView) {
 
 /// The laptop creates the library "Music" with the tag "jazz", shows a code,
 /// and the phone joins with it, until the phone has the tag.
-pub(crate) fn create_and_join(laptop: &TapeApp, phone: &TapeApp) -> (AppCommandView, AppCommandView) {
+pub(crate) fn create_and_join(
+    laptop: &TapeApp,
+    phone: &TapeApp,
+) -> (AppCommandView, AppCommandView) {
     let sessions = laptop.watch_session();
     let StateView::Onboarding(onboarding) = laptop.view_state() else {
         panic!("a fresh app starts in onboarding mode");
@@ -10241,3 +10298,5 @@ fn tracklist_following_includes_fifty_rows_on_both_sides() {
     assert_eq!(page_range(200, Some(199), None), 149..200);
     assert_eq!(page_range(200, Some(60), Some(0)), 0..100);
 }
+
+mod sharing;

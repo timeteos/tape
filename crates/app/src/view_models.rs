@@ -424,6 +424,10 @@ pub struct TrackRowViewModel {
     pub artwork: Option<Artwork>,
     pub duration_ms: Option<u64>,
     pub listen_count: u64,
+    /// The Elo rating; `None` until its first duel.
+    pub rating: Option<u16>,
+    /// The audio file's size.
+    pub size_bytes: Option<u64>,
     /// The audio file:[`DownloadsViewModel::running`] has its bytes while it
     /// downloads (rows are not published again for each byte).
     pub blob: Option<BlobId>,
@@ -691,7 +695,8 @@ pub struct StatusViewModel {
     /// The latest error or warning, to show once and let go (the desktop's
     /// toast): each has a new `id`, even with the same text.
     pub notice: Option<Notice>,
-    /// Whether this device can import (ADR 0006): desktop can, mobile not.
+    pub share: Option<crate::ShareView>,
+    /// Whether this device can import (ADR 0006).
     pub can_import: bool,
     /// The import running, or the last one.
     pub import: Option<ImportProgressViewModel>,

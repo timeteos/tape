@@ -37,6 +37,8 @@ pub(crate) enum MenuAction {
     },
     /// Export tagged copies (and playlist/image for tags) to a chosen folder.
     Export(ExportScope),
+    /// Send copies to another library on the network.
+    Share(ExportScope),
     Edit(Vec<TrackId>),
     /// Edit the tracks of these albums or artists.
     EditCollections(Collections),
@@ -242,6 +244,11 @@ fn track_entries(
             can_export_tracks,
             MenuAction::Export(ExportScope::Tracks(menu.tracks.clone())),
         ),
+        Entry::item(
+            "Give to someone nearby",
+            can_export_tracks,
+            MenuAction::Share(ExportScope::Tracks(menu.tracks.clone())),
+        ),
         Entry::Separator,
     ];
     let delete = Entry::item(
@@ -435,10 +442,16 @@ fn collection_entries(
         menu.name.clone(),
         "Download",
     ));
+    let can_export = can_export && files.is_none_or(|files| files.local > 0);
     entries.push(Entry::item(
         "Export…",
-        can_export && files.is_none_or(|files| files.local > 0),
+        can_export,
         MenuAction::Export(collections.export_scope()),
+    ));
+    entries.push(Entry::item(
+        "Give to someone nearby",
+        can_export,
+        MenuAction::Share(collections.export_scope()),
     ));
     entries.extend([
         Entry::Separator,
@@ -476,6 +489,11 @@ fn tag_entries(
         // Its tracks or its picture must be on this device.
         can_export && (tag.files.local > 0 || tag.artwork.is_some()),
         MenuAction::Export(ExportScope::Tag(tag.id.clone())),
+    ));
+    entries.push(Entry::item(
+        "Give to someone nearby",
+        can_export && tag.files.local > 0,
+        MenuAction::Share(ExportScope::Tag(tag.id.clone())),
     ));
     entries.extend([
         Entry::Separator,
@@ -775,13 +793,20 @@ impl TapeRoot {
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
         let tag = tag.clone();
         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-            let menu = TagContextMenu {
-                tag: tag.clone(),
-                position: event.position,
-            };
-            this.open_overlay(Overlay::TagMenu(menu), window, cx);
+            this.open_tag_menu(tag.clone(), event.position, window, cx);
             cx.stop_propagation();
         })
+    }
+
+    pub(crate) fn open_tag_menu(
+        &mut self,
+        tag: TagViewModel,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let menu = TagContextMenu { tag, position };
+        self.open_overlay(Overlay::TagMenu(menu), window, cx);
     }
 
     /// A menu of `entries`: an item closes it and does its action.
@@ -822,6 +847,7 @@ impl TapeRoot {
             MenuAction::Download(scope) => self.request_download(scope, window, cx),
             MenuAction::Remove { scope, name } => self.open_removal_modal(scope, name, window, cx),
             MenuAction::Export(scope) => self.export_scope(scope, cx),
+            MenuAction::Share(scope) => self.share_scope(scope, window, cx),
             MenuAction::Edit(tracks) => {
                 self.open_metadata_editor(tracks, EditorOrigin::Library, window, cx);
             }

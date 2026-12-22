@@ -68,9 +68,10 @@ pub struct TapeAppServices {
     /// Makes the platform's player (ADR 0007). The default is the simulated
     /// one, which plays nothing.
     pub player: Arc<dyn PlayerFactory>,
-    /// The device's importer, if it can import (ADR 0006): the desktop app
-    /// gives one, mobile none.
+    /// The device's importer, if it can import (ADR 0006).
     pub importer: Option<Arc<dyn Importer>>,
+    /// Direct Wi-Fi connections made by the mobile platform (ADR 0019).
+    pub native_links: Option<Arc<dyn tape_rendezvous::NativeLinks>>,
 }
 
 impl Default for TapeAppServices {
@@ -82,6 +83,7 @@ impl Default for TapeAppServices {
             volume: None,
             player: Arc::new(tape_player::SimPlayerFactory),
             importer: None,
+            native_links: None,
         }
     }
 }

@@ -310,6 +310,22 @@ fn artist_tracks(id: &ArtistId) -> TrackQuery {
         ])
 }
 
+/// Tracks on this artist's own albums (where the artist is the album credit),
+/// excluding guest appearances / featurings on other artists' albums.
+pub(crate) fn artist_own_tracks(id: &ArtistId) -> TrackQuery {
+    TrackQuery::new()
+        .filter(TrackFilter::and(vec![
+            TrackFilter::artist(id.clone()),
+            TrackFilter::album_credit(id.clone()),
+        ]))
+        .sort_orders([
+            TrackSortOrder::new(TrackSort::AlbumYear, false),
+            TrackSortOrder::new(TrackSort::Album, true),
+            TrackSortOrder::new(TrackSort::TrackNumber, true),
+            TrackSortOrder::new(TrackSort::Title, true),
+        ])
+}
+
 fn library_tracks(listing: &Listing, sort: &crate::TrackSortSpec) -> TrackQuery {
     // A remembered sort can outlive its tag, and the catalog refuses a
     // tag's order without exactly one tag.
@@ -1317,6 +1333,8 @@ fn track_row_view(
         artwork,
         duration_ms: Some(duration_ms(track.duration_seconds)),
         listen_count: track.listen_count,
+        rating: track.elo.map(|elo| elo.rating),
+        size_bytes: track.blob_size_bytes,
         blob: track.blob_id,
         file,
         reported_on,

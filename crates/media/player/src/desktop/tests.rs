@@ -665,3 +665,36 @@ fn failing_to_reopen_after_a_switch_pauses() {
     drop((w.commands, w.consumer));
     w.worker.join().unwrap();
 }
+
+#[test]
+fn paused_window_switch_resets_position_before_window_ack() {
+    let mut w = playing_worker(true);
+    assert!(w.shared.position.load(Ordering::Acquire) > 0);
+    w.commands.send(Command::Pause).unwrap();
+    wait(|| !w.shared.playing.load(Ordering::Acquire));
+    w.shared
+        .position_at_window_ack
+        .store(u64::MAX, Ordering::Release);
+    w.commands
+        .send(Command::Window(Window {
+            seq: 2,
+            generation: 2,
+            items: vec![item(2)],
+            current: 0,
+            if_playing: None,
+        }))
+        .unwrap();
+    wait(|| {
+        w.events.try_recv().is_ok_and(|event| {
+            event
+                == PlayerEvent::Window {
+                    seq: 2,
+                    applied: true,
+                }
+        })
+    });
+    assert_eq!(w.shared.position_at_window_ack.load(Ordering::Acquire), 0);
+    assert_eq!(w.shared.position.load(Ordering::Acquire), 0);
+    drop((w.commands, w.consumer));
+    w.worker.join().unwrap();
+}

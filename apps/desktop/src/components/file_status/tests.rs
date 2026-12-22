@@ -18,6 +18,8 @@ fn track(file: TrackFile, holders: &[(&str, &str)]) -> TrackRowViewModel {
         artwork: None,
         duration_ms: None,
         listen_count: 0,
+        rating: None,
+        size_bytes: None,
         blob: Some(BlobId([1; 32])),
         file,
         reported_on: holders

@@ -107,6 +107,8 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
             tracks.disc_number,
             {year_column},
             tracks.listens,
+            tracks.elo,
+            tracks.elo_duels,
             {artists}
         FROM {from}
         "#,
@@ -377,6 +379,10 @@ fn count(value: i64) -> SortValue {
     SortValue::Count(value.max(0) as u64)
 }
 
+fn bytes(value: i64) -> SortValue {
+    SortValue::Bytes(value.max(0) as u64)
+}
+
 /// A text key's columns hold text: a number there is shown as written.
 fn text(value: i64) -> SortValue {
     SortValue::Text(value.to_string())
@@ -402,6 +408,8 @@ pub fn track_rail_query(
             TrackSort::AlbumYear => ("tracks.album_year", year),
             TrackSort::Duration => ("tracks.duration_seconds", seconds),
             TrackSort::Listens => ("tracks.listens", count),
+            TrackSort::Elo => ("tracks.elo", count),
+            TrackSort::Size => ("tracks.size", bytes),
             TrackSort::TrackNumber | TrackSort::TagOrder => ("NULL", text),
         };
     let order = track_order_fields(sort);
@@ -631,6 +639,16 @@ impl SqlBuilder {
                     "{track_alias}.album_artist_id IN ({placeholders})"
                 )))
             }
+            TrackFilter::AlbumCredits(ids) => {
+                if ids.is_empty() {
+                    return Ok(Some("0 = 1".to_owned()));
+                }
+                let album_artists = self.push_texts(ids.iter().map(|id| id.0.clone()));
+                let first_artists = self.push_texts(ids.iter().map(|id| id.0.clone()));
+                Ok(Some(format!(
+                    "({track_alias}.album_artist_id IN ({album_artists}) OR ({track_alias}.album_artist_id IS NULL AND {track_alias}.artist_id_1 IN ({first_artists})))"
+                )))
+            }
             TrackFilter::Local => Ok(Some(format!("{track_alias}.on_device = 1"))),
             TrackFilter::And(filters) => self.boolean_filters(filters, "AND", track_alias),
             TrackFilter::Or(filters) => self.boolean_filters(filters, "OR", track_alias),
@@ -703,6 +721,8 @@ fn track_order_fields(sort: &[TrackSortOrder]) -> String {
             TrackSort::Artist => fields.push(format!("tracks.credit_sort {direction}")),
             TrackSort::Duration => fields.push(format!("tracks.duration_seconds {direction}")),
             TrackSort::Listens => fields.push(format!("tracks.listens {direction}")),
+            TrackSort::Elo => fields.push(format!("tracks.elo {direction}")),
+            TrackSort::Size => fields.push(format!("tracks.size {direction}")),
             TrackSort::TrackNumber => {
                 // Keep distinct albums that share a title contiguous before
                 // ordering by disc and track number.
