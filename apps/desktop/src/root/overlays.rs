@@ -172,6 +172,7 @@ accessors! { mut
     artist_image_fill_mut: ArtistImageFill(ArtistImageFill);
     track_menu_mut: TrackMenu(TrackContextMenuContext);
     output_menu_mut: OutputMenu(OutputMenu);
+    share_modal_mut: Share(ShareModal);
     cover_viewer_mut: Cover(CoverViewer);
     lyrics_modal_mut: Lyrics(LyricsModal);
     bug_report_mut: BugReport(BugReportModal);
@@ -247,11 +248,9 @@ impl TapeRoot {
                 inputs[0].read(cx).focus_handle(cx)
             }
             Some(Overlay::Care(care)) => care.focus_handle.clone(),
-            Some(Overlay::Share(ShareModal { code: Some(code) }))
-                if self.status_view.share.is_none() =>
-            {
-                code.input.read(cx).focus_handle(cx)
-            }
+            Some(Overlay::Share(ShareModal {
+                code: Some(code), ..
+            })) if self.status_view.share.is_none() => code.input.read(cx).focus_handle(cx),
             Some(Overlay::BugReport(report)) => report.title.read(cx).focus_handle(cx),
             _ => self.focus_handle.clone(),
         };
@@ -318,7 +317,7 @@ impl TapeRoot {
             Overlay::Cover(viewer) => self.render_cover_viewer(viewer, cx),
             Overlay::Lyrics(modal) => self.render_lyrics_modal(modal, cx),
             Overlay::BugReport(modal) => self.render_bug_report_modal(modal, cx),
-            Overlay::Share(modal) => self.render_share_modal(modal, cx),
+            Overlay::Share(modal) => self.render_share_modal(modal, window, cx),
         }
     }
 }

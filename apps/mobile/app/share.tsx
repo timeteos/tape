@@ -40,6 +40,8 @@ import { currentApp, errorMessage, useApp } from "@/src/tape/useAppSnapshot";
 const CONTENT_PADDING = 24;
 const MAX_CONTENT_WIDTH = 480;
 const QR_SIZE = 168;
+/** Between the code being typed and the keyboard. */
+const KEYBOARD_GAP = 16;
 /** The back button over the picture: what shows, and what takes the tap. */
 const BACK_DISC = 32;
 const BACK_TARGET = 44;
@@ -103,7 +105,9 @@ export default function ShareScreen() {
       ) : (
         <ScreenHeader title={sending ? "Give to someone" : "Receive music"} onBack={requestLeave} />
       )}
-      <KeyboardAvoidingView style={styles.body} enabled={Platform.OS === "android"} behavior="height">
+      {/* It places itself in its parent, under the status bar, and the keyboard in the window. */}
+      <KeyboardAvoidingView style={styles.body} enabled={Platform.OS === "android"} behavior="height"
+        keyboardVerticalOffset={insets.top + KEYBOARD_GAP}>
         <ScrollView
           automaticallyAdjustKeyboardInsets
           keyboardShouldPersistTaps="handled"

@@ -37,7 +37,7 @@ const MAX_SENDER_CHARS: usize = 100;
 const MAX_TITLE_CHARS: usize = 200;
 /// The largest picture the import takes.
 const MAX_IMAGE: u64 = 32 << 20;
-const BLOCK_BYTES: usize = 1 << 20;
+pub(super) const BLOCK_BYTES: usize = 1 << 20;
 /// How long the recipient has to accept or decline, and to end the imports
 /// already running.
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -94,7 +94,7 @@ pub(super) struct About {
     pub(super) sender: String,
     pub(super) title: String,
     pub(super) subtitle: Option<String>,
-    /// A JPEG made for this ([`images::offered`]).
+    /// A picture file, as the sender has it.
     pub(super) cover: Option<Vec<u8>>,
 }
 
@@ -337,9 +337,9 @@ impl<N: Network> Download<N> {
         let summary: Summary = decode(&ask(&network, &peer, Request::Preview).await?)?;
         check_track_count(summary.tracks)?;
         let cover = if summary.cover {
-            let jpeg = ask(&network, &peer, Request::Cover).await?;
+            let cover = ask(&network, &peer, Request::Cover).await?;
             // The share goes on without a picture that cannot be shown.
-            tokio::task::spawn_blocking(move || images::is_offered(&jpeg).then_some(jpeg))
+            tokio::task::spawn_blocking(move || images::is_picture(&cover).then_some(cover))
                 .await
                 .map_err(|error| error.to_string())?
         } else {

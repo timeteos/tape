@@ -1,6 +1,7 @@
 //! Sharing music with another library on the network (ADR 0019): the dialog
 //! that shows an invitation or takes its code, asks before receiving, and
 //! follows the transfer. The core owns the exchange (`StatusViewModel::share`).
+//! The mobile apps say the same things in the same words (`app/share.tsx`).
 //!
 //! Closing the dialog ends the exchange, except while files are moving: the
 //! header's button then follows the transfer and opens the dialog again.
@@ -19,8 +20,8 @@ use crate::components::selectable_text::selectable_text;
 use crate::components::text_input::{Edited, TextInput};
 use crate::components::track_row::rounded_fill;
 use crate::components::ui::{
-    OnClick, card, dialog_footer, dialog_header, field_label, h_flex, icon, modal_layer, mono,
-    muted_text, primary_button, secondary_button, v_flex,
+    card, dialog_footer, dialog_header, h_flex, icon, modal_layer, mono, primary_button,
+    secondary_button, v_flex,
 };
 use crate::components::window_header::header_progress_button;
 use crate::helpers::{format_bytes, format_bytes_of, tracks_text};
@@ -29,15 +30,22 @@ use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
 
 /// The largest side of the drawn QR code, quiet border included.
-const QR_SIZE: f32 = 232.;
+const QR_SIZE: f32 = 174.;
 /// Light modules around a QR code, which a scanner needs to find it.
 const QR_QUIET: usize = 4;
+/// The side of the cover, square and as high as what is said beside it.
+const COVER_SIZE: f32 = 400.;
+/// The width of the text beside the cover.
+const OFFER_WIDTH: f32 = 340.;
 
 /// The share dialog. What it shows is the core's `ShareView`.
 #[derive(Default)]
 pub(crate) struct ShareModal {
     /// The code to type, on the receiving side, while nothing is shared yet.
     pub(crate) code: Option<CodeField>,
+    /// The music last shown, which stays while the exchange ends: the dialog
+    /// keeps its size.
+    offer: Option<ShareOffer>,
 }
 
 pub(crate) struct CodeField {
@@ -51,6 +59,16 @@ fn closing_command(share: &ShareView) -> Option<ShareCommand> {
         ShareView::Preview { .. } => Some(ShareCommand::Decline),
         ShareView::Transferring { .. } => None,
         _ => Some(ShareCommand::Close),
+    }
+}
+
+/// The music `share` is about, once known.
+fn offer_of(share: &ShareView) -> Option<&ShareOffer> {
+    match share {
+        ShareView::Inviting { offer, .. }
+        | ShareView::Preview { offer, .. }
+        | ShareView::Transferring { offer, .. } => Some(offer),
+        _ => None,
     }
 }
 
@@ -101,7 +119,7 @@ fn qr_code(modules: &[Vec<bool>]) -> impl IntoElement + use<> {
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window, _| {
             let t = theme();
-            // The corners of the cover beside it (`rounded_md`).
+            // An album cover's corners (`rounded_md`).
             let radius = rems(0.375).to_pixels(window.rem_size());
             rounded_fill(bounds, radius, t.qr_light, window);
             // Whole device pixels: all modules the same size, without seams.
@@ -147,16 +165,41 @@ fn skipped_text(skipped: usize) -> String {
     }
 }
 
-/// The picture of the music offered, if it has one.
-fn cover(offer: &ShareOffer, side: f32) -> Option<impl IntoElement + use<>> {
-    let path = offer.cover.clone()?;
-    Some(
-        img(path)
-            .flex_none()
-            .size(px(side))
-            .object_fit(ObjectFit::Cover)
-            .rounded_md(),
-    )
+/// The square of the music's picture: empty while the music is prepared, a
+/// note if it has none. The text is beside it or, in a narrow window, under it.
+fn cover(offer: Option<&ShareOffer>, beside: bool) -> impl IntoElement + use<> {
+    let t = theme();
+    // Inside the card's border.
+    let square = div()
+        .map(|square| {
+            if beside {
+                square.rounded_l(px(5.))
+            } else {
+                square.rounded_t(px(5.))
+            }
+        })
+        .flex_none()
+        .size(px(COVER_SIZE))
+        .bg(t.artwork_fallback_bg);
+    match offer.map(|offer| offer.cover.clone()) {
+        Some(Some(path)) => square.child(img(path).size_full().object_fit(ObjectFit::Cover).map(
+            |image| {
+                if beside {
+                    image.rounded_l(px(5.))
+                } else {
+                    image.rounded_t(px(5.))
+                }
+            },
+        )),
+        Some(None) => square
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(96.))
+            .text_color(t.artwork_fallback_text)
+            .child("♪"),
+        None => square,
+    }
 }
 
 /// What is offered: its title, its artist and its size.
@@ -184,40 +227,30 @@ fn heading(offer: &ShareOffer) -> impl IntoElement + use<> {
         .child(line("share-size", size))
 }
 
-/// The offer beside its picture.
-fn summary(offer: &ShareOffer) -> impl IntoElement + use<> {
-    h_flex()
-        .gap_4()
-        .children(cover(offer, 112.))
-        .child(heading(offer))
-}
-
 fn invitation(code: &str, qr: &[Vec<bool>], offer: &ShareOffer, missing: u32) -> AnyElement {
     let t = theme();
     v_flex()
-        .items_center()
         .gap_3()
-        .child(div().w_full().child(heading(offer)))
+        .child(heading(offer))
         .child(
             h_flex()
                 .gap_4()
-                .children(cover(offer, QR_SIZE))
-                .when(!qr.is_empty(), |this| this.child(qr_code(qr))),
+                .when(!qr.is_empty(), |this| this.child(qr_code(qr)))
+                .child(
+                    mono(div())
+                        .text_2xl()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child(selectable_text(
+                            "share-invitation-code",
+                            code.replace('-', "\n"),
+                        )),
+                ),
         )
-        .child(
-            mono(div())
-                .text_2xl()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(t.text_primary)
-                .child(selectable_text("share-invitation-code", code.to_owned())),
-        )
-        .child(
-            muted_text(
-                "share-invitation-help",
-                "Open Receive music in Tape on the other device, then scan or enter this one-time code.",
-            )
-            .text_center(),
-        )
+        .child(line(
+            "share-invitation-help",
+            "On the other device, open Receive music, then scan or enter this code.",
+        ))
         .when(missing > 0, |this| {
             let are = if missing == 1 { "is" } else { "are" };
             this.child(div().text_color(t.warning).child(selectable_text(
@@ -235,25 +268,19 @@ fn transfer(done: u64, offer: &ShareOffer) -> AnyElement {
     let t = theme();
     let bytes = offer.bytes;
     v_flex()
-        .gap(px(5.))
-        .child(div().pb_2().child(summary(offer)))
-        .child(
-            h_flex()
-                .justify_between()
-                .gap_2()
-                .child("Transferring music")
-                .child(
-                    mono(div())
-                        .text_xs()
-                        .text_color(t.text_muted)
-                        .child(selectable_text(
-                            "share-progress",
-                            format_bytes_of(done, bytes),
-                        )),
-                ),
-        )
+        .gap_3()
+        .child(heading(offer))
         .child(progress_bar(4., fraction(done, bytes), t.accent))
-        .child(muted_text(
+        .child(
+            mono(div())
+                .text_xs()
+                .text_color(t.text_muted)
+                .child(selectable_text(
+                    "share-progress",
+                    format_bytes_of(done, bytes),
+                )),
+        )
+        .child(line(
             "share-progress-help",
             "Keep Tape open on both devices. You can hide this window.",
         ))
@@ -300,10 +327,20 @@ impl TapeRoot {
             input
         });
         let code = CodeField {
-            _subscription: cx.subscribe(&input, |_, _, _: &Edited, cx| cx.notify()),
+            // A complete code is asked for at once.
+            _subscription: cx.subscribe_in(&input, window, |this, _, _: &Edited, window, cx| {
+                this.submit_share_code(window, cx);
+            }),
             input,
         };
-        self.open_overlay(Overlay::Share(ShareModal { code: Some(code) }), window, cx);
+        self.open_overlay(
+            Overlay::Share(ShareModal {
+                code: Some(code),
+                offer: None,
+            }),
+            window,
+            cx,
+        );
     }
 
     /// Sends `command` and shows `next` until the core publishes its own
@@ -348,14 +385,16 @@ impl TapeRoot {
             .flatten()
     }
 
-    /// A transfer that ended while its dialog was hidden says so in a toast.
-    pub(crate) fn report_hidden_share(
-        &mut self,
-        previous: Option<ShareView>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.share_modal().is_some() || !matches!(previous, Some(ShareView::Transferring { .. }))
-        {
+    /// After `previous`, the dialog remembers the music; a transfer that ended
+    /// while it was hidden says so in a toast.
+    pub(crate) fn share_changed(&mut self, previous: Option<ShareView>, cx: &mut Context<Self>) {
+        if let Some(modal) = self.share_modal_mut() {
+            if let Some(offer) = previous.as_ref().and_then(offer_of) {
+                modal.offer = Some(offer.clone());
+            }
+            return;
+        }
+        if !matches!(previous, Some(ShareView::Transferring { .. })) {
             return;
         }
         match &self.status_view.share {
@@ -368,13 +407,13 @@ impl TapeRoot {
                 self.show_success_toast(text, cx);
             }
             Some(ShareView::Declined) => {
-                self.show_toast("The other device declined the music.".into(), true, cx);
+                self.show_toast("The other person declined the music.".into(), true, cx);
             }
             Some(ShareView::SameLibrary) => {
                 self.show_success_toast("Same library — no transfer needed.".into(), cx);
             }
             Some(ShareView::Failed(error)) => {
-                self.show_toast(format!("Couldn't share music: {error}"), false, cx);
+                self.show_toast(format!("Couldn't share the music: {error}"), false, cx);
             }
             _ => return,
         }
@@ -412,6 +451,7 @@ impl TapeRoot {
     pub(crate) fn render_share_modal(
         &self,
         modal: &ShareModal,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let close = |label: &'static str, cx: &mut Context<Self>| {
@@ -423,36 +463,32 @@ impl TapeRoot {
                 }))),
             )
         };
-        let (title, body, buttons) = match (&self.status_view.share, &modal.code) {
-            (None, Some(code)) => {
-                let submit = self.typed_share_code(cx).map(|_| {
-                    Box::new(cx.listener(|this, _, window, cx| this.submit_share_code(window, cx)))
-                        as OnClick
-                });
-                (
-                    "Receive music",
-                    v_flex()
-                        .gap_3()
-                        .child(line(
-                            "receive-help",
-                            "Enter the code shown by the other device.",
-                        ))
-                        .child(
-                            v_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(field_label("Sharing code"))
-                                .child(code.input.clone()),
-                        )
-                        .into_any_element(),
-                    vec![
-                        close("Cancel", cx),
-                        primary_button("submit-share-code", "Connect", submit),
-                    ],
-                )
-            }
+        let receiving = modal.code.is_some();
+        let role = if receiving {
+            "Receive music"
+        } else {
+            "Give to someone"
+        };
+        let share = &self.status_view.share;
+        let preparing = match share {
+            None => !receiving,
+            share => *share == Some(ShareView::Preparing),
+        };
+        let (title, body, buttons) = match (share, &modal.code) {
+            (None, Some(code)) => (
+                role,
+                v_flex()
+                    .gap_3()
+                    .child(line(
+                        "receive-help",
+                        "On the other device, choose Give to someone nearby, then type its code.",
+                    ))
+                    .child(v_flex().items_center().child(code.input.clone()))
+                    .into_any_element(),
+                vec![close("Cancel", cx)],
+            ),
             (None | Some(ShareView::Preparing), _) => (
-                "Share music",
+                role,
                 line("share-preparing", "Preparing the music…"),
                 vec![close("Cancel", cx)],
             ),
@@ -467,19 +503,18 @@ impl TapeRoot {
                 }),
                 _,
             ) => (
-                "Share music",
+                role,
                 invitation(code, qr, offer, *missing),
                 vec![close("Cancel", cx)],
             ),
             (Some(ShareView::Connecting { direct }), _) => (
-                "Connecting",
+                "Connecting…",
                 line(
                     "share-connecting",
                     if *direct {
-                        "Connecting directly to the other device. This computer leaves its Wi-Fi \
-                         network until the music is shared, so internet access may pause."
+                        "Connecting directly over Wi-Fi. Internet access may pause."
                     } else {
-                        "Looking for the other device…"
+                        "Keep Tape open on both devices."
                     },
                 ),
                 vec![close("Cancel", cx)],
@@ -491,22 +526,17 @@ impl TapeRoot {
                     name => name,
                 };
                 (
-                    "Receive music?",
+                    role,
                     v_flex()
-                        .gap_3()
+                        .gap_1()
                         .child(line("share-preview", format!("{from} gives you")))
-                        .child(summary(offer))
-                        .child(muted_text(
-                            "share-preview-help",
-                            "The music is copied into your library. The other device gets no \
-                             access to it.",
-                        ))
+                        .child(heading(offer))
                         .into_any_element(),
                     vec![
                         close("Decline", cx),
                         primary_button(
                             "accept-share",
-                            "Receive",
+                            "Accept",
                             Some(Box::new(cx.listener(move |this, _, _, cx| {
                                 this.dispatch_share(
                                     ShareCommand::Accept,
@@ -527,7 +557,7 @@ impl TapeRoot {
                 vec![
                     secondary_button(
                         "stop-share",
-                        "Stop",
+                        "Cancel",
                         Some(Box::new(cx.listener(|this, _, window, cx| {
                             if this.dispatch_share(ShareCommand::Close, None) {
                                 this.close_overlay(window, cx);
@@ -539,13 +569,14 @@ impl TapeRoot {
             ),
             (Some(ShareView::Sent { skipped }), _) => (
                 "Music sent",
-                line(
-                    "share-sent",
-                    match skipped_text(*skipped) {
-                        text if text.is_empty() => "The other device has all of it.".to_owned(),
-                        text => text.trim_start().to_owned(),
-                    },
-                ),
+                div()
+                    .when(*skipped > 0, |this| {
+                        this.child(line(
+                            "share-sent",
+                            skipped_text(*skipped).trim_start().to_owned(),
+                        ))
+                    })
+                    .into_any_element(),
                 vec![close("Done", cx)],
             ),
             (Some(ShareView::Received { skipped }), _) => (
@@ -557,54 +588,98 @@ impl TapeRoot {
                 vec![close("Done", cx)],
             ),
             (Some(ShareView::Declined), _) => (
-                "Music declined",
-                line("share-declined", "The other device declined the music."),
-                vec![close("Close", cx)],
+                "Declined",
+                line("share-declined", "The other person declined the music."),
+                vec![close("Done", cx)],
             ),
             (Some(ShareView::SameLibrary), _) => (
                 "Same library — no transfer needed",
                 line(
                     "share-same-library",
-                    "Both devices belong to the same library, so they already share its music. \
-                     Nothing was copied.",
+                    "Both devices have this library. Its music syncs between them.",
                 ),
                 vec![close("Done", cx)],
             ),
-            (Some(ShareView::Failed(error)), code) => {
+            (Some(ShareView::Failed(error)), _) => {
                 let mut buttons = vec![close("Close", cx)];
-                if code.is_some() {
+                if receiving {
                     buttons.push(primary_button(
                         "retry-share-code",
                         "Try again",
                         Some(Box::new(cx.listener(|this, _, window, cx| {
                             if this.dispatch_share(ShareCommand::Close, None) {
+                                if let Some(modal) = this.share_modal_mut() {
+                                    modal.offer = None;
+                                }
                                 this.focus_top(window, cx);
                             }
                             cx.notify();
                         }))),
                     ));
                 }
-                (
-                    "Share music",
-                    error_note("Couldn't share music", error.clone()),
-                    buttons,
-                )
+                let failure = if receiving {
+                    "Couldn't receive the music"
+                } else {
+                    "Couldn't share the music"
+                };
+                (role, error_note(failure, error.clone()), buttons)
             }
         };
-        // Room for the picture beside the QR code.
-        let wide = matches!(&self.status_view.share,
-            Some(ShareView::Inviting { offer, .. }) if offer.cover.is_some());
-        let card = card(if wide { 540. } else { 420. })
-            .child(dialog_header(title, None::<&str>, None))
-            .child(
+        let offer = share.as_ref().and_then(offer_of);
+        // What is said without the music's title has one of its own.
+        let titled = offer.is_none() && !preparing;
+        let offer = offer.or(modal.offer.as_ref());
+        // With a margin around the dialog.
+        let beside = window.viewport_size().width >= px(COVER_SIZE + OFFER_WIDTH + 40.);
+        let width = COVER_SIZE + if beside { OFFER_WIDTH } else { 0. };
+        let card = if preparing || offer.is_some() {
+            // The picture takes the header's place, as on mobile. Its card has a
+            // border of 1 on each side.
+            card(width + 2.).p_0().child(
                 div()
                     .id("share-body")
-                    .flex_1()
+                    .flex()
+                    .when(!beside, |body| body.flex_col())
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(body),
+                    .child(cover(offer, beside))
+                    .child(
+                        v_flex()
+                            .map(|text| {
+                                if beside {
+                                    text.flex_1()
+                                } else {
+                                    text.flex_none()
+                                }
+                            })
+                            .min_w_0()
+                            .justify_between()
+                            .gap_3()
+                            .p_4()
+                            .child(
+                                v_flex()
+                                    .gap_3()
+                                    .when(titled, |text| {
+                                        text.child(dialog_header(title, None::<&str>, None))
+                                    })
+                                    .child(body),
+                            )
+                            .child(dialog_footer(None, buttons)),
+                    ),
             )
-            .child(dialog_footer(None, buttons));
+        } else {
+            card(420.)
+                .child(dialog_header(title, None::<&str>, None))
+                .child(
+                    div()
+                        .id("share-body")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(body),
+                )
+                .child(dialog_footer(None, buttons))
+        };
         // The backdrop does not close it: a stray click would end the share.
         modal_layer("share-modal", card, None)
     }

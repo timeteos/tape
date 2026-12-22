@@ -378,7 +378,7 @@ impl TapeRoot {
                     this.show_toast(notice.text.clone(), notice.warning, cx);
                 }
                 let share = std::mem::replace(&mut this.status_view, next_view).share;
-                this.report_hidden_share(share, cx);
+                this.share_changed(share, cx);
                 // The import's popover leaves with its button: it would be
                 // empty. It keeps the root's focus, so none is to move.
                 if !this.shows_import_button() {

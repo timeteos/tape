@@ -351,8 +351,8 @@ fn jpeg(side: u32) -> Vec<u8> {
 #[tokio::test]
 async fn a_cover_comes_before_the_answer_unless_it_cannot_be_shown() {
     for (cover, shown) in [
-        (jpeg(1080), true),
-        (jpeg(1081), false),
+        (jpeg(1024), true),
+        (jpeg(10_001), false),
         (b"\xff\xd8\xff no picture".to_vec(), false),
     ] {
         let make = |_: usize, _: &Path| panic!("exported a track");

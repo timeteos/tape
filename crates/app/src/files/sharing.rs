@@ -6,11 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::files::importer::{ExportArtist, ExportPlaylist, ExportTags};
+use crate::files::{images, importer::ExportTrack};
 use crate::{AppResult, ExportScope, TapeApp, state::app::AppState};
+use tape_core::{BlobId, TrackFilter, TrackQuery};
 use tape_network::{Network, Protocol};
 use tape_rendezvous::{Code, Notice, Operation, Rendezvous};
 use tokio::sync::watch;
+
+/// The shorter side of the picture offered, in pixels: the largest thumbnail.
+const PICTURE_EDGE: u32 = 1024;
 
 const SHARE: Operation = Operation(true);
 const CHECK: Protocol = Protocol("tape.sharing.library/0");
@@ -181,39 +185,67 @@ impl Job {
     async fn describe(
         &self,
         scope: &ExportScope,
-        tracks: &[ExportTags],
-        playlists: &[ExportPlaylist],
-        artists: &[ExportArtist],
+        tracks: &[ExportTrack],
     ) -> Result<(String, Option<String>, Option<PathBuf>), String> {
-        let first = &tracks[0];
-        let cover = || tracks.iter().find_map(|tags| tags.cover.clone());
-        Ok(match (scope, playlists) {
-            (ExportScope::Tag(_), [tag, ..]) => {
-                (tag.name.clone(), None, tag.image.clone().or_else(cover))
+        let catalog = &self.state.library.catalog;
+        let first = &tracks[0].tags;
+        let mut picture = None;
+        let (title, subtitle) = match scope {
+            ExportScope::Tag(id) => {
+                let tag = catalog.tag(id).await.map_err(message)?;
+                let tag = tag.ok_or("Tag no longer exists")?;
+                picture = self.picture(tag.image.0).await?;
+                (tag.display_name, None)
             }
-            (ExportScope::Albums(ids), _) if ids.len() == 1 && first.album.is_some() => {
+            ExportScope::Albums(ids) if ids.len() == 1 && first.album.is_some() => {
                 let artist = first.album_artist.clone();
                 let artist = artist.unwrap_or_else(|| first.artists.display());
-                (
-                    first.album.clone().unwrap_or_default(),
-                    Some(artist),
-                    cover(),
-                )
+                (first.album.clone().unwrap_or_default(), Some(artist))
             }
-            (ExportScope::Artists(ids), _) if ids.len() == 1 => {
-                let artist = self.state.library.catalog.artist(&ids[0]).await;
-                let name = artist.map_err(message)?.map(|artist| artist.name);
-                let photo = artists.iter().find_map(|artist| artist.image.clone());
-                (name.unwrap_or_default(), None, photo.or_else(cover))
+            ExportScope::Artists(ids) if ids.len() == 1 => {
+                let photos = catalog.artists_with_images().await.map_err(message)?;
+                let photo = photos.into_iter().find(|(artist, _)| artist.id == ids[0]);
+                if let Some(photo) = photo.and_then(|(_, images)| images.image) {
+                    picture = self.picture(photo).await?;
+                }
+                let artist = catalog.artist(&ids[0]).await.map_err(message)?;
+                (artist.map(|artist| artist.name).unwrap_or_default(), None)
             }
             _ => {
                 let rest = match tracks.len() - 1 {
                     0 => first.artists.display(),
                     more => format!("and {more} more"),
                 };
-                (first.title.clone(), Some(rest), cover())
+                (first.title.clone(), Some(rest))
             }
-        })
+        };
+        if picture.is_none()
+            && let Some(track) = tracks.iter().find(|track| track.tags.cover.is_some())
+        {
+            let query = TrackQuery::new().filter(TrackFilter::Ids(vec![track.id.clone()]));
+            let track = catalog.tracks(query).await.map_err(message)?.pop();
+            if let Some(cover) = track.and_then(|track| track.cover_art) {
+                picture = self.picture(cover).await?;
+            }
+        }
+        Ok((title, subtitle, picture))
+    }
+
+    /// The file of an image to show on both devices, sent as it is: a phone's
+    /// width is enough, and the recipient waits for it.
+    async fn picture(&self, image: BlobId) -> Result<Option<PathBuf>, String> {
+        let library = &self.state.library;
+        let local = library.local_files([&image]).await.map_err(message)?;
+        let Some(artwork) = library.artwork_lookup().get(Some(&image), &local) else {
+            return Ok(None);
+        };
+        let small = |path: &&Path| {
+            std::fs::metadata(path).is_ok_and(|file| file.len() <= wire::BLOCK_BYTES as u64)
+        };
+        let thumbnail = || artwork.thumbnails.last().map(|(_, path)| path.as_path());
+        let picture = artwork.path(PICTURE_EDGE).filter(small);
+        let picture = picture.or_else(|| thumbnail().filter(small));
+        Ok(picture.map(Path::to_path_buf))
     }
 
     async fn send(&self, scope: ExportScope) -> Result<ShareView, String> {
@@ -223,20 +255,21 @@ impl Job {
             .get()
             .cloned()
             .ok_or("Export is unavailable")?;
-        let (tracks, playlists, artists, _) =
+        let (mut tracks, playlists, ..) =
             super::export::snapshot_scope(&self.state, scope.clone(), false)
                 .await
                 .map_err(message)?;
         let selected = tracks.len();
+        tracks.retain(|track| track.audio.is_some());
+        if tracks.is_empty() {
+            return Err("Download tracks to this device before sharing them".into());
+        }
+        let missing = (selected - tracks.len()) as u32;
+        let (title, subtitle, picture) = self.describe(&scope, &tracks).await?;
         let (audio, tags): (Vec<_>, Vec<_>) = tracks
             .into_iter()
             .filter_map(|track| Some((track.audio?, track.tags)))
             .unzip();
-        if audio.is_empty() {
-            return Err("Download tracks to this device before sharing them".into());
-        }
-        let missing = (selected - audio.len()) as u32;
-        let (title, subtitle, picture) = self.describe(&scope, &tags, &playlists, &artists).await?;
         let sender = self.state.device.name.current();
         let scratch = self.scratch.clone();
         let (export, offer) = tokio::task::spawn_blocking(move || {
@@ -258,7 +291,7 @@ impl Job {
                     .map_err(message)
             };
             let picture = picture.and_then(|path| {
-                super::images::offered(&path)
+                std::fs::read(&path)
                     .inspect_err(|error| log::warn!("sharing without a picture: {error}"))
                     .ok()
             });
@@ -406,9 +439,10 @@ fn offer(
     folder: &Path,
 ) -> Result<ShareOffer, String> {
     let cover = match &about.cover {
-        Some(jpeg) => {
-            let path = folder.join("offered-cover.jpg");
-            std::fs::write(&path, jpeg).map_err(message)?;
+        Some(cover) => {
+            let extension = images::extension(cover).unwrap_or_default();
+            let path = folder.join("offered-cover").with_extension(extension);
+            std::fs::write(&path, cover).map_err(message)?;
             Some(path)
         }
         None => None,
