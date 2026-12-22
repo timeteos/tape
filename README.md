@@ -129,7 +129,7 @@ Edit titles, albums, covers, and several artists per track with their sort names
 - [x] Installation and updates
 - [x] Bug reports and basic telemetry: counts and system details, never names, titles or paths. One switch in Settings turns it off, and Settings shows exactly what is sent.
 - [x] Remote control
-- [x] Give tracks to another library (used to be under “probably never will”)
+- [x] Give music to another library
 
 ### Before release
 
