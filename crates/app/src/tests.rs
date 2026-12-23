@@ -10198,6 +10198,23 @@ fn phone_controls_a_paired_player_without_downloading_or_changing_its_own_queue(
     assert_eq!(controller.views.tracklist.updates.borrow().total_count, 0);
     assert_eq!(desktop.views.tracklist.updates.borrow().total_count, 2);
     assert_eq!(downloaded(&phone).0, 0);
+
+    // A player that goes away gives way to this device, without an error.
+    let remote = controller.views.remote.updates.clone();
+    dispatch(&controller, AppCommand::SelectPlayer(playing.status.device));
+    wait_for(remote.clone(), |v| v.status.connected);
+    let notice = controller.views.status.updates.borrow().notice.clone();
+    laptop.shutdown();
+    wait_for(remote.clone(), |v| !v.status.connected);
+    dispatch(
+        &controller,
+        AppCommand::Playback(PlaybackCommand::TogglePlayback),
+    );
+    wait_for(remote, |v| v.status.device.is_none());
+    wait_for(controller.views.catalog.updates.clone(), |v| {
+        v.listing().is_some_and(|l| l.local_only)
+    });
+    assert_eq!(controller.views.status.updates.borrow().notice, notice);
 }
 
 #[test]

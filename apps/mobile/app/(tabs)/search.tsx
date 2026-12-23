@@ -6,6 +6,7 @@ import { Text, TextInput } from "@/src/components/Text";
 import { CatalogMenu, type MenuTarget } from "@/src/components/CatalogMenu";
 import SharedIcon from "@/src/components/SharedIcon";
 import ScreenHeader from "@/src/components/ScreenHeader";
+import { TopFaded } from "@/src/components/TopFade";
 import SearchResultRow from "@/src/components/SearchResultRow";
 import { opener, useStack } from "@/src/navigation/navigation";
 import TabStack from "@/src/navigation/TabStack";
@@ -51,16 +52,8 @@ export default function SearchScreen() {
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
   }, [shownQuery]);
 
-  // The status error when a search was sent: a new one appearing while the
-  // answer is awaited is that search's failure.
-  const statusError = app?.status.lastError ?? null;
-  const [errorAtSearch, setErrorAtSearch] = useState<string | null>(null);
-  const shownError =
-    searchError ?? (pending && statusError !== errorAtSearch ? statusError : null);
-
   const search = (next: string) => {
     setSearchError(null);
-    setErrorAtSearch(statusError);
     tapeMobileClient.search(next).catch((error) => setSearchError(errorMessage(error)));
   };
 
@@ -209,41 +202,46 @@ export default function SearchScreen() {
             ) : null}
             </View>
 
-            {shownError != null ? (
-              <Text accessibilityRole="alert" style={[styles.error, styles.banner]}>{shownError}</Text>
+            {searchError != null ? (
+              <Text accessibilityRole="alert" style={[styles.error, styles.banner]}>{searchError}</Text>
             ) : null}
 
             {hasResults ? (
-              <FlashList
-                ref={listRef}
-                data={results}
-                keyExtractor={rowKey}
-                getItemType={(item) => item.kind}
-                keyboardShouldPersistTaps="handled"
-                keyboardDismissMode="on-drag"
-                // On by default: it would follow the first visible row into
-                // the new results, scrolling past the best ones above it.
-                maintainVisibleContentPosition={{ disabled: true }}
-                contentContainerStyle={styles.listContent}
-                style={pending ? styles.stale : null}
-                ListHeaderComponent={
-                  showingHistory ? (
-                    <View style={styles.historyHeader}>
-                      <Text style={styles.historyTitle}>Recent</Text>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Clear recent searches"
-                        hitSlop={8}
-                        onPress={clearHistory}
-                        style={({ pressed }) => pressed && styles.pressed}
-                      >
-                        <Text style={styles.historyClear}>Clear</Text>
-                      </Pressable>
-                    </View>
-                  ) : undefined
-                }
-                renderItem={({ item }) => <SearchResultRow item={item} onPress={activate} onMenu={setMenu} />}
-              />
+              <TopFaded>
+                {(onScroll) => (
+                  <FlashList
+                    onScroll={onScroll}
+                    ref={listRef}
+                    data={results}
+                    keyExtractor={rowKey}
+                    getItemType={(item) => item.kind}
+                    keyboardShouldPersistTaps="handled"
+                    keyboardDismissMode="on-drag"
+                    // On by default: it would follow the first visible row into
+                    // the new results, scrolling past the best ones above it.
+                    maintainVisibleContentPosition={{ disabled: true }}
+                    contentContainerStyle={styles.listContent}
+                    style={pending ? styles.stale : null}
+                    ListHeaderComponent={
+                      showingHistory ? (
+                        <View style={styles.historyHeader}>
+                          <Text style={styles.historyTitle}>Recent</Text>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Clear recent searches"
+                            hitSlop={8}
+                            onPress={clearHistory}
+                            style={({ pressed }) => pressed && styles.pressed}
+                          >
+                            <Text style={styles.historyClear}>Clear</Text>
+                          </Pressable>
+                        </View>
+                      ) : undefined
+                    }
+                    renderItem={({ item }) => <SearchResultRow item={item} onPress={activate} onMenu={setMenu} />}
+                  />
+                )}
+              </TopFaded>
             ) : (
               <Pressable accessible={false} onPress={() => Keyboard.dismiss()} style={styles.centered}>
                 {text === "" ? (

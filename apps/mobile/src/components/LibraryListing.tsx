@@ -16,6 +16,7 @@ import type { ScrollMemory } from "./scrollMemory";
 import SharedIcon, { type SharedIconName } from "./SharedIcon";
 import { Text } from "./Text";
 import { makeStyles, useColors } from "./theme";
+import TopFade from "./TopFade";
 import VirtualizedTrackList from "./VirtualizedTrackList";
 
 import type { Group, OpenPage } from "@/src/navigation/routes";
@@ -153,6 +154,7 @@ export default function LibraryListing({
           </CatalogHeading>
         )}
       </CollapsingCatalogTop>
+      <TopFade offset={offset} />
     </View>
   );
 }

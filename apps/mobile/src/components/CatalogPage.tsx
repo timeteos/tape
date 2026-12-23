@@ -22,6 +22,7 @@ import { PickBar, PickDoneButton, pickRowAccessibility, PickSlot, usePicking, ty
 import { trackPick } from "./VirtualizedTrackList";
 import ScreenHeader, { GUTTER } from "./ScreenHeader";
 import { TrackSwipe } from "./SwipeRow";
+import { TopFaded } from "./TopFade";
 import SharedIcon from "./SharedIcon";
 
 import {
@@ -231,111 +232,116 @@ export default function CatalogPage({
           )}
         </View>
       ) : (
-        <FlashList
-          data={items}
-          keyExtractor={(item) =>
-            item.kind === "track"
-              ? item.track.id
-              : item.kind === "albums"
-                ? `albums:${item.albums[0].album.albumId}`
-                : item.key
-          }
-          getItemType={(item) => item.kind}
-          contentContainerStyle={styles.listContent}
-          ListHeaderComponent={
-            // They scroll away with the list.
-            <>
-              {/* The artist's photo goes edge to edge, above the page's margins. */}
-              {page?.kind === "artist" && artwork != null ? (
-                <ArtistBanner artwork={artwork} width={width} />
-              ) : null}
-              <View style={styles.top}>
-                {route.kind === "album" ? (
-                  <Artwork artwork={artwork} size={Math.round(width * COVER_SHARE)} />
-                ) : null}
-                <View style={styles.facts}>
-                  <Text accessibilityRole="header" style={styles.albumTitle}>{title}</Text>
-                  {lead && leadId != null ? (
-                    <Pressable
-                      accessibilityRole="link"
-                      accessibilityLabel={`Go to ${lead}`}
-                      onPress={() => onOpen({ kind: "artist", id: leadId }, lead)}
-                    >
-                      <Text numberOfLines={1} style={styles.lead}>{lead}</Text>
-                    </Pressable>
-                  ) : lead ? (
-                    <Text numberOfLines={1} style={styles.lead}>{lead}</Text>
+        <TopFaded>
+          {(onScroll) => (
+            <FlashList
+              onScroll={onScroll}
+              data={items}
+              keyExtractor={(item) =>
+                item.kind === "track"
+                  ? item.track.id
+                  : item.kind === "albums"
+                    ? `albums:${item.albums[0].album.albumId}`
+                    : item.key
+              }
+              getItemType={(item) => item.kind}
+              contentContainerStyle={styles.listContent}
+              ListHeaderComponent={
+                // They scroll away with the list.
+                <>
+                  {/* The artist's photo goes edge to edge, above the page's margins. */}
+                  {page?.kind === "artist" && artwork != null ? (
+                    <ArtistBanner artwork={artwork} width={width} />
                   ) : null}
-                  {subtitle ? <Text numberOfLines={1} style={styles.subtitle}>{subtitle}</Text> : null}
-                </View>
-                {/* An album's files are told; its menu (the "…") downloads them. */}
-                {files == null || picking ? null : target ? (
-                  <RemoteSummary count={availableCount} total={tracks.length} style={styles.subtitle} />
-                ) : route.kind === "album" ? (
-                  <CollectionSummary files={files} scope={scope} />
+                  <View style={styles.top}>
+                    {route.kind === "album" ? (
+                      <Artwork artwork={artwork} size={Math.round(width * COVER_SHARE)} />
+                    ) : null}
+                    <View style={styles.facts}>
+                      <Text accessibilityRole="header" style={styles.albumTitle}>{title}</Text>
+                      {lead && leadId != null ? (
+                        <Pressable
+                          accessibilityRole="link"
+                          accessibilityLabel={`Go to ${lead}`}
+                          onPress={() => onOpen({ kind: "artist", id: leadId }, lead)}
+                        >
+                          <Text numberOfLines={1} style={styles.lead}>{lead}</Text>
+                        </Pressable>
+                      ) : lead ? (
+                        <Text numberOfLines={1} style={styles.lead}>{lead}</Text>
+                      ) : null}
+                      {subtitle ? <Text numberOfLines={1} style={styles.subtitle}>{subtitle}</Text> : null}
+                    </View>
+                    {/* An album's files are told; its menu (the "…") downloads them. */}
+                    {files == null || picking ? null : target ? (
+                      <RemoteSummary count={availableCount} total={tracks.length} style={styles.subtitle} />
+                    ) : route.kind === "album" ? (
+                      <CollectionSummary files={files} scope={scope} />
+                    ) : (
+                      <CollectionButton scope={scope} name={title} files={files} />
+                    )}
+                    {playError ? <Text accessibilityRole="alert" style={styles.error}>{playError}</Text> : null}
+                  </View>
+                  {picking ? <PickBar item={pagePick} /> : (
+                    <PlayBar
+                      disabled={!playable}
+                      onPlay={() => play(false)}
+                      onShuffle={() => play(true)}
+                    />
+                  )}
+                  <View style={styles.divider} />
+                </>
+              }
+              renderItem={({ item }) =>
+                item.kind === "albums" ? (
+                  <View style={[styles.albumLine, item.firstAfterHeading && styles.albumLineAfterHeading]}>
+                    {item.albums.map((album) => (
+                      <AlbumTile
+                        albumId={album.album.albumId}
+                        count={availableTracks(album.tracks, target)}
+                        total={album.tracks.length}
+                        key={album.album.albumId}
+                        title={album.album.albumTitle}
+                        subtitle={
+                          item.featured
+                            ? album.album.artistName || plural(album.tracks.length, "track")
+                            : plural(album.tracks.length, "track")
+                        }
+                        year={album.album.year}
+                        artwork={album.album.artwork}
+                        size={tileWidth}
+                        files={album.album.files}
+                        style={{ width: tileWidth }}
+                        pick={albumPick(album.album, route.id)}
+                        onPress={() => onOpen({ kind: "album", id: album.album.albumId }, album.album.albumTitle)}
+                        onLongPress={(event) =>
+                          setMenu(menuAt(albumSubject(album.album.albumId, album.album.albumTitle, album.album.artistName, album.album.artwork), event))
+                        }
+                      />
+                    ))}
+                  </View>
+                ) : item.kind === "heading" ? (
+                  <Text accessibilityRole="header" style={styles.sectionTitle}>{item.title}</Text>
                 ) : (
-                  <CollectionButton scope={scope} name={title} files={files} />
-                )}
-                {playError ? <Text accessibilityRole="alert" style={styles.error}>{playError}</Text> : null}
-              </View>
-              {picking ? <PickBar item={pagePick} /> : (
-                <PlayBar
-                  disabled={!playable}
-                  onPlay={() => play(false)}
-                  onShuffle={() => play(true)}
-                />
-              )}
-              <View style={styles.divider} />
-            </>
-          }
-          renderItem={({ item }) =>
-            item.kind === "albums" ? (
-              <View style={[styles.albumLine, item.firstAfterHeading && styles.albumLineAfterHeading]}>
-                {item.albums.map((album) => (
-                  <AlbumTile
-                    albumId={album.album.albumId}
-                    count={availableTracks(album.tracks, target)}
-                    total={album.tracks.length}
-                    key={album.album.albumId}
-                    title={album.album.albumTitle}
-                    subtitle={
-                      item.featured
-                        ? album.album.artistName || plural(album.tracks.length, "track")
-                        : plural(album.tracks.length, "track")
-                    }
-                    year={album.album.year}
-                    artwork={album.album.artwork}
-                    size={tileWidth}
-                    files={album.album.files}
-                    style={{ width: tileWidth }}
-                    pick={albumPick(album.album, route.id)}
-                    onPress={() => onOpen({ kind: "album", id: album.album.albumId }, album.album.albumTitle)}
-                    onLongPress={(event) =>
-                      setMenu(menuAt(albumSubject(album.album.albumId, album.album.albumTitle, album.album.artistName, album.album.artwork), event))
-                    }
+                  <TrackRow
+                    track={item.track}
+                    railSide={app?.railSide ?? "right"}
+                    // An album's tracks go by their number, and name their
+                    // artists only when they are not the album's alone.
+                    number={route.kind === "album" ? item.track.trackNumber : undefined}
+                    artistLine={route.kind === "album" ? item.track.artistLine : item.track.artist || "Unknown artist"}
+                    highlighted={item.track.id === entry.track}
+                    current={item.track.id === (player?.trackId ?? null)}
+                    playing={player?.status === "playing"}
+                    onPlay={playTrack}
+                    onLongPress={setMenu}
                   />
-                ))}
-              </View>
-            ) : item.kind === "heading" ? (
-              <Text accessibilityRole="header" style={styles.sectionTitle}>{item.title}</Text>
-            ) : (
-              <TrackRow
-                track={item.track}
-                railSide={app?.railSide ?? "right"}
-                // An album's tracks go by their number, and name their
-                // artists only when they are not the album's alone.
-                number={route.kind === "album" ? item.track.trackNumber : undefined}
-                artistLine={route.kind === "album" ? item.track.artistLine : item.track.artist || "Unknown artist"}
-                highlighted={item.track.id === entry.track}
-                current={item.track.id === (player?.trackId ?? null)}
-                playing={player?.status === "playing"}
-                onPlay={playTrack}
-                onLongPress={setMenu}
-              />
-            )
-          }
-          ListEmptyComponent={<Text style={[styles.muted, styles.empty]}>No tracks.</Text>}
-        />
+                )
+              }
+              ListEmptyComponent={<Text style={[styles.muted, styles.empty]}>No tracks.</Text>}
+            />
+          )}
+        </TopFaded>
       )}
       <CatalogMenu target={menu} page={scope} onOpen={onOpen} onClose={() => setMenu(null)} />
     </View>

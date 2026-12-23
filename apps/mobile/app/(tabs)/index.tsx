@@ -8,6 +8,7 @@ import { albumSubject, CatalogMenu, menuAt, type MenuTarget } from "@/src/compon
 import { DownloadsButton } from "@/src/components/Downloads";
 import ScreenHeader from "@/src/components/ScreenHeader";
 import SharedIcon from "@/src/components/SharedIcon";
+import { TopFaded } from "@/src/components/TopFade";
 import { opener } from "@/src/navigation/navigation";
 import TabStack from "@/src/navigation/TabStack";
 import { tapeMobileClient } from "@/src/tape/client";
@@ -80,7 +81,7 @@ export default function HomeScreen() {
   const openSettings = useCallback(() => router.push("/settings"), [router]);
   const sections = useRef<ComponentRef<typeof ScrollView>>(null);
 
-  const shownError = error ?? lastError ?? readError;
+  const shownError = error ?? readError;
   if (!ready) {
     return (
       <View style={styles.screen}>
@@ -117,7 +118,7 @@ export default function HomeScreen() {
       ) : null}
       {home == null ? (
         <View style={styles.centered}>
-          {shownError == null ? (
+          {shownError == null && lastError == null ? (
             <ActivityIndicator accessibilityLabel="Loading Home" color={colors.text} />
           ) : null}
         </View>
@@ -206,12 +207,16 @@ function HomeSections({
   const tags = home.tags.map((tag) => tagCard("tags", tag, null));
 
   return (
-    <ScrollView ref={ref} contentContainerStyle={styles.content}>
-      <CardRow title="Recently played" cards={played} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
-      <CardRow title="Recently updated tags" cards={tags} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
-      <CardRow title="Recently imported" cards={added} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
-      <CardRow title="Not played in a while" cards={forgotten} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
-    </ScrollView>
+    <TopFaded>
+      {(onScroll) => (
+        <ScrollView onScroll={onScroll} scrollEventThrottle={16} ref={ref} contentContainerStyle={styles.content}>
+          <CardRow title="Recently played" cards={played} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
+          <CardRow title="Recently updated tags" cards={tags} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
+          <CardRow title="Recently imported" cards={added} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
+          <CardRow title="Not played in a while" cards={forgotten} onOpen={onOpen} onPlay={onPlay} onMenu={onMenu} />
+        </ScrollView>
+      )}
+    </TopFaded>
   );
 }
 

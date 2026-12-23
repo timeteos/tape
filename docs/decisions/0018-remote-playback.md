@@ -35,7 +35,7 @@ Selecting the row changes the target throughout Tape.
 
 On desktop the speaker key opens the picker. While idle, the window header
 shows it when a peer is reachable or a remote player is selected. Keep
-the selected player visible on disconnection. The player name appears
+the selected player visible while it connects. The player name appears
 beside the playing track. The same menu groups this computer’s system
 output and AirPlay speakers separately below the players. Native media keys
 always control local playback.
@@ -83,10 +83,11 @@ metadata edits, downloads, file removal and native media controls (lock
 screen, headset, widgets and media keys) remain local. A controller can
 close or switch away while the target continues playing.
 
-If the target becomes unreachable, keep it selected, mark it disconnected
-and disable commands. Offer reconnection and an explicit switch to this
-device. Never redirect a pending action to another player. Reconnect with
-fresh state. Closing or changing library ends the session and clears selection
+If the target becomes unreachable, mark it connecting, disable commands and
+retry for 5 s in the foreground, with fresh state on reconnection. Then select
+this device again, without an error message: the remote player just goes away.
+The user picks it again to come back. Never redirect a pending action to
+another player. Closing or changing library ends the session and clears selection
 ([0010](0010-changing-library.md)).
 
 ### 2. Symmetric protocol, different platform lifetimes

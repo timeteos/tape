@@ -309,6 +309,8 @@ export type LibraryViewDto = {
 
 export type StatusDto = {
   lastError: string | null;
+  /** The latest error, shown once in an alert: each has a new id, even with the same text. */
+  errorNotice: { id: number; text: string } | null;
   /** The music being shared with another device, sent or received. */
   share: ShareDto | null;
 };

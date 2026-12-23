@@ -82,7 +82,7 @@ pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
     };
     let lan = network.lan.clone();
     let address = *private_addresses().first().ok_or(AppError::Unavailable(
-        "this device is not on a local network",
+        "Connect this device to Wi-Fi or a local network to add another device.",
     ))?;
     let library = InvitedLibrary {
         id: state.library.info.library_id.0.clone(),

@@ -3,6 +3,11 @@
 use super::*;
 use crate::{TracklistVersion, playback::track_rows_for_queue};
 use std::time::{Duration, Instant};
+
+/// How long the selected player may stay unreachable before this device is
+/// selected again: enough for a phone just unlocked to be back on Wi-Fi.
+const RECONNECT_FOR: Duration = Duration::from_secs(5);
+
 pub(super) struct Selection {
     tx: mpsc::Sender<(u64, Action)>,
     session: Option<u64>,
@@ -183,6 +188,30 @@ pub(crate) fn select(s: &AppState, id: Option<String>) -> AppResult<()> {
         .transpose()
         .map_err(|_| AppError::Invalid("Invalid device".into()))?;
     let mut selection = s.remote.selection.lock().unwrap();
+    let local_only = show(s, &mut selection, id, device);
+    if let Some(p) = target {
+        let (tx, rx) = mpsc::channel(32);
+        *selection = Some(Selection {
+            tx,
+            session: None,
+            local_only,
+        });
+        s.spawn_session_task(
+            &tokio::runtime::Handle::current(),
+            run(s.clone(), p, device.unwrap(), rx),
+        );
+    }
+    Ok(())
+}
+/// Ends the selection and shows the player `id`, not connected yet (`None`:
+/// this device). Returns the catalog's own "local only", for when this device
+/// is selected again.
+fn show(
+    s: &AppState,
+    selection: &mut Option<Selection>,
+    id: Option<String>,
+    device: Option<tape_core::ops::DeviceId>,
+) -> bool {
     let local_only = selection.take().map_or_else(
         || s.read_catalog_state(|v| v.library.local_only),
         |v| v.local_only,
@@ -201,39 +230,15 @@ pub(crate) fn select(s: &AppState, id: Option<String>) -> AppResult<()> {
         v.player = None;
         v.tracklist = Default::default();
     });
-    if let Some(p) = target {
-        let (tx, rx) = mpsc::channel(32);
-        *selection = Some(Selection {
-            tx,
-            session: None,
-            local_only,
-        });
-        s.spawn_session_task(
-            &tokio::runtime::Handle::current(),
-            run(s.clone(), p, device.unwrap(), rx),
-        );
-    }
-    Ok(())
-}
-/// Why a command can't reach the selected player: it is still connecting or
-/// has dropped out, and the worker keeps retrying.
-fn unreachable(s: &AppState) -> AppError {
-    let id = s.remote.view.read(|v| v.status.device.clone());
-    let name = s.library_info.read(|v| {
-        v.devices
-            .iter()
-            .find(|d| Some(&d.id) == id.as_ref())
-            .map(|d| d.name.clone())
-    });
-    AppError::Failed(format!(
-        "Can't reach {}. Make sure Tape is open on it and it's on the same network as this device.",
-        name.as_deref().unwrap_or("the selected player")
-    ))
+    local_only
 }
 pub(crate) fn send(s: &AppState, c: PlaybackCommand) -> AppResult<()> {
     let guard = s.remote.selection.lock().unwrap();
     let target = guard.as_ref().ok_or(AppError::Stale("Selection changed"))?;
-    let session = target.session.ok_or_else(|| unreachable(s))?;
+    // Not connected: the UIs say so, and the worker reconnects or gives up.
+    let Some(session) = target.session else {
+        return Ok(());
+    };
     let action = match c {
         PlaybackCommand::Play { version, order } => s
             .read_catalog_state(|v| {
@@ -460,12 +465,16 @@ async fn run(
 ) {
     let mut mirror = Mirror::default();
     let mut foreground = s.remote.foreground.subscribe();
+    // While not connected: when to give up.
+    let mut give_up = Some(tokio::time::Instant::now() + RECONNECT_FOR);
     loop {
         if !*foreground.borrow_and_update() {
             tokio::select! {
                 _ = foreground.changed() => {},
                 msg = rx.recv() => if msg.is_none() { return },
             }
+            // The time in the background does not count.
+            give_up = give_up.map(|_| tokio::time::Instant::now() + RECONNECT_FOR);
             continue;
         }
         let result = tokio::select! {
@@ -508,7 +517,7 @@ async fn run(
                             if let Some(target) = selection.as_mut() { target.session = None; }
                             while rx.try_recv().is_ok() {}
                             mirror.prompt = None;
-                            s.publish_last_error(AppError::Failed(e));
+                            log::warn!("remote command failed: {e}");
                         }
                         _ => {}
                     }
@@ -517,13 +526,28 @@ async fn run(
                 continue;
             }
             result = mirror.refresh(&s, &p, device) => result,
+            () = async {
+                match give_up {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let mut selection = s.remote.selection.lock().unwrap();
+                if !rx.is_closed() {
+                    show(&s, &mut selection, None, None);
+                }
+                return;
+            }
         };
         if matches!(result, Ok(false)) {
             continue;
         }
         let connected = result.is_ok();
-        if !connected {
+        if connected {
+            give_up = None;
+        } else {
             mirror = Mirror::default();
+            give_up.get_or_insert_with(|| tokio::time::Instant::now() + RECONNECT_FOR);
         }
         {
             let mut selected = s.remote.selection.lock().unwrap();

@@ -96,7 +96,7 @@ impl TapeRoot {
                     && self.has_player_choices(),
                 |header| {
                     let label = match self.remote_player_name() {
-                        Some(name) if !self.remote.connected => format!("{name} · Disconnected"),
+                        Some(name) if !self.remote.connected => format!("{name} · Connecting…"),
                         Some(name) => name.to_owned(),
                         None => "Choose player".to_owned(),
                     };

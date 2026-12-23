@@ -206,6 +206,7 @@ impl TryFrom<StateView> for AppStateDto {
             StateView::Loading => Ok(Self::Loading),
             StateView::Error(error) => Ok(Self::Error(StatusDto {
                 last_error: Some(error),
+                error_notice: None,
                 share: None,
             })),
             StateView::Onboarding(onboarding) => {

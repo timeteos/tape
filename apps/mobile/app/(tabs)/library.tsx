@@ -9,6 +9,7 @@ import { CollectionBadge, DownloadsButton } from "@/src/components/Downloads";
 import { CatalogLoading, GROUPS } from "@/src/components/LibraryListing";
 import type { PopupAnchor } from "@/src/components/PopupMenu";
 import ScreenHeader from "@/src/components/ScreenHeader";
+import TopFade from "@/src/components/TopFade";
 import SharedIcon from "@/src/components/SharedIcon";
 import { CAPTION_HEIGHT, COVER_RADIUS, GRID_COLUMNS, GRID_GAP, SUBTITLE_LINE, TITLE_LINE } from "@/src/components/albumGrid";
 import { CatalogMenu, menuAt, NewTagMenu, tagSubject, type MenuTarget } from "@/src/components/CatalogMenu";
@@ -30,7 +31,6 @@ export default function LibraryScreen() {
     ? s.app.tags.reportedDevice === s.app.remote.device ? s.app.tags.reported : null
     : undefined);
   const tags = useSnapshotValue(state => state?.state === "home" ? state.app.tags.tags : null);
-  const lastError = useSnapshotValue(state => state?.state === "home" ? state.app.status.lastError : null);
   const readError = useSnapshotError();
   const [menu, setMenu] = useState<MenuTarget | null>(null);
   const newTagButton = useRef<ComponentRef<typeof Pressable>>(null);
@@ -51,72 +51,75 @@ export default function LibraryScreen() {
     if (menu != null) setMenu(null);
     if (newTagAnchor != null) setNewTagAnchor(null);
   }
-  const error = actionError ?? lastError ?? readError;
+  const error = actionError ?? readError;
 
   const root = (
     <View style={styles.screen} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
       <ScreenHeader title="Library" trailing={<DownloadsButton />} />
       {tags ? (
-        <CatalogViewport
-          ref={list}
-          total={tags.length}
-          window={{ visibleStart: 0, rows: tags }}
-          columns={GRID_COLUMNS}
-          rowHeight={tileWidth + CAPTION_HEIGHT + GRID_GAP}
-          scrollKey="library-tags"
-          scrollMemory={scrollMemory}
-          scrollY={scrollY}
-          bottomPadding={24}
-          lineStyle={styles.line}
-          header={<View style={styles.home}>
-            {GROUPS.map((group) => (
-              <Pressable key={group.kind} accessibilityRole="button"
-                onPress={() => open({ kind: "listing", group: group.kind }, group.label)}
-                style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
-                {/* The desktop sidebar's icons. */}
-                <SharedIcon name={group.icon} size={20} color={colors.secondary} />
-                <Text style={[styles.rowLabel, styles.rowGrow]}>{group.label}</Text>
-                <SharedIcon name="chevron" size={18} color={colors.faint} />
-              </Pressable>
-            ))}
-            <View style={styles.section}>
-              <Text accessibilityRole="header" style={styles.rowLabel}>Tags</Text>
-              <Pressable
-                ref={newTagButton}
-                accessibilityRole="button"
-                onPress={() =>
-                  newTagButton.current?.measureInWindow((x, y, width, height) =>
-                    setNewTagAnchor({ x: x + width / 2, y: y + height }),
-                  )
-                }
-                style={({ pressed }) => pressed && styles.pressed}
-              >
-                <Text style={styles.text}>New tag</Text>
-              </Pressable>
-            </View>
-          </View>}
-          renderRow={(tag) => {
-            if (tag === undefined) return <View style={{ width: tileWidth }} />;
-            const uri = artworkUri(tag.artwork, tileWidth);
-            return (
-              <Pressable accessibilityRole="button"
-                accessibilityLabel={tag.name}
-                onPress={() => open({ kind: "tag", id: tag.id }, tag.name)}
-                onLongPress={(event) => setMenu(menuAt(tagSubject(tag), event))}
-                style={({ pressed }) => [{ width: tileWidth }, pressed && styles.pressed]}>
-                <View style={styles.square}>
-                  {uri ? <Image source={{ uri }} style={StyleSheet.absoluteFill} /> :
-                    <Text style={styles.hash}>#</Text>}
-                </View>
-                <Text numberOfLines={1} style={styles.tileName}>{tag.name}</Text>
-                <View style={styles.tagFacts}>
-                  <Text numberOfLines={1} style={styles.tileDetail}>{plural(tag.files.tracks, "track")}</Text>
-                  <CollectionBadge files={tag.files} count={counts === undefined ? tag.files.local : counts?.[tag.id] ?? 0} />
-                </View>
-              </Pressable>
-            );
-          }}
-        />
+        <View style={styles.list}>
+          <CatalogViewport
+            ref={list}
+            total={tags.length}
+            window={{ visibleStart: 0, rows: tags }}
+            columns={GRID_COLUMNS}
+            rowHeight={tileWidth + CAPTION_HEIGHT + GRID_GAP}
+            scrollKey="library-tags"
+            scrollMemory={scrollMemory}
+            scrollY={scrollY}
+            bottomPadding={24}
+            lineStyle={styles.line}
+            header={<View style={styles.home}>
+              {GROUPS.map((group) => (
+                <Pressable key={group.kind} accessibilityRole="button"
+                  onPress={() => open({ kind: "listing", group: group.kind }, group.label)}
+                  style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
+                  {/* The desktop sidebar's icons. */}
+                  <SharedIcon name={group.icon} size={20} color={colors.secondary} />
+                  <Text style={[styles.rowLabel, styles.rowGrow]}>{group.label}</Text>
+                  <SharedIcon name="chevron" size={18} color={colors.faint} />
+                </Pressable>
+              ))}
+              <View style={styles.section}>
+                <Text accessibilityRole="header" style={styles.rowLabel}>Tags</Text>
+                <Pressable
+                  ref={newTagButton}
+                  accessibilityRole="button"
+                  onPress={() =>
+                    newTagButton.current?.measureInWindow((x, y, width, height) =>
+                      setNewTagAnchor({ x: x + width / 2, y: y + height }),
+                    )
+                  }
+                  style={({ pressed }) => pressed && styles.pressed}
+                >
+                  <Text style={styles.text}>New tag</Text>
+                </Pressable>
+              </View>
+            </View>}
+            renderRow={(tag) => {
+              if (tag === undefined) return <View style={{ width: tileWidth }} />;
+              const uri = artworkUri(tag.artwork, tileWidth);
+              return (
+                <Pressable accessibilityRole="button"
+                  accessibilityLabel={tag.name}
+                  onPress={() => open({ kind: "tag", id: tag.id }, tag.name)}
+                  onLongPress={(event) => setMenu(menuAt(tagSubject(tag), event))}
+                  style={({ pressed }) => [{ width: tileWidth }, pressed && styles.pressed]}>
+                  <View style={styles.square}>
+                    {uri ? <Image source={{ uri }} style={StyleSheet.absoluteFill} /> :
+                      <Text style={styles.hash}>#</Text>}
+                  </View>
+                  <Text numberOfLines={1} style={styles.tileName}>{tag.name}</Text>
+                  <View style={styles.tagFacts}>
+                    <Text numberOfLines={1} style={styles.tileDetail}>{plural(tag.files.tracks, "track")}</Text>
+                    <CollectionBadge files={tag.files} count={counts === undefined ? tag.files.local : counts?.[tag.id] ?? 0} />
+                  </View>
+                </Pressable>
+              );
+            }}
+          />
+          <TopFade offset={scrollY} />
+        </View>
       ) : error ? (
         <Pressable onPress={refresh}><Text accessibilityRole="alert" style={styles.error}>{error}</Text></Pressable>
       ) : <CatalogLoading />}
@@ -144,6 +147,7 @@ export default function LibraryScreen() {
 
 const useStyles = makeStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
+  list: { flex: 1 },
   text: { color: colors.text },
   home: { paddingHorizontal: HOME_GUTTER, paddingBottom: 12 },
   line: { paddingHorizontal: HOME_GUTTER, justifyContent: "space-between" },

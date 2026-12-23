@@ -46,7 +46,7 @@ export default function LibraryInfoScreen() {
     void tapeMobileClient.refreshDeviceName().catch(() => {});
   }, []));
 
-  // Commands only queue: a failure while they run arrives as the status error.
+  // Commands only queue: a failure while they run shows in an alert (`useAppSnapshot`).
   const run = async (action: () => Promise<void>) => {
     setError(null);
     try { await action(); return true; }
@@ -245,7 +245,7 @@ export default function LibraryInfoScreen() {
             </View>
 
             {info.devicesMessage != null && <Text accessibilityLiveRegion="polite" style={styles.muted}>{info.devicesMessage}</Text>}
-            {(error ?? lastError) != null && <Text accessibilityRole="alert" style={styles.error}>{error ?? lastError}</Text>}
+            {error != null && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
 
             <Pressable
               accessibilityRole="button"

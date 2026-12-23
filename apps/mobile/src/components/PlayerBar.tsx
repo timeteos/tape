@@ -110,10 +110,7 @@ function ActiveBar({ app, player, inert }: { app: AppDto; player: PlayerDto; ine
             <Text numberOfLines={1} style={styles.playerSubtitle}>
               {isRemote ? (
                 <>
-                  <Text style={styles.remoteDevice}>
-                    {remoteName}
-                    {app?.remote.connected === false ? " · Disconnected" : ""}
-                  </Text>
+                  <Text style={styles.remoteDevice}>{remoteName}</Text>
                   {trackMeta ? ` · ${trackMeta}` : ""}
                 </>
               ) : (

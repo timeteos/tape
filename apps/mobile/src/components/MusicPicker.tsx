@@ -22,6 +22,7 @@ import { ScrollMemory } from "./scrollMemory";
 import SearchResultRow, { resultPick } from "./SearchResultRow";
 import SharedIcon from "./SharedIcon";
 import { Text, TextInput } from "./Text";
+import { TopFaded } from "./TopFade";
 import { makeStyles, useColors } from "./theme";
 
 import { close, opener, showPicker, useStack } from "@/src/navigation/navigation";
@@ -320,15 +321,20 @@ function Root({
         <CatalogLoading />
       ) : searching ? (
         results.length > 0 ? (
-          <FlashList
-            data={results}
-            keyExtractor={(item) => `${item.kind}:${item.id}`}
-            getItemType={(item) => item.kind}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="on-drag"
-            contentContainerStyle={styles.listContent}
-            renderItem={({ item }) => <SearchResultRow item={item} onPress={activate} />}
-          />
+          <TopFaded>
+            {(onScroll) => (
+              <FlashList
+                onScroll={onScroll}
+                data={results}
+                keyExtractor={(item) => `${item.kind}:${item.id}`}
+                getItemType={(item) => item.kind}
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="on-drag"
+                contentContainerStyle={styles.listContent}
+                renderItem={({ item }) => <SearchResultRow item={item} onPress={activate} />}
+              />
+            )}
+          </TopFaded>
         ) : pending ? null : (
           <Text style={styles.empty}>No results for “{text}”</Text>
         )

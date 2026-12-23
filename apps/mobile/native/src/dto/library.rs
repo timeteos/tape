@@ -456,8 +456,17 @@ pub struct ArtistDetailDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ErrorNoticeDto {
+    pub id: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StatusDto {
     pub last_error: Option<String>,
+    /// The latest error, to show once: each has a new id, even with the same text.
+    pub error_notice: Option<ErrorNoticeDto>,
     /// The music being shared with another device, sent or received.
     pub share: Option<ShareDto>,
 }
@@ -1180,6 +1189,12 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
 impl From<StatusViewModel> for StatusDto {
     fn from(value: StatusViewModel) -> Self {
         Self {
+            error_notice: value.notice.filter(|notice| !notice.warning).map(|notice| {
+                ErrorNoticeDto {
+                    id: notice.id,
+                    text: notice.text,
+                }
+            }),
             last_error: value.last_error.map(|error| error.to_string()),
             share: value.share.map(ShareDto::from),
         }

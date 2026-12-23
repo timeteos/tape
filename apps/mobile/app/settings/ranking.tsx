@@ -65,8 +65,7 @@ export default function RankingScreen() {
   const sheet = useSettingsSheet();
   const app = useApp();
   const view = app?.ranking ?? null;
-  // The core reports a command that failed once queued in the status: the
-  // page shows it as the other screens do.
+  // A command that failed once queued: `useAppSnapshot` shows it in an alert.
   const lastError = app?.status.lastError ?? null;
   const [error, setError] = useState<string | null>(null);
   /**
@@ -102,7 +101,6 @@ export default function RankingScreen() {
         setError(errorMessage(failure));
       });
   };
-  const shownError = error ?? lastError;
 
   return (
     <View style={styles.screen}>
@@ -139,9 +137,9 @@ export default function RankingScreen() {
             </Pressable>
           ) : null}
         </View>
-        {shownError ? <Text accessibilityRole="alert" style={styles.error}>{shownError}</Text> : null}
+        {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
         {view == null || !view.loaded ? (
-          shownError ? null : <ActivityIndicator accessibilityLabel="Loading" color={colors.text} />
+          error ?? lastError ? null : <ActivityIndicator accessibilityLabel="Loading" color={colors.text} />
         ) : (
           <>
             {duel ? (

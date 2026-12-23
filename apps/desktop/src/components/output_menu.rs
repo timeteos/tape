@@ -87,7 +87,7 @@ fn rows(found: &[Speaker], selected: &[Speaker]) -> Vec<Row> {
     rows
 }
 
-/// Keep a lost selection visible for reconnection. This is the single
+/// Keep a selection still connecting visible. This is the single
 /// eligibility check for the idle button and the menu.
 fn offered(device: &tape_app::DeviceViewModel, selected: Option<&str>) -> bool {
     !device.this_device && (device.sync.can_provide_files() || selected == Some(device.id.as_str()))
@@ -155,7 +155,7 @@ impl TapeRoot {
         {
             let device = (!d.this_device).then(|| d.id.clone());
             let active = device == self.remote.device;
-            let reconnect = active && !d.this_device && !self.remote.connected;
+            let connecting = active && !d.this_device && !self.remote.connected;
             let summary = self.remote.summaries.get(&d.id);
             let name = if d.this_device {
                 "This computer".to_owned()
@@ -163,7 +163,7 @@ impl TapeRoot {
                 d.name.clone()
             };
             let detail = match summary {
-                _ if reconnect => "Disconnected · Click to reconnect".to_owned(),
+                _ if connecting => "Connecting…".to_owned(),
                 None if self.remote.summaries.is_empty() => "Connecting…".to_owned(),
                 None => "Unavailable".to_owned(),
                 Some(s) if s.title.is_empty() => "Idle".to_owned(),
@@ -207,12 +207,12 @@ impl TapeRoot {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.close_overlay(window, cx);
-                        if !active || reconnect {
+                        if !active {
                             this.dispatch(tape_app::AppCommand::SelectPlayer(device.clone()));
                         }
                     })),
             );
-            if let Some(s) = summary.filter(|s| !reconnect && !s.title.is_empty()) {
+            if let Some(s) = summary.filter(|s| !connecting && !s.title.is_empty()) {
                 let id = d.id.clone();
                 let play = !s.playing;
                 line = line.child(
@@ -241,7 +241,7 @@ impl TapeRoot {
                 );
             }
             players = players.child(line);
-            if let Some(s) = summary.filter(|_| !reconnect && !d.this_device) {
+            if let Some(s) = summary.filter(|_| !connecting && !d.this_device) {
                 for output in &s.outputs {
                     let target = VolumeTarget::Remote {
                         device: d.id.clone(),

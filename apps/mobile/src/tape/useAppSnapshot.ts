@@ -53,6 +53,7 @@ function onPushed({ json }: { json: string }) {
   version += 1;
   error = null;
   showReplacement();
+  showErrorNotice();
   emit();
 }
 
@@ -77,12 +78,31 @@ function showReplacement() {
   ], { cancelable: false });
 }
 
+let shownNotice: number | null = null;
+let noticeOpen = false;
+/**
+ * An error the core reports, in an alert over whatever screen is shown. One at
+ * a time: several tracks failing in a row do not pile up alerts.
+ */
+function showErrorNotice() {
+  const notice = state?.state === "home" ? state.app.status.errorNotice : null;
+  // Ids start again with each library session.
+  if (notice == null) { shownNotice = null; return; }
+  if (shownNotice === notice.id) return;
+  shownNotice = notice.id;
+  if (noticeOpen) return;
+  noticeOpen = true;
+  const closed = () => { noticeOpen = false; };
+  Alert.alert("Tape", notice.text, [{ text: "OK", onPress: closed }], { cancelable: true, onDismiss: closed });
+}
+
 function read() {
   tapeMobileClient.getSnapshot().then(
     (next) => {
       // A push may have come first; it is as new.
       if (state == null) { state = next; version += 1; }
       showReplacement();
+      showErrorNotice();
       error = null;
       emit();
     },

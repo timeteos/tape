@@ -61,7 +61,7 @@ Associe ton téléphone avec un code : tes appareils se parlent directement sur 
 
 ### Donne de la musique
 
-Tu possèdes ta musique : tu peux donc la donner. Que ce soit le nouvel album d’un groupe de niche ou ta super compilation, partage-la avec tes amis en direct. Pratique pour donner une playlist à ton crush. Il suffit d’être dans la même pièce 👉👈
+Tu possèdes ta musique : tu peux donc la donner. Que ce soit le nouvel album d’un groupe niche ou ta super compilation, partage-la avec tes amis en direct. Pratique pour donner une playlist à ton crush. Il suffit d’être dans la même pièce 👉👈
 
 <p>
   <a href="website/screenshots/give-code.png"><img src="website/screenshots/give-code.png" alt="Un téléphone qui donne le tag amis : sa pochette de montagne, 63 morceaux, un QR code et le même code en lettres" width="240"></a>
