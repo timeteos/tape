@@ -82,8 +82,30 @@ final class DirectWifi {
                     return;
                 }
                 this.password = password;
-                if (fast) main.postDelayed(slower, 8000);
-                request();
+            } catch (RuntimeException error) {
+                fail("Cannot start direct Wi-Fi. Check nearby device access.");
+                return;
+            }
+            requestOnceEnabled(15);
+        }
+
+        /** Wi-Fi Direct comes a moment after Wi-Fi, which the user may just have turned on. */
+        void requestOnceEnabled(int tries) {
+            if (current != this) return;
+            try {
+                wifi.requestP2pState(channel, state -> {
+                    if (current != this) return;
+                    if (state != WifiP2pManager.WIFI_P2P_STATE_ENABLED && tries > 0) {
+                        main.postDelayed(() -> requestOnceEnabled(tries - 1), 300);
+                        return;
+                    }
+                    if (fast) main.postDelayed(slower, 8000);
+                    try {
+                        request();
+                    } catch (RuntimeException error) {
+                        fail("Cannot start direct Wi-Fi. Check nearby device access.");
+                    }
+                });
             } catch (RuntimeException error) {
                 fail("Cannot start direct Wi-Fi. Check nearby device access.");
             }

@@ -309,8 +309,8 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    player pushes on the stack shown, unless another one is shown once it has
    shrunk. **Settings → Library** lists devices and their sync status. **Leave library**
    returns the app to setup.
-3. **Home** is the first tab. An empty library offers **Receive music**
-   directly. The same action in Settings opens the QR scanner and manual code
+3. **Home** is the first tab. An empty library offers to add a
+   computer, which imports music, and **Receive music**. The same action in Settings opens the QR scanner and manual code
    entry. Sharing a tag sends the local tracks in its order, its
    description and its picture.
    A populated library shows rows of cards, each scrolling sideways:
@@ -444,5 +444,10 @@ network, and the screen that shows the code says what is missing. When an iPhone
 Android device says over Bluetooth that its network is open
 (`HotspotSignal.kt`), and the iPhone joins it once the user accepts iOS's
 prompt. That needs Bluetooth on both, which Tape asks to use: iOS the first
-time a code is shown, Android 12 and later before receiving. Keep both apps open
+time a code is shown, Android 12 and later before receiving from one. Keep both apps open
 until the outcome appears.
+
+Android does not start a share with Wi-Fi off: it asks, then opens the system's
+panel (`share.ts`, `Radios.kt`). Receiving from an iPhone or iPad, which the code
+tells, needs Bluetooth on too, and Location before Android 12. If the permission
+for either is refused, only a common network remains.

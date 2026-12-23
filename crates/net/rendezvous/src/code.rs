@@ -105,6 +105,20 @@ mod tests {
         }
     }
 
+    /// The mobile app reads it there before it connects (`shareCode.ts`).
+    #[test]
+    fn the_second_character_tells_an_apple_sender() {
+        for sender in Platform::ALL {
+            for operation in [Operation(false), Operation(true)] {
+                for _ in 0..50 {
+                    let text = Code::generate(sender, operation).text();
+                    let apple = "89ABCDEF".contains(&text[1..2]);
+                    assert_eq!(apple, sender == Platform::Apple, "{text}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn typos_and_codes_to_join_a_library_are_refused() {
         let code = Code::generate(Platform::Linux, Operation(true)).text();

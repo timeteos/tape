@@ -345,6 +345,17 @@ export const OutputPickerView: ComponentType<ViewProps & { color: string; active
 /** Android: open the system's output switcher (Bluetooth, Cast, the phone). */
 export function showOutputSwitcher(): void { TapeMobileBridgeModule.showOutputSwitcher(); }
 
+/** What sharing with a device nearby needs on. Location: only to look for a device over Bluetooth before Android 12. */
+export type Radio = "wifi" | "bluetooth" | "location";
+
+/** Android: whether it is on; "missing" on a device without it. */
+export function radioState(radio: Radio): "on" | "turningOn" | "off" | "missing" {
+  return TapeMobileBridgeModule.radioState(radio);
+}
+
+/** Android: open the system's screen that turns it on. Tape leaves the foreground until the user is back. */
+export function showRadioScreen(radio: Radio): void { TapeMobileBridgeModule.showRadioScreen(radio); }
+
 /**
  * Cancels the touch in progress: a popup it opened takes the gesture, and the
  * views behind (lists, swipes) take no more of it.

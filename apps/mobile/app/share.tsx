@@ -3,7 +3,7 @@ import * as Haptics from "expo-haptics";
 import { Image } from "expo-image";
 import { useKeepAwake } from "expo-keep-awake";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -32,7 +32,7 @@ import { Text, TextInput } from "@/src/components/Text";
 import { fonts, makeStyles, useColors } from "@/src/components/theme";
 import { tapeMobileClient } from "@/src/tape/client";
 import { formatBytes, formatBytesOf, fraction, tracksText } from "@/src/tape/downloads";
-import { endShare, receiveFrom, shareEnded } from "@/src/tape/share";
+import { cancelReceive, endShare, receiveFrom, shareEnded } from "@/src/tape/share";
 import { formatShareCode, isShareCodeComplete, shareCodeFromQr } from "@/src/tape/shareCode";
 import type { ShareDto, ShareOfferDto } from "@/src/tape/types";
 import { currentApp, errorMessage, useApp } from "@/src/tape/useAppSnapshot";
@@ -336,14 +336,24 @@ function ReceiveForm() {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState(false);
+  // The code that could not be asked for (Wi-Fi or Bluetooth stayed off): the
+  // camera, still on it, must not ask again by itself.
+  const [held, setHeld] = useState<string | null>(null);
+  // The camera can give a code twice before `asked` is rendered.
+  const asking = useRef(false);
+  useEffect(() => cancelReceive, []);
 
   const receive = (from: string) => {
-    if (asked) return;
+    if (asking.current) return;
+    asking.current = true;
     Keyboard.dismiss();
     setAsked(true);
+    setHeld(null);
     setError(null);
     receiveFrom(from).catch((failure) => {
+      asking.current = false;
       setAsked(false);
+      setHeld(from.replace(/-/g, ""));
       setError(errorMessage(failure));
     });
   };
@@ -358,6 +368,7 @@ function ReceiveForm() {
             setError("This QR code is not from Tape.");
             return;
           }
+          if (scanned === held) return;
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
           receive(scanned);
         }}
@@ -385,6 +396,7 @@ function ReceiveForm() {
             const typed = formatShareCode(text);
             if (typed === code) return;
             setError(null);
+            setHeld(null);
             setCode(typed);
             if (isShareCodeComplete(typed)) receive(typed);
           }}
@@ -392,6 +404,7 @@ function ReceiveForm() {
           style={styles.input}
         />
         {error != null ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+        {held != null ? <Button primary label="Try again" onPress={() => receive(held)} /> : null}
       </View>
     </>
   );

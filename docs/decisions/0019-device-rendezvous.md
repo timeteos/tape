@@ -159,8 +159,10 @@ the same code.
   Bluetooth. Someone nearby could give the signal early, which only makes this
   share fail. The iPhone advertises because not every Android device can: the
   test Galaxy S9 reports success while its Bluetooth chip refuses every
-  advertisement. If Bluetooth is off or refused, this pair needs a common
-  network and the apps say what to turn on. iOS asks for the permission the
+  advertisement. If Bluetooth is refused, or off on the iPhone, this pair needs
+  a common network and the apps say what to turn on. The Android app reads the
+  sender's platform in the code and asks to turn Bluetooth on before it
+  connects, as it asks for Wi-Fi before any share. iOS asks for the permission the
   first time a code is shown, whoever receives. A button on the iPhone needed
   no Bluetooth, but asked the user to know which device was on the other side
   and when its network was ready.

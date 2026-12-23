@@ -156,6 +156,14 @@ class TapeMobileBridgeModule : Module() {
                 ?: throw IllegalStateException("React context is not available")
             SystemOutputSwitcherDialogController.showDialog(context)
         }
+        Function("radioState") { radio: String ->
+            val context = appContext.reactContext ?: throw IllegalStateException("React context is not available")
+            Radios.state(context, radio)
+        }
+        Function("showRadioScreen") { radio: String ->
+            val activity = appContext.currentActivity ?: throw IllegalStateException("Tape is not on screen")
+            Radios.show(activity, radio)
+        }
         // A popup opens in its own window, while the finger that opened it
         // still drives the app's: cancel that touch, so nothing behind moves.
         // The rest of the gesture comes without a down and goes to no view.
