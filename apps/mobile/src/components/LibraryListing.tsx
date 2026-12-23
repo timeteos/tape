@@ -117,7 +117,8 @@ export default function LibraryListing({
     if (!covered) resend();
   }, [covered]);
   const common = {
-    scrollKey, scrollMemory, localOnly, topInset: height, scrollY: offset,
+    scrollKey, scrollMemory, topInset: height, scrollY: offset,
+    emptyText: localOnly ? "Nothing on this phone yet." : tag ? "No tracks in this tag yet." : "No music yet.",
     onVisibleRangeChange: requestRange,
   };
   return (

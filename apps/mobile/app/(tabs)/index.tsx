@@ -4,15 +4,15 @@ import { ActivityIndicator, Image, Pressable, ScrollView, View } from "react-nat
 import { Text } from "@/src/components/Text";
 import { useRouter } from "expo-router";
 
-import { albumSubject, CatalogMenu, menuAt, type MenuTarget } from "@/src/components/CatalogMenu";
+import { albumSubject, artistSubject, CatalogMenu, menuAt, tagSubject, type MenuSubject, type MenuTarget } from "@/src/components/CatalogMenu";
 import { DownloadsButton } from "@/src/components/Downloads";
+import EmptyLibrary from "@/src/components/EmptyLibrary";
 import ScreenHeader from "@/src/components/ScreenHeader";
 import SharedIcon from "@/src/components/SharedIcon";
 import { TopFaded } from "@/src/components/TopFade";
-import { opener } from "@/src/navigation/navigation";
+import { openEditingTag, opener } from "@/src/navigation/navigation";
 import TabStack from "@/src/navigation/TabStack";
 import { tapeMobileClient } from "@/src/tape/client";
-import { receiveMusic } from "@/src/tape/share";
 import { plural, timeAgo } from "@/src/tape/format";
 import type {
   ArtworkDto,
@@ -40,6 +40,8 @@ type Subject =
 type CardData = {
   key: string;
   subject: Subject;
+  /** What its long press opens a menu on. */
+  menu: MenuSubject;
   title: string;
   subtitle: string;
   /** Under the subtitle: how long ago, for the sections that have a date. */
@@ -123,24 +125,7 @@ export default function HomeScreen() {
           ) : null}
         </View>
       ) : home.libraryIsEmpty ? (
-        <View style={styles.centered}>
-          <SharedIcon name="waveform" size={32} color={colors.faint} />
-          <Text accessibilityRole="header" style={styles.heading}>Your library is empty</Text>
-          <Text style={styles.muted}>
-            Scan a QR code or enter a code from another device.
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              setError(null);
-              void receiveMusic(router).catch((failure) => setError(errorMessage(failure)));
-            }}
-            style={({ pressed }) => [styles.receive, pressed && styles.pressed]}
-          >
-            <SharedIcon name="broadcast" size={18} color={colors.onAccent} />
-            <Text style={styles.receiveLabel}>Receive music</Text>
-          </Pressable>
-        </View>
+        <EmptyLibrary />
       ) : (
         <HomeSections ref={sections} home={home} onOpen={openSubject} onPlay={play} onMenu={setMenu} />
       )}
@@ -149,6 +134,11 @@ export default function HomeScreen() {
         onOpen={(...page) => {
           setError(null);
           open(...page);
+        }}
+        // A card's Edit opens the tag's page, already editing.
+        onEditTag={(tagId) => {
+          setError(null);
+          openEditingTag("home", tagId, menu?.subject.title ?? "");
         }}
         onClose={() => setMenu(null)}
       />
@@ -197,7 +187,7 @@ function HomeSections({
   home: HomeDto;
   onOpen: (subject: Subject) => void;
   onPlay: (subject: Subject) => void;
-  /** An album card's long press. */
+  /** A card's long press. */
   onMenu: (menu: MenuTarget) => void;
 }) {
   const styles = useStyles();
@@ -228,6 +218,7 @@ function playedCard({ atMs, item }: PlayedDto): CardData {
       return {
         key: `album:${album.albumId}`,
         subject: { kind: "album", id: album.albumId, title: album.albumTitle },
+        menu: albumSubject(album.albumId, album.albumTitle, album.artistName, album.artwork),
         title: album.albumTitle,
         subtitle: album.artistName,
         caption,
@@ -240,6 +231,7 @@ function playedCard({ atMs, item }: PlayedDto): CardData {
       return {
         key: `artist:${artist.artistId}`,
         subject: { kind: "artist", id: artist.artistId, title: artist.artistName },
+        menu: artistSubject(artist.artistId, artist.artistName, artist.files.tracks, artist.artwork),
         title: artist.artistName,
         subtitle: "Artist",
         caption,
@@ -256,6 +248,7 @@ function tagCard(section: string, tag: TagSummaryDto, caption: string | null): C
   return {
     key: `${section}:tag:${tag.id}`,
     subject: { kind: "tag", id: tag.id, title: tag.name },
+    menu: tagSubject(tag),
     title: `#${tag.name}`,
     subtitle: plural(tag.files.tracks, "track"),
     caption,
@@ -268,6 +261,7 @@ function datedAlbumCard(section: string, { atMs, album }: DatedAlbumDto): CardDa
   return {
     key: `${section}:${album.albumId}`,
     subject: { kind: "album", id: album.albumId, title: album.albumTitle },
+    menu: albumSubject(album.albumId, album.albumTitle, album.artistName, album.artwork),
     title: album.albumTitle,
     subtitle: album.artistName,
     caption: timeAgo(atMs),
@@ -338,12 +332,7 @@ function Card({
         accessibilityRole="button"
         accessibilityLabel={`${kind} ${name}, ${card.subtitle}${card.caption ? `, ${card.caption}` : ""}`}
         onPress={() => onOpen(subject)}
-        // An album's menu; an artist and a tag have none.
-        onLongPress={
-          subject.kind === "album"
-            ? (event) => onMenu(menuAt(albumSubject(subject.id, subject.title, card.subtitle, card.artwork), event))
-            : undefined
-        }
+        onLongPress={(event) => onMenu(menuAt(card.menu, event))}
         style={({ pressed }) => pressed && styles.pressed}
       >
         <Picture card={card} />
@@ -460,11 +449,6 @@ const useStyles = makeStyles((colors) => ({
   banner: { paddingHorizontal: GUTTER, paddingTop: 8 },
   heading: { color: colors.text, fontSize: 16, fontWeight: "600" },
   muted: { color: colors.muted, fontSize: 14, textAlign: "center" },
-  receive: {
-    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
-    minHeight: 48, paddingHorizontal: 20, marginTop: 8, borderRadius: 24, backgroundColor: colors.accent,
-  },
-  receiveLabel: { color: colors.onAccent, fontSize: 16, fontWeight: "600" },
   retry: { alignItems: "center", justifyContent: "center", minHeight: 44, minWidth: 44, paddingHorizontal: 16 },
   error: { color: colors.error, fontSize: 13 },
   disabled: { opacity: 0.35 },

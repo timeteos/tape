@@ -194,11 +194,11 @@ export default function SetupScreen() {
         <>
           <View style={styles.header}>
             <Text accessibilityRole="header" style={styles.title}>Create a library</Text>
-            <Text style={styles.help}>It starts empty, on this phone only. You can add your other devices later.</Text>
+            <Text style={styles.help}>It starts empty. Music files are imported from a computer, which you can add later.</Text>
           </View>
           <View style={styles.codeField}>
             <Text style={styles.nameLabel}>Library name</Text>
-            <TextInput accessibilityLabel="Library name" autoFocus selectTextOnFocus
+            <TextInput accessibilityLabel="Library name" autoFocus
               selectionColor={colors.accent} returnKeyType="go" submitBehavior="submit"
               value={name} onChangeText={(text) => { setName(text); setError(null); setDismissed(true); }}
               onSubmitEditing={create} style={styles.nameInput} />
@@ -276,7 +276,7 @@ export default function SetupScreen() {
             style={({ pressed }) => [styles.button, !codeComplete && styles.disabled, pressed && codeComplete && styles.pressed]}>
             <Text style={styles.buttonText}>Join library</Text>
           </Pressable>
-          <Pressable accessibilityRole="button" onPress={() => showForm("My library")}
+          <Pressable accessibilityRole="button" onPress={() => showForm("")}
             style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}>
             <Text style={styles.secondaryButtonText}>Create a new library</Text>
           </Pressable>

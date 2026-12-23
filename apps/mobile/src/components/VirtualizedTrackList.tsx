@@ -41,8 +41,8 @@ function pressTrack(track: TrackRowDto, onPlay: (track: TrackRowDto) => void) {
 
 type VirtualizedTrackListProps = {
   trackData: TrackDataDto;
-  /** Whether only what is on this phone is listed: it changes the empty text, and the core starts the listing anew. */
-  localOnly: boolean;
+  /** What it says without rows. */
+  emptyText: string;
   currentTrackId: string | null;
   onPlay: (track: TrackRowDto) => void;
   /** A long press: the track's menu opens where it was. */
@@ -256,7 +256,7 @@ export function trackPick(track: TrackRowDto): PickItem {
 // --- VirtualizedTrackList ---
 function VirtualizedTrackList({
   trackData,
-  localOnly,
+  emptyText,
   currentTrackId,
   onPlay,
   onLongPress,
@@ -313,9 +313,7 @@ function VirtualizedTrackList({
         scrollToTop={scrollToTop}
         onVisibleRangeChange={onVisibleRangeChange}
         footer={footer}
-        empty={<Text style={styles.empty}>
-          {localOnly ? "Nothing on this phone yet." : "No songs match this selection."}
-        </Text>}
+        empty={<Text style={styles.empty}>{emptyText}</Text>}
       />
     </TrackListContext.Provider>
   );

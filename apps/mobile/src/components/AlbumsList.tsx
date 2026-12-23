@@ -43,7 +43,7 @@ const LIST_PADDING_BOTTOM = 24;
  */
 export default function AlbumsList({
   albums,
-  localOnly,
+  emptyText,
   onOpen,
   onLongPress,
   onVisibleRangeChange,
@@ -53,8 +53,8 @@ export default function AlbumsList({
   scrollY,
 }: {
   albums: AlbumDataDto;
-  /** Whether only what is on this phone is listed: it changes the empty text, and the core starts the listing anew. */
-  localOnly: boolean;
+  /** What it says without rows. */
+  emptyText: string;
   onOpen: (album: AlbumRowDto) => void;
   /** A long press: the album's menu opens where it was. */
   onLongPress: (album: AlbumRowDto, event: GestureResponderEvent) => void;
@@ -128,7 +128,7 @@ export default function AlbumsList({
           </View>
         );
       }}
-      empty={<Text style={styles.empty}>{localOnly ? "Nothing on this phone yet." : "No albums match this selection."}</Text>}
+      empty={<Text style={styles.empty}>{emptyText}</Text>}
     />
   );
 }

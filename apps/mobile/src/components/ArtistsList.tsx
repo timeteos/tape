@@ -38,7 +38,7 @@ const LIST_PADDING_BOTTOM = 24;
  */
 export default function ArtistsList({
   artists,
-  localOnly,
+  emptyText,
   onOpen,
   onLongPress,
   onVisibleRangeChange,
@@ -48,8 +48,8 @@ export default function ArtistsList({
   scrollY,
 }: {
   artists: ArtistDataDto;
-  /** Whether only what is on this phone is listed: it changes the empty text, and the core starts the listing anew. */
-  localOnly: boolean;
+  /** What it says without rows. */
+  emptyText: string;
   onOpen: (artist: ArtistRowDto) => void;
   /** A long press: the artist's menu opens where it was. */
   onLongPress: (artist: ArtistRowDto, event: GestureResponderEvent) => void;
@@ -100,7 +100,7 @@ export default function ArtistsList({
           </View>
         );
       }}
-      empty={<Text style={styles.empty}>{localOnly ? "Nothing on this phone yet." : "No artists match this selection."}</Text>}
+      empty={<Text style={styles.empty}>{emptyText}</Text>}
     />
   );
 }
