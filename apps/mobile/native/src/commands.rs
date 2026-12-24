@@ -301,7 +301,7 @@ fn playback_order(random: bool) -> Order {
 /// Wait budget for cold-started headless transport commands while the library opens.
 const COLD_START_WAIT: Duration = Duration::from_secs(5);
 /// Bounded wait for a widget transport command to settle in the player view.
-const WIDGET_SETTLE_WAIT: Duration = Duration::from_secs(2);
+const WIDGET_SETTLE_WAIT: Duration = Duration::from_secs(5);
 
 pub struct MobileBridge {
     shell: TapeApp,
@@ -900,14 +900,17 @@ impl MobileBridge {
             WidgetTransport::Previous => PlaybackCommand::Previous,
         };
         app.commands.dispatch(AppCommand::LocalPlayback(command))?;
-        let already_settled = match action {
-            WidgetTransport::Play => before
-                .as_ref()
-                .is_none_or(|player| player.track_id.is_none() || player.position.moving),
-            WidgetTransport::Pause => before.as_ref().is_none_or(|player| !player.position.moving),
-            WidgetTransport::Next | WidgetTransport::Previous => before
-                .as_ref()
-                .is_none_or(|player| player.track_id.is_none()),
+        let already_settled = match (&before, action) {
+            // `None` means the initial player view has not been published yet;
+            // wait for it and for the dispatched command to take effect.
+            (None, _) => false,
+            (Some(player), WidgetTransport::Play) => {
+                player.track_id.is_none() || player.position.moving
+            }
+            (Some(player), WidgetTransport::Pause) => !player.position.moving,
+            (Some(player), WidgetTransport::Next | WidgetTransport::Previous) => {
+                player.track_id.is_none()
+            }
         };
         if already_settled {
             return Ok(WidgetPlayerDto::from_view(before.as_ref()));
@@ -919,6 +922,7 @@ impl MobileBridge {
                 crate::MobileBridgeError::new(format!("cannot wait for widget transport: {error}"))
             })?;
         let settled = runtime.block_on(async move {
+            let mut initial_seen = before.is_some();
             let mut current = before;
             let _ = tokio::time::timeout(WIDGET_SETTLE_WAIT, async {
                 loop {
@@ -926,14 +930,22 @@ impl MobileBridge {
                         break;
                     }
                     current = updates.borrow_and_update().clone();
-                    let done = match action {
-                        WidgetTransport::Play => {
-                            current.as_ref().is_none_or(|player| player.position.moving)
+                    let done = match (&current, action) {
+                        (None, _) => false,
+                        (Some(player), WidgetTransport::Play) => {
+                            player.track_id.is_none() || player.position.moving
                         }
-                        WidgetTransport::Pause => current
-                            .as_ref()
-                            .is_none_or(|player| !player.position.moving),
-                        WidgetTransport::Next | WidgetTransport::Previous => true,
+                        (Some(player), WidgetTransport::Pause) => !player.position.moving,
+                        (Some(player), WidgetTransport::Next | WidgetTransport::Previous) => {
+                            if player.track_id.is_none() {
+                                true
+                            } else if !initial_seen {
+                                initial_seen = true;
+                                false
+                            } else {
+                                true
+                            }
+                        }
                     };
                     if done {
                         break;

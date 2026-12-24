@@ -92,6 +92,11 @@ public final class TapePlayerHost: PlayerHost, @unchecked Sendable {
   /// when only a preview player is active, or falls back to `coldRemoteHandler`
   /// so background/cold AirPods presses can open Rust and resume playback.
   private func configureControls() {
+    // Declare the playback category at launch (without activating) so iOS knows
+    // Tape is a long-form audio app even during a headless background launch.
+    AudioSession.queue.async {
+      try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
+    }
     let center = MPRemoteCommandCenter.shared()
     func bind(_ command: MPRemoteCommand, cold: ColdRemoteCommand?, active: @escaping (TapePlayer) -> PlayerCommand) {
       command.isEnabled = true
