@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, View } from "react-native";
+import { FullWindowOverlay } from "react-native-screens";
 import { Text } from "./Text";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -34,12 +35,15 @@ export function useKeyboardHeight() {
  */
 export function SheetFrame({
   visible = true,
+  aboveModals = false,
   ownScroll = false,
   fixedHeight,
   onClose,
   children,
 }: {
   visible?: boolean;
+  /** A root sheet can open over an already presented iOS screen or alert. */
+  aboveModals?: boolean;
   ownScroll?: boolean;
   /** Fixes the sheet's height so live updates do not make it jump. */
   fixedHeight?: number;
@@ -50,31 +54,37 @@ export function SheetFrame({
   const styles = useStyles();
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardHeight() > 0;
+  const content = (
+    <KeyboardAvoidingView style={styles.fill} behavior="padding">
+      <Pressable accessibilityRole="button" accessibilityLabel="Close" style={styles.dim} onPress={onClose} />
+      <View
+        style={[
+          styles.sheet,
+          fixedHeight != null && { height: fixedHeight },
+          { paddingBottom: 16 + (keyboard ? 0 : insets.bottom) },
+        ]}
+      >
+        <View style={styles.grab} />
+        {ownScroll ? (
+          <View style={[styles.page, fixedHeight != null && styles.pageFixed]}>{children}</View>
+        ) : (
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            style={styles.scroll}
+            contentContainerStyle={styles.page}
+          >
+            {children}
+          </ScrollView>
+        )}
+      </View>
+    </KeyboardAvoidingView>
+  );
+  if (aboveModals && Platform.OS === "ios") {
+    return visible ? <FullWindowOverlay>{content}</FullWindowOverlay> : null;
+  }
   return (
     <Modal animationType="slide" transparent visible={visible} onRequestClose={onClose}>
-      <KeyboardAvoidingView style={styles.fill} behavior="padding">
-        <Pressable accessibilityRole="button" accessibilityLabel="Close" style={styles.dim} onPress={onClose} />
-        <View
-          style={[
-            styles.sheet,
-            fixedHeight != null && { height: fixedHeight },
-            { paddingBottom: 16 + (keyboard ? 0 : insets.bottom) },
-          ]}
-        >
-          <View style={styles.grab} />
-          {ownScroll ? (
-            <View style={[styles.page, fixedHeight != null && styles.pageFixed]}>{children}</View>
-          ) : (
-            <ScrollView
-              keyboardShouldPersistTaps="handled"
-              style={styles.scroll}
-              contentContainerStyle={styles.page}
-            >
-              {children}
-            </ScrollView>
-          )}
-        </View>
-      </KeyboardAvoidingView>
+      {content}
     </Modal>
   );
 }

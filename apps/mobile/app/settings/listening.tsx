@@ -1,3 +1,4 @@
+import { ErrorMessage } from "@/src/components/BugReport";
 import { useEffect, useState } from "react";
 import { useRouter } from "expo-router";
 import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
@@ -110,7 +111,7 @@ export default function ListeningScreen() {
           <Text style={styles.infoText}>{LISTEN_RULE}</Text>
         </View>
 
-        {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+        {error ? <ErrorMessage title="Listening error" detail={error} style={styles.error} /> : null}
         {stats == null ? (
           error ? null : <ActivityIndicator accessibilityLabel="Loading" color={colors.text} />
         ) : (

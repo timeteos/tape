@@ -1,3 +1,4 @@
+import { ErrorMessage } from "@/src/components/BugReport";
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ActivityIndicator, Keyboard, Pressable, View } from "react-native";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
@@ -135,7 +136,7 @@ export default function SearchScreen() {
           {snapshot.error != null ? (
             <>
               <Text style={styles.title}>Unable to start Tape</Text>
-              <Text accessibilityRole="alert" style={styles.error}>{snapshot.error}</Text>
+              <ErrorMessage title="Search error" detail={snapshot.error} style={styles.error} />
               <Pressable accessibilityRole="button" onPress={() => void snapshot.refresh()}>
                 <Text style={styles.muted}>Try again</Text>
               </Pressable>
@@ -203,7 +204,7 @@ export default function SearchScreen() {
             </View>
 
             {searchError != null ? (
-              <Text accessibilityRole="alert" style={[styles.error, styles.banner]}>{searchError}</Text>
+              <ErrorMessage title="Search error" detail={searchError} style={[styles.error, styles.banner]} />
             ) : null}
 
             {hasResults ? (

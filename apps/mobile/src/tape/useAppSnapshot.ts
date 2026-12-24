@@ -1,3 +1,4 @@
+import { errorAlert } from "@/src/components/BugReport";
 import { Alert } from "react-native";
 import { useSyncExternalStore } from "react";
 import type { EventSubscription } from "expo";
@@ -93,7 +94,7 @@ function showErrorNotice() {
   if (noticeOpen) return;
   noticeOpen = true;
   const closed = () => { noticeOpen = false; };
-  Alert.alert("Tape", notice.text, [{ text: "OK", onPress: closed }], { cancelable: true, onDismiss: closed });
+  errorAlert("Tape", notice.text, closed);
 }
 
 function read() {

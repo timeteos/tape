@@ -1,3 +1,4 @@
+import { ErrorMessage } from "@/src/components/BugReport";
 import { useCallback, useState } from "react";
 import { StyleSheet, View } from "react-native";
 
@@ -6,7 +7,6 @@ import { DownloadsButton } from "./Downloads";
 import LibraryListing, { CatalogLoading, ListingSortButton, useKeptListing } from "./LibraryListing";
 import { ScrollMemory } from "./scrollMemory";
 import ScreenHeader from "./ScreenHeader";
-import { Text } from "./Text";
 import { makeStyles } from "./theme";
 
 import { usePageCovered, usePageReady } from "@/src/navigation/PageStack";
@@ -93,7 +93,7 @@ export default function ListingPage({
       ) : (
         <CatalogLoading />
       )}
-      {actionError != null ? <Text accessibilityRole="alert" style={styles.error}>{actionError}</Text> : null}
+      {actionError != null ? <ErrorMessage title="Library error" detail={actionError} style={styles.error} /> : null}
       <CatalogMenu target={menu} onOpen={onOpen} onClose={() => setMenu(null)} />
     </View>
   );

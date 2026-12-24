@@ -5,10 +5,11 @@ import uniffi.taperendezvous.Link
 import uniffi.taperendezvous.LinkReply
 import uniffi.taperendezvous.NativeLinks
 import uniffi.taperendezvous.installNativeLinks
+import uniffi.taperendezvous.logWifiFailure
 
 /** The direct connections Rust asks for to reach another device (ADR 0019). */
 class TapeRendezvousHost private constructor(private val app: Context) : NativeLinks {
-    private val wifi = DirectWifi()
+    private val wifi = DirectWifi(::logWifiFailure)
     private val signal = HotspotSignal(app)
 
     override fun openLink(id: ULong, link: Link, reply: LinkReply) = when (link) {

@@ -1,3 +1,4 @@
+import { ErrorMessage } from "@/src/components/BugReport";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Stack, useRouter } from "expo-router";
 import {
@@ -137,7 +138,7 @@ export default function RankingScreen() {
             </Pressable>
           ) : null}
         </View>
-        {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+        {error ? <ErrorMessage title="Ranking error" detail={error} style={styles.error} /> : null}
         {view == null || !view.loaded ? (
           error ?? lastError ? null : <ActivityIndicator accessibilityLabel="Loading" color={colors.text} />
         ) : (

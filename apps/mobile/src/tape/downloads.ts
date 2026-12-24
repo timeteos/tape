@@ -1,3 +1,4 @@
+import { errorAlert } from "@/src/components/BugReport";
 import { Alert } from "react-native";
 import { router } from "expo-router";
 
@@ -165,7 +166,7 @@ export async function confirmDeleteTracks(scope: Scope, name: string) {
         style: "destructive",
         onPress: () => {
           tapeMobileClient.deleteTracks(scope.kind, scope.id).catch((error: unknown) => {
-            Alert.alert("Could not delete from library", errorMessage(error));
+            errorAlert("Could not delete from library", errorMessage(error));
           });
         },
       },

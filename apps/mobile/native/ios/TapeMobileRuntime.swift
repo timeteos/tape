@@ -65,7 +65,7 @@ public final class TapeMobileRuntime: @unchecked Sendable {
   }
 
   /// The release and build, e.g. "1.0.0 (42)", for the telemetry ping.
-  private static func appVersion() -> String {
+  static func appVersion() -> String {
     let info = Bundle.main.infoDictionary
     let release = info?["CFBundleShortVersionString"] as? String ?? "unknown"
     let build = info?["CFBundleVersion"] as? String ?? "unknown"

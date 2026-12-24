@@ -1,3 +1,4 @@
+import { errorAlert } from "@/src/components/BugReport";
 import { useState } from "react";
 import { Alert } from "react-native";
 
@@ -38,7 +39,7 @@ export function confirmDeleteTag(tag: TagDto) {
 
 /** Shows the failure of an action. */
 function showFailure(error: unknown) {
-  Alert.alert("Tape", errorMessage(error));
+  errorAlert("Tape", errorMessage(error));
 }
 
 /**

@@ -433,13 +433,25 @@ mode and writes Kotlin to the Gradle build directory. Each module compiles its
 own package. UniFFI checks contracts and checksums at load time; JNA and
 generated classes have consumer R8 rules for minified releases.
 
+## Bug reports
+
+Error screens and alerts open **Report a bug** with the error filled in.
+Settings → About Tape opens a blank report. Both use the desktop app’s
+confidential issue endpoint. The report includes the app and OS versions.
+Logs are optional and can be reviewed before sending. The mobile logger
+keeps up to 32 KiB of recent Tape messages in memory while the process runs.
+It works even if opening a library failed. Wi-Fi Direct failures include
+the operation, band and Android reason code in this log.
+
 ## Direct Wi-Fi sharing
 
 Sharing has one code and no choice of network: Tape uses the common network,
 or else connects the devices directly (ADR 0019, section 3, has the table).
 Android 10 or later opens a temporary access point for that, with
 `DirectWifi.java` (`crates/net/rendezvous/android`). Before the first share it asks for Nearby Wi-Fi Devices
-(Android 13 and later) or location. If refused, sharing still works on a common
+(Android 13 and later) or precise location (Android 10–12). Android 12 can
+ignore a request for precise location alone, so Tape asks for approximate and
+precise access together. If refused, sharing still works on a common
 network, and the screen that shows the code says what is missing. When an iPhone or iPad sends to an Android device without one, the
 Android device says over Bluetooth that its network is open
 (`HotspotSignal.kt`), and the iPhone joins it once the user accepts iOS's

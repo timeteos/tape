@@ -1,3 +1,4 @@
+import { ReportHost } from "@/src/components/BugReport";
 import {
   DarkTheme,
   DefaultTheme,
@@ -102,6 +103,7 @@ export default function RootLayout() {
       </SafeAreaView>
       {/* Over every screen, the modals' too. */}
       <RemoteBanner />
+      <ReportHost />
     </SafeAreaProvider>
     </GestureHandlerRootView>
   );

@@ -77,7 +77,7 @@ object TapeMobileRuntime {
     }
 
     /** The release and build, e.g. "1.0.0 (42)", for the telemetry ping. */
-    private fun appVersion(context: Context): String {
+    internal fun appVersion(context: Context): String {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         return "${info.versionName} (${PackageInfoCompat.getLongVersionCode(info)})"
     }

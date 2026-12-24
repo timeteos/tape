@@ -24,6 +24,12 @@ fn lock_bridge_slot() -> MutexGuard<'static, Option<Arc<MobileBridge>>> {
     }
 }
 
+/// Also available when opening the library failed.
+#[uniffi::export]
+pub fn native_recent_log() -> String {
+    crate::logging::recent()
+}
+
 #[uniffi::export]
 pub fn native_open(
     machine_id: String,
@@ -38,15 +44,6 @@ pub fn native_open(
         let db_path = PathBuf::from(db_path);
         let files_path = PathBuf::from(files_path);
         let cache_path = PathBuf::from(cache_path);
-        log::info!(
-            "nativeOpen machine_id={} device_name={} db_path={} files_path={} cache_path={}",
-            machine_id,
-            device_name,
-            db_path.display(),
-            files_path.display(),
-            cache_path.display()
-        );
-
         let mut slot = lock_bridge_slot();
 
         if slot.is_none() {

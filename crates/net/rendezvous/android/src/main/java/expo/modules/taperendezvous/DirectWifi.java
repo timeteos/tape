@@ -1,7 +1,10 @@
 package expo.modules.taperendezvous;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.location.LocationManager;
 import android.net.wifi.p2p.WifiP2pConfig;
 import android.net.wifi.p2p.WifiP2pManager;
 import android.os.Build;
@@ -19,8 +22,19 @@ import java.util.function.Consumer;
  */
 @SuppressLint("MissingPermission") // Requested by the foreground share screen.
 final class DirectWifi {
+    interface FailureLog {
+        void record(boolean host, boolean fast, int reason);
+    }
+
+    private final FailureLog log;
+
+    DirectWifi(FailureLog log) {
+        this.log = log;
+    }
+
     /** How every name Rust gives starts. */
     private static final String TAPE = "DIRECT-TA-Tape-";
+    private static final String START_FAILED = "Cannot start direct Wi-Fi. Check Wi-Fi and Tape's permissions.";
     private final Handler main = new Handler(Looper.getMainLooper());
     private Session current;
 
@@ -29,6 +43,16 @@ final class DirectWifi {
         main.post(() -> {
             if (Build.VERSION.SDK_INT < 29 || context == null) {
                 failed.accept("Direct sharing requires Android 10 or later.");
+                return;
+            }
+            // The common network works without these permissions. Check only
+            // when opening a direct link, before Android returns a generic ERROR.
+            boolean nearby = Build.VERSION.SDK_INT >= 33;
+            String permission = nearby ? Manifest.permission.NEARBY_WIFI_DEVICES : Manifest.permission.ACCESS_FINE_LOCATION;
+            if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+                failed.accept(nearby
+                    ? "Allow Tape to access nearby devices for direct Wi-Fi."
+                    : "Allow Tape to use precise location for direct Wi-Fi.");
                 return;
             }
             WifiP2pManager wifi = context.getSystemService(WifiP2pManager.class);
@@ -54,6 +78,7 @@ final class DirectWifi {
         final long id;
         final String ssid;
         String password;
+        LocationManager location;
         final boolean host;
         final Consumer<String> ready, failed;
         final Runnable timeout = () -> fail("Direct Wi-Fi timed out. Check that Wi-Fi is on and try again.");
@@ -82,8 +107,9 @@ final class DirectWifi {
                     return;
                 }
                 this.password = password;
+                if (Build.VERSION.SDK_INT < 33) location = context.getSystemService(LocationManager.class);
             } catch (RuntimeException error) {
-                fail("Cannot start direct Wi-Fi. Check nearby device access.");
+                fail(START_FAILED);
                 return;
             }
             requestOnceEnabled(15);
@@ -103,11 +129,11 @@ final class DirectWifi {
                     try {
                         request();
                     } catch (RuntimeException error) {
-                        fail("Cannot start direct Wi-Fi. Check nearby device access.");
+                        fail(START_FAILED);
                     }
                 });
             } catch (RuntimeException error) {
-                fail("Cannot start direct Wi-Fi. Check nearby device access.");
+                fail(START_FAILED);
             }
         }
 
@@ -132,11 +158,18 @@ final class DirectWifi {
                     if (current == Session.this && asked == fast) checkGroup();
                 }
                 public void onFailure(int reason) {
+                    log.record(host, asked, reason);
                     if (asked) {
                         useAnyBand();
                         return;
                     }
-                    fail("Cannot start direct Wi-Fi. Check Wi-Fi and nearby device access (" + reason + ").");
+                    if (reason == WifiP2pManager.P2P_UNSUPPORTED) {
+                        fail("This device does not support Wi-Fi Direct. Connect both devices to the same Wi-Fi network.");
+                    } else if (location != null && !location.isLocationEnabled()) {
+                        fail("Cannot start direct Wi-Fi. Turn on Location and try again.");
+                    } else {
+                        fail("Cannot start direct Wi-Fi. Turn off personal hotspots, leave Wi-Fi on and try again.");
+                    }
                 }
             };
             wifi.requestGroupInfo(channel, existing -> {
@@ -153,7 +186,7 @@ final class DirectWifi {
                         fail("Another Wi-Fi Direct connection is active. Try again when it ends.");
                     }
                 } catch (RuntimeException error) {
-                    fail("Cannot start direct Wi-Fi. Check nearby device access.");
+                    fail(START_FAILED);
                 }
             });
         }

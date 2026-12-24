@@ -2,7 +2,32 @@
 //! elsewhere. Installed once when the bridge starts; the default level is
 //! `info` in release builds, `debug` with `debug_assertions`.
 
-use std::sync::Once;
+use std::collections::VecDeque;
+use std::sync::{Mutex, Once};
+
+// Only this process, never written to disk. Leave room for the description
+// and JSON escaping within the report endpoint's 64 KiB limit.
+static RECENT: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
+const LIMIT: usize = 32 * 1024;
+
+fn append(log: &mut VecDeque<u8>, line: &str) {
+    if line.len() > LIMIT {
+        return;
+    }
+    while log.len() + line.len() > LIMIT {
+        let end = log
+            .iter()
+            .position(|&b| b == b'\n')
+            .unwrap_or(log.len() - 1);
+        log.drain(..=end);
+    }
+    log.extend(line.bytes());
+}
+
+pub fn recent() -> String {
+    let mut log = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+    String::from_utf8_lossy(log.make_contiguous()).into_owned()
+}
 
 static LOGGER: MobileLogger = MobileLogger;
 static INIT: Once = Once::new();
@@ -17,6 +42,15 @@ impl log::Log for MobileLogger {
     fn log(&self, record: &log::Record<'_>) {
         if !self.enabled(record.metadata()) {
             return;
+        }
+        if record.level() <= log::Level::Info && record.target().starts_with("tape") {
+            let line = format!(
+                "{} {}: {}\n",
+                record.level(),
+                record.target(),
+                record.args()
+            );
+            append(&mut RECENT.lock().unwrap_or_else(|e| e.into_inner()), &line);
         }
         #[cfg(target_os = "android")]
         android_log(
@@ -80,5 +114,20 @@ fn android_log(level: log::Level, message: &str) {
         unsafe {
             __android_log_write(priority, c"tape".as_ptr(), text.as_ptr());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_complete_recent_lines_within_budget() {
+        let mut log = VecDeque::new();
+        append(&mut log, "old 🎵\n");
+        let line = format!("{}\n", "é".repeat(LIMIT / 2 - 1));
+        append(&mut log, &line);
+        append(&mut log, &"x".repeat(LIMIT + 1));
+        assert_eq!(log.make_contiguous(), line.as_bytes());
     }
 }

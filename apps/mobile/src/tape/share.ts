@@ -50,10 +50,14 @@ export function cancelReceive() {
  */
 async function askForDirectWifi(): Promise<boolean> {
   if (Platform.OS !== "android" || Platform.Version < 29) return false;
-  const answer = await PermissionsAndroid.request(Platform.Version >= 33
-    ? PermissionsAndroid.PERMISSIONS.NEARBY_WIFI_DEVICES
-    : PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION);
-  return answer === PermissionsAndroid.RESULTS.GRANTED;
+  const { NEARBY_WIFI_DEVICES, ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION } = PermissionsAndroid.PERMISSIONS;
+  if (Platform.Version >= 33) {
+    return await PermissionsAndroid.request(NEARBY_WIFI_DEVICES) === PermissionsAndroid.RESULTS.GRANTED;
+  }
+  // Android 12 can ignore a request for fine location alone. Approximate
+  // access by itself still doesn't allow Wi-Fi Direct.
+  const answers = await PermissionsAndroid.requestMultiple([ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION]);
+  return answers[ACCESS_FINE_LOCATION] === PermissionsAndroid.RESULTS.GRANTED;
 }
 
 /**

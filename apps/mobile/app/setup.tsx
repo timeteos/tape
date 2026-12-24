@@ -1,3 +1,4 @@
+import { ReportButton } from "@/src/components/BugReport";
 import { type ComponentRef, Fragment, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
@@ -290,6 +291,7 @@ export default function SetupScreen() {
           <View style={styles.errorText}>
             <Text style={styles.errorTitle}>{shownNotice.title}</Text>
             <Text style={styles.errorDetail}>{shownNotice.detail}</Text>
+            <ReportButton title={shownNotice.title} detail={shownNotice.detail} />
           </View>
         </View>
       )}

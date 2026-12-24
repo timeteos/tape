@@ -1,3 +1,4 @@
+import { ErrorMessage } from "@/src/components/BugReport";
 import { useRemote, useRemoteTagCount, useTargetFiles } from "@/src/tape/useTarget";
 import { useCallback, useRef, useState, type ComponentRef, type Ref } from "react";
 import { ActivityIndicator, Image, Pressable, ScrollView, View } from "react-native";
@@ -92,7 +93,7 @@ export default function HomeScreen() {
           {readError != null ? (
             <>
               <Text accessibilityRole="header" style={styles.heading}>Unable to start Tape</Text>
-              <Text accessibilityRole="alert" style={styles.error}>{readError}</Text>
+              <ErrorMessage title="Home error" detail={readError} style={styles.error} />
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Try again"
@@ -116,7 +117,7 @@ export default function HomeScreen() {
     <View style={styles.screen}>
       <HomeHeader onSettings={openSettings} />
       {shownError != null ? (
-        <Text accessibilityRole="alert" style={[styles.error, styles.banner]}>{shownError}</Text>
+        <ErrorMessage title="Home error" detail={shownError} style={[styles.error, styles.banner]} />
       ) : null}
       {home == null ? (
         <View style={styles.centered}>

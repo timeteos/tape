@@ -129,6 +129,10 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("setRailSide") { side: String -> bridge { ensureOpen(); nativeSetRailSide(side) } }
         AsyncFunction("setVolumeNormalization") { on: Boolean -> bridge { ensureOpen(); nativeSetVolumeNormalization(on) } }
         AsyncFunction("setTelemetry") { on: Boolean -> bridge { ensureOpen(); nativeSetTelemetry(on) } }
+        Function("appVersion") {
+            TapeMobileRuntime.appVersion(requireNotNull(appContext.reactContext))
+        }
+        AsyncFunction("recentLog") { nativeRecentLog() }
         AsyncFunction("telemetryPreview") { bridge { ensureOpen(); nativeTelemetryPreview() } }
         AsyncFunction("setAutoDownloadMargin") { bytes: Double -> bridge { ensureOpen(); nativeSetAutoDownloadMargin(bytes) } }
         AsyncFunction("cancelDownloads") { scope: String, id: String -> bridge { ensureOpen(); nativeCancelDownloads(scope, id) } }

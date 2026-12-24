@@ -1,3 +1,4 @@
+import { ErrorMessage } from "@/src/components/BugReport";
 import { availableTracks } from "@/src/tape/availability";
 import { onRemoteLabel, reported, targetFiles, useRemoteName, useTargetFiles } from "@/src/tape/useTarget";
 import React, { useCallback, useState } from "react";
@@ -226,7 +227,7 @@ export default function CatalogPage({
       {page == null ? (
         <View style={styles.centered}>
           {playError != null ? (
-            <Text accessibilityRole="alert" style={styles.error}>{playError}</Text>
+            <ErrorMessage title="Playback error" detail={playError} style={styles.error} />
           ) : (
             <CatalogLoading />
           )}
@@ -280,7 +281,7 @@ export default function CatalogPage({
                     ) : (
                       <CollectionButton scope={scope} name={title} files={files} />
                     )}
-                    {playError ? <Text accessibilityRole="alert" style={styles.error}>{playError}</Text> : null}
+                    {playError ? <ErrorMessage title="Playback error" detail={playError} style={styles.error} /> : null}
                   </View>
                   {picking ? <PickBar item={pagePick} /> : (
                     <PlayBar

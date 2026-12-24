@@ -1,3 +1,4 @@
+import { ErrorMessage, ReportButton } from "@/src/components/BugReport";
 import { useCallback, useEffect, useState } from "react";
 import { Stack, useFocusEffect, useRouter } from "expo-router";
 import { ActivityIndicator, Alert, BackHandler, Pressable, ScrollView, StyleSheet, View } from "react-native";
@@ -68,6 +69,9 @@ export default function LibraryInfoScreen() {
     );
   };
 
+  const syncErrors = info?.devices.flatMap(({ thisDevice, sync }) =>
+    !thisDevice && sync.state.kind === "error" ? [sync.state.message] : [],
+  ).join("\n");
   const alone = info?.devices.every((device) => device.thisDevice) ?? true;
   const confirmLeave = () => {
     Alert.alert(
@@ -244,8 +248,9 @@ export default function LibraryInfoScreen() {
               })}
             </View>
 
+            {!!syncErrors && <ReportButton title="Library sync failed" detail={syncErrors} />}
             {info.devicesMessage != null && <Text accessibilityLiveRegion="polite" style={styles.muted}>{info.devicesMessage}</Text>}
-            {error != null && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+            {error != null && <ErrorMessage title="Library info error" detail={error} style={styles.error} />}
 
             <Pressable
               accessibilityRole="button"

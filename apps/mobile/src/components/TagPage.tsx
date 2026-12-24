@@ -1,5 +1,6 @@
+import { ErrorMessage, errorAlert } from "@/src/components/BugReport";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, StyleSheet, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 
 import { CatalogMenu, menuAt, MoreButton, tagSubject, type MenuTarget } from "./CatalogMenu";
 import { DownloadsButton } from "./Downloads";
@@ -19,7 +20,6 @@ import {
   tagEditChanged,
   type TagEdit,
 } from "./TagEdit";
-import { Text } from "./Text";
 import { makeStyles } from "./theme";
 
 import { usePageCovered, usePageReady, usePageSwipeBack } from "@/src/navigation/PageStack";
@@ -124,7 +124,7 @@ export default function TagPage({
       send = planTagEdit(editing, known);
     } catch (problem) {
       // Nothing was sent: the edit stays, to fix.
-      Alert.alert("Tape", errorMessage(problem));
+      errorAlert("Tape", errorMessage(problem));
       return;
     }
     endEdit();
@@ -199,12 +199,12 @@ export default function TagPage({
         </RemovalProvider>
       ) : unavailable ? (
         <View style={styles.centered}>
-          <Text accessibilityRole="alert" style={styles.error}>This tag is no longer available.</Text>
+          <ErrorMessage title="Tag unavailable" detail="This tag is no longer available." style={styles.error} />
         </View>
       ) : (
         <CatalogLoading />
       )}
-      {actionError != null ? <Text accessibilityRole="alert" style={styles.error}>{actionError}</Text> : null}
+      {actionError != null ? <ErrorMessage title="Tag error" detail={actionError} style={styles.error} /> : null}
       <CatalogMenu
         target={menu}
         page={{ kind: "tag", id: route.id }}

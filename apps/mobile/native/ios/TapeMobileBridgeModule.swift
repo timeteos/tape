@@ -167,6 +167,8 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("setTelemetry") { (on: Bool) throws in
       try self.bridge { try nativeSetTelemetry(on: on) }
     }
+    Function("appVersion") { () -> String in TapeMobileRuntime.appVersion() }
+    AsyncFunction("recentLog") { () -> String in nativeRecentLog() }
     AsyncFunction("telemetryPreview") { () throws -> String in
       try self.bridge { try nativeTelemetryPreview() }
     }

@@ -1,3 +1,4 @@
+import { ErrorMessage } from "@/src/components/BugReport";
 import { useCallback, useEffect, useState } from "react";
 import { useFocusEffect, useRouter } from "expo-router";
 import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
@@ -85,7 +86,7 @@ export default function StorageScreen() {
         {app != null ? <AutomaticDownloads /> : null}
         <Text style={styles.section}>On this phone</Text>
         {storage == null ? (
-          error ? <Text style={styles.error}>{error}</Text> : <ActivityIndicator color={colors.text} />
+          error ? <ErrorMessage title="Storage error" detail={error} style={styles.error} /> : <ActivityIndicator color={colors.text} />
         ) : (
           <>
             {total != null && free != null ? (

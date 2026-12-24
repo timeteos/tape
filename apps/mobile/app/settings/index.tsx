@@ -1,3 +1,4 @@
+import { ErrorMessage, ReportButton, errorAlert } from "@/src/components/BugReport";
 import { useCallback, useState } from "react";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Pressable, ScrollView, View } from "react-native";
@@ -184,10 +185,11 @@ export default function Settings() {
                 onChange={(on) => void run(() => tapeMobileClient.setTelemetry(on))}
               />
               <TelemetryPreview />
+              <ReportButton title="Mobile app" detail="" />
             </Section>
           </>
         )}
-        {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+        {error && <ErrorMessage title="Settings error" detail={error} style={styles.error} />}
       </ScrollView>
     </View>
   );
@@ -205,7 +207,10 @@ function TelemetryPreview() {
     }
     setShown("…");
     try { setShown(await tapeMobileClient.telemetryPreview()); }
-    catch (cause) { setShown(errorMessage(cause)); }
+    catch (cause) {
+      setShown(null);
+      errorAlert("Couldn’t load usage statistics", errorMessage(cause));
+    }
   };
   return (
     <View>

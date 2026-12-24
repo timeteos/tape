@@ -1,3 +1,4 @@
+import { ErrorMessage } from "@/src/components/BugReport";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ActivityIndicator, Keyboard, Modal, Platform, Pressable, StyleSheet, View } from "react-native";
 import { FlashList } from "@shopify/flash-list";
@@ -224,7 +225,7 @@ function PickerListing({
           onOpen={onOpen}
         />
       ) : error != null ? (
-        <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
+        <ErrorMessage title="Music picker error" detail={error} style={styles.error} />
       ) : <CatalogLoading />}
     </View>
   );
@@ -316,7 +317,7 @@ function Root({
           </Pressable>
         ) : null}
       </View>
-      {searchError != null ? <Text accessibilityRole="alert" style={styles.error}>{searchError}</Text> : null}
+      {searchError != null ? <ErrorMessage title="Music picker error" detail={searchError} style={styles.error} /> : null}
       {!ready ? (
         <CatalogLoading />
       ) : searching ? (

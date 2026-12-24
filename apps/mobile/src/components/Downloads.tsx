@@ -1,7 +1,8 @@
+import { ReportButton, errorAlert } from "@/src/components/BugReport";
 import { reported, useRemoteName, useTargetFiles } from "@/src/tape/useTarget";
 import SharedIcon from "./SharedIcon";
 import React, { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
-import { Alert, Pressable, StyleSheet, View, type StyleProp, type TextStyle } from "react-native";
+import { Pressable, StyleSheet, View, type StyleProp, type TextStyle } from "react-native";
 import Animated, {
   cancelAnimation,
   Easing,
@@ -36,7 +37,7 @@ import { fonts, makeStyles, useColors } from "./theme";
 
 /** Runs a download action; a failure is shown. */
 export function act(action: () => Promise<unknown>) {
-  action().catch((error) => Alert.alert("Tape", errorMessage(error)));
+  action().catch((error) => errorAlert("Tape", errorMessage(error)));
 }
 
 // Shared catalog icons; file-specific marks use a 14-unit grid.
@@ -690,6 +691,7 @@ function DownloadsOverview({ onClose }: { onClose: () => void }) {
           <Text numberOfLines={2} style={styles.failReason}>
             {latest.reason}
           </Text>
+          <ReportButton title="Download failed" detail={latest.reason} />
         </View>
       ) : null}
 

@@ -14,3 +14,11 @@ pub fn install_native_links(links: Arc<dyn NativeLinks>) {
 pub fn native_links() -> Option<Arc<dyn NativeLinks>> {
     LINKS.get().cloned()
 }
+
+/// Keep Android's diagnostic code in the app log without recording credentials.
+#[uniffi::export]
+pub fn log_wifi_failure(host: bool, fast: bool, reason: i32) {
+    let action = if host { "createGroup" } else { "connect" };
+    let band = if fast { "5 GHz" } else { "auto" };
+    log::warn!("Wi-Fi Direct {action} ({band}) failed: {reason}");
+}

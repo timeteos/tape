@@ -290,6 +290,15 @@ export async function setVolumeNormalization(on: boolean): Promise<void> {
 export async function setTelemetry(on: boolean): Promise<void> {
   await TapeMobileBridgeModule.setTelemetry(on);
 }
+export function appVersion(): string {
+  return TapeMobileBridgeModule.appVersion();
+}
+
+/** Read without opening the library, including on startup errors. */
+export async function recentLog(): Promise<string> {
+  return TapeMobileBridgeModule.recentLog();
+}
+
 /** The telemetry ping this phone would send now, as indented JSON. */
 export async function telemetryPreview(): Promise<string> {
   return TapeMobileBridgeModule.telemetryPreview();

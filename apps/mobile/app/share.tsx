@@ -1,3 +1,4 @@
+import { ErrorMessage, ReportButton, errorAlert } from "@/src/components/BugReport";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
 import { Image } from "expo-image";
@@ -195,7 +196,7 @@ function Stage({ share, sending, onLeave }: { share: ShareDto; sending: boolean;
                 setAccepted(true);
                 tapeMobileClient.dispatchLibrary({ kind: "shareAccept" }).catch((error) => {
                   setAccepted(false);
-                  Alert.alert("Tape", errorMessage(error));
+                  errorAlert("Tape", errorMessage(error));
                 });
               }}
             />
@@ -325,6 +326,7 @@ function Outcome({
       </View>
       {children}
       <Button primary={!failed} label={failed ? "Close" : "Done"} onPress={onDone} />
+      {failed && <ReportButton title={title} detail={detail ?? title} />}
     </>
   );
 }
@@ -403,7 +405,7 @@ function ReceiveForm() {
           onSubmitEditing={() => { if (isShareCodeComplete(code)) receive(code); }}
           style={styles.input}
         />
-        {error != null ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+        {error != null ? <ErrorMessage title="Receive music error" detail={error} style={styles.error} /> : null}
         {held != null ? <Button primary label="Try again" onPress={() => receive(held)} /> : null}
       </View>
     </>
@@ -453,7 +455,7 @@ function Scanner({ paused, onScan }: { paused: boolean; onScan: (data: string) =
             : blocked ? "Tape may not use the camera. Allow it in the system settings, or type the code."
               : "Tape needs the camera to scan the QR code."}
         </Text>
-        {failure != null ? null : blocked ? (
+        {failure != null ? <ReportButton title="Camera unavailable" detail={failure} /> : blocked ? (
           <Button label="Open settings" onPress={() => act(() => Linking.openSettings())} />
         ) : (
           <Button label="Scan QR code" onPress={() => act(request)} />

@@ -1,3 +1,4 @@
+import { errorAlert } from "@/src/components/BugReport";
 import {
   useCallback,
   useEffect,
@@ -5,7 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Alert, PanResponder, View, type AccessibilityActionEvent } from "react-native";
+import { PanResponder, View, type AccessibilityActionEvent } from "react-native";
 import { Text } from "./Text";
 
 import type { PlayerVersion } from "tape-mobile-bridge";
@@ -75,7 +76,7 @@ export default function SeekBar({ player, compact = false }: { player: PlayerDto
         (error) => {
           if (seekId.current !== id) return;
           setHeld(null);
-          Alert.alert("Tape", errorMessage(error));
+          errorAlert("Tape", errorMessage(error));
         },
       );
     },

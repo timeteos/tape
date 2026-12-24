@@ -1,3 +1,4 @@
+import { errorAlert } from "@/src/components/BugReport";
 import { createContext, useContext, useRef, useState } from "react";
 import { Alert, Image, Platform, Pressable, useWindowDimensions, View } from "react-native";
 import * as ImagePicker from "expo-image-picker";
@@ -211,7 +212,7 @@ export function TagEditHeading({
         if (chosen != null) onUpdate((current) =>
           current.startedAt === startedAt ? { ...current, picture: { kind: "set", uri: chosen } } : current);
       },
-      (error) => Alert.alert("Tape", errorMessage(error)),
+      (error) => errorAlert("Tape", errorMessage(error)),
     );
   };
   const choose = (pick: () => Promise<string | null>) => {

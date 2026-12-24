@@ -1,3 +1,4 @@
+import { ErrorMessage, ReportButton } from "@/src/components/BugReport";
 import { useCallback, useRef, useState, type ComponentRef } from "react";
 import { Image, PixelRatio, Pressable, StyleSheet, View } from "react-native";
 import { useSharedValue } from "react-native-reanimated";
@@ -121,7 +122,10 @@ export default function LibraryScreen() {
           <TopFade offset={scrollY} />
         </View>
       ) : error ? (
-        <Pressable onPress={refresh}><Text accessibilityRole="alert" style={styles.error}>{error}</Text></Pressable>
+        <>
+          <Pressable onPress={refresh}><Text accessibilityRole="alert" style={styles.error}>{error}</Text></Pressable>
+          <ReportButton title="Library error" detail={error} />
+        </>
       ) : <CatalogLoading />}
       <CatalogMenu
         target={menu}
@@ -138,7 +142,7 @@ export default function LibraryScreen() {
         onClose={() => setNewTagAnchor(null)}
         onSubmit={(name) => runAction(() => tapeMobileClient.createTag(name))}
       />
-      {tags && error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+      {tags && error && <ErrorMessage title="Library error" detail={error} style={styles.error} />}
     </View>
   );
   // Listings, tags, albums and artists open over the menu, which keeps its scroll.
